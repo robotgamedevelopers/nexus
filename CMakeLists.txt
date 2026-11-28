@@ -428,7 +428,17 @@ if(NEXUS_LINK)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services)
+    find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
+    set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
+        WORKING_DIRECTORY ${roadmap_src}
+        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
+        VERBATIM)
+    add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
     add_executable(nexus-server src/server/main.cpp)
+    add_dependencies(nexus-server nexus_roadmap_tool)
     target_compile_options(nexus-server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server PRIVATE nexus_server)
     if(NEXUS_SANDBOX_TOOLS)

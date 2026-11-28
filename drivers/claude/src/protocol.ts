@@ -33,6 +33,7 @@ export interface Settings {
 export interface ServerInfo {
     kind: 'server';
     features: string[];
+    roadmap?: string;
 }
 
 export interface SecretAnswer {
@@ -236,7 +237,9 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             if (!Array.isArray(features) || !features.every((e): e is string => typeof e === 'string')) {
                 return field('has "features" that is not an array of strings');
             }
-            return { message: { kind: 'server', features } };
+            const roadmap = member(value, 'roadmap');
+            if (roadmap !== undefined && typeof roadmap !== 'string') return field('has an invalid roadmap helper');
+            return { message: { kind: 'server', features, ...(roadmap ? {roadmap} : {}) } };
         }
         case 'bus-result': {
             const nonce = member(value, 'nonce'), receipt = member(value, 'receipt'), error = member(value, 'error');

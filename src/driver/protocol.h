@@ -60,6 +60,7 @@ struct Settings {
 // ask-secret (docs/secrets.md). A driver that does not know this kind skips it, and never asks.
 struct ServerInfo {
     std::vector<std::string> features;
+    std::string roadmap{};
     bool operator==(const ServerInfo&) const = default;
 };
 

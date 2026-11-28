@@ -506,7 +506,8 @@ bool Server::restoreAll(std::string* why) {
     drivers_ = std::make_unique<Drivers>(store_, Drivers::Options{paths_.drivers, paths_.home, Timing{}, nowMs,
                                                                   machine, host, true,
                                                                   [this] { return dirNow("drivers"); }, nullptr, {}, false,
-                                                                  verifiedHelper_, authClaude_});
+                                                                  verifiedHelper_, authClaude_,
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-roadmap"});
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
     drivers_->attach(*hub_);

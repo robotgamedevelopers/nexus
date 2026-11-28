@@ -225,11 +225,12 @@ class Turn:
             project = (self.harness == "antigravity" and self.limit and self.project_root
                        and Path(self.cwd).resolve() == Path(self.project_root).resolve())
             native = getattr(self, "native_bus", False)
-            if project or native:
+            roadmap = getattr(self, "roadmap", None)
+            if project or native or roadmap:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None))
+                    native_send=self.send_mail if native else None, roadmap=roadmap))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -386,6 +387,9 @@ async def serve(args):
             ):
                 raise ValueError("Invalid server features.")
             elif kind == "server":
+                args.roadmap = msg.get("roadmap")
+                if args.roadmap is not None and (not isinstance(args.roadmap, str) or not os.path.isabs(args.roadmap)):
+                    raise ValueError("Invalid roadmap helper path")
                 args.native_bus = "native-bus" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
