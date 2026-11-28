@@ -248,12 +248,28 @@ void caseDrainDeadlineAndLegacy(const fs::path& work, const std::string& serverD
         CHECK(command(serverDir, {"resume"}, {}, r) == kExitOk);
     }
 
-    // Open a turn that never finishes; NEXUS_DRAIN_MS=150 ensures B1 exits after 150 ms and B2 serves.
+    // Open a turn that never finishes; NEXUS_DRAIN_MS=150: past 150 ms B1 withdraws the drain and serves on with the
+    // turn still open, nothing cut, and the handover is deferred with current back on B1.
     std::vector<std::string> st;
     CHECK(askSocket(serverDir + "/server.sock", "turn open", &st) && st[0] == "OK");
     {
         Result r;
-        CHECK(command(serverDir, {b2}, {}, r) == kExitOk);
+        CHECK(command(serverDir, {b2}, {}, r) == kExitDeferred);
+        CHECK(!r.err.empty() && r.err[0].find("nothing was cut") != std::string::npos);
+    }
+    CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b1);
+    CHECK(!fs::exists(fs::path(serverDir) / "handover/state"));
+    {
+        builds::Builds b(serverDir, {});
+        std::string cur;
+        std::string prev;
+        builds::Result br;
+        CHECK(b.active(&cur, &prev, br) == builds::kExitOk && cur == b1);
+    }
+    // The operator's --interrupt: the same wait, then B1 is stopped and B2 serves.
+    {
+        Result r;
+        CHECK(command(serverDir, {b2, "--interrupt"}, {}, r) == kExitOk);
     }
     ::unsetenv(kDrainLimitVariable);
     CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b2);

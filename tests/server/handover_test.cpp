@@ -5,6 +5,7 @@
 #include "server/handover.h"
 #include "store/fs.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -104,6 +105,9 @@ struct FakeServer final : ServerPort {
     bool draining = false;
     bool turnOpen = false;
     std::uint64_t turnEndsAt = 0;
+    bool agents = false;           // a background agent runs (a driver's child-agents count above zero)
+    std::uint64_t agentsEndAt = 0;
+    int withdrawals = 0;
     std::uint64_t drainLimitMs = 1000;
     std::uint64_t drainDeadline = 0;
     int drainRequests = 0;
@@ -117,10 +121,25 @@ struct FakeServer final : ServerPort {
         if (turnOpen && turnEndsAt > 0 && now >= turnEndsAt) {
             turnOpen = false;
         }
-        if (!down && draining && (!turnOpen || now >= drainDeadline)) {
+        if (agents && agentsEndAt > 0 && now >= agentsEndAt) {
+            agents = false;
+        }
+        if (down) {
+            return;
+        }
+        // The server's own decision (server/drain.h), as its loop takes it.
+        switch (drainVerdict(draining, turnOpen || agents, now >= drainDeadline)) {
+        case DrainVerdict::Exit:
             down = true;
             draining = false;
             build.clear();
+            break;
+        case DrainVerdict::Withdraw:
+            draining = false;
+            ++withdrawals;
+            break;
+        case DrainVerdict::Serve:
+            break;
         }
     }
 
@@ -160,6 +179,7 @@ struct FakeServer final : ServerPort {
         legacy = false;
         draining = false;
         turnOpen = false;
+        agents = false;
         build.clear();
         return store::Status::ok();
     }
@@ -191,25 +211,47 @@ void testDrain() {
     Drain d(500);
     CHECK(!d.draining());
     CHECK(!d.late(0));
-    CHECK(!d.stopNow(false, 0));
+    CHECK(d.step(false, 0) == DrainVerdict::Serve);
     CHECK(!d.untilDeadline(0).has_value());
+
+    // The verdict: exit only at a quiet point; work past the deadline withdraws, never exits (Handover.tla).
+    CHECK(drainVerdict(false, false, false) == DrainVerdict::Serve);
+    CHECK(drainVerdict(false, true, true) == DrainVerdict::Serve);
+    CHECK(drainVerdict(true, false, false) == DrainVerdict::Exit);
+    CHECK(drainVerdict(true, false, true) == DrainVerdict::Exit);
+    CHECK(drainVerdict(true, true, false) == DrainVerdict::Serve);
+    CHECK(drainVerdict(true, true, true) == DrainVerdict::Withdraw);
 
     d.request(100);
     CHECK(d.draining());
     CHECK(!d.late(599));
     CHECK(d.late(600));
-    CHECK(d.stopNow(false, 100));
-    CHECK(!d.stopNow(true, 100));
-    CHECK(!d.stopNow(true, 599));
-    CHECK(d.stopNow(true, 600));
     CHECK(d.untilDeadline(100) == std::optional<std::uint64_t>(500));
     CHECK(d.untilDeadline(599) == std::optional<std::uint64_t>(1));
     CHECK(d.untilDeadline(600) == std::optional<std::uint64_t>(0));
     CHECK(d.untilDeadline(900) == std::optional<std::uint64_t>(0));
+    CHECK(d.step(true, 100) == DrainVerdict::Serve && d.draining());
+    CHECK(d.step(true, 599) == DrainVerdict::Serve && d.draining());
 
-    // A second request preserves the first deadline.
+    // A second request while draining preserves the first deadline.
     d.request(400);
     CHECK(d.late(600));
+
+    // Busy at the deadline: withdrawn, and the server is no longer draining (nothing cut).
+    CHECK(d.step(true, 600) == DrainVerdict::Withdraw);
+    CHECK(!d.draining() && !d.late(600) && !d.untilDeadline(600).has_value());
+    CHECK(d.step(true, 700) == DrainVerdict::Serve && d.step(false, 700) == DrainVerdict::Serve);
+
+    // A request after a withdrawal starts a new deadline; quiet before it, the server exits.
+    d.request(1000);
+    CHECK(d.draining() && !d.late(1499) && d.late(1500));
+    CHECK(d.step(true, 1200) == DrainVerdict::Serve);
+    CHECK(d.step(false, 1300) == DrainVerdict::Exit);
+
+    // Quiet at once: exit, also past the deadline.
+    Drain q(500);
+    q.request(0);
+    CHECK(q.step(false, 9000) == DrainVerdict::Exit);
 
     CHECK(statusBuildLine("", false) == "build none");
     CHECK(statusBuildLine("", true) == "build none draining");
@@ -322,7 +364,9 @@ void testHandover() {
         CHECK(!srv.turnOpen && srv.build == kB2);
     }
 
-    // 3. Stuck turn hits server's drain deadline and still hands over within bounded time.
+    // 3. A turn outlasting the server's drain deadline is never cut: the server withdraws the drain and serves on,
+    //    current goes back to B1, nothing is stopped, and the handover ends deferred (Handover.tla NeverCutsWork).
+    //    Then `--interrupt`, the operator's override, hands over and cuts it.
     {
         store::MemFs fs;
         FakePlacement pl;
@@ -334,15 +378,102 @@ void testHandover() {
         Options opts;
         opts.now_ms = [&] { return now; };
         opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        std::vector<std::string> steps;
+        opts.hook = [&](const std::string& step) { steps.push_back(step); };
+        Handover h(fs, pl, srv, "handover", opts);
+
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(now >= 200 && now < opts.drain_wait_ms);
+        CHECK(srv.withdrawals == 1 && srv.stopCalls == 0 && srv.startCalls == 0);
+        CHECK(!srv.down && srv.build == kB1 && !srv.draining && srv.turnOpen);
+        CHECK(pl.cur == kB1 && pl.prev == kB2);
+        CHECK(!fs.has("handover/state"));
+        CHECK(!r.err.empty() && r.err[0].find("withdrew the drain") != std::string::npos &&
+              r.err[0].find("nothing was cut") != std::string::npos &&
+              r.err[0].find("--interrupt") != std::string::npos);
+        CHECK(!r.out.empty() && r.out.back() == "deferred: still serving " + kB1);
+        // The steps: ask once ("drain"), then poll ("drain_wait"), then roll current back.
+        CHECK(std::count(steps.begin(), steps.end(), "drain") == 1);
+        CHECK(std::count(steps.begin(), steps.end(), "drain_wait") >= 1);
+        CHECK(std::find(steps.begin(), steps.end(), "rollback") != steps.end());
+        CHECK(std::find(steps.begin(), steps.end(), "start") == steps.end());
+
+        Result ri;
+        CHECK(command("unused", {kB2, "--interrupt", "extra"}, {}, ri) == kExitUsage);
+        CHECK(command("unused", {"resume", "--interrupt"}, {}, ri) == kExitUsage);
+
+        Result r2;
+        const std::uint64_t began = now;
+        CHECK(h.to(kB2, r2, true) == kExitOk);
+        CHECK(now - began >= 200);
+        CHECK(srv.withdrawals == 2 && srv.stopCalls == 1);
+        CHECK(!srv.down && srv.build == kB2 && pl.cur == kB2);
+    }
+
+    // 4. Background agents hold the drain like an open turn: the handover waits for them, then hands over.
+    {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.agents = true;
+        srv.agentsEndAt = 150;
+        srv.drainLimitMs = 1000;
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
         Handover h(fs, pl, srv, "handover", opts);
 
         Result r;
         CHECK(h.to(kB2, r) == kExitOk);
-        CHECK(now >= 200);
+        CHECK(now >= 150 && now < 1000);
+        CHECK(srv.stopCalls == 0 && srv.withdrawals == 0);
         CHECK(srv.build == kB2);
     }
 
-    // 4. Pre-drain legacy server (1-line status) and intermediate server (UnknownRequest on drain) use stop().
+    // 5. Background agents that outlast the deadline: deferred like a turn, nothing stopped.
+    {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.agents = true;
+        srv.drainLimitMs = 300;
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        Handover h(fs, pl, srv, "handover", opts);
+
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(srv.stopCalls == 0 && srv.agents && srv.build == kB1 && pl.cur == kB1);
+    }
+
+    // 6. A server still draining when the handover's own wait ends (a server that never withdraws): deferred, nothing
+    //    stopped, current left on the target for the server's own quiet point, no state left behind.
+    {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.turnOpen = true;
+        srv.drainLimitMs = 1'000'000;
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        opts.drain_wait_ms = 500;
+        Handover h(fs, pl, srv, "handover", opts);
+
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(srv.stopCalls == 0 && srv.draining && srv.turnOpen && srv.build == kB1);
+        CHECK(pl.cur == kB2);
+        CHECK(!fs.has("handover/state"));
+        CHECK(!r.err.empty() && r.err[0].find("still draining") != std::string::npos);
+    }
+
+    // 7. Pre-drain legacy server (1-line status) and intermediate server (UnknownRequest on drain) use stop().
     for (int mode = 0; mode < 2; ++mode) {
         store::MemFs fs;
         FakePlacement pl;
@@ -361,7 +492,7 @@ void testHandover() {
         CHECK(srv.build == kB2);
     }
 
-    // 5. Cold start (`resume` when no server is running brings `current` up).
+    // 8. Cold start (`resume` when no server is running brings `current` up).
     {
         store::MemFs fs;
         FakePlacement pl;

@@ -542,6 +542,30 @@ void testSignIn() {
     }
 }
 
+// ---- holds work: what a draining server waits for (Drivers::busy; Handover.tla Work) ----
+
+// A driver starting, an open turn, and background agents after the turn has ended each hold the session's work; a
+// session with none of them, and a driver that has exited, hold none.
+void testHoldsWork() {
+    Supervisor s = make();
+    CHECK(!s.holdsWork());
+    s.prompt("x", kStart);
+    CHECK(s.phase() == Phase::Starting && s.holdsWork());
+    s.message(Hello{1, "h"}, kStart + 1);
+    CHECK(s.state().openTurn == 1 && s.holdsWork());
+    s.message(ChildAgents{1}, kStart + 2);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+    // The turn is done and the AI waits for the person, but a background agent still runs: the work is held.
+    CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0 && s.holdsWork());
+    s.message(ChildAgents{0}, kStart + 4);
+    CHECK(!s.holdsWork());
+    s.message(ChildAgents{2}, kStart + 5);
+    CHECK(s.holdsWork());
+    // The driver ends: its agents with it (the count resets), so nothing is held.
+    s.exited("exited with status 0", kStart + 6);
+    CHECK(s.phase() == Phase::None && !s.holdsWork());
+}
+
 // ---- activity: the window's state cursor ----
 
 // Busy from the prompt until the turn's done (the start, the turn, the stop); Idle with nothing running, waiting or to
@@ -1850,6 +1874,7 @@ const Group kGroups[] = {
     {"place", testPlace},
     {"limit", testLimit},
     {"activity", testActivity},
+    {"holds_work", testHoldsWork},
     {"signin", testSignIn},
     {"steering", testSteering},
 };

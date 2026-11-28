@@ -379,7 +379,7 @@ int main(int argc, char** argv) {
             crashed = true;
             break;
         }
-        if (drain.stopNow(turnOpen, nowMs())) {
+        if (drain.step(turnOpen, nowMs()) == server::DrainVerdict::Exit) {
             drained = true;
             break;
         }
@@ -483,7 +483,7 @@ int main(int argc, char** argv) {
                 ::close(cfd);
             }
         }
-        if (drain.stopNow(turnOpen, nowMs())) {
+        if (drain.step(turnOpen, nowMs()) == server::DrainVerdict::Exit) {
             drained = true;
             break;
         }

@@ -332,7 +332,7 @@ public:
         hOpts.adopted_pid_out = &resumedPid_;
         handover::Result hr;
         const int rc = handover::command(serverDir_, {"resume"}, hOpts, hr);
-        if (rc == handover::kExitOk || rc == handover::kExitRolledBack) {
+        if (rc == handover::kExitOk || rc == handover::kExitRolledBack || rc == handover::kExitDeferred) {
             return Status::ok();
         }
         if (!lockAlreadyHeld && rc == handover::kExitBusy) {

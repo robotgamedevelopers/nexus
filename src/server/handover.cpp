@@ -652,7 +652,7 @@ struct Handover::Run {
         return Status::ok();
     }
 
-    int execute(bool isTo, const std::string& requestedHash) {
+    int execute(bool isTo, const std::string& requestedHash, bool interrupt = false) {
         r = Result{};
         if (isTo && !builds::isHash(requestedHash)) {
             return finish(Status::refused("`" + requestedHash +
@@ -737,6 +737,7 @@ struct Handover::Run {
         Status outcome = Status::ok();
         bool explicitExit = false;
         int explicitCode = kExitOk;
+        bool deferred = false;   // a withdrawn drain deferred this run's own handover (kExitDeferred)
 
         auto adoptBuildsFailure = [&](const builds::Result& br) {
             for (const std::string& e : br.err) {
@@ -899,9 +900,12 @@ struct Handover::Run {
             }
 
             case Step::Drain: {
+                // "drain" asks (Handover.tla DrainStep), then each poll is "drain_wait" (DrainWait). Having asked, a
+                // server serving on without draining has withdrawn the drain: its work outlasted the deadline.
                 const std::uint64_t drainBegan = now();
+                bool asked = false;
                 for (;;) {
-                    at("drain");
+                    at(asked ? "drain_wait" : "drain");
                     ServerSeen seen;
                     const Status ps = h.server_.probe(&seen);
                     if (!ps.is_ok()) {
@@ -924,20 +928,10 @@ struct Handover::Run {
                         next = Step::Clear;
                         break;
                     }
-                    if (seen.legacy || fault(Fault::StopCuts)) {
-                        const Status ss = h.server_.stop();
-                        if (!ss.is_ok()) {
-                            outcome = ss;
-                            next = Step::Unlock;
-                        } else {
-                            next = Step::WStart;
-                        }
-                        break;
-                    }
-                    if (!seen.draining) {
-                        std::string why;
-                        const DrainReply dr = h.server_.requestDrain(&why);
-                        if (dr == DrainReply::UnknownRequest) {
+                    const bool timedOut = now() - drainBegan >= h.options_.drain_wait_ms;
+                    if (asked && (!seen.draining || timedOut)) {
+                        if (interrupt || fault(Fault::DeferStops)) {
+                            // The operator's override: stop the work the withdrawn drain kept.
                             const Status ss = h.server_.stop();
                             if (!ss.is_ok()) {
                                 outcome = ss;
@@ -947,23 +941,62 @@ struct Handover::Run {
                             }
                             break;
                         }
-                        if (dr == DrainReply::Failed) {
-                            outcome = Status::failed(why);
-                            next = Step::Unlock;
+                        // Deferred: nothing is stopped. builds/active goes back to the build still serving; a server
+                        // still draining past this wait is left to hand over at its own quiet point.
+                        const bool back = !seen.draining && !rprev.empty() && !seen.legacy && seen.build == rprev;
+                        const std::string why =
+                            (seen.draining ? "the server was still draining after " +
+                                                 std::to_string(h.options_.drain_wait_ms / 1000) +
+                                                 " s; it hands over by itself once its work ends"
+                                           : std::string("work was still running when the drain's deadline passed (an "
+                                                         "open turn or a background agent), so the server withdrew "
+                                                         "the drain and serves on")) +
+                            "; not handed over to " + rtgt + ", nothing was cut" +
+                            (back ? "; current is back on " + rprev : std::string()) +
+                            ". Hand over again at a quiet point, or with --interrupt to stop that work";
+                        r.err.push_back(why);
+                        if (didOwn) {
+                            deferred = true;
+                            explicitExit = true;
+                            explicitCode = kExitDeferred;
+                        }
+                        next = back ? Step::WRollback : Step::Clear;
+                        break;
+                    }
+                    if (!asked) {
+                        if (seen.legacy || fault(Fault::StopCuts)) {
+                            const Status ss = h.server_.stop();
+                            if (!ss.is_ok()) {
+                                outcome = ss;
+                                next = Step::Unlock;
+                            } else {
+                                next = Step::WStart;
+                            }
                             break;
                         }
-                    }
-                    if (now() - drainBegan >= h.options_.drain_wait_ms) {
-                        const Status ss = h.server_.stop();
-                        if (!ss.is_ok()) {
-                            outcome = Status::failed("the draining server did not exit within " +
-                                                     std::to_string(h.options_.drain_wait_ms / 1000) + " s: " +
-                                                     ss.message());
-                            next = Step::Unlock;
-                        } else {
-                            next = Step::WStart;
+                        asked = true;
+                        if (!seen.draining) {
+                            std::string why;
+                            const DrainReply dr = h.server_.requestDrain(&why);
+                            if (dr == DrainReply::UnknownRequest) {
+                                const Status ss = h.server_.stop();
+                                if (!ss.is_ok()) {
+                                    outcome = ss;
+                                    next = Step::Unlock;
+                                } else {
+                                    next = Step::WStart;
+                                }
+                                break;
+                            }
+                            if (dr == DrainReply::Failed) {
+                                outcome = Status::failed(why);
+                                next = Step::Unlock;
+                                break;
+                            }
+                            if (dr == DrainReply::Closed) {
+                                asked = false;  // it is going or gone: the next probe says which
+                            }
                         }
-                        break;
                     }
                     pause(h.options_.poll_ms);
                 }
@@ -1084,7 +1117,9 @@ struct Handover::Run {
                     }
                     if (seen.serving && !seen.legacy && seen.build == rprev && !seen.draining) {
                         h.server_.keepStarted();
-                        if (didOwn) {
+                        if (deferred) {
+                            r.out.push_back("deferred: still serving " + rprev);
+                        } else if (didOwn) {
                             r.out.push_back("rolled back to " + rprev);
                             if (isTo) {
                                 r.err.push_back(
@@ -1160,9 +1195,9 @@ Handover::Handover(store::Fs& fs, PlacementPort& placement, ServerPort& server, 
 
 Handover::~Handover() = default;
 
-int Handover::to(const std::string& hash, Result& r) {
+int Handover::to(const std::string& hash, Result& r, bool interrupt) {
     Run run(*this, r);
-    return run.execute(true, hash);
+    return run.execute(true, hash, interrupt);
 }
 
 int Handover::resume(Result& r) {
@@ -1255,21 +1290,27 @@ std::unique_ptr<ServerPort> makePosixServerPort(const std::string& serverDir,
 std::string help(const std::string& verb) {
     if (verb.empty() || verb == "help") {
         return "nexus-server handover: replace the running server with a placed build under an OS lock\n"
-               "  handover <hash>    switch current to <hash>, drain the running server, start <hash>,\n"
-               "                     and roll back to previous if <hash> does not reach SERVING\n"
+               "  handover <hash> [--interrupt]\n"
+               "                     switch current to <hash>, drain the running server at a quiet point,\n"
+               "                     start <hash>, and roll back to previous if <hash> does not reach SERVING;\n"
+               "                     work outlasting the drain is never cut (exit 6) unless --interrupt\n"
                "  handover [resume]  finish any interrupted handover in DIR/handover/state, or start\n"
                "                     DIR/builds/active's current build if it is not serving\n"
                "  handover status    print DIR/handover/state, current/previous, and the running server\n"
                "  handover help [<verb>]\n"
-               "exit statuses: 0 ok, 1 failed, 2 usage, 3 refused, 4 busy, 5 rolled back to previous\n";
+               "exit statuses: 0 ok, 1 failed, 2 usage, 3 refused, 4 busy, 5 rolled back to previous,\n"
+               "  6 deferred: work still running, nothing cut, the old build serves on\n";
     }
     if (verb == "to" || verb == "switch") {
-        return "nexus-server handover <hash> [--dir DIR]\n"
+        return "nexus-server handover <hash> [--interrupt] [--dir DIR]\n"
                "  1. takes the exclusive flock on DIR/handover, syncs it, removes .state-* leftovers,\n"
                "     and finishes resuming any interrupted DIR/handover/state first\n"
                "  2. checks <hash> (placed, whole, tested, compatible formats), writes stage switching,\n"
                "     and switches DIR/builds/active to (<hash>, previous)\n"
-               "  3. writes stage draining and drains the running server (or stops a pre-drain server)\n"
+               "  3. writes stage draining and drains the running server (or stops a pre-drain server): it exits\n"
+               "     once no turn is open, no driver is starting and no background agent runs. Work still running\n"
+               "     at its 10-minute deadline is not cut: the server withdraws the drain and serves on, current\n"
+               "     goes back to the build serving, and handover exits 6. --interrupt stops that work instead.\n"
                "  4. writes stage starting and starts DIR/current/bin/nexus-server serve --dir DIR\n"
                "  5. if <hash> fails to answer SERVING within the start limit, writes stage rolling-back,\n"
                "     switches DIR/builds/active back to previous, starts previous, and exits 5\n";
@@ -1288,9 +1329,25 @@ std::string help(const std::string& verb) {
     return std::string();
 }
 
-int command(const std::string& serverDir, const std::vector<std::string>& args, const Options& options, Result& r) {
+int command(const std::string& serverDir, const std::vector<std::string>& given, const Options& options, Result& r) {
     r = Result{};
     ::signal(SIGPIPE, SIG_IGN);
+    // `--interrupt`, with a build's hash only: the operator's override that may stop work a withdrawn drain kept.
+    std::vector<std::string> args;
+    bool interrupt = false;
+    for (const std::string& a : given) {
+        if (a == "--interrupt") {
+            interrupt = true;
+        } else {
+            args.push_back(a);
+        }
+    }
+    if (interrupt && (args.size() != 1 || args[0] == "resume" || args[0] == "status" || args[0] == "help")) {
+        r.err.push_back("usage: nexus-server handover <hash> --interrupt [--dir DIR] (`--interrupt` goes with a "
+                        "build's hash only)");
+        r.exit = kExitUsage;
+        return r.exit;
+    }
     if (args.size() > 2) {
         r.err.push_back("usage: nexus-server handover [<hash>|resume|status|help] [--dir DIR]");
         r.exit = kExitUsage;
@@ -1372,7 +1429,7 @@ int command(const std::string& serverDir, const std::vector<std::string>& args, 
     if (args[0] == "status") {
         return engine.status(r);
     }
-    return engine.to(args[0], r);
+    return engine.to(args[0], r, interrupt);
 }
 
 } // namespace nexus::server::handover

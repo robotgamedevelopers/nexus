@@ -913,7 +913,7 @@ bool Drivers::alive() const {
 
 bool Drivers::busy() const {
     return std::any_of(slots_.begin(), slots_.end(),
-        [](const auto& t) { return t.second.sup.state().openTurn != 0 || t.second.sup.phase() == Phase::Starting; });
+        [](const auto& t) { return t.second.sup.holdsWork(); });
 }
 
 const Supervisor* Drivers::supervisor(sync::SessionId id) const {
