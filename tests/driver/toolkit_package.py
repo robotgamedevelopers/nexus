@@ -1,0 +1,52 @@
+"""Run from each staged RPC environment with the bundle path as argv[1]."""
+import asyncio
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+from nexus_rpc.project_tools import project_tools
+import nexus_rpc
+
+
+async def check(tree):
+    assert Path(nexus_rpc.__file__).resolve().is_relative_to((tree / "drivers").resolve())
+    helper = tree / "bin"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        grants = root / "tool-grants"
+        async with project_tools(root, None, [], toolkit_path=str(helper / "nexus-tools"),
+                                 cairn=(str(helper / "nexus-cairn"), str(root / "notes/1")),
+                                 reserve=(str(helper / "nexus-reserve"), str(root / "reserve/1"), "fixture")) as (_, socket):
+            reader, writer = await asyncio.open_unix_connection(str(socket))
+            async def rpc(method, params):
+                writer.write(json.dumps({"jsonrpc":"2.0","id":1,"method":method,"params":params}).encode()+b"\n")
+                await writer.drain()
+                return json.loads(await asyncio.wait_for(reader.readline(), 20))["result"]
+
+            async def call(tool_name, **args):
+                return await rpc("tools/call", {"name":tool_name, "arguments":args})
+
+            try:
+                names = {tool["name"] for tool in (await rpc("tools/list", {}))["tools"]}
+                assert {"nexus_tools", "nexus_cairn", "nexus_reserve"} <= names
+                assert "pending" in (await call("nexus_tools", action="catalog", tool="fleet", name="up"))["content"][0]["text"]
+                stats = await call("nexus_cairn", action="stats", files={"note.md":"# Workshop\nAmber lantern lights the workbench."})
+                assert not stats.get("isError"), stats
+                assert (await call("nexus_reserve", action="set", slots=3))["isError"]
+                grants.touch(mode=0o600)
+                grants.write_text("another reserve.set\n")
+                assert (await call("nexus_reserve", action="set", slots=3))["isError"]
+                grants.write_text("fixture reserve.set\n")
+                changed = await call("nexus_reserve", action="set", slots=3)
+                assert not changed.get("isError"), changed
+                grants.unlink()
+                assert (await call("nexus_reserve", action="set", slots=1))["isError"]
+                assert json.loads((await call("nexus_reserve", action="status"))["content"][0]["text"])["capacity"] == 3
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+
+asyncio.run(check(Path(sys.argv[1]).resolve()))
+print("Installed RPC catalog, Cairn and live capability grant/revocation passed.")

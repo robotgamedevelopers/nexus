@@ -11,6 +11,7 @@ import (
 
 // The driver supplies document contents. MCP arguments never become file paths or CLI flags.
 type request struct {
+	Topic    string
 	Action   string
 	Data     string
 	Page     *string
@@ -19,11 +20,25 @@ type request struct {
 }
 
 func (r request) result() (string, error) {
+	if r.Action == "help" || r.Action == "version" {
+		args := []string{r.Action}
+		if r.Topic != "" {
+			if r.Action != "help" {
+				return "", errors.New("topic is only valid with help")
+			}
+			args = append(args, r.Topic)
+		}
+		var output, diagnostic strings.Builder
+		if run("", args, &output, &diagnostic) != exitOK {
+			return "", errors.New(strings.TrimSpace(diagnostic.String()))
+		}
+		return output.String(), nil
+	}
 	if r.Action == "example" {
 		return exampleData, nil
 	}
 	if r.Action != "render" && r.Action != "check" {
-		return "", errors.New("action must be example, render or check")
+		return "", errors.New("unknown roadmap action")
 	}
 	if r.Source == "" {
 		r.Source = "docs/roadmap.sexp"

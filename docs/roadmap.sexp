@@ -462,7 +462,7 @@
   (:id "t-nexus-reserve-slots" :type :task :title "Expose shared and exclusive host reservations via MCP" :state :done :evidence ("tools/reserve/main_test.go" "drivers/rpc/test_project_tools.py"))
   (:id "t-nexus-cairn-notes" :type :task :title "Expose session-scoped Cairn storage and keyword search via MCP" :state :done :evidence ("tools/cairn/call_test.go" "drivers/rpc/test_project_tools.py"))
   (:id "t-nexus-roadmap-tool" :type :task :title "Ship the roadmap renderer and drift checker over MCP" :state :done :evidence ("tools/roadmap/call_test.go" "drivers/rpc/test_project_tools.py" "drivers/claude/src/roadmap.ts"))
-  (:id "t-nexus-ai-work" :type :task :title "Expose shared memory, roadmaps, reservations, registry, fleet, sandboxed work and credential-backed operations through the catalog, scoped to the calling AI and workspace" :state :todo)
+  (:id "t-nexus-ai-work" :type :task :title "Expose shared memory, roadmaps, reservations, registry, fleet, sandboxed work and credential-backed operations through the catalog, scoped to the calling AI and workspace" :state :doing :evidence ("docs/nova-tools.md" "tools/toolkit/check_ports.py" "tests/driver/toolkit_package.py" "tests/driver/toolkit_package.mjs"))
   (:id "t-nexus-ai-sprint" :type :task :title "Run the Sprint card lifecycle from Nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery" :state :todo)
   (:id "t-nexus-ai-install" :type :task :title "Qualify the standalone Nexus installation and migrate existing data" :state :todo)
   (:id "t-one-app" :type :task :title "Nexus is the sole required background executable per host" :state :todo)

@@ -26,7 +26,7 @@ vendor version and operating system supported by that adapter.
 
 On macOS, add `--project-root /absolute/project` to an Antigravity driver to
 enable project work for a session with `--limit cwd` and that exact working
-directory. Install `nova-sandbox` in the server user's `~/.local/bin`.
+directory. Nexus bundles the sandbox executable and supplies its path to the driver at startup.
 The `project_shell` tool can read and edit project files, run Git, build, and
 test. Each command runs with the project and private scratch space as its
 writable directories. The Google login stays in the separate harness process.

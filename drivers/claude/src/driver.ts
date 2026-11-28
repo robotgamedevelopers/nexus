@@ -36,8 +36,9 @@ import type {
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { cairnTool } from './cairn.js';
-import { reserveTool } from './reserve.js';
+import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
+import { toolkitTool } from './toolkit.js';
 import { roadmapTool } from './roadmap.js';
 import { busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
@@ -84,7 +85,8 @@ export interface HarnessStart {
     noSandbox?: boolean;
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
     cairn?: () => SessionToolContext | undefined;
-    reserve?: () => SessionToolContext | undefined;
+    reserve?: () => ReserveContext | undefined;
+    toolkit?: () => string | undefined;
     roadmap?: () => string | undefined;
     sendMail?: NativeSend;
     supportsNativeMail?: () => boolean;
@@ -397,13 +399,14 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => SessionToolContext | undefined): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
         timeout: kSecretToolTimeoutMs,
         tools: [
+            ...(toolkit ? [toolkitTool(toolkit)] : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
             ...(roadmap ? [roadmapTool(roadmap)] : []),
@@ -450,8 +453,9 @@ export class Driver {
     private cost: number | undefined;
     private plan = '';
     private nativeBus = false;
-    private reserve: SessionToolContext | undefined;
+    private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
+    private toolkit: string | undefined;
     private roadmap: string | undefined;
     private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
     private sawServer = false;                   // a server line arrived
@@ -627,6 +631,7 @@ export class Driver {
         start.sendMail = args => this.sendMail(generation, args);
         start.reserve = () => this.reserve;
         start.cairn = () => this.cairn;
+        start.toolkit = () => this.toolkit;
         start.roadmap = () => this.roadmap;
         start.supportsNativeMail = () => this.nativeBus;
         if (this.args.noSandbox) start.noSandbox = true;
@@ -891,8 +896,9 @@ export class Driver {
                     this.refuse(`a server message arrived after turn ${this.lastTurn}'s send; it comes before any send`);
                 } else {
                     this.sawServer = true;
-                    this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext} : undefined;
+                    this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext, ...(m.toolPrincipal ? {principal: m.toolPrincipal} : {})} : undefined;
                     this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
+                    this.toolkit = m.toolkit;
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');
                     if (m.features.includes('secrets')) {

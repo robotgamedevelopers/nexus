@@ -42,3 +42,26 @@ func TestRoadmapCall(t *testing.T) {
 		t.Fatal("lost prose on render", err)
 	}
 }
+
+func TestMCPManualAndVersion(t *testing.T) {
+	for _, topic := range []string{"", "example", "render", "check", "form"} {
+		r := request{Action: "help", Topic: topic}
+		args := []string{"help"}
+		if topic != "" {
+			args = append(args, topic)
+		}
+		var want, diag strings.Builder
+		run("", args, &want, &diag)
+		got, err := r.result()
+		if err != nil || got != want.String() {
+			t.Fatalf("help %q: %v", topic, err)
+		}
+	}
+	if _, err := (request{Action: "help", Topic: "../private"}).result(); err == nil {
+		t.Fatal("unknown topic accepted")
+	}
+	got, err := (request{Action: "version"}).result()
+	if err != nil || got != "nova-roadmap "+versionString()+"\n" {
+		t.Fatal(got, err)
+	}
+}

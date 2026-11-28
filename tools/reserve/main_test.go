@@ -131,3 +131,40 @@ func TestInvalidRequestsAndLedger(t *testing.T) {
 		t.Fatal("replaced unreadable ledger")
 	}
 }
+
+func TestCapacityAuthorizationAndRevocation(t *testing.T) {
+	dir := t.TempDir()
+	ctx := filepath.Join(dir, "reserve", "1")
+	acl := filepath.Join(dir, "tool-grants")
+	set := func(p string) error {
+		return call(ctx, strings.NewReader("{\"action\":\"set\",\"slots\":3}"), &bytes.Buffer{}, p)
+	}
+	if set("builder") == nil {
+		t.Fatal("implicit grant")
+	}
+	if err := os.WriteFile(acl, []byte("builder reserve.set\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if set("builder") != nil || set("reader") == nil {
+		t.Fatal("wrong grant decision")
+	}
+	if err := os.WriteFile(acl, []byte("reader reserve.set\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if set("builder") == nil {
+		t.Fatal("stale grant")
+	}
+	if err := os.Chmod(acl, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if set("reader") == nil {
+		t.Fatal("unsafe ACL accepted")
+	}
+	if _, err := invoke(ctx, "{\"action\":\"set\",\"slots\":4,\"principal\":\"reader\"}"); err == nil {
+		t.Fatal("forged principal")
+	}
+	got, err := invoke(ctx, "{\"action\":\"status\"}")
+	if err != nil || got.Capacity != 3 {
+		t.Fatal(got, err)
+	}
+}

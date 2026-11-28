@@ -39,6 +39,10 @@ can be retried. Different text under the same ID returns a conflict. Search and 
 an optional `limit` (1–100, default 20). Resuming a Nexus session reopens its store.
 The server chooses the directory from the numeric Nexus session ID for every driver launch.
 
+The server advertises its bundled toolkit and sandbox using absolute `toolkit` and `sandbox` paths. Both drivers publish `nexus_tools`. Its catalog compares each upstream verb with its Nexus entry point. Its help, schema and fleet show actions read bundled data. Its sandbox diagnostics run the installed sandbox with a fixed operation. See [the verb matrix](nova-tools.md).
+
+The optional `toolPrincipal` is the AI name resolved by the server for this session. The reserve helper checks the operator's `<server-dir>/tool-grants` on each `set`. Put one exact `<ai> reserve.set` pair on a line in this owner-only regular file (mode 0600). A new install grants nobody this capability. Removing a line revokes it for running sessions. Catalog discovery grants no authority.
+
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
 before starting work through the usual project tools. A `held` result includes the lease

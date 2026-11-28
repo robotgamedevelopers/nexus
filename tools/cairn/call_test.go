@@ -70,3 +70,21 @@ func TestConcurrentNotes(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, strings.Fields(out), 12)
 }
+
+func TestInspectionCorpus(t *testing.T) {
+	root := t.TempDir()
+	docs := map[string]string{"nested/lantern.md": "# Workshop\n\nAmber lantern lights the workshop bench.\n"}
+	for _, action := range []string{"stats", "verify", "document-search", "version", "open", "self-talk"} {
+		out, err := noteCall(root, map[string]any{"action": action, "files": docs, "query": "amber lantern workshop", "text": "Amber lantern lights the workshop bench."})
+		require.NoError(t, err, action)
+		if action == "document-search" {
+			require.Contains(t, out, "lantern.md")
+		}
+	}
+	for _, name := range []string{"../outside.md", "/absolute.md", "notes.txt"} {
+		_, err := noteCall(root, map[string]any{"action": "stats", "files": map[string]string{name: "Hello world"}})
+		require.Error(t, err)
+	}
+	_, err := noteCall(root, map[string]any{"action": "verify", "files": map[string]string{"a.md": "# Note\n\n[[missing]]\n"}})
+	require.Error(t, err)
+}

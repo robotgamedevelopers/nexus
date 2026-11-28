@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import tempfile
 
-from . import bus_tool, cairn_tool, reserve_tool, roadmap_tool
+from . import bus_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -76,11 +76,10 @@ async def shell(wall, root, scratch, command):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, cairn=None, reserve=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, cairn=None, reserve=None, toolkit_path=None, wall=None):
     root = workspace_root(cwd, keep_out) if cwd else None
-    wall = Path.home() / ".local/bin/nova-sandbox"
-    if root and not os.access(wall, os.X_OK):
-        raise ValueError("Project work requires nova-sandbox on Studio")
+    if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
+        raise ValueError("Project work requires the sandbox packaged with this Nexus server")
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
@@ -108,6 +107,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                             result = {}
                         elif method == "tools/list":
                             result = {"tools": [TOOL] if root else []}
+                            if toolkit_path:
+                                result["tools"].append(toolkit.TOOL)
                             if reserve:
                                 result["tools"].append(reserve_tool.TOOL)
                             if cairn:
@@ -118,6 +119,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                                 result["tools"].append(bus_tool.NATIVE_TOOL)
                             elif sender:
                                 result["tools"] += bus_tool.respond(sender, msg)["tools"]
+                        elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
+                            result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                         elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
                             result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
                         elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
