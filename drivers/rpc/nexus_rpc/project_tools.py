@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import tempfile
 
-from . import bus_tool
+from . import bus_tool, roadmap_tool
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -76,7 +76,7 @@ async def shell(wall, root, scratch, command):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     wall = Path.home() / ".local/bin/nova-sandbox"
     if root and not os.access(wall, os.X_OK):
@@ -108,10 +108,14 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None):
                             result = {}
                         elif method == "tools/list":
                             result = {"tools": [TOOL] if root else []}
+                            if roadmap:
+                                result["tools"].append(roadmap_tool.TOOL)
                             if native_send:
                                 result["tools"].append(bus_tool.NATIVE_TOOL)
                             elif sender:
                                 result["tools"] += bus_tool.respond(sender, msg)["tools"]
+                        elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
+                            result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
                         elif method == "tools/call" and root and params.get("name") == COMMAND:
                             result = await shell(wall, root, scratch, params["arguments"]["command"])
                         elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:

@@ -1,5 +1,10 @@
 # Installed builds
 
+The renderer in `tools/roadmap` comes from the MIT-licensed nova-tools commit `07c6fed583b731a8b2c285d771136d761da68002`.
+Stage its license alongside the binary. Stage the compiled `nexus-roadmap` beside `nexus-server` to provide the roadmap MCP tool to every
+bundled driver. Building the server builds the helper with Go. The installed helper runs on demand
+and requires no Go installation or external service.
+
 How nexus-server keeps the builds it runs from: each one immutable, complete, and switched to in one atomic rename.
 This is placement, layer 2 of replacing a running server with a new build (docs/roadmap.sexp, `takeover-placement`):
 it places builds and switches between them, and never starts, stops or signals a server, writes a service file or

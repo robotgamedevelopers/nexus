@@ -208,3 +208,9 @@ if(NEXUS_WINDOW_LOGIC AND NOT WIN32)
         set_tests_properties(driver_fake_${case} PROPERTIES LABELS functional TIMEOUT 60)
     endforeach()
 endif()
+
+if(TARGET nexus_roadmap_tool)
+    add_test(NAME driver_roadmap COMMAND ${NEXUS_GO} test ./...)
+    set_tests_properties(driver_roadmap PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/roadmap
+        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+endif()

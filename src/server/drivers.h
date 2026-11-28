@@ -101,6 +101,7 @@ public:
         bool quiet = false;
         std::string verifiedHelper{};
         std::string authClaude{};
+        std::string roadmap{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

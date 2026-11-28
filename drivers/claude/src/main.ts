@@ -139,8 +139,8 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail) },
-            toolAliases: { [kSecretToolName]: kSecretMcpToolName, ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}) },
+            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap) },
+            toolAliases: { ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}), [kSecretToolName]: kSecretMcpToolName, ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}) },
             // A limited AI (--limit cwd) reads and writes only its directory (wall.ts limitOf).
             ...(wall ?? {sandbox: {enabled: false}, spawnClaudeCodeProcess: spawnWithToken(account.token, data => process.stderr.write(data))}),
         },

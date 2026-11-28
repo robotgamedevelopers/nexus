@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,3 +67,28 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await writer.wait_closed()
             self.assertFalse(socket.exists())
+
+class Roadmap(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("NEXUS_TEST_ROADMAP"), "requires built roadmap helper")
+    async def test_roadmap_without_project_or_bus_grant(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import project_tools
+
+        with tempfile.TemporaryDirectory() as home:
+            async with project_tools(Path(home), None, [], roadmap=os.environ["NEXUS_TEST_ROADMAP"]) as (_, socket):
+                reader, writer = await asyncio.open_unix_connection(str(socket))
+                try:
+                    async def request(method, params):
+                        writer.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                                                 "params": params}).encode() + bytes([10]))
+                        await writer.drain()
+                        return json.loads(await reader.readline())["result"]
+                    tools = (await request("tools/list", {}))["tools"]
+                    self.assertEqual([tool["name"] for tool in tools], ["nexus_roadmap"])
+                    result = await request("tools/call", {"name": "nexus_roadmap", "arguments": {"action": "example"}})
+                    self.assertFalse(result["isError"])
+                    self.assertIn(":task", result["content"][0]["text"])
+                finally:
+                    writer.close()
+                    await writer.wait_closed()

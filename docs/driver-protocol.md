@@ -22,6 +22,15 @@ When started through the [AI launcher](policy.md#ai-identity-at-startup), the dr
 and supplies them to every harness creation, including resume and recovery from a missing session ID.
 A driver that cannot apply the context must refuse startup. The person's protocol messages retain their original text.
 
+The optional `roadmap` field on the server's feature message names the absolute path to its packaged
+`nexus-roadmap` helper. The Claude and RPC drivers expose `nexus_roadmap` to new and resumed
+sessions when this field is present. Its `example` action returns starter S-expression data.
+For `render` or `check`, pass the source text in `data`, the existing Markdown in `page`,
+and any evidence files as a map of filenames to contents in `evidence`. The optional `source`
+is the relative link from the page to the data. Omit `page` on the first render to get a starter
+page. Check reports the changed areas on drift. The MCP call operates on supplied text. The AI
+uses its existing project tools and permissions to read and save files.
+
 The account the harness uses is chosen by the environment the server starts the driver with, never by the protocol.
 The driver's standard error is free text for logs; the server shows none of it as conversation.
 

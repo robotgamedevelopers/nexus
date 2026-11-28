@@ -204,7 +204,10 @@ struct ServerEncoder {
         if (!m.effort.empty())
             w.str("effort", m.effort);
     }
-    void operator()(const ServerInfo& m) { w.str("kind", "server").strings("features", m.features); }
+    void operator()(const ServerInfo& m) {
+        w.str("kind", "server").strings("features", m.features);
+        if (!m.roadmap.empty()) w.str("roadmap", m.roadmap);
+    }
     void operator()(const BusResult& m) {
         w.str("kind", "bus-result").str("nonce", m.nonce).str("receipt", m.receipt).str("error", m.error);
     }
@@ -597,7 +600,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         return result<ServerMessage>(std::move(m), f);
     }
     if (p.kind == "server") {
-        return result<ServerMessage>(ServerInfo{f.strings("features", true)}, f);
+        return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};

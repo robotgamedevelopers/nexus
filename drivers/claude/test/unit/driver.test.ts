@@ -799,6 +799,28 @@ void test('toolSummary is one line of what the tool acts on', () => {
         'work oauth-token');
 });
 
+void test('roadmap discovery before hello uses the packaged helper announced before the first turn', {
+    skip: !process.env['NEXUS_TEST_ROADMAP'],
+}, async () => {
+    const {host, driver} = await started();
+    const start = host.harness.start;
+    const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, start.roadmap);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({name: 'roadmap-test', version: '1'});
+    await mcp.instance.connect(serverSide);
+    await client.connect(clientSide);
+    try {
+        driver.feed(line({kind: 'server', features: [], roadmap: process.env['NEXUS_TEST_ROADMAP']}));
+        assert.ok((await client.listTools()).tools.some(t => t.name === 'nexus_roadmap'));
+        const response = await client.callTool({name: 'nexus_roadmap', arguments: {action: 'example'}});
+        assert.equal(response.isError, false);
+        assert.match(JSON.stringify(response.content), /:task/);
+    } finally {
+        await client.close();
+        await mcp.instance.close();
+    }
+});
+
 void test('native peer send through the SDK MCP server correlates the server receipt', async () => {
     const {host, driver} = await started();
     driver.feed(line({kind: 'server', features: ['native-bus']}));

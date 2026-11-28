@@ -1184,7 +1184,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
             if (p.nativeBus) info.features.push_back("native-bus");
-            if (!info.features.empty()) tell(p, driver::encode(info).line, now);
+            if (!options_.roadmap.empty() && ::access(options_.roadmap.c_str(), X_OK) == 0) info.roadmap = options_.roadmap;
+            if (!info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }
