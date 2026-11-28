@@ -45,8 +45,11 @@
 (*                                                                         *)
 (* The session's model and effort (its setting, a record of the two; ""   *)
 (* is the harness's default) and its account are the person's to change   *)
-(* at any time (SetSetting, SetAccount). A driver starts on the harness's  *)
-(* defaults; told is what it has been told since. Before a send, a         *)
+(* at any time (SetSetting, SetAccount). A driver starts on the session's  *)
+(* setting as it is then (--model and --effort, each field it has), so a   *)
+(* driver started again changes no model after its start, which the       *)
+(* harness would show as the person's /model; told is what it has been    *)
+(* told since. Before a send, a                                            *)
 (* settings line gives it each field where the session's differs, which it *)
 (* applies from that send on (docs/driver-protocol.md): so a change        *)
 (* applies from the next turn and never to a turn in progress. A settings  *)
@@ -195,7 +198,7 @@ StartDriverWith(D(_), x) ==
     IF x.phase = "none" /\ x.waiting # <<>> /\ ~x.blocked /\ ~x.down /\ x.here /\ ~x.absent
     THEN LET y == D(x) IN
          [y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
-                   !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account, !.told = Default,
+                   !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account, !.told = y.setting,
                    !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim]
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
@@ -718,6 +721,11 @@ NoSendWithoutCredential == [][Len(s'.written) > Len(s.written) => ~s.nocred]_var
 \* A driver is started only when not held back, and with --resume the last session id (a start with no driver
 \* configured names no program, and resumes nothing).
 StartsSound == [][s'.procs > s.procs => ~s'.blocked /\ s'.resumed = IF s'.unconf THEN "" ELSE s'.session]_vars
+
+\* A driver starts on the session's setting as it is then (--model and --effort), so that one started again (a
+\* handover, a resume) is told no model after its start: the harness shows a change after its start in the conversation
+\* as the person's /model (docs/roadmap.sexp, t-takeover-no-interrupt). Only the person's own change is ever told later.
+StartsOnSetting == [][s'.procs > s.procs => s'.told = s'.setting]_vars
 
 \* A send is written with the setting the session has when it is written: a change applies from the next turn.
 WrittenWithSetting ==

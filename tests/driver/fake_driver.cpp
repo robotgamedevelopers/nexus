@@ -1,7 +1,8 @@
 // A driver that speaks the protocol (src/driver/protocol.h) from a script instead of a harness: the stand-in the
 // server's functional tests start as an AI's driver.
 //
-//   nexus-fake-driver --cwd <dir> [--resume <session id>] [--account <name>] [--limit cwd] --script <file>
+//   nexus-fake-driver --cwd <dir> [--resume <session id>] [--account <name>] [--limit cwd] [--model <model>]
+//                     [--effort <level>] --script <file>
 //
 // The script is lines of text; blank lines and lines starting with # are skipped. The lines before the first `send`
 // or `prompt` run at start (they write the hello, so a script can also write a wrong one). Each `send` line starts the
@@ -690,9 +691,12 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
         if ((a == "--cwd" || a == "--resume" || a == "--script" || a == "--account" || a == "--limit" ||
-                a == "--account-email" || a == "--verified-helper" || a == "--auth-claude") && i + 1 < argc) {
+                a == "--account-email" || a == "--verified-helper" || a == "--auth-claude" || a == "--model" ||
+                a == "--effort") && i + 1 < argc) {
             const char* value = argv[++i];
-            if (a == "--account-email") {
+            if (a == "--model" || a == "--effort") {
+                // the session's model and effort at its start: a script plays the same whatever they are
+            } else if (a == "--account-email") {
                 arguments.accountEmail = value;
             } else if (a == "--verified-helper") {
                 arguments.verifiedHelper = value;
@@ -711,8 +715,8 @@ int main(int argc, char** argv) {
             }
         } else {
             scriptBug("unknown or incomplete argument " + std::string(a) + "; the arguments are --cwd <dir>, "
-                "--resume <session id>, --account <name>, --limit cwd, --script <file>, and --account-email, "
-                "--verified-helper and --auth-claude together");
+                "--resume <session id>, --account <name>, --limit cwd, --model <model>, --effort <level>, "
+                "--script <file>, and --account-email, --verified-helper and --auth-claude together");
         }
     }
     if (arguments.cwd.empty() || arguments.script.empty())
