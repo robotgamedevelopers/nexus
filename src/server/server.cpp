@@ -1166,8 +1166,11 @@ void Server::refreshSubscriptionUsage(Millis now) {
         if (slot && slot->provider == usageProvider_ && slot->email == usageSlot_.second &&
             hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
             int weekly, fable, shortWindow;
-            if (std::istringstream(result.out) >> weekly >> fable >> shortWindow) {
-                hub_->setVerifiedQuota(slot->name, weekly, fable, shortWindow);
+            std::istringstream sample(result.out);
+            if (sample >> weekly >> fable >> shortWindow) {
+                int credits = 0;
+                sample >> credits;
+                hub_->setVerifiedQuota(slot->name, weekly, fable, shortWindow, slot->provider == "codex" && credits == 1);
             }
         }
     }

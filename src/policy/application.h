@@ -33,5 +33,6 @@ struct MessageState {
     bool signedOut = false;
     std::string accountEmail{}, loginState{}, aiInfo{};
     std::vector<UsageRow> usage{};
+    bool creditsAvailable = false;
 };
 } // namespace nexus::policy

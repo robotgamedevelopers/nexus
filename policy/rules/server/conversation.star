@@ -59,6 +59,8 @@ def _command(state):
             lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
             if not labels:
                 lines.append("Unavailable")
+            if state.get("credits_available", False):
+                lines.append("Credits available")
         return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd == "/goal":
         text = state["text"].strip()[len(cmd):].strip()

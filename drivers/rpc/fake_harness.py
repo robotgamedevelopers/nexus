@@ -65,7 +65,7 @@ for line in sys.stdin:
         if mode == "muse":
             result = {"state": "loggedOut" if bad else "accountLogin", "credentialRequired": True}
     elif m == "account/rateLimits/read":
-        result = {"rateLimits": {"primary": {"windowDurationMins": 300, "usedPercent": 37}}}
+        result = {"rateLimits": {"primary": {"windowDurationMins": 300, "usedPercent": 37}, "credits": {"hasCredits": True}}}
     elif m == "_x.ai/billing":
         result = {"subscription_tier": "free" if bad else "SuperGrok"} if session_open else {"config": {}}
     elif m == "usage/refresh":

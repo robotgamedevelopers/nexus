@@ -61,7 +61,7 @@ The driver writes `bus-send` with those fields, the active `turn` and a random 3
 hex `nonce`. The server derives the sender from the driver session. It answers with `bus-result`
 carrying the same nonce, a `receipt` on success or an `error` on refusal. Retrying the same delivery
 with the original nonce returns the same receipt. A reply must name a receipt held by the replying
-conversation and address the original sender. Nexus delivers it to that sender’s original conversation.
+conversation and address the original sender. Nexus delivers it to that sender’s original conversation. The server records the message and receipt together before it confirms delivery. The native path uses the existing driver connection and the Nexus store. It requires no Redis instance, listener registration or separately installed hook.
 
 ## Server to driver
 

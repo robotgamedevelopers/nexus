@@ -1973,6 +1973,37 @@ struct Builder {
             select(plainLabel(label(parent, source, body)));
             return;
         }
+        constexpr std::string_view usageTitle = "**Usage**\n";
+        if (speaker == EntryKind::Notice && source.starts_with(usageTitle)) {
+            // Size both columns to their contents so every balance ends at the same edge.
+            std::vector<std::pair<std::string_view, std::string_view>> rows;
+            auto remaining = source.substr(usageTitle.size());
+            while (!remaining.empty()) {
+                const auto newline = remaining.find('\n');
+                const auto line = remaining.substr(0, newline);
+                const auto suffix = line.ends_with("% left") ? line.size() - 6 : line.size();
+                const auto gap = line.substr(0, suffix).rfind(' ');
+                if (gap == line.npos || (!line.ends_with("% left") && !line.ends_with(" unavailable") && line != "Credits available")) {
+                    rows.clear();
+                    break;
+                }
+                rows.emplace_back(line.substr(0, gap), line.substr(gap + 1));
+                if (newline == remaining.npos) break;
+                remaining.remove_prefix(newline + 1);
+            }
+            if (!rows.empty()) {
+                select(plainLabel(label(parent, "Usage", textStyle(PrKitTextRole_Strong, tone))));
+                const auto grid = prKitBox(kit, parent, {}, {.direction = PrKitDirection_Row,
+                    .gap = look.transcriptStyle.captionPaddingX * k()});
+                const auto names = prKitBox(kit, grid, {}, {.align = PrKitAlign_Start});
+                const auto balances = prKitBox(kit, grid, {}, {.align = PrKitAlign_End});
+                for (const auto& [name, balance] : rows) {
+                    plainLabel(label(names, name, body));
+                    plainLabel(label(balances, balance, body));
+                }
+                return;
+            }
+        }
         const auto report = cost ? costReportBlocks(source) : ChatMarkdown{};
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&

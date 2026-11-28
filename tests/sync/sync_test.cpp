@@ -989,7 +989,7 @@ void conversation_commands() {
     CHECK(hub.apply(act(ActionKind::SetAccount, 1, "three")));
     CHECK(hub.apply(act(ActionKind::SetAccount, 2, "one")));
     CHECK(store.find(1)->info.account == "three" && store.find(2)->info.account == "one");
-    hub.reportQuota("one", 300, 27);
+    hub.setVerifiedQuota("one", 100, -1, 27, true);
     hub.reportQuota("two", 10080, 1);
     hub.reportQuota("three", 10080, 37);
     hub.reportQuota("three", 10080, 82, "Fable");
@@ -998,10 +998,12 @@ void conversation_commands() {
     CHECK(send("/usage"));
     const auto summary = store.find(1)->transcript.back()->text;
     CHECK(summary == "**Usage**\nWeekly 63% left\nFable 18% left");
+    CHECK(summary.find("Credits") == std::string::npos);
     CHECK(summary.find("codex") == std::string::npos && summary.find("two") == std::string::npos);
     CHECK(store.find(2)->transcript.size() == siblingSize);
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
     const auto& reply = store.find(2)->transcript.back()->text;
+    CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.find("Credits available") != std::string::npos);
     CHECK(store.find(2)->queue.empty() && reply.find("73% left") != std::string::npos && reply.find("claude") == std::string::npos);
 
 }
