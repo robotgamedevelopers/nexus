@@ -22,9 +22,15 @@
 (*     resuming that interrupted handover before starting any new one, so  *)
 (*     `previous` (the last known good build) is never overwritten by a    *)
 (*     broken build that never served.                                     *)
-(*   - A server that knows `drain` finishes its open turn first (up to its *)
-(*     drain deadline) before exiting; a server from before `drain`        *)
-(*     (`LegacyBuild`) is stopped with `stop`.                             *)
+(*   - A server that knows `drain` exits only at a quiet point: no open    *)
+(*     turn, no driver starting one, and no background agent running in   *)
+(*     any session (srv.turn and srv.agents). Work still running when its  *)
+(*     drain deadline passes is never cut: the server withdraws the drain  *)
+(*     and serves on, and the handover rolls `builds/active` back to the   *)
+(*     build still serving and ends deferred. Only the operator's explicit *)
+(*     `handover <build> --interrupt` (verb "to!") stops a server whose    *)
+(*     drain was withdrawn. A server from before `drain` (`LegacyBuild`)   *)
+(*     is stopped with `stop`.                                             *)
 (*   - If the target build fails to serve in time, handover records        *)
 (*     `rolling-back`, switches `builds/active` back to `previous`, starts *)
 (*     `previous` until it serves, and only then removes `handover/state`. *)
@@ -41,7 +47,7 @@ CONSTANTS
     MaxOps,       \* commands each actor starts
     MaxCrashes,   \* machine power-cut crashes
     MaxDeaths,    \* actors killed (SIGKILL)
-    MaxTurns,     \* AI turns opened on the running server
+    MaxTurns,     \* AI work begun on the running server: turns opened and background agents started
     Bug           \* "none", or one reversed witness's break
 
 LegacyBuild == 9
@@ -52,13 +58,27 @@ ASSUME Builds \subseteq 1..3 /\ Tested \subseteq Builds /\ Broken \subseteq Buil
 ASSUME Initial \in (Tested \ Broken)
 ASSUME StartSrv \in {0, Initial, LegacyBuild}
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
-                "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken"}
+                "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
+                "cut_at_deadline", "agents_ignored", "defer_stops"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
-Verbs == {"to", "resume"}
+\* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
+Verbs == {"to", "to!", "resume"}
+IsTo(v) == v \in {"to", "to!"}
 
 FreeFile == [kind |-> "free", target |-> 0, prev |-> 0, stage |-> "switching"]
-DownSrv == [b |-> 0, draining |-> FALSE, turn |-> FALSE, late |-> FALSE]
+DownSrv == [b |-> 0, draining |-> FALSE, turn |-> FALSE, agents |-> FALSE, late |-> FALSE]
+UpSrv(b) == [b |-> b, draining |-> FALSE, turn |-> FALSE, agents |-> FALSE, late |-> FALSE]
+
+\* The server holds work: an open turn (or a driver starting one) or a background agent in some session
+\* (Drivers::busy, from each session's Supervisor::holdsWork).
+Work(s) == s.turn \/ s.agents
+\* When a draining server may exit (server/drain.h drainVerdict): at a quiet point. The witnesses put back what the
+\* server did before: cut_at_deadline exits at the deadline whatever runs, agents_ignored counts only the open turn.
+ExitReady(s) ==
+    CASE Bug = "cut_at_deadline" -> ~Work(s) \/ s.late
+      [] Bug = "agents_ignored"  -> ~s.turn
+      [] OTHER                   -> ~Work(s)
 
 \* Names in `<server dir>/handover`: SName is `state`, TName(f) is `.state-<f>`.
 SName == [k |-> "s", f |-> 0]
@@ -67,7 +87,7 @@ NoName == [k |-> "-", f |-> 0]
 
 VARIABLES
     pc,       \* each actor's next step (matches Options::hook in C++)
-    verb,     \* "to" or "resume"
+    verb,     \* "to", "to!" (with --interrupt) or "resume"
     tgt,      \* requested build for "to" (0 for "resume")
     rtgt,     \* active handover's target build
     rprev,    \* active handover's rollback build (0 when none)
@@ -81,7 +101,7 @@ VARIABLES
     hdir,     \* handover/ directory entries now: name -> file id
     hdirD,    \* handover/ directory entries as last fsync'd
     hpend,    \* pending directory operations since last sync_dir("handover")
-    srv,      \* running server: [b, draining, turn, late]
+    srv,      \* running server: [b, draining, turn, agents, late]
     ops, crashes, deaths, turns
 
 vars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
@@ -143,8 +163,7 @@ Init ==
     /\ hdir = [n \in {} |-> 0]
     /\ hdirD = hdir
     /\ hpend = <<>>
-    /\ srv = IF StartSrv = 0 THEN DownSrv
-             ELSE [b |-> StartSrv, draining |-> FALSE, turn |-> FALSE, late |-> FALSE]
+    /\ srv = IF StartSrv = 0 THEN DownSrv ELSE UpSrv(StartSrv)
     /\ ops = [a \in Actors |-> 0]
     /\ crashes = 0
     /\ deaths = 0
@@ -170,10 +189,11 @@ HDisk == <<hf, hfd, hdir, hdirD, hpend>>
 Locals == <<verb, tgt, rtgt, rprev, didOwn, wf>>
 Counts == <<ops, crashes, deaths, turns>>
 
-\* Start a handover command: `handover <t>` (v = "to") or `handover resume` (v = "resume", t = 0).
+\* Start a handover command: `handover <t>` (v = "to"), `handover <t> --interrupt` (v = "to!") or `handover resume`
+\* (v = "resume", t = 0).
 Start(a, v, t) ==
     /\ pc[a] = "idle" /\ ops[a] < MaxOps
-    /\ v = "to" => t \in Builds
+    /\ IsTo(v) => t \in Builds
     /\ v = "resume" => t = 0
     /\ pc' = [pc EXCEPT ![a] = "lock"]
     /\ verb' = [verb EXCEPT ![a] = v]
@@ -232,7 +252,7 @@ StagePc(st) ==
 \* If an unfinished `handover/state` is on disk, resume it first (unless `overwrite_prev` skips it on "to").
 Inspect(a) ==
     /\ pc[a] = "inspect"
-    /\ IF HasState /\ ~(Bug = "overwrite_prev" /\ verb[a] = "to")
+    /\ IF HasState /\ ~(Bug = "overwrite_prev" /\ IsTo(verb[a]))
        THEN IF StateRec.kind # "rec"
             THEN /\ pc' = [pc EXCEPT ![a] = "unlock"]
                  /\ UNCHANGED <<rtgt, rprev, didOwn>>
@@ -249,7 +269,7 @@ Inspect(a) ==
                  /\ rprev' = [rprev EXCEPT ![a] = 0]
                  /\ didOwn' = [didOwn EXCEPT ![a] = TRUE]
                  /\ pc' = [pc EXCEPT ![a] = IF srv.b # 0 THEN "wdrain" ELSE "wstart"]
-       ELSE \* verb[a] = "to"
+       ELSE \* IsTo(verb[a])
             LET want == tgt[a]
                 valid == want \in Builds /\ (want \in Tested \/ Bug = "allow_untested")
                 already == (cur = want /\ srv.b = want /\ ~srv.draining)
@@ -299,7 +319,8 @@ Switch(a) ==
     /\ pc' = [pc EXCEPT ![a] = "wdrain"]
     /\ UNCHANGED <<Locals, lock, HDisk, srv, Counts>>
 
-\* Drain (or, for LegacyBuild, stop) any running server not already serving `rtgt[a]`.
+\* Drain (or, for LegacyBuild, stop) any running server not already serving `rtgt[a]`: ask it to drain (a new request
+\* starts a new deadline), then wait in "drain_wait".
 DrainStep(a) ==
     /\ pc[a] = "drain"
     /\ IF srv.b = 0
@@ -311,10 +332,29 @@ DrainStep(a) ==
        ELSE IF srv.b = LegacyBuild \/ Bug = "stop_cuts"
        THEN /\ srv' = DownSrv
             /\ pc' = [pc EXCEPT ![a] = "wstart"]
-       ELSE IF ~srv.draining
-       THEN /\ srv' = [srv EXCEPT !.draining = TRUE]
-            /\ UNCHANGED pc
-       ELSE UNCHANGED <<pc, srv>>
+       ELSE /\ srv' = IF srv.draining THEN srv ELSE [srv EXCEPT !.draining = TRUE, !.late = FALSE]
+            /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
+    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
+
+\* Wait for the draining server: it exits at a quiet point (then start), or a server of `rtgt[a]` serves (done), or it
+\* withdrew the drain because work outlasted the deadline. Withdrawn, the handover is deferred: `builds/active` goes back
+\* to `rprev[a]` when that is the build still serving (nothing is stopped), and otherwise is left as it is. Only "to!"
+\* (--interrupt) stops the server then; `defer_stops` stops it for any handover.
+DrainWait(a) ==
+    /\ pc[a] = "drain_wait"
+    /\ IF srv.b = 0
+       THEN /\ pc' = [pc EXCEPT ![a] = "wstart"]
+            /\ UNCHANGED srv
+       ELSE IF srv.b = rtgt[a] /\ ~srv.draining
+       THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
+            /\ UNCHANGED srv
+       ELSE IF srv.draining
+       THEN UNCHANGED <<pc, srv>>
+       ELSE IF verb[a] = "to!" \/ Bug = "defer_stops"
+       THEN /\ srv' = DownSrv
+            /\ pc' = [pc EXCEPT ![a] = "wstart"]
+       ELSE /\ pc' = [pc EXCEPT ![a] = IF rprev[a] # 0 /\ srv.b = rprev[a] THEN "wrollback" ELSE "clear"]
+            /\ UNCHANGED srv
     /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
 
 \* Start `rtgt[a]` (through `current/bin/nexus-server serve`) and wait for it to answer SERVING.
@@ -327,7 +367,7 @@ StartStep(a) ==
        THEN /\ pc' = [pc EXCEPT ![a] = "wdrain"]
             /\ UNCHANGED srv
        ELSE IF rtgt[a] \notin Broken \/ Bug = "serve_broken"
-       THEN /\ srv' = [b |-> rtgt[a], draining |-> FALSE, turn |-> FALSE, late |-> FALSE]
+       THEN /\ srv' = UpSrv(rtgt[a])
             /\ UNCHANGED pc
        ELSE /\ UNCHANGED srv
             /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_rollback" \/ rprev[a] = 0 THEN "clear" ELSE "wrollback"]
@@ -351,7 +391,7 @@ StartRollback(a) ==
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
             /\ UNCHANGED srv
        ELSE IF srv.b = 0 /\ rprev[a] \notin Broken
-       THEN /\ srv' = [b |-> rprev[a], draining |-> FALSE, turn |-> FALSE, late |-> FALSE]
+       THEN /\ srv' = UpSrv(rprev[a])
             /\ UNCHANGED pc
        ELSE /\ pc' = [pc EXCEPT ![a] = "unlock"]
             /\ UNCHANGED srv
@@ -391,6 +431,18 @@ TurnEnd ==
     /\ srv' = [srv EXCEPT !.turn = FALSE]
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
 
+\* A background agent starts in some session, or the last one running ends (the driver's child-agents count).
+AgentsStart ==
+    /\ srv.b # 0 /\ ~srv.agents /\ turns < MaxTurns
+    /\ srv' = [srv EXCEPT !.agents = TRUE]
+    /\ turns' = turns + 1
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, ops, crashes, deaths>>
+
+AgentsEnd ==
+    /\ srv.agents
+    /\ srv' = [srv EXCEPT !.agents = FALSE]
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+
 DrainLate ==
     /\ srv.b # 0 /\ srv.draining /\ ~srv.late
     /\ Bug # "no_drain_deadline"
@@ -398,8 +450,15 @@ DrainLate ==
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
 
 SrvDrainExit ==
-    /\ srv.b # 0 /\ srv.draining /\ (~srv.turn \/ srv.late)
+    /\ srv.b # 0 /\ srv.draining /\ ExitReady(srv)
     /\ srv' = DownSrv
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+
+\* Work still running at the drain's deadline: the server stops draining and serves on (late stays: its drain was
+\* withdrawn). The next `drain` asked starts a new deadline.
+Withdraw ==
+    /\ srv.b # 0 /\ srv.draining /\ srv.late /\ ~ExitReady(srv)
+    /\ srv' = [srv EXCEPT !.draining = FALSE]
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
 
 \* Actor killed (SIGKILL): disk stays as it is, OS lock released at once.
@@ -437,7 +496,7 @@ Step(a) ==
     \/ Switch(a)
     \/ WriteState(a, "wdrain", "draining", "sdrain", "drain")
     \/ SyncState(a, "sdrain", "drain")
-    \/ DrainStep(a)
+    \/ DrainStep(a) \/ DrainWait(a)
     \/ WriteState(a, "wstart", "starting", "sstart", "start")
     \/ SyncState(a, "sstart", "start")
     \/ StartStep(a)
@@ -455,23 +514,25 @@ Next ==
     \/ \E a \in Actors : \/ \E v \in Verbs, t \in Builds \cup {0} : Start(a, v, t)
                          \/ Step(a)
                          \/ Die(a)
-    \/ TurnOpen \/ TurnEnd \/ DrainLate \/ SrvDrainExit
+    \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
     \/ Crash
     \/ Done
 
 Spec == Init /\ [][Next]_vars
 
 \* Fairness: an actor that has begun a command takes its steps; a draining server's deadline eventually passes and a
-\* ready draining server exits. TurnEnd, Start, Die, and Crash are never assumed.
+\* ready draining server exits, or one still holding work withdraws. TurnEnd, AgentsEnd, Start, Die, and Crash are
+\* never assumed.
 Live ==
     /\ Spec
     /\ (\A a \in Actors : WF_vars(Step(a)))
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
+    /\ WF_vars(Withdraw)
 
 \* Cut-and-resume spec: actor "a1" starts one handover (to any build, good or broken) and may be killed or crashed at
 \* any step; actor "a2" runs `handover resume` after "a1" has ended and finishes unhindered.
-A1Start == \E t \in Builds : ops["a1"] = 0 /\ Start("a1", "to", t)
+A1Start == \E t \in Builds, v \in {"to", "to!"} : ops["a1"] = 0 /\ Start("a1", v, t)
 ResumeTrigger == ops["a1"] = 1 /\ pc["a1"] = "idle" /\ ops["a2"] = 0 /\ Start("a2", "resume", 0)
 
 CutResumeNext ==
@@ -479,7 +540,7 @@ CutResumeNext ==
     \/ Step("a1") \/ Die("a1")
     \/ ResumeTrigger
     \/ Step("a2")
-    \/ TurnOpen \/ TurnEnd \/ DrainLate \/ SrvDrainExit
+    \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
     \/ (ops["a2"] = 0 /\ Crash)
     \/ Done
 
@@ -491,6 +552,7 @@ CutResumeLive ==
     /\ WF_vars(Step("a2"))
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
+    /\ WF_vars(Withdraw)
     /\ WF_vars(ResumeTrigger)
 
 -----------------------------------------------------------------------------
@@ -498,7 +560,7 @@ CutResumeLive ==
 
 AllPcs == {"idle", "lock", "settle", "clean", "inspect",
            "wswitch", "sswitch", "switch",
-           "wdrain", "sdrain", "drain",
+           "wdrain", "sdrain", "drain", "drain_wait",
            "wstart", "sstart", "start",
            "wrollback", "srollback", "rollback", "start_rb",
            "clear", "sclear", "unlock"}
@@ -509,7 +571,7 @@ TypeOK ==
     /\ cur \in Builds
     /\ prev \in Builds \cup {0}
     /\ srv.b \in Builds \cup {0, LegacyBuild}
-    /\ srv.draining \in BOOLEAN /\ srv.turn \in BOOLEAN /\ srv.late \in BOOLEAN
+    /\ srv.draining \in BOOLEAN /\ srv.turn \in BOOLEAN /\ srv.agents \in BOOLEAN /\ srv.late \in BOOLEAN
 
 \* At most one handover runs past the lock at a time, and its holder owns every step.
 OneHandover ==
@@ -538,16 +600,26 @@ IdleCurrentWorks ==
 DrainCutsOnlyLate ==
     [][(srv.b # 0 /\ srv.b # LegacyBuild /\ srv'.b = 0 /\ srv.turn /\ crashes' = crashes) => srv.late]_vars
 
-\* A running server that was not asked to drain stops only when it is a pre-drain legacy server (or the machine crashes).
+\* A running server that was not asked to drain stops only when it is a pre-drain legacy server, or one whose drain was
+\* withdrawn (late) that the operator's --interrupt stops (or the machine crashes).
 StopOnlyLegacy ==
-    [][(srv.b # 0 /\ ~srv.draining /\ srv'.b = 0 /\ crashes' = crashes) => srv.b = LegacyBuild]_vars
+    [][(srv.b # 0 /\ ~srv.draining /\ srv'.b = 0 /\ crashes' = crashes) => srv.b = LegacyBuild \/ srv.late]_vars
+
+\* An upgrade never interrupts a working AI: a server that knows `drain` and holds work (an open turn, a driver starting
+\* one, or a background agent) is never stopped by a handover, except by the operator's explicit --interrupt (or the
+\* machine crashes). docs/roadmap.sexp, t-takeover-no-interrupt.
+NeverCutsWork ==
+    [][(srv.b # 0 /\ srv.b # LegacyBuild /\ Work(srv) /\ srv'.b = 0 /\ crashes' = crashes)
+         => \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
 
 \* Every handover or resume begun finishes (done, rolled back, refused, or busy).
 HandoverEnds == \A a \in Actors : (pc[a] # "idle") ~> (pc[a] = "idle")
 
 \* Cut anywhere (SIGKILL or power loss, target working or broken, turn open or not), `handover resume` brings a
-\* working tested build to SERVING, clears `handover/state`, and leaves `current` matching the serving build.
+\* working tested build to SERVING, clears `handover/state`, and leaves `current` matching the serving build, unless
+\* work kept running on the serving build and the handover was deferred rather than cut it.
 AlwaysRecoversToServing ==
-    <>[](srv.b \in (Tested \ Broken) /\ ~srv.draining /\ cur = srv.b /\ ~HasState /\ \A a \in Actors : pc[a] = "idle")
+    <>[](srv.b \in (Tested \ Broken) /\ ~srv.draining /\ (cur = srv.b \/ Work(srv)) /\ ~HasState
+         /\ \A a \in Actors : pc[a] = "idle")
 
 =============================================================================
