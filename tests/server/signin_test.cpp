@@ -946,6 +946,18 @@ void signOut() {
     CHECK(s.hub->apply(select));
     a.account = "a3";
     CHECK(!logout() && holds(why, "provider") && removed.size() == 2);
+    select.text = "a2";
+    CHECK(s.hub->apply(select));
+    sync::Action sibling;
+    sibling.kind = sync::ActionKind::Create;
+    sibling.session = 1;
+    sibling.aiName = "f";
+    CHECK(s.hub->apply(sibling));
+    select.session = 2;
+    CHECK(s.hub->apply(select));
+    a.account = "a2";
+    CHECK(!logout() && holds(why, "another conversation") && removed.size() == 2);
+
 }
 
 // A login switch (models/LoginSwitch.tla): a sign-in claim naming session 1 and another of f's accounts. Session 1 is
