@@ -1451,6 +1451,35 @@ void markdownTablesKeepColumns() {
     CHECK(near(h.bounds(ready).right, h.bounds(waiting).right));
 }
 
+void usageReportBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1500};
+    h.model.append(0, {EntryKind::Person, "/usage"});
+    const std::string cost = "Total cost:     $87.22\r\nTotal duration (API):  2h 25m\r\n"
+        "Total duration (wall): 5h 3m\r\nUsage by model:\r\n  model-a: 77.1k input ($0.0471)\r\n"
+        "  model-b: 538.9k output\r\nPrompt cache (main): 28 requests";
+    h.model.append(0, {EntryKind::AI, cost});
+    h.frame(); h.frame();
+    const auto& theme = h.look.transcriptStyle;
+    const auto bubble = checkTextPaint(h, "Session usage", theme.ink, theme.fill);
+    for (const auto* line : {"$87.22", "2h 25m", "5h 3m", "model-a", "  ·  $0.0471", "77.1k input",
+            "model-b", "538.9k output", "Prompt cache (main)", "28 requests"})
+        CHECK(checkTextPaint(h, line, theme.ink, theme.fill) == bubble);
+    auto top = [&](const char* text) { return h.bounds(h.findText(bubble, text)).top; };
+    CHECK(top("$87.22") < top("2h 25m") && top("2h 25m") < top("5h 3m"));
+    CHECK(top("model-a") < top("77.1k input") && top("77.1k input") < top("model-b"));
+    const auto parts = selectedReplyParts(h.view, 1);
+    CHECK(std::find(parts.begin(), parts.end(), "model-a  ·  $0.0471\n77.1k input") != parts.end());
+
+    h.model.append(0, {EntryKind::Person, "/usage"});
+    h.model.append(0, {EntryKind::AI, "Five-hour window\nWeekly window"});
+    h.model.append(0, {EntryKind::Person, "Hello"});
+    h.model.append(0, {EntryKind::AI, "Normal reply"});
+    h.frame(); h.frame();
+    checkTextPaint(h, "Five-hour window\nWeekly window", theme.ink, theme.fill);
+    checkTextPaint(h, "Normal reply", theme.ink, *theme.panelFill);
+}
+
 void markdownTableRowsMeetAndWrap() {
     const std::string next = "Keep investigating the quality threshold and confirm the result before merging.";
     const std::string md = "Before the table\n\n| Item | State | Next |\n| --- | --- | --- |\n"
@@ -4255,6 +4284,7 @@ int main(int argc, char** argv) {
     outputParagraphSelection();
     markdownTablesKeepColumns();
     markdownTableRowsMeetAndWrap();
+    usageReportBubble();
     markdownListsAndLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();

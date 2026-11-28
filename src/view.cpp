@@ -35,6 +35,71 @@ namespace {
 
 using namespace style;
 
+std::string_view trimUsageLine(std::string_view line) {
+    const auto start = line.find_first_not_of(" \t\r\n");
+    return start == line.npos ? std::string_view{} : line.substr(start, line.find_last_not_of(" \t\r\n") - start + 1);
+}
+
+bool answersUsage(const Tab& tab, size_t entry) {
+    if (entry > tab.transcript.size()) return false;
+    while (entry && tab.transcript[entry - 1].kind == EntryKind::Tool) --entry;
+    return entry && tab.transcript[entry - 1].kind == EntryKind::Person &&
+        trimUsageLine(tab.transcript[entry - 1].text) == "/usage";
+}
+
+// Older harness transcripts store the command result as plain, aligned terminal output.
+bool isCostReport(std::string_view source) {
+    return trimUsageLine(source).starts_with("Total cost:") && source.find("Total duration (API):") != source.npos;
+}
+
+ChatMarkdown costReportBlocks(std::string_view source) {
+    ChatMarkdown blocks(1);
+    blocks.back().runs.push_back({"Session usage", PrKitTextRole_Heading, {}});
+    bool models = false;
+    bool newGroup = true;
+    while (!source.empty()) {
+        const auto end = source.find('\n');
+        const auto line = trimUsageLine(source.substr(0, end));
+        source = end == source.npos ? std::string_view{} : source.substr(end + 1);
+        if (line.empty()) continue;
+        if (line == "Usage by model:") {
+            blocks.emplace_back().runs.push_back({"Usage by model", PrKitTextRole_Strong, {}});
+            models = newGroup = true;
+            continue;
+        }
+        const auto colon = line.find(':');
+        auto name = trimUsageLine(line.substr(0, colon));
+        auto value = colon == line.npos ? line : trimUsageLine(line.substr(colon + 1));
+        if (name.starts_with("Prompt cache")) {
+            models = false;
+            newGroup = true;
+        }
+        if (models || newGroup) blocks.emplace_back();
+        auto& runs = blocks.back().runs;
+        if (!runs.empty()) runs.push_back({"\n", PrKitTextRole_Body, {}});
+        if (colon != line.npos) {
+            if (name == "Total duration (API)") name = "API time";
+            if (name == "Total duration (wall)") name = "Elapsed time";
+            if (name == "Total code changes") name = "Code changes";
+            runs.push_back({std::string(name), PrKitTextRole_Strong, {}});
+            if (models && value.ends_with(')')) {
+                const auto price = value.rfind(" ($");
+                if (price != value.npos) {
+                    runs.push_back({"  ·  " + std::string(value.substr(price + 2, value.size() - price - 3)), PrKitTextRole_Body, {}});
+                    value = value.substr(0, price);
+                }
+            }
+            runs.push_back({models || name.starts_with("Prompt cache") ? "\n" : "   ", PrKitTextRole_Body, {}});
+        }
+        if (!value.empty()) {
+            const auto role = models || name.starts_with("Prompt cache") ? PrKitTextRole_BodySmall : PrKitTextRole_Body;
+            runs.push_back({std::string(value), static_cast<PrKitTextRole>(role), {}});
+        }
+        newGroup = false;
+    }
+    return blocks;
+}
+
 std::string_view lastPathComponent(std::string_view path) {
     auto end = path.find_last_not_of("/\\");
     if (end == path.npos || path.empty() || path.front() == '{' || path.front() == '[') return {};
@@ -1867,6 +1932,19 @@ struct Builder {
 
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
             const View::GlyphTrail* trail = nullptr, size_t entryIndex = SIZE_MAX) {
+        const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
+        const bool usage = cost || (speaker == EntryKind::AI && answersUsage(model.tab(model.active()), entryIndex)) ||
+            (speaker == EntryKind::Notice && source.starts_with("**Subscription usage**"));
+        if (usage) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            const float y = look.ui.bubble_padding_y * k(), x = look.ui.bubble_padding_x * k();
+            padding(box, y, x, y, x);
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            const auto bubble = prLayoutStyleRecord(tree, style(ui, look, Part::Bubble));
+            record.groups[PrLayoutGroup_Decoration] = bubble.groups[PrLayoutGroup_Decoration];
+            prLayoutTreeFrameSetStyle(tree, parent, prLayoutStyleIntern(tree, &record));
+        }
         const auto& style = look.transcriptStyle;
         const auto tone = speaker == EntryKind::Person ? kPersonTone : speaker == EntryKind::Notice ? kNoticeTone : kChatTone;
         std::optional<unsigned> sourceInk;
@@ -1895,7 +1973,8 @@ struct Builder {
             select(plainLabel(label(parent, source, body)));
             return;
         }
-        const auto& paragraphs = view.markdown.get(source, speaker != EntryKind::AI);
+        const auto report = cost ? costReportBlocks(source) : ChatMarkdown{};
+        const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
             select(plainLabel(label(parent, source, body)));
@@ -1913,7 +1992,8 @@ struct Builder {
             record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
             prLayoutTreeFrameSetStyle(tree, parent, prLayoutStyleIntern(tree, &record));
         }
-        const auto column = element(parent, Part::Paragraphs);
+        const auto column = usage ? prKitBox(kit, parent, {}, {.gap = look.ui.bubble_padding_y * k()}) :
+            element(parent, Part::Paragraphs);
         auto prose = wideTables ? kPrLayoutNodeNone : column;
         // The shared Markdown parser prefixes each quoted paragraph with this display marker.
         // If the source also contains literal bars, distinguish those from parser-inserted ones.
@@ -1923,7 +2003,7 @@ struct Builder {
             std::string literals(source);
             for (auto i = literals.find(quoteMark); i != literals.npos; i = literals.find(quoteMark, i + 1))
                 literals.replace(i, quoteMark.size(), "┃ ");
-            const auto& marked = view.markdown.get(literals, speaker != EntryKind::AI);
+            const auto& marked = view.markdown.get(literals, usage || speaker != EntryKind::AI);
             if (marked.size() == paragraphs.size()) classified = &marked;
         }
         PrLayoutNode quote = kPrLayoutNodeNone;
@@ -3926,7 +4006,9 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
     if (!source || source->empty()) return {};
     if (!view.look->transcriptStyle.markdown) return {*source};
     std::vector<std::string> result;
-    for (const auto& block : view.markdown.get(*source)) {
+    const bool cost = isCostReport(*source);
+    const auto report = cost ? costReportBlocks(*source) : ChatMarkdown{};
+    for (const auto& block : cost ? report : view.markdown.get(*source, answersUsage(tab, entry))) {
         auto text = block.marker;
         if (!block.tableRows.empty()) {
             for (size_t i = 0; i < block.tableRows.size(); ++i) {
