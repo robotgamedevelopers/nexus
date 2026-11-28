@@ -666,7 +666,7 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
     stroke.shape.dashCount = 2;
     stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
     PrDrawPaint paint{};
-    paint.color = prColor16FromColor(rgb(look.tabs.selectedFill));
+    paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
@@ -1806,72 +1806,57 @@ struct Builder {
     PrLayoutNode markdownTable(PrLayoutNode parent, const ChatParagraph& paragraph) {
         const auto& rows = paragraph.tableRows;
         if (rows.empty() || rows.front().empty()) return kPrLayoutNodeNone;
-        auto& frame = view.tableFrames.emplace_back();
+        // A Markdown table is flowing document content. Each row takes the height of its tallest cell.
+        auto tableStyle = prLayoutStyleDefault();
+        auto box = prLayoutBoxStyleDefault();
+        box.display = PrLayoutDisplay_Table;
+        box.width = prLayoutLengthPercent(100);
+        tableStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        auto tracks = prLayoutTableStyleDefault();
+        tracks.tableLayout = PrLayoutTableLayout_Fixed;
+        tableStyle.groups[PrLayoutGroup_Table] = prLayoutTableStyleIntern(tree, &tracks);
+        const auto table = prLayoutTreeFrameElement(tree, parent, 0, prLayoutStyleIntern(tree, &tableStyle));
+
+        auto rowStyle = prLayoutStyleDefault();
+        box = prLayoutBoxStyleDefault();
+        box.display = PrLayoutDisplay_TableRow;
+        rowStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        const auto rowIndex = prLayoutStyleIntern(tree, &rowStyle);
         const auto count = rows.front().size();
-        frame.headings.resize(count);
-        frame.columns.resize(count);
-        const float inset = look.transcriptStyle.captionPaddingX * k();
-        for (size_t c = 0; c < count; ++c) {
-            for (const auto& run : rows.front()[c].runs) frame.headings[c] += run.text;
-            float width = menuTextWidth(frame.headings[c], PrKitTextRole_Caption);
-            for (const auto& row : rows) {
-                if (c >= row.size()) continue;
-                float measured = 0;
-                for (const auto& run : row[c].runs) measured += menuTextWidth(run.text, run.role);
-                width = std::max(width, measured);
-            }
-            frame.columns[c] = {.label = sv(frame.headings[c]), .width = width + 2 * inset,
-                .flex = PrKitFlex_Fill, .weight = 1, .align = rows.front()[c].align};
-        }
-        const float rowHeight = look.ui.line_pitch * k() + 2 * look.transcriptStyle.captionPaddingY * k();
-        PrKitListViewStyle layout{};
-        layout.rowHeight = rowHeight;
-        layout.place.height = prKitPx(rowHeight * static_cast<float>(rows.size()));
-        layout.place.width = prKitPercent(100);
-        const auto table = prKitTable(kit, parent,
-            {.count = static_cast<uint32_t>(rows.size() - 1), .columns = frame.columns.data(),
-             .columnCount = static_cast<uint32_t>(count)}, layout);
-        // The kit's compact default header is shorter than conversation text. Give its native header the same
-        // configured height as the body rows, without changing its column layout or horizontal scrolling.
-        const auto header = prLayoutNodeFirstChild(tree, table);
-        PrKitPlace headerPlace{};
-        headerPlace.height = prKitPx(rowHeight);
-        headerPlace.flex = PrKitFlex_Fixed;
-        prKitPlace(kit, header, headerPlace);
-        prKitPlace(kit, prLayoutNodeFirstChild(tree, header), headerPlace);
-        const auto rule = [&](PrLayoutNode node, bool fill) {
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
-            auto& g = record.groups[PrLayoutGroup_Decoration];
-            auto d = prLayoutDecorationStyleRecord(tree, g);
-            if (fill) d.background = prColor16FromColor(rgb(look.transcriptStyle.codeFill));
-            d.outlineStyle = PrDrawBorderStyle_Solid;
-            d.outlineWidth = prLayoutUnitFromPx(look.ui.output_border_width * k());
-            d.outlineOffset = -d.outlineWidth;
-            d.outlineColor = prColor16FromColor(rgb(look.prompt.border));
-            g = prLayoutDecorationStyleIntern(tree, &d);
-            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
-        };
-        rule(header, true);
-        ink(header, look.transcriptStyle.ink);
-        const auto visible = prKitListWindow(kit, table);
-        for (uint32_t r = visible.first; r < visible.first + visible.count; ++r) {
-            const auto row = prKitTableRow(kit, table, {.index = r, .item = r + 1});
-            for (uint32_t c = 0; c < count; ++c) {
-                const auto cell = prKitTableCell(kit, row, {.column = c});
-                rule(cell, r % 2 == 1);
-                if (c >= rows[r + 1].size()) continue;
-                const auto& source = rows[r + 1][c];
+        const float x = look.transcriptStyle.captionPaddingX * k(), y = look.transcriptStyle.captionPaddingY * k();
+        const auto rule = prLayoutUnitFromPx(look.ui.output_border_width * k());
+        const auto edge = prColor16FromColor(rgb(look.prompt.border));
+        for (size_t r = 0; r < rows.size(); ++r) {
+            const auto row = prLayoutTreeFrameElement(tree, table, 0, rowIndex);
+            for (size_t c = 0; c < count; ++c) {
+                auto cellStyle = prLayoutStyleDefault();
+                auto cellBox = prLayoutBoxStyleDefault();
+                cellBox.display = PrLayoutDisplay_TableCell;
+                padding(cellBox, y, x, y, x);
+                auto decoration = prLayoutDecorationStyleDefault();
+                if (r == 0) decoration.background = prColor16FromColor(rgb(look.transcriptStyle.codeFill));
+                for (int side = 0; side < PrRectSide_Count; ++side) {
+                    if ((side == PrRectSide_Top && r != 0) || (side == PrRectSide_Left && c != 0)) continue;
+                    cellBox.border[side] = rule;
+                    decoration.borderColor[side] = edge;
+                    decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
+                }
+                cellStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cellBox);
+                cellStyle.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+                const auto cell = prLayoutTreeFrameElement(tree, row, 0, prLayoutStyleIntern(tree, &cellStyle));
+                if (c >= rows[r].size()) continue;
+                const auto& source = rows[r][c];
                 auto body = textStyle(PrKitTextRole_Body, kChatTone);
                 body.align = source.align;
-                body.wrap = PrKitWrap_Nowrap;
+                body.wrap = PrKitWrap_Wrap;
                 const auto text = prKitText(kit, cell, {}, body);
                 for (const auto& run : source.runs) {
-                    auto style = textStyle(run.role, kChatTone);
-                    style.wrap = PrKitWrap_Nowrap;
+                    const auto role = r == 0 && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
+                    auto style = textStyle(static_cast<PrKitTextRole>(role), kChatTone);
+                    style.wrap = PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, style);
-                    const auto color = run.href.empty() ? look.transcriptStyle.ink :
-                        look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill);
-                    ink(span, color);
+                    ink(span, run.href.empty() ? look.transcriptStyle.ink :
+                        look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill), true);
                     const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
                     if (!run.href.empty()) view.selection.link(leaf, run.href);
                 }
@@ -1916,7 +1901,20 @@ struct Builder {
             select(plainLabel(label(parent, source, body)));
             return;
         }
+        const bool wideTables = speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
+            [](const auto& p) { return !p.tableRows.empty(); });
+        if (wideTables) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.width = prLayoutLengthAuto();
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            auto flex = prLayoutFlexStyleRecord(tree, record.groups[PrLayoutGroup_Flex]);
+            flex.alignSelf = PrLayoutAlignment_Stretch;
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+            prLayoutTreeFrameSetStyle(tree, parent, prLayoutStyleIntern(tree, &record));
+        }
         const auto column = element(parent, Part::Paragraphs);
+        auto prose = wideTables ? kPrLayoutNodeNone : column;
         // The shared Markdown parser prefixes each quoted paragraph with this display marker.
         // If the source also contains literal bars, distinguish those from parser-inserted ones.
         constexpr std::string_view quoteMark = "│ ";
@@ -1945,12 +1943,18 @@ struct Builder {
         };
         for (size_t i = 0; i < paragraphs.size(); ++i) {
             const auto& paragraph = paragraphs[i];
+            if (wideTables && !paragraph.tableRows.empty()) {
+                list = quote = prose = kPrLayoutNodeNone;
+                select(markdownTable(column, paragraph));
+                continue;
+            }
+            if (!prose) prose = element(element(column, Part::AssistantMessage), Part::Paragraphs);
             const bool quoted = isQuote(i);
             if (quoted != (quote != kPrLayoutNodeNone)) {
                 list = kPrLayoutNodeNone;
                 quote = kPrLayoutNodeNone;
                 if (quoted) {
-                    const auto bubble = quoteBubble(column);
+                    const auto bubble = quoteBubble(prose);
                     if (quoteStyle().marks) {
                         const auto mark = punctuation(bubble, "“");
                         prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed});
@@ -1960,7 +1964,7 @@ struct Builder {
                         .place = {.minWidth = prKitPx(0), .flex = PrKitFlex_Fill}});
                 }
             }
-            const auto container = quoted ? quote : column;
+            const auto container = quoted ? quote : prose;
             if (!paragraph.tableRows.empty()) {
                 list = kPrLayoutNodeNone;
                 if (auto table = markdownTable(container, paragraph)) select(table);
@@ -2430,7 +2434,7 @@ struct Builder {
             content.kind = PrLayoutContentKind_Painter;
             content.painter.context = &view;
             content.painter.paint = paintPendingOutline;
-            content.revision = prHashMixKeys(prHashMixKeys(look.tabs.selectedFill, view.pendingDashStep),
+            content.revision = prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
                 prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k())));
             prLayoutTreeFrameSetContent(tree, border, &content);
         };

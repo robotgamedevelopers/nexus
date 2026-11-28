@@ -1451,6 +1451,51 @@ void markdownTablesKeepColumns() {
     CHECK(near(h.bounds(ready).right, h.bounds(waiting).right));
 }
 
+void markdownTableRowsMeetAndWrap() {
+    const std::string next = "Keep investigating the quality threshold and confirm the result before merging.";
+    const std::string md = "Before the table\n\n| Item | State | Next |\n| --- | --- | --- |\n"
+        "| Sparse top-K | Fixed, quality gate **red** again | " + next + " |\n"
+        "| Follow-up | | Verify |\n\nAfter the table";
+    for (float width : {680.f, 1200.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 1100};
+        h.model.append(0, {EntryKind::AI, md});
+        for (int i = 0; i < 3; ++i) {
+            h.view.windowApp.transcriptStyle.replyWidth = 60;
+            h.frame();
+        }
+        auto cell = [&](const std::string& content) {
+            const auto leaf = h.findText(h.window(), content);
+            auto node = leaf ? prLayoutNodeParent(h.tree, leaf) : kPrLayoutNodeNone;
+            while (node) {
+                const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+                if (prLayoutBoxStyleRecord(h.tree, style.groups[PrLayoutGroup_Box]).display == PrLayoutDisplay_TableCell)
+                    break;
+                node = prLayoutNodeParent(h.tree, node);
+            }
+            return node;
+        };
+        const auto item = cell("Item"), state = cell("State"), last = cell("Next");
+        const auto detail = cell(next), verify = cell("Verify");
+        CHECK(item && state && last && detail && verify);
+        if (!item || !state || !last || !detail || !verify) continue;
+        const auto a = h.bounds(item), b = h.bounds(state), c = h.bounds(last);
+        const auto d = h.bounds(detail), e = h.bounds(verify);
+        CHECK(near(a.right, b.left) && near(b.right, c.left));
+        CHECK(near(c.bottom, d.top) && near(d.bottom, e.top));
+        CHECK(near(c.left, d.left) && near(d.left, e.left) && near(c.right, e.right));
+        CHECK(c.right <= h.extent.x && c.right - a.left > 0.75f * width);
+        CHECK(c.right - c.left >= (c.right - a.left) * 0.29f);
+        PrLayoutRect lines[32]{};
+        const auto leaf = h.findText(detail, next);
+        const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(next.size()),
+            PrLayoutCoordinates_Viewport, lines, 32);
+        CHECK(count >= 2 && count <= 32);
+        if (count && count <= 32) CHECK(prLayoutUnitToPx(lines[count - 1].bottom) <= d.bottom);
+        CHECK(h.bounds(h.findText(h.window(), "After the table")).top >= e.bottom);
+    }
+}
+
 void markdownListsAndLinks() {
     Harness h;
     const std::string words = "First line wraps onto the next when several more words fill the available width and force it to wrap across the column.";
@@ -4209,6 +4254,7 @@ int main(int argc, char** argv) {
     { Harness h; checkMarkdownQuote(h, false); }
     outputParagraphSelection();
     markdownTablesKeepColumns();
+    markdownTableRowsMeetAndWrap();
     markdownListsAndLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
