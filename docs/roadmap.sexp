@@ -36,6 +36,7 @@
      ("takeover-supervision" "4. Supervision, systemd included: the service starts, restarts and rolls back, so that a build that fails later (after it has started) still rolls back (docs/builds.md)")
      ("takeover-migration" "5. Old-layout migration and the store's format against rollback: a store from the old ~/.nexus layout moves once, and a store a newer build wrote stays readable by the build rolled back to")
      ("takeover-binding" "6. The model bound to the real steps: the takeover's TLA+ model checked against traces of the real placement, handover, supervision and migration in CI")
+     ("takeover-no-interrupt" "7. An upgrade never interrupts a working AI: a turn in progress and its background agents survive a server handover (the driver outlives the old server and the new one reattaches it, or the handover waits for a quiet point), and nothing the handover does appears in the conversation as an act of the person, such as a model switch")
      )
    :columns (("done" "done"))
    :cells (
@@ -45,7 +46,10 @@
      ("takeover-supervision" "done" "t-takeover-supervision")
      ("takeover-migration" "done" "t-takeover-migration")
      ("takeover-binding" "done" "t-takeover-binding")
+     ("takeover-no-interrupt" "done" "t-takeover-no-interrupt")
      ))
+  (:id "t-takeover-no-interrupt" :type :task :title "An upgrade never interrupts a working AI, and never shows a model switch the person did not make" :state :todo
+   :note "Glenn, 2026-11-28, on finding why his session's work kept stopping: \"We definitely do not want that\". Measured in server.log and builds/ on the studio: nine builds installed 13:49 to 15:37 EST; at each, session 1's driver exited with status 0 and a new one started, which ended the session's six background agents (reported 'the previous session ended') three times. Each restart left a /model sonnet then /model opus pair in the transcript, recorded as run in Claude Code; Glenn typed none of them (inferred: the driver re-applying the session's model on resume, unconfirmed). Model in models/handover first.")
   (:id "t-takeover-store-lock" :type :task :title "Store lock: one writer by the OS's lock, taken before the store is read; start-up order lock, replay, socket, drivers" :state :done
    :evidence ("models/store/StoreLock.tla: ctest -L model tlc_store_lock_*" "tests/store/store_lock_walk.cpp: ctest -L model tlc_store_lock_trace_*" "tests/store/store_test.cpp: ctest -L unit store_unit_lock store_unit_start_order" "tests/store/store_functional_test.cpp: ctest -L functional store_functional" "tests/link/server_lock.cpp: ctest -L functional server_lock_functional"))
   (:id "t-takeover-placement" :type :task :title "Side-by-side placement with one atomic switch" :state :done

@@ -43,7 +43,8 @@
 | 4. Supervision, systemd included: the service starts, restarts and rolls back, so that a build that fails later (after it has started) still rolls back (docs/builds.md) | ✅ |
 | 5. Old-layout migration and the store's format against rollback: a store from the old ~/.nexus layout moves once, and a store a newer build wrote stays readable by the build rolled back to | ✅ |
 | 6. The model bound to the real steps: the takeover's TLA+ model checked against traces of the real placement, handover, supervision and migration in CI | ✅ |
-| complete | 100% |
+| 7. An upgrade never interrupts a working AI: a turn in progress and its background agents survive a server handover (the driver outlives the old server and the new one reattaches it, or the handover waits for a quiet point), and nothing the handover does appears in the conversation as an act of the person, such as a model switch | ❌ |
+| complete | 85% |
 
 [Source data](roadmap.sexp)
 
