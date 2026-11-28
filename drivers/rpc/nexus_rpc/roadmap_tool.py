@@ -1,6 +1,5 @@
 """Content-only roadmap operations from the helper packaged beside Nexus."""
-import json
-import subprocess
+from .tool_helper import call
 
 NAME = "nexus_roadmap"
 TOOL = {
@@ -15,12 +14,3 @@ TOOL = {
                      "description": "Evidence filenames mapped to contents, applied in filename order"},
     }},
 }
-
-
-def call(helper, arguments):
-    body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
-    if len(body) > 1024 * 1024:
-        return {"isError": True, "content": [{"type": "text", "text": "Roadmap request exceeds 1 MiB"}]}
-    proc = subprocess.run([helper, "mcp-call"], input=body, env={}, capture_output=True, timeout=15)
-    result = proc.stderr.decode().strip() if proc.returncode else proc.stdout.decode()
-    return {"isError": bool(proc.returncode), "content": [{"type": "text", "text": result}]}
