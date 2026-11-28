@@ -956,7 +956,8 @@ void conversation_commands() {
         }
     } responder;
     MemoryStore store;
-    Hub hub(store, Limits{}, &responder);
+    std::string applied;
+    Hub hub(store, Limits{}, &responder, [&] { return applied; });
     withSessions(hub, {"ada", "bea"});
     const auto send = [&](const char* command) { return hub.apply(act(ActionKind::Send, 1, command)); };
     CHECK(send("/model"));
@@ -976,6 +977,22 @@ void conversation_commands() {
     CHECK(store.find(1)->info.contextEpoch == 1 && !store.find(1)->driver.summary);
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription accounts") != std::string::npos);
+    nexus::accounts::Registry registry;
+    registry.accounts = {{"one", "codex"}, {"two", "muse"}, {"three", "claude"}, {"metered", "claude", nexus::accounts::Billing::Api}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportQuota("one", 300, 27);
+    hub.reportQuota("three", 10080, 37);
+    hub.reportQuota("three", 10080, 82, "Fable");
+    applied = std::string(NEXUS_SYNC_FIXTURES) + "/forwarding-server.json";
+    CHECK(send("/usage"));
+    const auto& summary = store.find(1)->transcript.back()->text;
+    CHECK(summary.find("**codex**") != std::string::npos && summary.find("73% left") != std::string::npos);
+    CHECK(summary.find("muse") != std::string::npos && summary.find("Usage unreported") != std::string::npos);
+    CHECK(summary.find("**Weekly**  63% left") != std::string::npos && summary.find("**Fable**  18% left") != std::string::npos);
+    CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
+    CHECK(store.find(2)->queue.empty() && store.find(2)->transcript.back()->kind == EntryKind::Notice);
+    CHECK(summary.find("metered") == std::string::npos);
 }
 
 void actions_stop_kind() {

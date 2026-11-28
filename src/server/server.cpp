@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -410,6 +411,11 @@ private:
     Paths paths_;
     std::unique_ptr<ServiceProcesses> services_;
     std::string serviceProblem_;
+    void refreshSubscriptionUsage(Millis now);
+    std::map<std::pair<std::string, std::string>, Millis> nextUsage_;
+    std::future<CommandResult> pendingUsage_;
+    std::pair<std::string, std::string> usageSlot_;
+    std::string usageProvider_;
     std::string verifiedHelper_;
     std::string authClaude_;
     std::unique_ptr<store::Fs> fs_;
@@ -1161,6 +1167,63 @@ void Server::checkLogins() {
     }
 }
 
+// A subscription lookup runs outside the serving loop, once per signed-in subscription slot per five minutes.
+void Server::refreshSubscriptionUsage(Millis now) {
+    const auto* registry = hub_->accounts();
+    if (!registry) return;
+    if (pendingUsage_.valid()) {
+        if (pendingUsage_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        const auto result = pendingUsage_.get();
+        const auto* slot = registry->account(usageSlot_.first);
+        if (slot && slot->provider == usageProvider_ && slot->email == usageSlot_.second &&
+            hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
+            int weekly, fable, shortWindow;
+            if (std::istringstream(result.out) >> weekly >> fable >> shortWindow) {
+                hub_->setVerifiedQuota(slot->name, weekly, fable, shortWindow);
+            }
+        }
+    }
+    std::erase_if(nextUsage_, [&](const auto& item) {
+        const auto* slot = registry->account(item.first.first);
+        return !slot || slot->email != item.first.second || !hub_->signedIn().contains(slot->name);
+    });
+    for (const auto& slot : registry->accounts) {
+        if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
+            slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) continue;
+        const auto key = std::pair{slot.name, slot.email};
+        auto& due = nextUsage_[key];
+        if (due > now) continue;
+        due = now + 5 * 60 * 1000;
+        nexus::Command command;
+        if (slot.provider == "codex") {
+            // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
+            // Custom non-RPC drivers still publish their own quota events.
+            std::ifstream file(dirNow("drivers"));
+            std::ostringstream contents;
+            contents << file.rdbuf();
+            const auto table = parseDriverTable(contents.str(), paths_.home);
+            const auto configured = table.drivers.find("codex");
+            if (configured == table.drivers.end()) continue;
+            const auto& words = configured->second;
+            const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
+            if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
+                module[-2] != "-I" || !module[-3].starts_with('/')) continue;
+            const auto binary = std::find(module, words.end(), "--binary");
+            if (binary == words.end() || std::next(binary) == words.end()) continue;
+            command = {module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
+                       "--account", slot.name}, "Codex subscription usage"};
+        } else {
+            if (verifiedHelper_.empty() || authClaude_.empty()) continue;
+            command = {verifiedHelper_, {"usage", "--account-dir", paths_.accounts + "/" + slot.name,
+                       "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
+        }
+        usageSlot_ = key;
+        usageProvider_ = slot.provider;
+        pendingUsage_ = std::async(std::launch::async, [command] { return runCommand(command, 15); });
+        break;
+    }
+}
+
 void Server::tick() {
     services_->tick(nowMs());
     link::freezeClock();
@@ -1202,6 +1265,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
         }
     }
     const auto now = nowMs();
+    if (!drain_.draining() && !stopping_) refreshSubscriptionUsage(now);
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now);

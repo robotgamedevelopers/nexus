@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <numeric>
@@ -12,6 +13,10 @@
 #include "sync/codec.h"
 
 namespace nexus::sync {
+
+static std::uint64_t quotaNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 const char* const kReceived = "(received)";
 const char* const kDefaultHarness = "claude";
@@ -468,8 +473,32 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             state.loginState = signedIn_.contains(account->name) ? "signed in" :
                 (signsIn(account->name) ? "signed out" : "unconfirmed");
         }
+        const auto start = text->find_first_not_of(" \t\r\n");
+        const bool usageCommand = start != std::string::npos && text->compare(start, 6, "/usage") == 0 &&
+            (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
+        if (accounts_ && usageCommand) {
+            const auto now = quotaNowMs();
+            for (const auto& row : accounts_->accounts) {
+                if (row.billing != accounts::Billing::Subscription) continue;
+                const auto sample = quota_.find(row.name);
+                if (sample == quota_.end() || sample->second.empty()) {
+                    state.usage.push_back({row.provider, row.name, 0, -1, 0, {}, row.name == session.info.account});
+                    continue;
+                }
+                for (const auto& [window, value] : sample->second)
+                    state.usage.push_back({row.provider, row.name, int(window.first), int(value.percent),
+                        (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, row.name == session.info.account});
+            }
+        }
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
-        if (!policy::messagePlan(application_, bundlePath_(), false, kind == ActionKind::Queue ? "queue" : "send", state, plan, refused)) {
+        const auto intent = kind == ActionKind::Queue ? "queue" : "send";
+        const auto path = bundlePath_();
+        bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
+        // Older applied policies forward every unknown slash command. Usage belongs to Nexus even on those hosts.
+        if (usageCommand && planned && !path.empty() &&
+                (plan.delivery != policy::Delivery::None || plan.notices.empty()))
+            planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
+        if (!planned) {
             refused = "Message application: " + refused;
         } else {
             for (const auto& notice : plan.notices)
@@ -1123,6 +1152,10 @@ void Hub::take(accounts::Registry next) {
         if (!account || account->provider != info.harness || account->billing != accounts::Billing::Subscription)
             clearPrimary();
     }
+    std::erase_if(quota_, [&](const auto& item) {
+        const auto* current = accounts_->account(item.first);
+        return !current || !was || !sameLogin(was->account(item.first), *current);
+    });
     for (auto it = signedIn_.begin(); it != signedIn_.end();) {
         const auto* current = accounts_->account(*it);
         const auto* previous = was ? was->account(*it) : nullptr;
@@ -1158,6 +1191,25 @@ bool Hub::needsVerifiedLogin(const accounts::Account& account) {
     return true;
 }
 
+void Hub::setVerifiedQuota(const std::string& account, int weekly, int fable, int shortWindow) {
+    auto window = [&](unsigned minutes, const std::string& model, int value) {
+        if (value >= 0 && value <= 100) reportQuota(account, minutes, static_cast<unsigned>(value), model);
+        else if (auto it = quota_.find(account); it != quota_.end()) it->second.erase({minutes, model});
+    };
+    window(10080, "", weekly);
+    window(10080, "Fable", fable);
+    window(300, "", shortWindow);
+}
+
+void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model) {
+    const auto* row = accounts_ ? accounts_->account(account) : nullptr;
+    if (!row || row->billing != accounts::Billing::Subscription || percent > INT32_MAX) return;
+    auto& windows = quota_[account];
+    const auto window = std::pair{minutes, model};
+    if (windows.size() < 16 || windows.contains(window))
+        windows[window] = {percent, quotaNowMs()};
+}
+
 void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     if (accounts_ && accounts_->account(account) == nullptr) {
         return;
@@ -1175,6 +1227,7 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
         }
         return;
     }
+    quota_.erase(account);
     if (signedIn_.erase(account) && accounts_) stateAIs();
     // An account whose provider signs in in the app: a flow, one browser sign-in, unless one is live or a login for it
     // is held already.
@@ -1202,6 +1255,7 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     if (accounts_ && accounts_->account(account) == nullptr) {
         return;
     }
+    quota_.erase(account);
     if (signedIn_.erase(account) && accounts_) stateAIs();
     if (signsIn(account)) {
         needSignIn(account);

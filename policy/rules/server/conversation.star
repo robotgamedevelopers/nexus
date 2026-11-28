@@ -2,11 +2,80 @@
 
 load("server/sessions.star", "new_session")
 
+def _text(value):
+    for char in ["\\", "`", "*", "_", "[", "]", "<", ">"]:
+        value = value.replace(char, "\\" + char)
+    return value
+
+def _code(value):
+    longest = 0
+    run = 0
+    for char in value.elems():
+        run = run + 1 if char == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * (longest + 1)
+    return fence + " " + value + " " + fence
+
+def _model_parts(name):
+    for sep in [".", "_", "/", ":"]:
+        name = name.replace(sep, "-")
+    return name.lower().split("-")
+
+def _family_model(name, choices, resolved):
+    if name in choices:
+        return name
+    best = None
+    latest = []
+    for candidate in choices:
+        parts = _model_parts(resolved.get(candidate) or candidate)
+        if name.lower() not in parts:
+            continue
+        version = [int(part) for part in parts if part and part.isdigit()]
+        if best == None or version > latest:
+            best = candidate
+            latest = version
+    return best
+
 def _command(state):
     words = state["text"].split()
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info"]:
+    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/usage"]:
         return None
     cmd = words[0]
+    if cmd == "/usage":
+        if len(words) != 1:
+            return [{"op": "notice", "text": "Use /usage on its own."}]
+        accounts = {}
+        active = None
+        for row in state.get("usage", []):
+            key = (row["harness"], row["account"])
+            if key not in accounts:
+                accounts[key] = {}
+            if row["active"]:
+                active = key
+            if row["percent"] >= 0:
+                minutes, model = row["minutes"], row["model"]
+                label = model or {300: "5-hour", 10080: "Weekly", 0: "Included usage"}.get(minutes, str(minutes) + "-minute")
+                accounts[key][label] = "%d%% left · reported %d min ago" % (max(0, 100 - row["percent"]), row["age"])
+        lines = ["**Subscription usage**"]
+        keys = ([active] if active else []) + [key for key in sorted(accounts) if key != active]
+        missing = []
+        for key in keys:
+            harness, account = key
+            windows = accounts[key]
+            if not windows and key != active:
+                missing.append(_text(harness) + " · " + _code(account))
+                continue
+            lines += ["", "**" + _text(harness) + "** · " + _code(account) + (" · current account" if key == active else "")]
+            labels = ["Weekly", "Fable"] if harness == "claude" else []
+            labels += [label for label in sorted(windows) if label not in labels]
+            lines += ["- **" + _text(label) + "**  " + windows.get(label, "usage unreported") for label in labels]
+            if not labels:
+                lines.append("Usage unreported")
+        if missing:
+            lines += ["", "**Usage unreported**", ", ".join(missing)]
+        if not accounts:
+            lines += ["", "No subscription accounts configured."]
+        return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]
@@ -52,6 +121,10 @@ def _command(state):
                 labels.append(label + (" (current)" if value == current else ""))
             return [{"op": "notice", "text": "\n".join(labels)}]
         return [{"op": "notice", "text": "\n".join([v + (" (current)" if v == current else "") for v in choices])}]
+    if cmd == "/model" and len(words) in [2, 3]:
+        selected = _family_model(words[1], choices, catalog.get("resolved", {}))
+        if selected:
+            words = [cmd, selected] + words[2:]
     if cmd == "/model" and len(words) == 3 and words[1] in models:
         efforts = models[words[1]]
         if words[2] not in efforts:

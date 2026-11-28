@@ -153,7 +153,7 @@ def personal_email(account):
 
 def matches_personal(expected, email, plan):
     return (isinstance(email, str) and email.casefold() == expected.casefold()
-            and isinstance(plan, str) and plan.lower() in {"go", "plus", "pro", "prolite"})
+            and isinstance(plan, str) and plan.lower() in {"go", "plus", "pro", "prolite", "promax"})
 
 
 def _grant(directory, *, sync=False, expected_email=None):

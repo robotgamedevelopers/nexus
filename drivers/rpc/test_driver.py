@@ -34,6 +34,20 @@ def run_fixture():
 
 
 class Protocol(unittest.TestCase):
+    def test_quota_without_opening_a_thread(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            slot = home / ".nexus/server/harness/codex/sample"
+            slot.mkdir(parents=True, mode=0o700)
+            account_runtime.store_receipt(slot, "codex")
+            fake = home / "codex"
+            fake.write_text("#!" + sys.executable + "\n" + (HERE / "fake_harness.py").read_text())
+            fake.chmod(0o700)
+            reply = subprocess.run([sys.executable, "-m", "nexus_rpc.usage", "--binary", str(fake),
+                                    "--account", "sample"], cwd=HERE, env={**os.environ, "HOME": str(home)},
+                                   capture_output=True, text=True, timeout=15)
+            self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37"))
+
     @contextlib.contextmanager
     def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False):
         directory = contextlib.nullcontext(root) if root else tempfile.TemporaryDirectory()
@@ -124,6 +138,9 @@ class Protocol(unittest.TestCase):
                     for n in (10, 11):
                         events = self.reply(p, n)
                         self.assertEqual(events[-1]["outcome"], "ok", events)
+                        if h in ("codex", "muse"):
+                            minutes, percent = (300, 37) if h == "codex" else (10080, 112)
+                            self.assertIn({"kind": "quota", "minutes": minutes, "used_percent": percent}, events)
                         self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], ["Reply ✅"])
                         self.assertEqual(
                             [e["id"] for e in events if e["kind"] == "session"], ["provider-session"]

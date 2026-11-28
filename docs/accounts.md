@@ -681,3 +681,7 @@ Remove the entry and relaunch the driver to revoke the routes.
 A Claude AI with `startup.no_sandbox: true` in nova-config runs commands with the operating-system access of the Nexus server login. This takes effect at driver launch. Omit the field or set it to false to use the sandbox. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
 
 Nexus checks the AI registry in the background (normally every 30 seconds). Changing a Claude AI’s startup.no_sandbox setting recycles that AI’s driver. Granting access lets the current turn finish. Revoking access stops the active turn. The next driver reads the current registry row and resumes the session.
+
+Run `/usage` in any AI conversation to see the last reported subscription limits for each account.
+Nexus lists the session’s active account first. Claude shows the weekly and Fable percentages remaining separately.
+Nexus refreshes signed-in verified Claude and standard Codex RPC slots in the background every five minutes, including before the first turn. A missing provider reading is displayed as unreported. API-billed accounts are excluded. The command uses no model turn.
