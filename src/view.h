@@ -166,7 +166,7 @@ struct TranscriptItems {
 // docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
 // sees it; the menu draws below the tab's highlight and changes nothing about the tab.
 struct AccountMenuView {
-    enum class Dialog : std::uint8_t { None, Account, Login, Select, Logout };
+    enum class Dialog : std::uint8_t { None, Account, Login, Select, SelectLogin, Logout };
     AccountMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it is open
     std::vector<AccountMenuRow> rows;           // the rows it opened with
@@ -178,7 +178,7 @@ struct AccountMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
     std::size_t loginHighlighted = 0;           // keyboard selection in the centered sign-in card
-    bool slotPicker() const { return dialog == Dialog::Login || dialog == Dialog::Select; }
+    bool slotPicker() const { return dialog == Dialog::Login || dialog == Dialog::Select || dialog == Dialog::SelectLogin; }
     bool dialogShown = false;                   // a dialog showed last round
     std::size_t dialogTab = ~std::size_t(0);    // the Tab::id it was opened on
     std::vector<AccountMenuRow> dialogRows;     // its rows
@@ -200,7 +200,7 @@ struct View {
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
     // down, or a switch is on its way.
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
-    std::function<std::vector<AccountMenuRow>()> accountLoginRows;  // all linked accounts, including saved logins
+    std::function<std::vector<AccountMenuRow>(bool onlySignedOut)> accountLoginRows;
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
     std::function<void(const std::string&)> loginAccount;
     std::function<void(const std::string&)> selectAccount;
@@ -439,7 +439,7 @@ bool windowWantsFrame(const View& view);
 // that do not show are serviced, and one whose shell ended closes.
 std::vector<std::string> selectedReplyParts(View& view, size_t entry);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
-// The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A press on the
+// The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A double tap held on the
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
 // at the origin and the movement; a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);

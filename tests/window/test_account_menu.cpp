@@ -175,6 +175,14 @@ struct Window {
         if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
     }
     void press(PrVec2 at) { send(pointerEvent(PrAppEventKind_PointerDown, at)); frame(); }
+    void doublePress(PrVec2 at) {
+        press(at);
+        lift(at);
+        auto second = pointerEvent(PrAppEventKind_PointerDown, at);
+        second.pointer.clicks = 2;
+        send(second);
+        frame();
+    }
     void slide(PrVec2 at) { send(pointerEvent(PrAppEventKind_PointerMove, at)); frame(); }
     void lift(PrVec2 at) { send(pointerEvent(PrAppEventKind_PointerUp, at)); frame(); }
     void enter() {
@@ -256,13 +264,16 @@ struct Window {
     }
 };
 
-// A press on the active AI's tab opens the menu in that same frame. Plant: open on the lift instead.
+// The first tap selects the tab. Its second press opens the menu in that frame. Plant: open on the lift instead.
 void pressOnTheActiveTabOpensTheMenu() {
     Window w;
     CHECK(!w.menuShows());
     w.press(w.centre(w.tabNode("rowan")));
+    CHECK(!w.menuShows());
+    w.lift(w.centre(w.tabNode("rowan")));
+    w.doublePress(w.centre(w.tabNode("rowan")));
     CHECK(w.menuShows());
-    CHECK(w.view.accounts.rowNodes.size() == 3);    // a1, a2, Sign in to another account…
+    CHECK(w.view.accounts.rowNodes.size() == 3);    // a1, a2, Log in to a new account…
     w.lift(w.centre(w.tabNode("rowan")));
 }
 
@@ -271,7 +282,7 @@ void pressOnTheActiveTabOpensTheMenu() {
 void pressSlideAndLiftSwitches() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.view.accounts.rowNodes.size() == 3);
     if (w.view.accounts.rowNodes.size() != 3) return;
     const PrVec2 row2 = w.below(at, 1);
@@ -288,7 +299,7 @@ void pressSlideAndLiftSwitches() {
 void pressAndLiftClosesAndChangesNothing() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.menuShows());
     w.lift(at);
     CHECK(!w.menuShows());
@@ -296,7 +307,7 @@ void pressAndLiftClosesAndChangesNothing() {
     CHECK(w.switches().empty());
     CHECK(w.model.tab(w.model.active()).name == "rowan");
     // Lifting below the menu's last row, off every row, changes nothing either.
-    w.press(at);
+    w.doublePress(at);
     const auto menu = w.bounds(w.view.accounts.node);
     w.slide(PrVec2{at.x, menu.bottom + 40});
     w.lift(PrVec2{at.x, menu.bottom + 40});
@@ -310,7 +321,7 @@ void downThenAcrossStaysTheMenu() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
     const auto order = w.tabOf("rowan");
-    w.press(at);
+    w.doublePress(at);
     if (w.view.accounts.rowNodes.size() != 3) {
         CHECK(w.view.accounts.rowNodes.size() == 3);
         return;
@@ -335,7 +346,7 @@ void pressThenSidewaysDragMovesTheTab() {
     CHECK(w.tabOf("rowan") + 1 == w.tabOf("stella"));
     const PrVec2 start = w.centre(w.tabNode("rowan"));
     const PrRect stella = w.bounds(w.tabNode("stella"));
-    w.press(start);
+    w.doublePress(start);
     CHECK(w.menuShows());
     w.slide(PrVec2{start.x + 20, start.y + 2});
     CHECK(!w.menuShows());
@@ -360,7 +371,7 @@ void pressOnAnotherTabNeverOpens() {
 // The current account is marked, and only it. Plant: mark every row.
 void theCurrentAccountIsMarked() {
     Window w;
-    w.press(w.centre(w.tabNode("rowan")));
+    w.doublePress(w.centre(w.tabNode("rowan")));
     const auto& rows = w.view.accounts.rows;
     CHECK(rows.size() == 3);
     if (rows.size() != 3) return;
@@ -389,7 +400,7 @@ void theMenuSitsUnderTheHighlight(PrVec2 size, const char* device) {
     const PrLayoutNode tab = w.tabNode("rowan");
     const PrRect highlight = w.bounds(tab);
     const Looks label = w.looks(tab);
-    w.press(w.centre(tab));
+    w.doublePress(w.centre(tab));
     const PrRect menu = w.bounds(w.view.accounts.node);
     const bool ok = menu.top >= highlight.bottom && std::fabs(menu.left - highlight.left) <= 0.5f &&
                     menu.top - highlight.bottom <= 8;
@@ -425,7 +436,7 @@ void theLabelNeverChanges() {
     const Looks before = w.looks(tab);
     CHECK(before.text == "Rowan" && before.size > 0);
     const PrVec2 at = w.centre(tab);
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.looks(tab) == before);
     w.frame();
     CHECK(w.looks(tab) == before);
@@ -440,7 +451,7 @@ void theLabelNeverChanges() {
     CHECK(w.looks(tab) == before);
     // A tab move: the label goes with its tab and looks the same.
     const PrRect stella = w.bounds(w.tabNode("stella"));
-    w.press(at);
+    w.doublePress(at);
     w.slide(PrVec2{at.x + 20, at.y});
     w.slide(PrVec2{stella.right - 2, at.y});
     w.lift(PrVec2{stella.right - 2, at.y});
@@ -461,7 +472,7 @@ void stillFramesWhileTheMenuIsOpen() {
     const PrLayoutNode focusBefore = prUiFocus(w.ui);
     const bool editingBefore = w.editing;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.menuShows());
     CHECK(prUiFocus(w.ui) == focusBefore && w.editing == editingBefore);
     const PrLayoutNode menu = w.view.accounts.node;
@@ -489,7 +500,7 @@ void stillFramesWhileTheMenuIsOpen() {
     CHECK(refocused == 0 && toggled == 0 && asked == 0);
 }
 
-// /account opens the dialog of rowan's signed-in accounts, the current one checked, then "Sign in to another account…";
+// /account opens the dialog of rowan's signed-in accounts, the current one checked, then "Log in to a new account…";
 // choosing a row switches. Plant: bind /account to nothing (window.star).
 void accountCommandOpensTheSelector() {
     Window w;
@@ -519,12 +530,12 @@ void accountCommandOpensTheSelector() {
 // The menu's last row runs /login: its card lists all linked accounts. Plant: filter saved logins out.
 void signInRowRunsLogin() {
     Window w;
-    w.press(w.centre(w.tabNode("rowan")));
+    w.doublePress(w.centre(w.tabNode("rowan")));
     const PrVec2 last = w.below(w.centre(w.tabNode("rowan")), 2);
     w.slide(last);
     w.lift(last);
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Login);
-    CHECK(w.view.accounts.dialogRows.size() == 3 && w.view.accounts.dialogRows[2].account == "a3");
+    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::SelectLogin);
+    CHECK(w.view.accounts.dialogRows.size() == 1 && w.view.accounts.dialogRows[0].account == "a3");
     CHECK(w.switches().empty());
 }
 
@@ -644,6 +655,29 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     CHECK(w.switches() == std::vector<std::string>{"7:a3"});
 }
 
+void arrowsSelectOnlySavedSlots() {
+    Window w;
+    auto arrow = [&](PrAppKey key, PrAppKeyCode code) {
+        w.send(keyEvent(PrAppEventKind_KeyDown, key, code));
+        w.send(keyEvent(PrAppEventKind_KeyUp, key, code));
+        w.frame();
+    };
+    arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.switches() == std::vector<std::string>{"set:7:a2"});
+    w.current = "a2";
+    w.publish();
+    w.frame();
+    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2", "set:7:a1"}));
+    w.current = "a1";
+    w.publish();
+    w.model.set_draft(w.model.active(), "first line\nsecond line");
+    w.view.prompted = ~std::size_t(0);
+    w.frame();
+    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.switches().size() == 2);
+}
+
 void selectChoosesTheSessionSlot() {
     Window direct;
     direct.command("/select " + kLong);
@@ -664,6 +698,10 @@ void selectChoosesTheSessionSlot() {
     auto point = picker.centre(picker.view.accountRows.back());
     picker.press(point);
     picker.lift(point);
+    picker.frame();
+    CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::SelectLogin);
+    CHECK(picker.view.accounts.dialogRows.size() == 1 && picker.view.accounts.dialogRows.front().account == "a3");
+    picker.enter();
     CHECK(picker.switches() == std::vector<std::string>{"7:a3"});
     picker.model.select_tab(picker.tabOf("stella"));
     picker.rowan.back().needsSignIn = false;
@@ -756,6 +794,7 @@ int main() {
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();
     loginMouseClickDoesNotSelectTheTranscript();
+    arrowsSelectOnlySavedSlots();
     selectChoosesTheSessionSlot();
     loginEnrollsOnlyItsSlot();
     logoutConfirmsThenMoves();

@@ -976,9 +976,9 @@ void FrameHost::wireAccountMenu() {
         if (!roster || !session || accountSelections_.contains(session->id)) return std::nullopt;
         return accountMenuRows(*roster, session->info.account);
     };
-    view->accountLoginRows = [this]() -> std::vector<AccountMenuRow> {
+    view->accountLoginRows = [this](bool onlySignedOut) -> std::vector<AccountMenuRow> {
         const auto* roster = phase == sync::LinkPhase::Connected ? activeAccountRoster() : nullptr;
-        return roster ? accountLoginRows(*roster) : std::vector<AccountMenuRow>{};
+        return roster ? accountLoginRows(*roster, onlySignedOut) : std::vector<AccountMenuRow>{};
     };
     view->switchAccount = [this](const std::string& account) {
         if (phase != sync::LinkPhase::Connected || !model->tab_count()) return;

@@ -207,15 +207,17 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
+With an empty prompt or with output focused, Up/Down cycles through this AI’s signed-in accounts for the current conversation. With a draft in focus, Up/Down moves the cursor between displayed lines.
+
 Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
 
-- **The menu under the tab.** Press the active AI's tab (on iPhone, the AI's name at the top of its page). The
+- **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
-  signed-in accounts, the current one marked, and last **Sign in to another account…**. Keep the finger down,
-  slide onto an account and lift: the AI switches to it. Lift anywhere else and the menu closes with no change;
+  signed-in accounts, the current one marked, and last **Log in to a new account…**. Keep the finger down,
+  slide onto an account and lift to select it for this conversation. The last row opens the signed-out slots for this AI. Choosing one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.

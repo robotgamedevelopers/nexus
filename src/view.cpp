@@ -803,8 +803,10 @@ struct Builder {
             view.choiceValue.clear();
             updateApplication();
             promptKey(active, "Enter");
+        } else if (action == "open_slot_login" && view.accounts.dialog == AccountMenuView::Dialog::Select) {
+            openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
-            auto& choose = view.accounts.dialog == AccountMenuView::Dialog::Select ? view.selectAccount : view.loginAccount;
+            auto& choose = view.accounts.dialog == AccountMenuView::Dialog::Login ? view.loginAccount : view.selectAccount;
             view.accounts.dialog = AccountMenuView::Dialog::None;
             if (choose) choose(action.substr(6));
         } else if (action.starts_with("switch:") && view.switchAccount) {
@@ -3064,7 +3066,7 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             menu.dialogShown = true;
         }
-        const std::string& title = (menu.dialog == Dialog::Account || menu.dialog == Dialog::Select) ? look.words.account_title : menu.dialog == Dialog::Login ? look.words.sign_in_title : look.words.sign_out_title;
+        const std::string& title = (menu.dialog == Dialog::Account || menu.dialog == Dialog::Select) ? look.words.account_title : menu.slotPicker() ? look.words.sign_in_title : look.words.sign_out_title;
         PrKitDialog dialog{};
         dialog.key = prHashString(sv(std::string("account-dialog/") + title), 0);
         dialog.title = sv(std::string_view(title));
@@ -3102,10 +3104,11 @@ struct Builder {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
             std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
-            if (!count) items.push_back({look.words.no_linked_accounts, "", false});
+            if (!count) items.push_back({menu.dialog == Dialog::SelectLogin ? look.words.no_signed_out_accounts : look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
-                items.push_back({row.text, "login:" + row.account, i == menu.loginHighlighted});
+                items.push_back({row.signIn ? look.words.sign_in_another : row.text,
+                                 row.signIn ? "open_slot_login" : "login:" + row.account, i == menu.loginHighlighted});
             }
             accountSelector(body, items, true);
             return;
@@ -3501,7 +3504,7 @@ struct Builder {
                     if (command != "/select") break;
                     if (!address.empty()) {
                         if (input >> extra) { view.problem = "Use /select followed by one account email."; break; }
-                        const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
+                        const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};
                         std::vector<std::string> matches;
                         for (const auto& row : rows)
                             if (row.text == address) matches.push_back(row.account);
@@ -4017,7 +4020,7 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     const std::string name(tab.displayName());
     menu.gesture.cancel();
     menu.dialogRows.clear();
-    if (dialog == Dialog::Account) {
+    if (dialog == Dialog::Account || dialog == Dialog::Select) {
         const auto rows = view.accountMenuRows ? view.accountMenuRows() : std::nullopt;
         if (!rows) {
             view.problem = view.accountMenuRows ? uiFormat(view.look->words.account_switch_pending, {{"ai", name}}) :
@@ -4025,12 +4028,12 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
             return false;
         }
         menu.dialogRows = *rows;
-    } else if (dialog == Dialog::Login || dialog == Dialog::Select) {
+    } else if (dialog == Dialog::Login || dialog == Dialog::SelectLogin) {
         if (!view.accountLoginRows) {
             view.problem = view.look->words.connect_sign_in;
             return false;
         }
-        menu.dialogRows = view.accountLoginRows();
+        menu.dialogRows = view.accountLoginRows(dialog == Dialog::SelectLogin);
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
@@ -4041,7 +4044,8 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
     }
     view.problem.clear();
     menu.dialog = dialog;
-    menu.loginHighlighted = 0;
+    const auto current = std::find_if(menu.dialogRows.begin(), menu.dialogRows.end(), [](const auto& row) { return row.current; });
+    menu.loginHighlighted = current == menu.dialogRows.end() ? 0 : std::size_t(current - menu.dialogRows.begin());
     view.lastHighlightedAccount.clear();
     menu.dialogTab = tab.id;
     return true;
@@ -4060,7 +4064,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             const bool free = menu.dialog == AccountMenuView::Dialog::None &&
                 (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
                 view.choiceKind.empty();
-            if (ui && free && event.pointer.button == 0 && view.model && view.model->tab_count() &&
+            if (ui && free && event.pointer.button == 0 && event.pointer.clicks == 2 && view.model && view.model->tab_count() &&
                     view.model->tab(view.model->active()).kind == TabKind::AI && view.accountMenuRows) {
                 auto* tree = prUiTree(ui);
                 if (view.menuAnchor != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.menuAnchor)) {
@@ -4108,10 +4112,11 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         case PrAppEventKind_PointerUp: {
             const auto rows = menu.rows;
             step = gesture.up(p.x, p.y, menu.layout);
-            if (step.chosen && *step.chosen < rows.size()) {
+            if (step.chosen && *step.chosen < rows.size() && view.model && view.model->tab_count() &&
+                    view.model->tab(view.model->active()).id == menu.tab) {
                 const auto& row = rows[*step.chosen];
                 if (row.signIn) {
-                    openAccountDialog(view, AccountMenuView::Dialog::Login);
+                    openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
                 } else if (!row.current && view.switchAccount) {
                     if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
                     view.switchAccount(row.account);

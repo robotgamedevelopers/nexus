@@ -4,7 +4,7 @@
 // and the frame host feeds it the pointer (frame_host.cpp routeAccountMenu). models/AccountMenu.tla is the gesture's
 // model; tests/window/account_menu_walk.cpp binds this code to it by its traces.
 //
-// The gesture, the owner's (2026-11-25): a press on the active AI's tab opens the menu at once, directly under the tab's
+// The second press of a double tap on the active AI's tab opens the menu at once, directly under the tab's
 // highlight; the finger slides down onto an account and lifts to choose it. Lifting anywhere that is not a row closes
 // the menu and changes nothing: no menu is left open for a tap. A movement from the press that is mostly sideways, past
 // the tab-move threshold, closes the menu and becomes the tab's move, as a drag of a tab always was. The first movement
@@ -29,14 +29,14 @@
 namespace nexus {
 
 // The text of the menu's and the /account dialog's last row, which runs /login.
-inline constexpr std::string_view kSignInAnotherRow = "Sign in to another account\xE2\x80\xA6";
+inline constexpr std::string_view kSignInAnotherRow = "Log in to a new account\xE2\x80\xA6";
 
 // One row: an account the AI can switch to at once (signed in), or the row that signs in another.
 struct AccountMenuRow {
     std::string account;    // the account's name on the server; empty for the sign-in row
     std::string text;       // its email, else its label, else its name; the sign-in row's text
     bool current = false;   // the account the AI's session is on now
-    bool signIn = false;    // the "Sign in to another account…" row
+    bool signIn = false;    // the "Log in to a new account…" row
     bool operator==(const AccountMenuRow&) const = default;
 };
 
@@ -64,10 +64,10 @@ inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster,
 }
 
 // The /login card shows every linked account in server order, including saved logins that can be switched to.
-inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster) {
+inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster, bool onlySignedOut = false) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
-        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), false, false});
+        if (pickable(a) && (!onlySignedOut || a.needsSignIn)) rows.push_back({a.name, accountShownAs(a), false, false});
     }
     return rows;
 }
