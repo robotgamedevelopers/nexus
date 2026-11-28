@@ -1513,7 +1513,8 @@ void markdownTableRowsMeetAndWrap() {
         CHECK(near(a.right, b.left) && near(b.right, c.left));
         CHECK(near(c.bottom, d.top) && near(d.bottom, e.top));
         CHECK(near(c.left, d.left) && near(d.left, e.left) && near(c.right, e.right));
-        CHECK(c.right <= h.extent.x && c.right - a.left > 0.75f * width);
+        CHECK(c.right <= h.extent.x && c.right - a.left <= 0.60f * width);
+        CHECK(c.right - a.left > 0.50f * width);
         CHECK(c.right - c.left >= (c.right - a.left) * 0.29f);
         PrLayoutRect lines[32]{};
         const auto leaf = h.findText(detail, next);

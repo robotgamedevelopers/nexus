@@ -2020,7 +2020,8 @@ struct Builder {
             select(plainLabel(label(parent, source, body)));
             return;
         }
-        const bool wideTables = speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
+        // Desktop tables share the reply column. Mobile keeps its edge-to-edge table layout.
+        const bool wideTables = !NEXUS_PROCESSES && speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
             [](const auto& p) { return !p.tableRows.empty(); });
         if (wideTables) {
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
