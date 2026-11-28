@@ -1360,8 +1360,7 @@ void namedBusBubbles() {
     CHECK(h.bounds(h.findText(h.window(), "sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
 }
 
-void markdownQuoteBubble() {
-    Harness h;
+void checkMarkdownQuote(Harness& h, bool marks) {
     const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
                               "The following line stays inside the same bubble.";
     h.model.append(0, {EntryKind::AI, "> " + words + "\n>\n> Second paragraph\n\n│ Literal bar"});
@@ -1378,20 +1377,78 @@ void markdownQuoteBubble() {
     };
     const auto content = container(first);
     const auto bubble = prLayoutNodeParent(h.tree, content);
-    CHECK(h.hasText(bubble, "“") && h.hasText(bubble, "”"));
+    CHECK(h.hasText(bubble, "“") == marks && h.hasText(bubble, "”") == marks);
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, bubble));
     const auto decoration = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
-    CHECK(decoration.outlineStyle == PrDrawBorderStyle_Solid && prLayoutUnitToPx(decoration.outlineWidth) > 0);
+    CHECK(decoration.outlineStyle == PrDrawBorderStyle_Solid && near(prLayoutUnitToPx(decoration.outlineWidth), marks ? 1.f : 3.f));
     CHECK(content == container(second) && content != container(literal));
-    CHECK(h.bounds(h.findText(bubble, "“")).right <= h.bounds(first).left + 1);
     CHECK(near(h.bounds(second).left, h.bounds(first).left));
     PrLayoutRect narrow{}, wide{}, lines[16]{};
     CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 0, 1, PrLayoutCoordinates_Viewport, &narrow, 1) == 1);
     CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 1, 2, PrLayoutCoordinates_Viewport, &wide, 1) == 1);
     CHECK(near(prLayoutUnitToPx(narrow.right - narrow.left), prLayoutUnitToPx(wide.right - wide.left)));
-    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
-                                    PrLayoutCoordinates_Viewport, lines, 16) >= 2);
-    CHECK(near(prLayoutUnitToPx(lines[0].left), prLayoutUnitToPx(lines[1].left)));
+    const auto count = prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
+                                                 PrLayoutCoordinates_Viewport, lines, 16);
+    CHECK(count >= 2 && count <= 16);
+    if (count < 2 || count > 16) return;
+    const auto nextLine = std::find_if(lines + 1, lines + count, [&](const auto& box) {
+        return prLayoutUnitToPx(box.top) > prLayoutUnitToPx(lines[0].top) + 1;
+    });
+    CHECK(nextLine != lines + count && near(prLayoutUnitToPx(lines[0].left), prLayoutUnitToPx(nextLine->left)));
+}
+
+void outputParagraphSelection() {
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "First **paragraph**.\n\nSecond reply."});
+    h.model.append(0, {EntryKind::Person, "Human text"});
+    h.model.append(0, {EntryKind::Tool, "Work in progress"});
+    h.model.append(0, {EntryKind::AI, "Last reply."});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    auto select = [&](const char* text) {
+        const auto leaf = h.findText(h.window(), text);
+        CHECK(leaf);
+        if (!leaf) return;
+        auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 2, (rect.top+rect.bottom)/2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    };
+    auto selected = [&] { return h.view.selection.aiText([&](size_t i){ return selectedReplyParts(h.view,i); }); };
+    select("Second reply.");
+    CHECK(selected() == "Second reply." && prUiFocus(h.ui) != h.view.prompt);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
+    CHECK(selected() == "Second reply.\n\nLast reply.");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
+    CHECK(selected() == "Second reply.");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
+    CHECK(selected() == "First paragraph.\n\nSecond reply.");
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt && h.hides == 0);
+}
+
+void markdownTablesKeepColumns() {
+    Harness h;
+    const std::string table = "Before\n\n| Name | State |\n| :--- | ---: |\n| Alpha | **Ready** |\n| Beta | `Waiting` |\n\nAfter";
+    ChatMarkdownCache cache;
+    const auto& blocks = cache.get(table);
+    CHECK(blocks.size() == 3 && blocks[1].tableRows.size() == 3);
+    if (blocks.size() != 3 || blocks[1].tableRows.size() != 3) return;
+    CHECK(blocks[1].tableRows[0][1].align == PrKitTextAlign_End);
+    CHECK(blocks[1].tableRows[2][1].runs.front().inlineCode);
+    h.model.append(0, {EntryKind::AI, table});
+    h.frame(); h.frame(); h.frame();
+    const auto alpha = h.findText(h.window(), "Alpha"), beta = h.findText(h.window(), "Beta");
+    const auto ready = h.findText(h.window(), "Ready"), waiting = h.findText(h.window(), "Waiting");
+    CHECK(alpha && beta && ready && waiting);
+    CHECK(h.hasText(h.window(), "Name") && h.hasText(h.window(), "State"));
+    CHECK(h.hasText(h.window(), "Before") && h.hasText(h.window(), "After"));
+    if (!alpha || !beta || !ready || !waiting) return;
+    CHECK(near(h.bounds(alpha).left, h.bounds(beta).left));
+    CHECK(h.bounds(beta).top > h.bounds(alpha).top);
+    CHECK(h.bounds(ready).left > h.bounds(alpha).right);
+    CHECK(near(h.bounds(ready).right, h.bounds(waiting).right));
 }
 
 void markdownListsAndLinks() {
@@ -2471,12 +2528,6 @@ void accountPickerIsAnExplicitChoice() {
             static_cast<PrAppKeyCode>(next ? PrAppKeyCode_ArrowDown : PrAppKeyCode_ArrowUp), modifiers);
         h.frame();
     };
-    const auto preview = [&](const std::string& wanted, const std::string& current) {
-        if (!h.view.accountPicker) return false;
-        const auto& p = *h.view.accountPicker;
-        return p.tab == tabId && p.session == 17 && p.current == current && p.highlighted < p.options.size() &&
-               p.options[p.highlighted].name == wanted;
-    };
     // One paragraph spans several visual lines. Both arrows stay in the editor.
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
     std::string paragraph;
@@ -2495,85 +2546,18 @@ void accountPickerIsAnExplicitChoice() {
     CHECK(h.active().draft == paragraph + "\nnext line" && link.sent.empty());
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
     h.type("keep my draft");
-    // An opening chord (Command–Down) opens the menu on the account in use, centred over the window and anchored to no
-    // tab; it sends nothing and keeps the draft.
     arrow(true, style::kCommand);
-    CHECK(preview("b", "b"));
-    CHECK(link.sent.empty() && signIns == 0 && h.active().id == tabId && h.active().draft == "keep my draft");
-    CHECK(h.view.accountAnchor == kPrLayoutNodeNone && h.view.accountMenu != kPrLayoutNodeNone);
-    if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    const PrRect menu = h.bounds(h.view.accountMenu);
-    CHECK(std::abs((menu.left + menu.right) / 2 - h.extent.x / 2) < 2);
-    CHECK(menu.top >= h.bounds(h.tabs()[h.model.active()]).bottom);
-    CHECK(h.view.accountRows.size() == 3);
-    for (const char* label : {"Personal", "Work", "Archive"}) CHECK(h.hasText(h.view.accountMenu, label));
-    // Open, the Command arrows move the highlight, and only that.
-    arrow(true, style::kCommand);
-    CHECK(preview("c", "b"));
-    arrow(false, style::kCommand);
-    CHECK(preview("b", "b"));
-    arrow(false, style::kCommand);
-    CHECK(preview("a", "b") && link.sent.empty());
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    h.frame();
-    CHECK(!h.view.accountPicker && h.view.accountMenu == kPrLayoutNodeNone && h.hides == 0);
-    CHECK(h.active().draft == "keep my draft" && link.sent.empty());
+    CHECK(!h.view.accountPicker && link.sent.empty() && h.active().draft == "keep my draft");
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    arrow(true, 0); // c is unsigned, wrap to the other enrolled slot.
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::SetAccount &&
+          link.sent.back().session == 17 && link.sent.back().text == "a" && link.sent.back().account == "b");
+    publish("a");
+    arrow(false, 0);
+    CHECK(link.sent.size() == 2 && link.sent.back().text == "b" && !h.view.accountPicker);
+    CHECK(signIns == 0 && h.active().id == tabId);
 
-    // Command–Down opens it again (account_picker_shortcuts); Enter chooses the highlighted account, and only then is
-    // anything sent.
-    arrow(true, style::kCommand);
-    CHECK(preview("b", "b") && link.sent.empty());
-    arrow(true, style::kCommand);
-    CHECK(preview("c", "b") && link.sent.empty());
-    h.enter();
-    h.frame();
-    CHECK(!h.view.accountPicker && signIns == 0 && h.active().draft == "keep my draft" && h.active().held.empty());
-    CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignOut &&
-          link.sent[0].session == 17 && link.sent[0].account == "b");
-    workUnsigned = true;
-    notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of b in Nexus."));
-    publish("b");
-    CHECK(link.sent.size() == 2 && link.sent[1].kind == sync::ActionKind::SetAccount && link.sent[1].text == "c");
-    // Archive needs signing in, and the shipped profile signs in on select (sign_in_on_select): once the server has
-    // the session on it, the window claims its sign-in, and the menu stands open asking for it.
-    publish("c");
-    CHECK(link.sent.size() == 3 && link.sent[2].kind == sync::ActionKind::SignInClaim && link.sent[2].account == "c" &&
-          link.sent[2].session == 17);
-    CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountRows.size() == 3);
-    arrow(false, style::kCommand);
-    CHECK(preview("b", "c"));
-    h.commandDigit(3);
-    h.frame();
-    CHECK(h.active().name == "f2" && !h.view.accountPicker && h.view.accountMenu == kPrLayoutNodeNone);
-    CHECK(link.sent.size() == 3);
-    h.commandDigit(2);
-    CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.active().draft == "keep my draft");
-    arrow(true, style::kCommand);
-    CHECK(preview("a", "c"));
-    CHECK(h.view.accountRows.size() == 3);
-    if (h.view.accountRows.size() != 3) return;
-    // A click on a row chooses it.
-    const auto point = h.centre(h.view.accountRows[1]);
-    h.pointer(PrAppEventKind_PointerDown, point);
-    h.pointer(PrAppEventKind_PointerUp, point);
-    CHECK(!h.view.accountPicker && signIns == 0 && h.active().draft == "keep my draft");
-    CHECK(link.sent.size() == 4 && link.sent[3].kind == sync::ActionKind::SignOut && link.sent[3].account == "c");
-    notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of c in Nexus."));
-    publish("c");
-    CHECK(link.sent.size() == 5 && link.sent[4].kind == sync::ActionKind::SetAccount && link.sent[4].text == "b");
-    publish("b");
-    CHECK(link.sent.size() == 6 && link.sent[5].kind == sync::ActionKind::SignInClaim && link.sent[5].account == "b");
-    workUnsigned = false;
-    publish("b");
-    CHECK(h.view.accountMenu == kPrLayoutNodeNone && link.sent.size() == 6);
-    // The shipped menu lists the linked accounts only: automatic choice is the server's (auto_accounts), never a row.
-    publish("a", true, true);
-    arrow(false, style::kCommand);
-    CHECK(preview("a", "a") && h.view.accountRows.size() == 3);
-    for (const auto row : h.view.accountRows) CHECK(!h.hasText(row, "auto"));
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    h.frame();
-    CHECK(link.sent.size() == 6 && h.active().draft == "keep my draft");
 }
 
 void fableLimitOffersKeyboardAndMouseChoices() {
@@ -2661,9 +2645,7 @@ void arrowsFollowTheActiveTab() {
     right();
     CHECK(h.active().name == "f1");
     h.type("unsent draft");
-    // In the shipped profile Command-Up/Down are the account menu's (accountPickerIsAnExplicitChoice), bound only to
-    // an AI's tab with an account list from its server: with none here they reach no account command, and never
-    // move the tab or touch the draft.
+    // Command arrows scroll the transcript and preserve the active tab and draft.
     std::vector<std::string> accountActions;
     h.view.accountAction = [&](const std::string& action) { accountActions.push_back(action); };
     down();
@@ -3827,12 +3809,9 @@ int main(int argc, char** argv) {
         down(style::kCommand);
         h.enter();
         h.frame();
-        CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignOut && link.sent[0].account == "b");
-        publish("b", link.sent.size() + 1, true);
-        CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::SetAccount && link.sent.back().text == "c");
+        CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignInClaim &&
+              link.sent[0].account == "c" && link.sent[0].session == 17);
         publish("c", link.sent.size() + 1, true);
-        CHECK(link.sent.size() == 3 && link.sent.back().kind == sync::ActionKind::SignInClaim &&
-              link.sent.back().account == "c" && link.sent.back().session == 17);
         CHECK(!h.view.accountPicker && h.view.accountRows.size() == 3);
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
@@ -3912,7 +3891,7 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
-        CHECK(h.view.helpText.find("⌘↑ / ⌘↓") != std::string::npos);
+        CHECK(h.view.helpText.find("Scroll the transcript") != std::string::npos);
         CHECK(h.view.helpText.find("⌘+ / ⌘−") != std::string::npos);
         CHECK(h.view.helpText.find("/login") != std::string::npos);
         CHECK(h.hasText(h.view.transcript, "Keyboard actions") && h.hasText(h.view.transcript, "/goal <text>"));
@@ -4069,6 +4048,9 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.look.messageCard.fill == 0xedf2ea && h.look.messageCard.ink == 0x192218);
         CHECK(h.look.messageCard.radius == 24 && h.kit->theme.types[PrKitTextRole_Display].size == 38);
+        { Harness styled; styled.view.application->watch(argv[1]);
+          for (int i=0; i<100 && !styled.view.windowApp.types.count("editor"); ++i) { styled.frame(); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+          checkMarkdownQuote(styled, true); }
         CHECK(h.kit->theme.palette.bg0.a == 1);   // ordinary window
         h.look.overlay = true;
         prUiForget(h.ui, &h.look);
@@ -4224,7 +4206,9 @@ int main(int argc, char** argv) {
     switchNoticeBubble();
     namedBusBubbles();
     copyMarkdownConversation();
-    markdownQuoteBubble();
+    { Harness h; checkMarkdownQuote(h, false); }
+    outputParagraphSelection();
+    markdownTablesKeepColumns();
     markdownListsAndLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();

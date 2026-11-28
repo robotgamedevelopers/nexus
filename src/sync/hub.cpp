@@ -708,6 +708,9 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         return counted(action, "Resolve the pending model-limit choice or stop the interrupted work before changing its account or model.", why, client);
     SessionInfo info = session->info;
     std::string account = action.text;
+    if (action.kind == ActionKind::SetAccount && !action.account.empty() &&
+            (session->info.account != action.account || (signsIn(account) && !signedIn_.contains(account))))
+        return counted(action, "The active account or saved login changed. Choose a signed-in account again.", why, client);
     const bool chooseAuto = action.kind == ActionKind::SetAccount && account == kAutoAccountTarget;
     if (refused.empty() && chooseAuto) {
         const auto pool = subscriptionsFor(info.aiName);
@@ -1607,8 +1610,10 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
                 // A card or Enter names the exact session/account the person chose. Recheck it
                 // after any pending account changes and before allocating or claiming a flow.
                 const auto* session = store_.find(action.session);
+                const bool slotEnrollment = session && !isPrimary(action.session) && accounts_ &&
+                    action.aiName == session->info.aiName && accounts_->linked(action.aiName, action.account);
                 if (!isClaimToken(action.text) || !session || action.account.empty() ||
-                    session->info.account != action.account || !signsIn(action.account) ||
+                    (!slotEnrollment && session->info.account != action.account) || !signsIn(action.account) ||
                     (!isPrimary(action.session) && !accounts_->linked(session->info.aiName, action.account)) ||
                     signedIn_.contains(action.account)) {
                     if (why) *why = "The selected session or its sign-in changed. Use the current account's sign-in.";

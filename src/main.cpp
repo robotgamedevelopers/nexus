@@ -487,7 +487,7 @@ bool open(void* context, PrStudioWindow* window) {
 #ifdef __APPLE__
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
-        trackForegroundPriority(surface, a.view.hide, a.view.windowApp.surface.flags.foreground_priority);
+        trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
 #endif
     const auto power = prAppPower(prStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;

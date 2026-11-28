@@ -54,7 +54,20 @@ int main() {
         const auto boosted = before == TASK_FOREGROUND_APPLICATION || before == TASK_BACKGROUND_APPLICATION ||
             before == TASK_DEFAULT_APPLICATION ? TASK_FOREGROUND_APPLICATION : before;
         const PrSurface surface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)window.contentView};
-        nexus::trackForegroundPriority(surface, {}, true);
+        int hides = 0;
+        nexus::trackForegroundPriority(surface, [&] { ++hides; }, true);
+        auto center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center postNotificationName:NSWorkspaceDidActivateApplicationNotification object:nil
+                        userInfo:@{NSWorkspaceApplicationKey: NSRunningApplication.currentApplication}];
+        if (hides) return 20;
+        auto other = NSWorkspace.sharedWorkspace.runningApplications;
+        for (NSRunningApplication* app in other) {
+            if (app.processIdentifier == NSRunningApplication.currentApplication.processIdentifier) continue;
+            [center postNotificationName:NSWorkspaceDidActivateApplicationNotification object:nil
+                                userInfo:@{NSWorkspaceApplicationKey: app}];
+            if (hides != 1) return 21;
+            break;
+        }
         if (role() != boosted) return 1;
         nexus::updateForegroundPriority(surface, false);
         if (role() != before) return 2;

@@ -1,4 +1,6 @@
 #include "frame_host.h"
+#include "style.h"
+#include "login_preparation.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -585,7 +587,6 @@ void FrameHost::pollLink() {
             pendingClaims_.clear();
             signInSelections_.clear();
             pendingLogins_.clear();
-            loginPreparations_.clear();
             signInFeedback_.clear();
             signIn.lost();
         }
@@ -601,7 +602,6 @@ void FrameHost::pollLink() {
         }
     }
     phase = s.phase;
-    prepareLogin();
     settleLogin();
     refreshPicker();
     heardMsAgo = s.heardMsAgo;
@@ -713,7 +713,6 @@ void FrameHost::selectSignInAccount() {
 // The account whose sign-in page this window opens for the AI that shows: one /login signs in, else the account the
 // AI's session is on.
 std::optional<std::string> FrameHost::signInTarget() const {
-    if (loginPreparations_.contains(selectedSession())) return std::string{};
     if (const auto it = pendingLogins_.find(selectedSession()); it != pendingLogins_.end())
         return it->second.account;
     const auto* choice = activeChoice();
@@ -726,10 +725,6 @@ sync::SessionId FrameHost::selectedSession() const {
 }
 
 bool FrameHost::activateSignIn() {
-    if (loginPreparations_.contains(selectedSession())) {
-        signInFeedback_[selectedSession()] = "Finish or cancel the account switch before signing in.";
-        return true;
-    }
     if (view->accountPicker) return true;
     if (!link) return false;
     if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) {
@@ -797,11 +792,12 @@ void FrameHost::refreshPicker() {
         picker.reset();
 }
 
-void FrameHost::setAccount(sync::SessionId session, const std::string& target) {
+void FrameHost::setAccount(sync::SessionId session, const std::string& target, const std::string& previous) {
     if (!link) return;
     sync::Action action;
     action.kind = sync::ActionKind::SetAccount;
     action.session = session;
+    action.account = previous;
     action.text = target;
     const auto number = link->send(std::move(action));
     if (accountState_.nextAction()) accountSelections_[session] = number;
@@ -850,7 +846,6 @@ void FrameHost::pickerCommand(const std::string& command) {
 }
 
 std::optional<AccountPicker> FrameHost::previewAccounts(int direction) const {
-    if (loginPreparations_.contains(selectedSession())) return std::nullopt;
     if (phase != sync::LinkPhase::Connected || (view->secrets && view->secrets->showing())) return std::nullopt;
     const auto* roster = activeAccountRoster();
     if (!roster) return std::nullopt;
@@ -870,12 +865,13 @@ const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
 }
 
 // Claim enrollment for the selected account, or request the server's saved-account switch from /account.
-std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account) {
+std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string& account, const std::string& ai) {
     if (!link) return 0;
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
     action.account = account;
+    action.aiName = ai;
     action.session = session;
     action.request = 0;
     action.text = signIn.opener.token();
@@ -883,140 +879,8 @@ std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string
     return link->send(std::move(action));
 }
 
-// An explicit /login retires the previous saved login before selecting and enrolling the requested account.
-void FrameHost::startLogin(const std::string& account) {
-    if (!link || phase != sync::LinkPhase::Connected || !model->tab_count()) {
-        signInFeedback_[selectedSession()] = "Reconnect to the Nexus server to sign in.";
-        return;
-    }
-    if (loginPreparations_.contains(selectedSession())) {
-        signInFeedback_[selectedSession()] = "Finish or cancel the current account switch first.";
-        return;
-    }
-    const auto session = mirror.session(model->tab(model->active()).id);
-    const auto* current = accountState_.find(session);
-    const auto* roster = activeAccountRoster();
-    if (!current || !roster || accountSelections_.contains(session)) return;
-    const auto target = std::find_if(roster->accounts.begin(), roster->accounts.end(),
-        [&](const auto& a) { return a.name == account && pickable(a); });
-    if (target == roster->accounts.end()) return;
-    if (current->info.account == account) {
-        activateSignIn(); // Retrying the selected account is not a switch and preserves its accepted callback.
-        return;
-    }
-    if (!accountState_.nextAction()) {
-        signInFeedback_[selectedSession()] = "Update the Nexus server before switching logins; this server cannot confirm account actions.";
-        return;
-    }
-    if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_[selectedSession()] = "Open Nexus on the server machine to sign in to " + accountShownAs(*target) + ".";
-        return;
-    }
-    for (const auto& name : {current->info.account, account}) {
-        const auto* offer = offerFor(name);
-        if (offer && !offer->opener.empty() && offer->opener != signIn.opener.token()) {
-            signInFeedback_[selectedSession()] = "Finish this account's sign-in in the other Nexus window first.";
-            return;
-        }
-        if (offer && !offer->opener.empty() && offer->id != signIn.opener.gate() && !offer->cancelSupported) {
-            signInFeedback_[selectedSession()] = "A sign-in is still starting or finishing. Wait for its result, then retry /login.";
-            return;
-        }
-    }
-    pendingLogins_.erase(session);
-    signInSelections_.erase(session);
-    signIn.choose(""); // Preserve an accepted callback; otherwise cancel the previous browser flow.
-    loginPreparations_.emplace(session, LoginPreparationState{session, current->info.account, account,
-        LoginPreparation(current->info.harness == "claude")});
-    signInFeedback_[selectedSession()] = "Signing out before switching accounts…";
-    prepareLogin();
-}
-
-void FrameHost::prepareLogin(bool browserConfirmed) {
-    const auto preparation = loginPreparations_.find(selectedSession());
-    if (preparation == loginPreparations_.end()) return;
-    auto& p = preparation->second;
-    using Phase = LoginPreparation::Phase;
-    const auto* session = accountState_.find(p.session);
-    const auto* roster = rosterOf(p.session);
-    const sync::AccountChoice *previous = nullptr, *target = nullptr;
-    if (roster) for (const auto& a : roster->accounts) {
-        if (a.name == p.previous) previous = &a;
-        if (a.name == p.target) target = &a;
-    }
-    const auto before = p.machine.phase();
-    bool success = p.signedOut;
-    if (before == Phase::SigningOut && session) {
-        for (auto n = std::max(p.noticeFrom, session->first); n < session->total(); ++n) {
-            const auto& entry = *session->entries[n - session->first];
-            if (entry.kind == EntryKind::Notice && entry.text == "Signed out of " + p.previous + " in Nexus.")
-                success = true;
-        }
-    }
-    const bool active = model->tab_count() && mirror.session(model->tab(model->active()).id) == p.session;
-    bool busy = false;
-    for (const auto& name : {p.previous, p.target}) {
-        const auto* offer = offerFor(name);
-        if (offer && !offer->opener.empty()) busy = true;
-    }
-    const bool beforeSelection = before == Phase::Waiting || before == Phase::SigningOut;
-    const auto after = p.machine.step({
-        .valid = phase == sync::LinkPhase::Connected && active && session && target && pickable(*target) &&
-            (p.previous.empty() || previous) &&
-            (!beforeSelection || session->info.account == p.previous),
-        .busy = busy,
-        .acknowledged = p.action ? accountState_.nextAction() > p.action : p.previous.empty(),
-        .signedOut = p.previous.empty() || (success && previous && previous->needsSignIn),
-        .selected = session && session->info.account == p.target,
-        .confirmed = browserConfirmed,
-    });
-    if (after == before) {
-        if (after == Phase::Browser && (view->accounts.dialog != AccountMenuView::Dialog::BrowserLogout ||
-                view->accounts.dialogTab != model->tab(model->active()).id)) {
-            view->accounts.dialog = AccountMenuView::Dialog::BrowserLogout;
-            view->accounts.dialogTab = model->tab(model->active()).id;
-            view->accounts.dialogShown = false;
-        }
-        return;
-    }
-    if (after == Phase::SigningOut) {
-        if (p.previous.empty()) { prepareLogin(); return; }
-        p.noticeFrom = session->total();
-        sync::Action action;
-        action.kind = sync::ActionKind::SignOut;
-        action.session = p.session;
-        action.account = p.previous;
-        p.action = link->send(std::move(action));
-        accountSelections_[p.session] = p.action;
-    } else if (after == Phase::Selecting) {
-        p.signedOut = true;
-        sync::Action action;
-        action.kind = sync::ActionKind::SetAccount;
-        action.session = p.session;
-        action.text = p.target;
-        p.action = link->send(std::move(action));
-        accountSelections_[p.session] = p.action;
-    } else if (after == Phase::Browser) {
-        signInFeedback_[p.session].clear();
-        view->accounts.dialog = AccountMenuView::Dialog::BrowserLogout;
-        view->accounts.dialogTab = model->tab(model->active()).id;
-        view->accounts.dialogShown = false;
-        if (view->openBrowserLogout) view->openBrowserLogout();
-    } else if (after == Phase::Ready) {
-        const auto account = p.target;
-        loginPreparations_.erase(preparation);
-        view->accounts.dialog = AccountMenuView::Dialog::None;
-        enrollSelected(account);
-    } else if (after == Phase::Failed) {
-        const auto owner = p.session;
-        loginPreparations_.erase(preparation);
-        view->accounts.dialog = AccountMenuView::Dialog::None;
-        signInFeedback_[owner] = "The account switch stopped because the server did not confirm it or the selection changed. "
-                        "Check the latest notice, then retry /login.";
-    }
-}
-
-void FrameHost::enrollSelected(const std::string& account) {
+// Enroll the named slot independently of the account serving this conversation.
+void FrameHost::startLogin(const std::string& account, bool select) {
     if (!link || phase != sync::LinkPhase::Connected || !model->tab_count()) {
         signInFeedback_[selectedSession()] = "Reconnect to the Nexus server to sign in.";
         return;
@@ -1028,8 +892,16 @@ void FrameHost::enrollSelected(const std::string& account) {
     const auto it = std::find_if(roster->accounts.begin(), roster->accounts.end(),
                                  [&](const auto& a) { return a.name == account; });
     if (it == roster->accounts.end() || !pickable(*it)) return;
-    if (!it->needsSignIn) { signInFeedback_[selectedSession()].clear(); return; }
-    if (current->info.account != account) return;
+    if (select && accountSelections_.contains(session)) return;
+    if (!it->needsSignIn) {
+        signInFeedback_[session].clear();
+        if (select && current->info.account != account) setAccount(session, account, current->info.account);
+        return;
+    }
+    if (const auto pending = pendingLogins_.find(session); pending != pendingLogins_.end() && pending->second.account != account) {
+        signInFeedback_[session] = "Finish the pending account sign-in first.";
+        return;
+    }
     if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
         signInFeedback_[selectedSession()] = "Open Nexus on the server machine to sign in to " + accountShownAs(*it) + ".";
         return;
@@ -1039,22 +911,31 @@ void FrameHost::enrollSelected(const std::string& account) {
         signInFeedback_[selectedSession()] = "This sign-in is open in another nexus window.";
         return;
     }
+    if (pendingClaims_.contains(account)) {
+        if (offer && offer->opener == signIn.opener.token()) signInFeedback_[session] = signIn.reopen(*offer);
+        return;
+    }
     auto& login = pendingLogins_[session];
-    login = {account};
+    login = {account, select ? std::optional(current->info.account) : std::nullopt};
     signIn.choose(account);
     signInFeedback_[selectedSession()] = "Signing in to " + accountShownAs(*it) + "…";
     if (offer && offer->opener == signIn.opener.token()) {
         signInFeedback_[selectedSession()] = signIn.reopen(*offer);
         return;
     }
-    if (pendingClaims_.contains(account)) return;
-    login.action = claimAccount(session, account);
+    login.action = claimAccount(session, account, current->info.aiName);
     pendingClaims_[account] = {0, login.action};
 }
 
-// Enrollment completes only when the server confirms both the selected account and its verified login.
+// The roster confirms enrollment for the chosen slot, independently of session selection.
 void FrameHost::settleLogin() {
-    const auto id = selectedSession();
+    for (auto it = pendingLogins_.begin(); it != pendingLogins_.end();) {
+        const auto id = (it++)->first;
+        settleLogin(id);
+    }
+}
+
+void FrameHost::settleLogin(sync::SessionId id) {
     const auto login = pendingLogins_.find(id);
     if (login == pendingLogins_.end()) return;
     const auto& account = login->second.account;
@@ -1070,17 +951,20 @@ void FrameHost::settleLogin() {
         pendingLogins_.erase(login);
         return;
     }
-    if (session->info.account == account && !choice->needsSignIn) {
+    const auto* offer = offerFor(account);
+    const auto outcome = slotEnrollment(choice->needsSignIn,
+        login->second.action && accountState_.nextAction() > login->second.action,
+        offer && offer->opener == signIn.opener.token());
+    if (outcome == SlotEnrollment::Verified) {
+        if (login->second.switchFrom == session->info.account && account != session->info.account &&
+            !accountSelections_.contains(id))
+            setAccount(id, account, session->info.account);
         pendingLogins_.erase(login);
         signInFeedback_[id].clear();
-        return;
-    }
-    const auto* offer = offerFor(account);
-    if (choice->needsSignIn && login->second.action && accountState_.nextAction() > login->second.action &&
-            (!offer || offer->opener != signIn.opener.token())) {
+    } else if (outcome == SlotEnrollment::Failed) {
         pendingClaims_.erase(account);
         pendingLogins_.erase(login);
-        signInFeedback_[id] = "The sign-in to " + accountShownAs(*choice) + " did not finish. This account remains selected; retry /login.";
+        signInFeedback_[id] = "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.";
     }
 }
 
@@ -1097,7 +981,6 @@ void FrameHost::wireAccountMenu() {
         return roster ? accountLoginRows(*roster) : std::vector<AccountMenuRow>{};
     };
     view->switchAccount = [this](const std::string& account) {
-        if (loginPreparations_.contains(selectedSession())) return;
         if (phase != sync::LinkPhase::Connected || !model->tab_count()) return;
         const auto* roster = activeAccountRoster();
         const auto* session = accountState_.find(mirror.session(model->tab(model->active()).id));
@@ -1106,20 +989,10 @@ void FrameHost::wireAccountMenu() {
                                      [&](const auto& a) { return a.name == account; });
         if (it == roster->accounts.end() || !pickable(*it) || it->needsSignIn) return;
         view->accountPicker.reset();
-        const auto number = claimAccount(session->id, account);
-        if (accountState_.nextAction()) accountSelections_[session->id] = number;
+        setAccount(session->id, account, session->info.account);
     };
+    view->selectAccount = [this](const std::string& account) { startLogin(account, true); };
     view->loginAccount = [this](const std::string& account) { startLogin(account); };
-    view->browserLogoutConfirmed = [this] { prepareLogin(true); };
-    view->cancelLoginPreparation = [this] {
-        const auto owner = selectedSession();
-        if (!loginPreparations_.erase(owner)) return;
-        signInFeedback_[owner] = "Sign-in cancelled. The previous saved login is not restored.";
-    };
-    view->openBrowserLogout = [this] {
-        if (signIn.openUrl) signIn.openUrl("https://claude.ai/");
-        else signInFeedback_[selectedSession()] = "Open claude.ai in your browser and sign out before continuing.";
-    };
     view->logoutTarget = [this](std::string& account, std::string& shown, std::string& next) {
         if (!link || phase != sync::LinkPhase::Connected) {
             view->problem = "Reconnect to the Nexus server before signing out.";
@@ -1149,8 +1022,7 @@ void FrameHost::wireAccountMenu() {
         // The server applies the actions in order: the sign-out leaves the session on its account, asking for its
         // sign-in; the claim of the next signed-in account then switches it there at once.
         if (!next.empty()) {
-            const auto number = claimAccount(session, next);
-            if (accountState_.nextAction()) accountSelections_[session] = number;
+            setAccount(session, next);
         }
         return true;
     };
@@ -1302,8 +1174,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     signIn.activeTab = [this]() -> std::pair<sync::SessionId, std::string> {
         if (!model->tab_count()) return {0, std::string()};
         const auto session = mirror.session(model->tab(model->active()).id);
-        const auto* choice = activeChoice();
-        return {session, choice ? choice->name : std::string()};
+        return {session, signInTarget().value_or(std::string{})};
     };
     signIn.serverArg = serverHost;
     signIn.local = localHostName();
@@ -1332,7 +1203,6 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         return "No conversation with " + service + " is available on the server. The buffer is kept.";
     };
     view->accountCommand = [this](const std::string& command) {
-        if (loginPreparations_.contains(selectedSession())) return;
         if (phase != sync::LinkPhase::Connected || !activeAccountRoster())
             return;
         const auto session = mirror.session(model->tab(model->active()).id);
@@ -1342,10 +1212,6 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         setAccount(session, "+" + command);
     };
     view->signOut = [this] {
-        if (loginPreparations_.contains(selectedSession())) {
-            signInFeedback_[selectedSession()] = "Finish or cancel the current account switch first.";
-            return false;
-        }
         if (!link || phase != sync::LinkPhase::Connected) {
             view->problem = "Reconnect to the Nexus server before signing out.";
             return false;
@@ -1480,7 +1346,6 @@ void FrameHost::showState(const sync::Sessions& state, bool lost) {
 void FrameHost::pollBackground() {
     if (!view || !model) return;
     pollLink();
-    prepareLogin();
     settleLogin();
     const auto id = selectedSession();
     if (const auto it = signInSelections_.find(id); it != signInSelections_.end() && !accountSelections_.contains(id)) {
@@ -1724,7 +1589,7 @@ bool FrameHost::event(const PrAppEvent& e) {
     // A modal owns all input, including mouse presses over transcript text underneath it.
     // Let Prax route it before the transcript selection, composer, board or terminal can consume anything.
     auto& menu = view->accounts;
-    if (menu.dialog == AccountMenuView::Dialog::Login && !menu.dialogRows.empty() &&
+    if (menu.slotPicker() && !menu.dialogRows.empty() &&
             (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp)) {
         const auto matches = [&](std::string_view chord) {
             PrAppKey key{};
@@ -1745,7 +1610,16 @@ bool FrameHost::event(const PrAppEvent& e) {
     }
     if (view->accounts.dialog != AccountMenuView::Dialog::None ||
             (view->serverChoice && view->serverChoice->asking())) return false;
-    watchTap(e);
+    const bool selected = view->selection.hasAI();
+    if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
+            e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
+            ((e.modifiers & ~PrAppModifierFlag_CapsLock) == style::kCommand ||
+             (e.modifiers & ~PrAppModifierFlag_CapsLock) == PrAppModifierFlag_Control)) {
+        if (view->copy) view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); }));
+        return true;
+    }
+    if (selected && (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste)) view->selection.clear();
+    if (!selected || e.kind != PrAppEventKind_KeyDown) watchTap(e);
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
     // reaches the sprint tab's page or a terminal's shell, so a value typed or pasted goes only to the field.
     if (view->secrets != nullptr && view->secrets->showing() != nullptr) {
@@ -1773,6 +1647,13 @@ bool FrameHost::event(const PrAppEvent& e) {
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
         const bool output = view->selection.event(e, view->transcript, view->copy, view->openLink);
+        if (output && view->selection.hasAI() && ui) {
+            view->promptDismissed = true;
+            tapTab_ = model->tab(model->active()).id;
+            prUiSetFocus(ui, kPrLayoutNodeNone);
+            prUiRequestFrame(ui);
+            return true;
+        }
         if (routePromptPointer(*view, ui, e) || output) return true;
     }
     if (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) {

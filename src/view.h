@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@
 #include "pr/text_font.h"
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
+#include "pr/kit_collection.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_tree.h"
 #include "pr/ui.h"
@@ -164,7 +166,7 @@ struct TranscriptItems {
 // docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
 // sees it; the menu draws below the tab's highlight and changes nothing about the tab.
 struct AccountMenuView {
-    enum class Dialog : std::uint8_t { None, Account, Login, Logout, BrowserLogout };
+    enum class Dialog : std::uint8_t { None, Account, Login, Select, Logout };
     AccountMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it is open
     std::vector<AccountMenuRow> rows;           // the rows it opened with
@@ -176,6 +178,7 @@ struct AccountMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
     std::size_t loginHighlighted = 0;           // keyboard selection in the centered sign-in card
+    bool slotPicker() const { return dialog == Dialog::Login || dialog == Dialog::Select; }
     bool dialogShown = false;                   // a dialog showed last round
     std::size_t dialogTab = ~std::size_t(0);    // the Tab::id it was opened on
     std::vector<AccountMenuRow> dialogRows;     // its rows
@@ -199,10 +202,8 @@ struct View {
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
     std::function<std::vector<AccountMenuRow>()> accountLoginRows;  // all linked accounts, including saved logins
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
-    std::function<void(const std::string&)> loginAccount;           // sign out, select, then enroll this account
-    std::function<void()> browserLogoutConfirmed;
-    std::function<void()> cancelLoginPreparation;
-    std::function<void()> openBrowserLogout;
+    std::function<void(const std::string&)> loginAccount;
+    std::function<void(const std::string&)> selectAccount;
     // /logout: the active AI's current account, its email, and where the AI goes after (empty: the sign-in prompt).
     std::function<bool(std::string&, std::string&, std::string&)> logoutTarget;
     std::function<bool()> logout;                                   // signs out and moves the AI, as the dialog says
@@ -232,6 +233,12 @@ struct View {
     double lastInput = -100;
     std::function<void(bool)> setQuiet;
     ChatMarkdownCache markdown;
+    struct TableFrame {
+        std::vector<std::string> headings;
+        std::vector<PrKitTableColumn> columns;
+    };
+    std::deque<TableFrame> tableFrames; // column descriptors stay alive for the entire Prax round
+
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
     ChatSelection selection;
@@ -430,6 +437,7 @@ bool windowWantsFrame(const View& view);
 // first in a strip of its own, which nothing is dragged into or out of, and shows its page (or the line that says why
 // there is none) with no prompt. A terminal tab shows its terminal in place of the transcript and the prompt; terminals
 // that do not show are serviced, and one whose shell ended closes.
+std::vector<std::string> selectedReplyParts(View& view, size_t entry);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
 // The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A press on the
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press

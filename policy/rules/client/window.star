@@ -58,7 +58,8 @@ _COMMAND_HELP = {
     "/goal off": "Stop future goal repetitions and remove its orange bubble. Command–Delete does this too.",
     "/compact": "Compact the current conversation context.",
     "/account": "Choose this AI's account: its signed-in accounts, and signing in to another.",
-    "/login": "Sign out the current account before signing in to the selected account. A failed login does not restore the old account.",
+    "/select [email]": "Select an account for this conversation. Omit the email to choose from this AI’s slots.",
+    "/login": "Choose a configured account slot to sign in. Other saved logins stay available.",
     "/logout": "Sign out of this AI's account and delete its saved login, after a confirm that names the email.",
     "/quiet": "Mute nexus sounds.",
     "/quiet off": "Turn sounds back on.",
@@ -135,6 +136,10 @@ def _panels(state):
     return panels
 
 def handle(event, state, config):
+    if event == "quote_width":
+        return config.get("quote_style", {}).get("outline_width", 3)
+    if event == "quote_marks":
+        return config.get("quote_style", {}).get("show_marks", False)
     if event == "overlay":
         return config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     if event == "lock":
@@ -154,8 +159,7 @@ def handle(event, state, config):
                 shortcuts = _bind(shortcuts, chord, ["select_prompt", edge])
             for chord, command in config.get("account_shortcuts", {}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_command", command])
-            default_picker = {} if "account_shortcuts" in config else {"Command+ArrowUp": "previous", "Command+ArrowDown": "next"}
-            for chord, command in config.get("account_picker_shortcuts", default_picker).items():
+            for chord, command in config.get("account_picker_shortcuts", {}).items():
                 if config.get("centered_account_menu", False) and not state.get("account_picker_open") and not state.get("needs_sign_in") and command in ["previous", "next"]:
                     command = "open"
                 shortcuts = _bind(shortcuts, chord, ["account_picker", command])
@@ -232,7 +236,7 @@ def handle(event, state, config):
         if state.get("account_picker_open", False):
             if config.get("centered_account_menu", False):
                 panels = ["transcript", "account", "prompt"]
-            for chord, command in config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Command+ArrowUp": "previous", "Command+ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}).items():
+            for chord, command in config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_picker", command])
         account = state.get("sign_in_account") or {}
         provider = account.get("provider", "")
@@ -339,8 +343,23 @@ def handle(event, state, config):
                 if not any([b[0] == chord and b[1] in ["account_picker", "account_action", "account_command"] for b in window["shortcuts"]]):
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["scroll_transcript", direction])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
-            command = state.get("ui", {}).get("draft", "").strip()
-            if command in ["/account", "/login"]:
+            ui = state.get("ui", {})
+            saved = ui.get("signed_in_accounts", [])
+            current = ui.get("current", "")
+            if saved and (not ui.get("draft") or ui.get("output_focused")):
+                for chord, step in config.get("account_switch_keys", {"ArrowUp": -1, "ArrowDown": 1}).items():
+                    if step in [-1, 1]:
+                        index = (saved.index(current) + step) % len(saved) if current in saved else (0 if step > 0 else -1)
+                        if saved[index] != current:
+                            window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
+            if ui.get("ai_selection"):
+                for chord, op in config.get("output_selection_keys", {"Shift+ArrowUp":"previous", "Shift+ArrowDown":"next", "Escape":"dismiss"}).items():
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["output_selection", op])
+            command = ui.get("draft", "").strip()
+            if command.split()[:1] == ["/select"]:
+                for chord in ["Enter", "Command+Enter"]:
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
+            elif command in ["/account", "/login"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", command[1:]])
             for chord in config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]):
@@ -391,9 +410,9 @@ def handle(event, state, config):
                 ("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}, "Select previous / next tab"),
                 ("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}, "Select from the prompt cursor to the start / end of the whole prompt"),
                 ("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, "Move the current tab left / right"),
-                ("account_picker_shortcuts", {"Command+ArrowUp": "previous", "Command+ArrowDown": "next"}, "Open / navigate the account picker (⌘↑ / ⌘↓)"),
+                ("account_picker_shortcuts", {}, "Open the account picker"),
                 ("transcript_scroll_keys", {"Command+ArrowUp": "top", "Command+ArrowDown": "bottom", "Control+ArrowUp": "top", "Control+ArrowDown": "bottom", "PageUp": "page_up", "PageDown": "page_down"}, "Scroll the transcript"),
-                ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Command+ArrowUp": "previous", "Command+ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker"),
+                ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker"),
                 ("clear_draft_keys", ["Command+Backspace", "Command+Delete"], "Clear the draft and held message, and stop the active goal"),
                 ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown"),
             ]

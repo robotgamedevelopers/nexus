@@ -32,7 +32,6 @@
 
 #include "hitch.h"
 #include "link_port.h"
-#include "login_preparation.h"
 #include "model.h"
 #include "sync/actions.h"
 #include "sync/client.h"
@@ -293,25 +292,17 @@ private:
     // /login after preparation: the selected session/account waiting for verified enrollment.
     struct PendingLogin {
         std::string account;
+        std::optional<std::string> switchFrom;
         std::uint64_t action = 0;
     };
     std::map<sync::SessionId, PendingLogin> pendingLogins_;
-    struct LoginPreparationState {
-        sync::SessionId session;
-        std::string previous, target;
-        LoginPreparation machine;
-        std::uint64_t action = 0, noticeFrom = 0;
-        bool signedOut = false;
-    };
-    std::map<sync::SessionId, LoginPreparationState> loginPreparations_;
-    void prepareLogin(bool browserConfirmed = false);
-    void enrollSelected(const std::string& account);
     std::string logoutNext_;    // /logout: the account the AI moves to after, chosen as the dialog opened
     const sync::ServerAI* rosterOf(sync::SessionId session) const;
     std::optional<std::string> signInTarget() const;
-    std::uint64_t claimAccount(sync::SessionId session, const std::string& account);
-    void startLogin(const std::string& account);
+    std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai);
+    void startLogin(const std::string& account, bool select = false);
     void settleLogin();
+    void settleLogin(sync::SessionId id);
     void wireAccountMenu();
     const sync::AccountChoice* activeChoice() const;
     const sync::SignInOffer* offerFor(const std::string& account) const;
@@ -320,7 +311,7 @@ private:
     std::optional<AccountPicker> previewAccounts(int direction) const;
     void pickerCommand(const std::string& command);
     void chooseAccount(std::string account);
-    void setAccount(sync::SessionId session, const std::string& target);
+    void setAccount(sync::SessionId session, const std::string& target, const std::string& previous = {});
     bool activateSignIn();
     const sync::ServerAI* activeAccountRoster() const;
     void wire();

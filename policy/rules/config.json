@@ -15,10 +15,9 @@
     "row_height": 44,
     "tab_move_threshold": 12
   },
-  "account_picker_shortcuts": {
-    "Command+ArrowDown": "next",
-    "Command+ArrowUp": "previous"
-  },
+  "account_picker_shortcuts": {},
+  "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1},
+  "quote_style": {"show_marks": false, "outline_width": 3},
   "auto_accounts": true,
   "centered_account_menu": true,
   "hold_on_enter": true,

@@ -280,7 +280,7 @@ void pressSlideAndLiftSwitches() {
     CHECK(w.view.accounts.gesture.hovered() == std::optional<std::size_t>(1));
     w.lift(row2);
     CHECK(!w.menuShows());
-    CHECK((w.switches() == std::vector<std::string>{"7:a2"}));
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
     CHECK(w.model.tab(w.model.active()).name == "rowan");
 }
 
@@ -323,7 +323,7 @@ void downThenAcrossStaysTheMenu() {
     CHECK(w.menuShows());
     CHECK(w.view.accounts.gesture.hovered() == std::optional<std::size_t>(1));
     w.lift(across);
-    CHECK((w.switches() == std::vector<std::string>{"7:a2"}));
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
     CHECK(w.tabOf("rowan") == order);
 }
 
@@ -571,7 +571,7 @@ void loginCardUsesTheOriginalLayout() {
         CHECK(w.switches().empty());
         w.enter();
         CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-        CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.switches().empty());
+        CHECK(w.switches() == std::vector<std::string>{"7:a3"});
     }
     Window pointer;
     pointer.command("/login");
@@ -581,7 +581,7 @@ void loginCardUsesTheOriginalLayout() {
         const auto at = pointer.centre(pointer.view.accountRows.back());
         pointer.press(at);
         pointer.lift(at);
-        CHECK(pointer.link.sent.back().kind == sync::ActionKind::SignOut && pointer.switches().empty());
+        CHECK(pointer.switches() == std::vector<std::string>{"7:a3"});
     }
 }
 
@@ -615,7 +615,7 @@ void overlayKeepsDialogsInsideItsWindow() {
     overlay.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Up, PrAppKeyCode_ArrowUp));
     overlay.frame();
     overlay.enter();
-    CHECK(overlay.link.sent.back().kind == sync::ActionKind::SignOut && overlay.switches().empty());
+    CHECK(overlay.switches() == std::vector<std::string>{"7:a3"});
     CHECK(prUiViewports(overlay.ui, nullptr, 0) == 0);
 }
 
@@ -641,92 +641,51 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     CHECK(!w.host.event(up));
     prUiPushEvent(w.ui, kPrUiViewportMain, &up);
     w.frame();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.switches().empty());
+    CHECK(w.switches() == std::vector<std::string>{"7:a3"});
 }
 
-// The real UI starts one ordered preparation; server refusal or an unacknowledged action cannot advance it.
-void loginSignsOutThenSwitches() {
+void selectChoosesTheSessionSlot() {
+    Window direct;
+    direct.command("/select " + kLong);
+    CHECK(direct.switches() == std::vector<std::string>{"set:7:a2"});
+
+    Window invalid;
+    invalid.command("/select unknown@example.test");
+    CHECK(invalid.switches().empty());
+    CHECK(!invalid.view.problem.empty());
+    CHECK(invalid.model.tab(invalid.model.active()).draft == "/select unknown@example.test");
+
+    Window picker;
+    picker.command("/select");
+    picker.frame();
+    CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::Select);
+    CHECK(picker.view.accountRows.size() == 3);
+    if (picker.view.accountRows.size() != 3) return;
+    auto point = picker.centre(picker.view.accountRows.back());
+    picker.press(point);
+    picker.lift(point);
+    CHECK(picker.switches() == std::vector<std::string>{"7:a3"});
+    picker.model.select_tab(picker.tabOf("stella"));
+    picker.rowan.back().needsSignIn = false;
+    picker.publish();
+    picker.frame();
+    CHECK((picker.switches() == std::vector<std::string>{"7:a3", "set:7:a3"}));
+}
+
+void loginEnrollsOnlyItsSlot() {
     Window w;
-    std::vector<std::string> pages;
-    w.host.signIn.openUrl = [&](const std::string& url) { pages.push_back(url); };
+    w.view.loginAccount("a2"); // Already enrolled.
+    CHECK(w.switches().empty());
     w.view.loginAccount("a3");
-    const auto count = w.link.sent.size();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.link.sent.back().account == "a1");
-    w.view.loginAccount("a2"); // A second click cannot overlap the mutation already sent.
-    w.frame();
-    CHECK(w.link.sent.size() == count && pages.empty());
-    w.rowan[0].needsSignIn = true;
-    w.notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of a1 in Nexus."));
-    w.publish();
-    w.frame();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount && w.link.sent.back().text == "a3");
-    CHECK(pages.empty()); // Sending selection is not its acknowledgment.
-    w.current = "a3";
-    w.publish();
-    w.frame();
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::BrowserLogout);
-    CHECK((pages == std::vector<std::string>{"https://claude.ai/"}));
-    w.model.select_tab(w.tabOf("stella"));
-    w.frame(); w.frame();
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    w.view.cancelLoginPreparation();
-    w.view.browserLogoutConfirmed();
-    w.model.select_tab(w.tabOf("rowan"));
-    w.frame(); w.frame();
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::BrowserLogout);
-    CHECK(pages.size() == 1);
-    const auto selected = w.link.sent.size();
-    w.view.activateSignIn();
-    w.frame();
-    CHECK(w.link.sent.size() == selected && pages.size() == 1);
-    w.view.browserLogoutConfirmed();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "a3");
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    w.offers = {sync::SignInOffer{.id = 4, .account = "a3", .provider = "claude", .opener = w.host.signIn.opener.token()}};
-    w.publish();
-    w.frame();
-    CHECK(!w.view.signInFeedback(w.model.tab(w.model.active()).id).empty()); // Merely selecting a3 is not a completed login.
-    w.offers.clear();
-    w.publish();
-    w.frame();
-    CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).find("did not finish") != std::string::npos);
-    CHECK(w.current == "a3" && w.rowan[0].needsSignIn);
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim); // Failure never requests a fallback.
-}
-
-void refusedSignOutStopsLogin() {
-    for (const bool alreadyUnsigned : {false, true}) {
-        Window w;
-        w.rowan[0].needsSignIn = alreadyUnsigned;
-        // An OLD success notice must not count as this request's success.
-        w.notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of a1 in Nexus."));
-        w.publish(); w.frame();
-        w.view.loginAccount("a3");
-        const auto count = w.link.sent.size();
-        w.publish(); w.frame(); // Acknowledged but refused: no new success notice.
-        CHECK(w.link.sent.size() == count && w.link.sent.back().kind == sync::ActionKind::SignOut);
-        CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).find("switch stopped") != std::string::npos);
-        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    }
-}
-
-void cancelledBrowserLogoutNeverStartsEnrollment() {
-    Window w;
     w.view.loginAccount("a3");
-    w.rowan[0].needsSignIn = true;
-    w.notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of a1 in Nexus."));
-    w.publish(); w.frame();
-    w.current = "a3";
-    w.publish(); w.frame();
-    const auto count = w.link.sent.size();
-    w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
-    w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
-    w.frame(); w.frame();
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    CHECK(w.link.sent.size() == count);
-    CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).find("cancelled") != std::string::npos);
-    w.view.browserLogoutConfirmed(); // A stale UI action cannot revive the cancelled preparation.
-    CHECK(w.link.sent.size() == count);
+    CHECK(w.switches() == std::vector<std::string>{"7:a3"});
+    CHECK(w.link.sent.back().aiName == "rowan");
+    w.rowan[2].needsSignIn = false;
+    w.publish();
+    w.frame();
+    CHECK(w.current == "a1" && !w.rowan[0].needsSignIn && !w.rowan[1].needsSignIn);
+    CHECK(w.host.signIn.activeAccount == "a1");
+    for (const auto& action : w.link.sent) CHECK(action.kind != sync::ActionKind::SignOut);
 }
 
 // /logout asks first, naming the email; only the confirm signs out (SignOut naming the session and the account), and
@@ -742,12 +701,12 @@ void logoutConfirmsThenMoves() {
     std::size_t signOut = w.link.sent.size(), move = w.link.sent.size();
     for (std::size_t i = 0; i < w.link.sent.size(); ++i) {
         if (w.link.sent[i].kind == sync::ActionKind::SignOut) signOut = i;
-        if (w.link.sent[i].kind == sync::ActionKind::SignInClaim) move = i;
+        if (w.link.sent[i].kind == sync::ActionKind::SetAccount) move = i;
     }
     CHECK(signOut < w.link.sent.size() && w.link.sent[signOut].account == "a1" && w.link.sent[signOut].session == kRowan);
-    CHECK(move < w.link.sent.size() && move > signOut && w.link.sent[move].account == "a2" &&
+    CHECK(move < w.link.sent.size() && move > signOut && w.link.sent[move].text == "a2" &&
           w.link.sent[move].request == 0);
-    CHECK((w.switches() == std::vector<std::string>{"7:a2"}));
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
 }
 
 // /logout of the only signed-in account: the AI is left to the sign-in prompt, with no move. Plant: move anyway.
@@ -797,9 +756,8 @@ int main() {
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();
     loginMouseClickDoesNotSelectTheTranscript();
-    loginSignsOutThenSwitches();
-    refusedSignOutStopsLogin();
-    cancelledBrowserLogoutNeverStartsEnrollment();
+    selectChoosesTheSessionSlot();
+    loginEnrollsOnlyItsSlot();
     logoutConfirmsThenMoves();
     logoutOfTheLastAccountMovesNowhere();
     if (failures != 0) {

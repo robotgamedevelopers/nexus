@@ -1,8 +1,10 @@
+#include <sstream>
 #include "pr/hash.h"
 #include "view.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -801,9 +803,12 @@ struct Builder {
             view.choiceValue.clear();
             updateApplication();
             promptKey(active, "Enter");
-        } else if (action.starts_with("login:") && view.accounts.dialog == AccountMenuView::Dialog::Login) {
+        } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
+            auto& choose = view.accounts.dialog == AccountMenuView::Dialog::Select ? view.selectAccount : view.loginAccount;
             view.accounts.dialog = AccountMenuView::Dialog::None;
-            if (view.loginAccount) view.loginAccount(action.substr(6));
+            if (choose) choose(action.substr(6));
+        } else if (action.starts_with("switch:") && view.switchAccount) {
+            view.switchAccount(action.substr(7));
         } else if (view.accountAction) {
             view.accountAction(action);
         }
@@ -928,7 +933,7 @@ struct Builder {
     }
 
     void accountPanel(PrLayoutNode parent) {
-        if (view.accounts.dialog == AccountMenuView::Dialog::Login) return;
+        if (view.accounts.slotPicker()) return;
         const auto& selected = view.windowApp.signInAccount;
         if (view.windowApp.surface.items && !asking) {
             accountSelector(parent, *view.windowApp.surface.items);
@@ -1747,6 +1752,33 @@ struct Builder {
         });
     }
 
+    struct QuoteStyle { bool marks = false; float width = 3; };
+
+    QuoteStyle quoteStyle() const {
+        struct Preference {
+            std::weak_ptr<policy::Host> host;
+            uint64_t generation = 0;
+            QuoteStyle style;
+        };
+        static thread_local Preference last;
+        if (!view.application) return {};
+        if (last.host.lock() != view.application || last.generation != view.windowApp.layoutGeneration) {
+            std::string why;
+            const auto marks = view.application->decide({}, "app.quote_marks", "{}", why);
+            QuoteStyle settings;
+            settings.marks = why.empty() && marks == "true";
+            why.clear();
+            const auto width = view.application->decide({}, "app.quote_width", "{}", why);
+            float points = 0;
+            char* end = nullptr;
+            points = std::strtof(width.c_str(), &end);
+            if (why.empty() && !width.empty() && end == width.c_str() + width.size() &&
+                    points >= 0 && points <= 12) settings.width = points;
+            last = {view.application, view.windowApp.layoutGeneration, settings};
+        }
+        return last.style;
+    }
+
     PrLayoutNode quoteBubble(PrLayoutNode parent) {
         PrKitBoxStyle layout{};
         layout.padding.top = layout.padding.bottom = look.ui.bubble_padding_y * k();
@@ -1761,7 +1793,7 @@ struct Builder {
         decoration.background = prColor16FromColor(rgb(look.transcriptStyle.codeFill));
         decoration.outlineStyle = PrDrawBorderStyle_Solid;
         decoration.outlineColor = prColor16FromColor(rgb(look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill)));
-        decoration.outlineWidth = prLayoutUnitFromPx(look.ui.output_border_width * k());
+        decoration.outlineWidth = prLayoutUnitFromPx(quoteStyle().width * k());
         decoration.outlineOffset = -decoration.outlineWidth;
         radius(decoration, std::min(look.transcriptStyle.radius, look.ui.bubble_padding_x) * k());
         group = prLayoutDecorationStyleIntern(tree, &decoration);
@@ -1769,8 +1801,85 @@ struct Builder {
         return node;
     }
 
+    PrLayoutNode markdownTable(PrLayoutNode parent, const ChatParagraph& paragraph) {
+        const auto& rows = paragraph.tableRows;
+        if (rows.empty() || rows.front().empty()) return kPrLayoutNodeNone;
+        auto& frame = view.tableFrames.emplace_back();
+        const auto count = rows.front().size();
+        frame.headings.resize(count);
+        frame.columns.resize(count);
+        const float inset = look.transcriptStyle.captionPaddingX * k();
+        for (size_t c = 0; c < count; ++c) {
+            for (const auto& run : rows.front()[c].runs) frame.headings[c] += run.text;
+            float width = menuTextWidth(frame.headings[c], PrKitTextRole_Caption);
+            for (const auto& row : rows) {
+                if (c >= row.size()) continue;
+                float measured = 0;
+                for (const auto& run : row[c].runs) measured += menuTextWidth(run.text, run.role);
+                width = std::max(width, measured);
+            }
+            frame.columns[c] = {.label = sv(frame.headings[c]), .width = width + 2 * inset,
+                .flex = PrKitFlex_Fill, .weight = 1, .align = rows.front()[c].align};
+        }
+        const float rowHeight = look.ui.line_pitch * k() + 2 * look.transcriptStyle.captionPaddingY * k();
+        PrKitListViewStyle layout{};
+        layout.rowHeight = rowHeight;
+        layout.place.height = prKitPx(rowHeight * static_cast<float>(rows.size()));
+        layout.place.width = prKitPercent(100);
+        const auto table = prKitTable(kit, parent,
+            {.count = static_cast<uint32_t>(rows.size() - 1), .columns = frame.columns.data(),
+             .columnCount = static_cast<uint32_t>(count)}, layout);
+        // The kit's compact default header is shorter than conversation text. Give its native header the same
+        // configured height as the body rows, without changing its column layout or horizontal scrolling.
+        const auto header = prLayoutNodeFirstChild(tree, table);
+        PrKitPlace headerPlace{};
+        headerPlace.height = prKitPx(rowHeight);
+        headerPlace.flex = PrKitFlex_Fixed;
+        prKitPlace(kit, header, headerPlace);
+        prKitPlace(kit, prLayoutNodeFirstChild(tree, header), headerPlace);
+        const auto rule = [&](PrLayoutNode node, bool fill) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto& g = record.groups[PrLayoutGroup_Decoration];
+            auto d = prLayoutDecorationStyleRecord(tree, g);
+            if (fill) d.background = prColor16FromColor(rgb(look.transcriptStyle.codeFill));
+            d.outlineStyle = PrDrawBorderStyle_Solid;
+            d.outlineWidth = prLayoutUnitFromPx(look.ui.output_border_width * k());
+            d.outlineOffset = -d.outlineWidth;
+            d.outlineColor = prColor16FromColor(rgb(look.prompt.border));
+            g = prLayoutDecorationStyleIntern(tree, &d);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        };
+        rule(header, true);
+        ink(header, look.transcriptStyle.ink);
+        const auto visible = prKitListWindow(kit, table);
+        for (uint32_t r = visible.first; r < visible.first + visible.count; ++r) {
+            const auto row = prKitTableRow(kit, table, {.index = r, .item = r + 1});
+            for (uint32_t c = 0; c < count; ++c) {
+                const auto cell = prKitTableCell(kit, row, {.column = c});
+                rule(cell, r % 2 == 1);
+                if (c >= rows[r + 1].size()) continue;
+                const auto& source = rows[r + 1][c];
+                auto body = textStyle(PrKitTextRole_Body, kChatTone);
+                body.align = source.align;
+                body.wrap = PrKitWrap_Nowrap;
+                const auto text = prKitText(kit, cell, {}, body);
+                for (const auto& run : source.runs) {
+                    auto style = textStyle(run.role, kChatTone);
+                    style.wrap = PrKitWrap_Nowrap;
+                    const auto span = prKitText(kit, text, {}, style);
+                    const auto color = run.href.empty() ? look.transcriptStyle.ink :
+                        look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill);
+                    ink(span, color);
+                    const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
+                    if (!run.href.empty()) view.selection.link(leaf, run.href);
+                }
+            }
+        }
+        return table;
+    }
+
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
-            const View::GlyphTrail* trail = nullptr) {
+            const View::GlyphTrail* trail = nullptr, size_t entryIndex = SIZE_MAX) {
         const auto& style = look.transcriptStyle;
         const auto tone = speaker == EntryKind::Person ? kPersonTone : speaker == EntryKind::Notice ? kNoticeTone : kChatTone;
         std::optional<unsigned> sourceInk;
@@ -1789,7 +1898,12 @@ struct Builder {
             if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
             return node;
         };
-        const auto select = [&](PrLayoutNode p) { view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity))); };
+        size_t part = 0;
+        const auto select = [&](PrLayoutNode p) {
+            std::optional<ChatSelection::Block> id;
+            if (speaker == EntryKind::AI && entryIndex != SIZE_MAX) id = ChatSelection::Block{entryIndex, part++};
+            view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
+        };
         if (!look.transcriptStyle.markdown) {
             select(plainLabel(label(parent, source, body)));
             return;
@@ -1835,14 +1949,21 @@ struct Builder {
                 quote = kPrLayoutNodeNone;
                 if (quoted) {
                     const auto bubble = quoteBubble(column);
-                    const auto mark = punctuation(bubble, "“");
-                    prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed});
+                    if (quoteStyle().marks) {
+                        const auto mark = punctuation(bubble, "“");
+                        prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed});
+                    }
                     quote = prKitBox(kit, bubble, {}, {
                         .gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines,
                         .place = {.minWidth = prKitPx(0), .flex = PrKitFlex_Fill}});
                 }
             }
             const auto container = quoted ? quote : column;
+            if (!paragraph.tableRows.empty()) {
+                list = kPrLayoutNodeNone;
+                if (auto table = markdownTable(container, paragraph)) select(table);
+                continue;
+            }
             const auto em = kit->theme.types[PrKitTextRole_Body].size;
             auto row = container;
             if (paragraph.depth) {
@@ -1915,7 +2036,7 @@ struct Builder {
                 }
                 if (!run.href.empty()) view.selection.link(leaf, run.href);
             }
-            if (quoted && !isQuote(i + 1)) punctuation(text, "”");
+            if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
             if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
@@ -2012,7 +2133,7 @@ struct Builder {
                     const bool justClosed = e.kind == EntryKind::AI && reply.tab == tab.id &&
                         reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
-                    message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr);
+                    message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, items.first[i]);
                 }
                 return entry;
             }
@@ -2142,6 +2263,13 @@ struct Builder {
             prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::TranscriptAtEnd, flushTop));
         const float columnInset = look.transcriptStyle.conversationPanel ?
             (flushTop ? look.ui.footer_padding * k() : 0) : look.ui.column_inset * k();
+        if (auto target = view.selection.reveal; target && !view.selection.visible(*target)) {
+            offset = columnInset;
+            for (size_t i = 0; i < items.first.size() && items.first[i] < target->entry; ++i)
+                offset += heightOf(items, i, tab);
+            prLayoutNodeSetScroll(tree, scroller, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+            atEnd = false;
+        }
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset);
         // The AI's text still growing (the open entry), after the transcript, a label a paragraph: only its last
         // paragraph is set again as it grows. It joins the transcript, closed, when its block ends.
@@ -2155,7 +2283,13 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
-            message(assistantMessage(element(column, Part::ReplyRow), tab), *growing, EntryKind::AI, 1, &reply);
+            message(assistantMessage(element(column, Part::ReplyRow), tab), *growing, EntryKind::AI, 1, &reply, tab.transcript.size());
+        }
+        if (auto target = view.selection.reveal) {
+            if (auto node = view.selection.visible(*target)) {
+                prUiReveal(ui, node);
+                view.selection.reveal.reset();
+            }
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (view.helpTab == tab.id)
@@ -2930,17 +3064,16 @@ struct Builder {
             prKitSetOpen(kit, window, true);
             menu.dialogShown = true;
         }
-        const std::string& title = menu.dialog == Dialog::Account ? look.words.account_title : menu.dialog == Dialog::Login ? look.words.sign_in_title : menu.dialog == Dialog::BrowserLogout ? look.words.browser_logout_title : look.words.sign_out_title;
+        const std::string& title = (menu.dialog == Dialog::Account || menu.dialog == Dialog::Select) ? look.words.account_title : menu.dialog == Dialog::Login ? look.words.sign_in_title : look.words.sign_out_title;
         PrKitDialog dialog{};
         dialog.key = prHashString(sv(std::string("account-dialog/") + title), 0);
         dialog.title = sv(std::string_view(title));
-        const PrLayoutNode body = menu.dialog == Dialog::Login ?
+        const PrLayoutNode body = menu.slotPicker() ?
             prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
             prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
-                if (menu.dialog == Dialog::BrowserLogout && view.cancelLoginPreparation) view.cancelLoginPreparation();
                 menu.dialog = Dialog::None;
             }
             menu.dialogShown = false;
@@ -2949,24 +3082,6 @@ struct Builder {
         auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
         about.wrap = PrKitWrap_Wrap;
         const std::string name(model.tab(model.active()).displayName());
-        if (menu.dialog == Dialog::BrowserLogout) {
-            label(body, look.words.browser_logout_instruction, about);
-            label(body, look.words.browser_logout_hint,
-                  textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
-            const auto reopen = prKitButton(kit, body, {.key = prHashString(sv("browser-logout-open"), 0),
-                .text = sv(look.words.browser_open)}, {});
-            const auto cancel = prKitButton(kit, body, {.key = prHashString(sv("browser-logout-cancel"), 0),
-                .text = sv(look.words.cancel)}, {});
-            const auto confirm = prKitButton(kit, body, {.key = prHashString(sv("browser-logout-confirm"), 0),
-                .text = sv(look.words.browser_logout_continue)}, {.variant = PrKitButtonVariant_Primary});
-            if (prKitActivated(kit, reopen) && view.openBrowserLogout) view.openBrowserLogout();
-            if (prKitActivated(kit, cancel)) {
-                menu.dialog = Dialog::None;
-                if (view.cancelLoginPreparation) view.cancelLoginPreparation();
-            }
-            if (prKitActivated(kit, confirm) && view.browserLogoutConfirmed) view.browserLogoutConfirmed();
-            return;
-        }
         if (menu.dialog == Dialog::Logout) {
             label(body, uiFormat(look.words.logout_confirmation, {{"ai", name}, {"account", menu.logoutShown}}), about);
             label(body, uiFormat(menu.logoutNext.empty() ? look.words.logout_needs_sign_in : look.words.logout_next_account,
@@ -2983,10 +3098,10 @@ struct Builder {
             }
             return;
         }
-        if (menu.dialog == Dialog::Login) {
+        if (menu.slotPicker()) {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
-            std::vector<AccountItem> items{{view.windowApp.signInHeading, "", false}};
+            std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
             if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
@@ -3042,7 +3157,9 @@ struct Builder {
             } else prUiRequestFrame(ui);
         }
         PrLayoutNode window = element(parent, Part::Window);
-        view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX);
+        view.tableFrames.clear();
+        view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX,
+            model.tab_count() ? model.tab(model.active()).transcriptGeneration : 0);
         view.energyAnimating = false;
         view.breathing = false;     // until an AI's transcript draws a busy cursor this round
         // The window's keys are claimed on the outermost node of the round: the parent the host builds under (the
@@ -3111,7 +3228,7 @@ struct Builder {
         if (!dialog) view.energyAccount.clear();
         view.dialogVisible = dialog;
         view.displayedLimit = view.windowApp.limitOffer;
-        if (!view.accountPicker && view.accounts.dialog != AccountMenuView::Dialog::Login)
+        if (!view.accountPicker && !view.accounts.slotPicker())
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
@@ -3211,6 +3328,18 @@ struct Builder {
         prJsonWriterBool(w, active && view.goal && !view.goal(active->id).empty());
         prJsonWriterKey(w, sv("help_visible"));
         prJsonWriterBool(w, active && view.helpTab == active->id);
+        prJsonWriterKey(w, sv("output_focused"));
+        prJsonWriterBool(w, view.promptDismissed);
+        if (active && active->kind == TabKind::AI && view.accountMenuRows) {
+            if (auto rows = view.accountMenuRows()) {
+                prJsonWriterKey(w, sv("signed_in_accounts"));
+                prJsonWriterBeginArray(w);
+                for (const auto& row : *rows) if (!row.signIn) prJsonWriterString(w, sv(row.account));
+                prJsonWriterEndArray(w);
+            }
+        }
+        prJsonWriterKey(w, sv("ai_selection"));
+        prJsonWriterBool(w, view.selection.hasAI());
         field("draft", active ? active->draft : std::string_view{});
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
@@ -3281,6 +3410,19 @@ struct Builder {
 
     void shortcut(const Shortcut& key) {
         switch (key.command) {
+            case WindowCommand::OutputSelection:
+                if (view.selection.hasAI() && model.tab_count()) {
+                    if (key.type == "dismiss") {
+                        view.selection.clear();
+                        view.promptDismissed = false;
+                        if (view.prompt) prUiSetFocus(ui, view.prompt);
+                    } else {
+                        view.selection.moveAI(key.type == "previous" ? -1 : 1,
+                            model.tab(model.active()).transcript.size() + 1,
+                            [&](size_t entry) { return selectedReplyParts(view, entry); });
+                    }
+                }
+                break;
             case WindowCommand::ScrollTranscript: {
                 PrLayoutScrollInfo info{};
                 if (!view.transcript || !prLayoutNodeScrollInfo(tree, view.transcript, &info)) break;
@@ -3352,7 +3494,28 @@ struct Builder {
             case WindowCommand::AccountMenu: {
                 using Dialog = AccountMenuView::Dialog;
                 pickerInput = true;
-                const auto dialog = key.type == "login" ? Dialog::Login : key.type == "logout" ? Dialog::Logout : Dialog::Account;
+                if (key.type == "select" && model.tab_count()) {
+                    std::istringstream input(model.tab(model.active()).draft);
+                    std::string command, address, extra;
+                    input >> command >> address;
+                    if (command != "/select") break;
+                    if (!address.empty()) {
+                        if (input >> extra) { view.problem = "Use /select followed by one account email."; break; }
+                        const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
+                        std::vector<std::string> matches;
+                        for (const auto& row : rows)
+                            if (row.text == address) matches.push_back(row.account);
+                        if (matches.size() != 1 || !view.selectAccount) {
+                            view.problem = "Use /select to choose a configured account for this AI.";
+                            break;
+                        }
+                        view.problem.clear();
+                        model.set_draft(model.active(), {});
+                        view.selectAccount(matches.front());
+                        break;
+                    }
+                }
+                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "login" ? Dialog::Login : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
                 break;
             }
@@ -3747,6 +3910,39 @@ bool windowWantsFrame(const View& view) {
 }
 
 // Forward margin drags through the native editor so its UTF-8 selection, clipboard and editing agree.
+std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
+    const Tab& tab = view.model->tab(view.model->active());
+    const std::string* source = nullptr;
+    if (entry < tab.transcript.size() && tab.transcript[entry].kind == EntryKind::AI)
+        source = &tab.transcript[entry].text;
+    else if (entry == tab.transcript.size() && view.growing) source = view.growing(tab.id);
+    if (!source || source->empty()) return {};
+    if (!view.look->transcriptStyle.markdown) return {*source};
+    std::vector<std::string> result;
+    for (const auto& block : view.markdown.get(*source)) {
+        auto text = block.marker;
+        if (!block.tableRows.empty()) {
+            for (size_t i = 0; i < block.tableRows.size(); ++i) {
+                if (i) text += "\n";
+                text += "|";
+                for (const auto& cell : block.tableRows[i]) {
+                    text += " ";
+                    for (const auto& run : cell.runs) text += run.text;
+                    text += " |";
+                }
+                if (!i) {
+                    text += "\n|";
+                    for (const auto& cell : block.tableRows.front())
+                        text += cell.align == PrKitTextAlign_End ? " ---: |" : cell.align == PrKitTextAlign_Center ? " :---: |" : " --- |";
+                }
+            }
+        }
+        for (const auto& run : block.runs) text += run.text;
+        result.push_back(std::move(text));
+    }
+    return result;
+}
+
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
     const bool down = event.kind == PrAppEventKind_PointerDown && event.pointer.button == 0;
     if (down || event.kind == PrAppEventKind_PointerCancel) {
@@ -3829,7 +4025,7 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
             return false;
         }
         menu.dialogRows = *rows;
-    } else if (dialog == Dialog::Login) {
+    } else if (dialog == Dialog::Login || dialog == Dialog::Select) {
         if (!view.accountLoginRows) {
             view.problem = view.look->words.connect_sign_in;
             return false;

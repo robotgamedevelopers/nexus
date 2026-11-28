@@ -142,9 +142,7 @@ you want to cycle them. Run `nexus-server config check` and
 `nexus-server config reload`. The same provider driver handles both logins. Each has its own
 sign-in and private account directory. Keep an enrolled account's name when adding another login.
 
-Open the AI's tab and press **⌘↓** or **⌘↑** to open its account menu and move the
-highlight. Press **Enter** to select the highlighted row or **Esc** to cancel. The server remembers
-the selection for this session across reconnects. Other sessions keep their own selections.
+With output focused or the draft empty, press **Up** or **Down** to cycle through this AI’s signed-in accounts. Other sessions keep their selections. In a populated prompt these arrows move the caret. **⌘↑** and **⌘↓** scroll the transcript.
 
 When the selected account needs a login, press **Enter** in the prompt or click **Sign in to**
 above it. The card shows the selected account’s label (or name) and its configured email on a separate line when available. This opens the selected account’s browser flow. An empty prompt works. Any draft
@@ -209,7 +207,10 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
-The account menu can switch between saved logins. Choosing another account in the sign-in card explicitly signs the current account out first.
+Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
+
+
+Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
 
 - **The menu under the tab.** Press the active AI's tab (on iPhone, the AI's name at the top of its page). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
@@ -219,24 +220,11 @@ The account menu can switch between saved logins. Choosing another account in th
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
 - **`/account`** opens the same list as a dialog. Its last row runs `/login`.
-- **`/login`** opens the original centered sign-in card, using the policy’s `message_card` appearance.
-  In overlay mode the card stays inside the overlay window, so it never steals native keyboard focus and hides Nexus.
-  Every linked account is listed, including saved logins. Up/Down selects an address, Enter signs in (or switches
-  to an already signed-in account), and Escape closes the card. Choosing a different account first removes the
-  current account's saved Nexus login. The client waits for the server to confirm that removal before selecting
-  the new account. A refusal stops the switch and the server's notice explains why.
-  For Claude, Nexus then opens claude.ai in the system browser. Sign out there, return to Nexus and choose
-  **I’ve signed out — Continue**. If Claude already shows its sign-in page, continue. Nexus cannot inspect the
-  browser session, so it waits for this explicit confirmation before starting enrollment; opening the page alone
-  does not count as signing out. Cancelling leaves the new account selected and does not restore the old login.
-  A failed enrollment also leaves the new account selected. A retry of the current account reopens its existing
-  sign-in, preserving a callback already received. A saved target login is reused after the browser step.
+- **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
 - **`/logout`** asks first, naming the email, then deletes that account's saved login. If the AI was on it, the
   AI moves to its next signed-in account, or shows the sign-in prompt when there is none.
 
-The menu and `/account` preserve saved logins; a different account chosen through `/login` removes the previous one. The
-menu's look is the client policy's `account_menu` ([policy.md](policy.md#the-account-menu)). The gesture is
-modelled in `models/AccountMenu.tla`; login preparation is in `models/LoginPreparation.tla`. Both have implementation trace checks and negative witnesses. The client uses the server's action acknowledgment, durable sign-out notice and account status together; an acknowledgment alone is not success. A server that cannot confirm actions must be updated before this flow can run.
+The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
 
 ## ais.json
 

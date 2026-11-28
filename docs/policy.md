@@ -92,11 +92,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down open the linked-account picker and highlight the previous or next
-account. Keep holding Command to navigate the list, wrapping at either end. Enter confirms the highlighted account.
-Clicking a row confirms that account directly. Escape cancels and keeps the overlay and draft open. A change of
-AI, session, current account or connection dismisses the picker. If the server reorders its accounts, the
-highlight follows the same account ID. The server validates an exact account selection before applying it.
+On an AI tab, Command-Up and Command-Down scroll to the transcript edges. The default `account_switch_keys` map binds ArrowUp to -1 and ArrowDown to 1. With an empty prompt or output focus, these cycle through signed-in accounts in roster order for the current session. In a populated, focused prompt they move the caret. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -107,7 +103,7 @@ The stock Starlark window program reads two optional maps from the fork’s clie
 
 ```json
 {
-  "account_picker_shortcuts": {"Command+ArrowUp": "previous", "Command+ArrowDown": "next"},
+  "account_picker_shortcuts": {},
   "account_picker_keys": {"ArrowUp": "previous", "ArrowDown": "next", "Command+ArrowUp": "previous", "Command+ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}
 }
 ```
@@ -574,3 +570,5 @@ setting acknowledgements and goal status as Markdown. Native state changes and v
 The client window operation `["select_prompt", "start"|"end"]` extends the focused AI prompt selection to the corresponding document edge, retaining its anchor. It does nothing outside a focused AI prompt or during input-method composition.
 
 The connection presentation uses `ui_text.connecting_label` ("Connecting to nexus"), `ui_style.connecting_text_size` (56), and `ui_colors.connecting_ink` (white). While the link is connecting, it replaces the dashboard waiting captions with one centered label. It shares the prompt cursor's HDR pulse settings and respects reduced motion and display headroom. Connection failures retain their actionable diagnostics.
+
+The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3). Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down and Escape to `previous`, `next` and `dismiss` while an AI paragraph is selected.

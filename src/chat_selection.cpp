@@ -10,24 +10,38 @@
 namespace nexus {
 
 void ChatSelection::clear() {
+    origin_.reset(); tip_.reset(); reveal.reset();
     ranges_.clear();
     text_.clear();
     pressedLink_.clear();
     dragging_ = false;
 }
 
-void ChatSelection::begin(PrLayoutTree* tree, size_t tab) {
-    if (tab_ != tab || tree_ != tree) {
+void ChatSelection::begin(PrLayoutTree* tree, size_t tab, uint64_t generation) {
+    if (tab_ != tab || tree_ != tree || generation_ != generation) {
         clear();
     }
     tree_ = tree;
     tab_ = tab;
+    generation_ = generation;
+    blocks_.clear();
     paragraphs_.clear();
     links_.clear();
 }
 
-void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink) {
+void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id) {
     paragraphs_.push_back(root);
+    if (id) blocks_.emplace_back(*id, root);
+    if (tip_) {
+        if (id && *id >= std::min(*origin_, *tip_) && *id <= std::max(*origin_, *tip_))
+            textNodes(tree_, root, [&](PrLayoutNode n) {
+                PrLayoutHighlight h{};
+                h.end = static_cast<uint32_t>(prLayoutNodeText(tree_, n).size);
+                h.background = ink;
+                prLayoutTreeFrameSetHighlights(tree_, n, &h, 1);
+            });
+        return;
+    }
     if (ranges_.empty()) return;
     textNodes(tree_, root, [&](PrLayoutNode node) {
         const auto it = std::find_if(ranges_.begin(), ranges_.end(), [&](const Range& range) { return range.node == node; });
@@ -38,6 +52,44 @@ void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink) {
         h.start = it->first; h.end = it->last; h.background = ink;
         prLayoutTreeFrameSetHighlights(tree_, node, &h, 1);
     });
+}
+
+PrLayoutNode ChatSelection::visible(Block id) const {
+    for (const auto& [block, root] : blocks_) if (block == id) return root;
+    return kPrLayoutNodeNone;
+}
+
+void ChatSelection::moveAI(int direction, size_t entries, const ReadBlocks& read) {
+    if (!tip_ || tip_->entry >= entries) return;
+    Block next = *tip_;
+    if (direction < 0 && next.part) --next.part;
+    else if (direction > 0 && next.part + 1 < read(next.entry).size()) ++next.part;
+    else {
+        for (;;) {
+            if (direction < 0) {
+                if (!next.entry) return;
+                --next.entry;
+            } else if (++next.entry >= entries) return;
+            const auto count = read(next.entry).size();
+            if (count) { next.part = direction < 0 ? count - 1 : 0; break; }
+        }
+    }
+    tip_ = reveal = next;
+}
+
+std::string ChatSelection::aiText(const ReadBlocks& read) const {
+    std::string result;
+    if (!tip_) return result;
+    const auto lo = std::min(*origin_, *tip_), hi = std::max(*origin_, *tip_);
+    for (size_t i = lo.entry; i <= hi.entry; ++i) {
+        const auto parts = read(i);
+        for (size_t j = 0; j < parts.size(); ++j) {
+            if (Block{i,j} < lo || Block{i,j} > hi) continue;
+            if (!result.empty()) result += "\n\n";
+            result += parts[j];
+        }
+    }
+    return result;
 }
 
 void ChatSelection::select(PrLayoutTextPosition end) {
@@ -111,7 +163,7 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
     if (e.kind == PrAppEventKind_PointerCancel) { dragging_ = false; return false; }
     const bool down = e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0;
     if (!down && !(dragging_ && (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerUp))) return false;
-    if (down) { dragging_ = false; ranges_.clear(); text_.clear(); }
+    if (down) clear();
     const auto pos = e.pointer.position;
     if (down) {
         if (!prLayoutNodeIsValid(tree_, viewport)) return false;
@@ -121,6 +173,7 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
     float nearestLine = std::numeric_limits<float>::infinity();
     float nearestColumn = std::numeric_limits<float>::infinity();
     PrLayoutTextPosition hit{};
+    PrLayoutNode hitParagraph = kPrLayoutNodeNone;
     for (auto p : paragraphs_) {
         auto r = prLayoutRectToPx(prLayoutNodeBounds(tree_, p, PrLayoutCoordinates_Viewport));
         PrLayoutTextPosition first{}, last{};
@@ -149,7 +202,7 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
             prLayoutTextPositionFromPoint(tree_, p, {prLayoutUnitFromPx(pos.x),prLayoutUnitFromPx(pos.y)}, &candidate);
         }
         if (candidate.node) {
-            nearestLine = dy; nearestColumn = dx; hit = candidate;
+            nearestLine = dy; nearestColumn = dx; hit = candidate; hitParagraph = p;
         }
     }
     if (down && !hit.node) return false;
@@ -159,6 +212,11 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         pressedAt_ = pos;
         pressedLink_ = linkAt(pos, hit.node);
         if (e.pointer.clicks == 2 && nearestLine == 0 && nearestColumn == 0 && hit.node) {
+            for (const auto& [block, root] : blocks_) if (root == hitParagraph) {
+                clear();
+                origin_ = tip_ = block;
+                return true;
+            }
             const auto raw = prLayoutNodeText(tree_, hit.node);
             std::string_view word(raw.data, raw.size);
             auto end = hit;

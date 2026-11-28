@@ -57,7 +57,7 @@ bool accountAction(std::string_view action) {
     const auto colon = action.find(':');
     if (colon == action.npos || colon + 1 == action.size() || action.size() > 80) return false;
     const auto op = action.substr(0, colon);
-    return op == "focus" || op == "select" || op == "sign_in";
+    return op == "switch" || op == "focus" || op == "select" || op == "sign_in";
 }
 
 bool shortcut(const PrJson* d, Index row, Shortcut& out) {
@@ -76,6 +76,11 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
             op == "move_tab" ? WindowCommand::MoveTab : WindowCommand::SelectTab;
         out.argument = static_cast<int>(value);
         return true;
+    }
+    if (op == "output_selection") {
+        out.command = WindowCommand::OutputSelection;
+        out.type = stringAt(d, prJsonElement(d, row, 2));
+        return prJsonCount(d, row) == 3 && (out.type == "previous" || out.type == "next" || out.type == "dismiss");
     }
     if (op == "scroll_transcript") {
         out.command = WindowCommand::ScrollTranscript;
@@ -112,7 +117,7 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     if (op == "account_menu") {
         out.command = WindowCommand::AccountMenu;
         out.type = stringAt(d, prJsonElement(d, row, 2));
-        return prJsonCount(d, row) == 3 && (out.type == "account" || out.type == "login" || out.type == "logout");
+        return prJsonCount(d, row) == 3 && (out.type == "account" || out.type == "select" || out.type == "login" || out.type == "logout");
     }
     if (op == "open_tab" || op == "account_command") {
         out.command = op == "open_tab" ? WindowCommand::OpenTab : WindowCommand::AccountCommand;
