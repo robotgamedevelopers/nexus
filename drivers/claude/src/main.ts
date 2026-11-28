@@ -139,10 +139,11 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap, start.cairn) },
+            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap, start.cairn, start.reserve) },
             toolAliases: {
                 [kSecretToolName]: kSecretMcpToolName,
                 ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}),
+                ...(start.reserve ? {nexus_reserve: 'mcp__nexus__nexus_reserve'} : {}),
                 ...(start.cairn ? {nexus_cairn: 'mcp__nexus__nexus_cairn'} : {}),
                 ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}),
             },

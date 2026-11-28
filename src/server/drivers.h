@@ -104,6 +104,8 @@ public:
         std::string roadmap{};
         std::string cairn{};
         std::string cairnRoot{};
+        std::string reserve{};
+        std::string reserveRoot{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

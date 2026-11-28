@@ -36,6 +36,8 @@ export interface ServerInfo {
     roadmap?: string;
     cairn?: string;
     cairnStore?: string;
+    reserve?: string;
+    reserveContext?: string;
 }
 
 export interface SecretAnswer {
@@ -246,7 +248,14 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
                     return field('has an invalid Cairn configuration');
             }
-            return { message: { kind: 'server', features, ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
+            const reserve = member(value, 'reserve'), reserveContext = member(value, 'reserveContext');
+            if (reserve !== undefined || reserveContext !== undefined) {
+                if (typeof reserve !== 'string' || !reserve.startsWith('/') || typeof reserveContext !== 'string' || !reserveContext.startsWith('/'))
+                    return field('has an invalid reservation configuration');
+            }
+            return { message: { kind: 'server', features,
+                ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
+                ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
         }
         case 'bus-result': {
             const nonce = member(value, 'nonce'), receipt = member(value, 'receipt'), error = member(value, 'error');

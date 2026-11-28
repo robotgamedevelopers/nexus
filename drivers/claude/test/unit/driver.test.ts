@@ -1,6 +1,9 @@
 // Unit tests of the driver's logic against a scripted query (FakeHarness): no process, no clock, no network.
 
 import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { test } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -818,6 +821,32 @@ void test('roadmap discovery before hello uses the packaged helper announced bef
     } finally {
         await client.close();
         await mcp.instance.close();
+    }
+});
+
+void test('reserve uses the session context announced after MCP discovery', {
+    skip: !process.env['NEXUS_TEST_RESERVE'],
+}, async () => {
+    const {host, driver} = await started();
+    const start = host.harness.start;
+    const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, undefined, undefined, start.reserve);
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({name: 'reserve-test', version: '1'});
+    const pool = await mkdtemp(join(tmpdir(), 'nx-reserve-'));
+    try {
+        await mcp.instance.connect(b);
+        await client.connect(a);
+        assert.ok((await client.listTools()).tools.some(t => t.name === 'nexus_reserve'));
+        const acquire = () => client.callTool({name: 'nexus_reserve', arguments: {action: 'acquire'}});
+        assert.equal((await acquire()).isError, true);
+        driver.feed(line({kind: 'server', features: [], reserve: process.env['NEXUS_TEST_RESERVE'], reserveContext: join(pool, '1')}));
+        const response = await acquire();
+        assert.equal(response.isError, false);
+        assert.match(JSON.stringify(response.content), /your_lease/);
+    } finally {
+        await client.close();
+        await mcp.instance.close();
+        await rm(pool, {recursive: true, force: true});
     }
 });
 

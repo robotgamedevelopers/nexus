@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import tempfile
 
-from . import bus_tool, cairn_tool, roadmap_tool
+from . import bus_tool, cairn_tool, reserve_tool, roadmap_tool
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -76,7 +76,7 @@ async def shell(wall, root, scratch, command):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, cairn=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, cairn=None, reserve=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     wall = Path.home() / ".local/bin/nova-sandbox"
     if root and not os.access(wall, os.X_OK):
@@ -108,6 +108,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                             result = {}
                         elif method == "tools/list":
                             result = {"tools": [TOOL] if root else []}
+                            if reserve:
+                                result["tools"].append(reserve_tool.TOOL)
                             if cairn:
                                 result["tools"].append(cairn_tool.TOOL)
                             if roadmap:
@@ -116,6 +118,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                                 result["tools"].append(bus_tool.NATIVE_TOOL)
                             elif sender:
                                 result["tools"] += bus_tool.respond(sender, msg)["tools"]
+                        elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
+                            result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
                         elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
                             result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                         elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
