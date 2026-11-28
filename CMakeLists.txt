@@ -496,8 +496,16 @@ if(NEXUS_LINK)
                 ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
         VERBATIM)
     add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
+    set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
+        WORKING_DIRECTORY ${reserve_src}
+        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go
+        VERBATIM)
+    add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
     add_executable(nexus-server src/server/main.cpp)
-    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool)
+    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool)
     target_compile_options(nexus-server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server PRIVATE nexus_server)
     if(NEXUS_SANDBOX_TOOLS)

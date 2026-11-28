@@ -1,5 +1,7 @@
 import {execFile} from 'node:child_process';
 
+export interface SessionToolContext {helper: string; store: string}
+
 export async function callHelper(helper: string, args: unknown, ...context: string[]) {
     const body = JSON.stringify(args);
     if (Buffer.byteLength(body) > 1024 * 1024)

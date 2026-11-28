@@ -19,6 +19,7 @@
 | One self-contained Nexus installation per host. Nexus is the sole required resident application process. Its server embeds durable storage, message delivery, the MCP endpoint, and Sprint scheduling and worker coordination. Closing every client leaves this work running. iPad and iPhone connect as clients. | ❌ |
 | One Nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse. Attach it on new and resumed sessions through MCP or the harness tool protocol. Verify discovery and execution from each real harness. | ❌ |
 | Nexus owns each AI inbox and its designated receiving session. Prove a message and reply across harnesses, with two sessions for the same AI and a server restart. Preserve existing inboxes and explicitly hand off each external listener. | ❌ |
+| Coordinate cooperating work on a Nexus host with session-owned, expiring compute slots over MCP. | ✅ |
 | Save, retrieve and search durable session notes through the bundled Cairn MCP tool. | ✅ |
 | Render and check source-controlled roadmaps, including evidence overlays, through the bundled content-only MCP tool. | ✅ |
 | Port the capabilities of nova-cairn, nova-reserve, nova-config, nova-fleet, nova-sandbox and nova-secrets into the Nexus MCP catalog. Bind each operation to the calling AI and its permitted workspace. Package any short-lived helpers with Nexus. Keep credential values inside the host and migrate existing records before retiring their original tools. | ❌ |
@@ -32,7 +33,7 @@
 | iOS client (one universal app for iPhone and iPad), a second client of the server: builds, draws and links in the simulator and on an iPad (docs/ios.md); next the phone's own form, voice, and the iPhone's side of the watch's relay (docs/watch.md) | ❌ |
 | Install through AI, no installer: a person in their own AI, on their own subscription, points it at this repo; the AI builds nexus from source by README, installs nexus-server as a login item, and sets nexus up with one AI, its own harness and account. No sprint, no fleet. README is the installer and is proven by a cold run on a clean Mac. After the AIs layer. (later) | ❌ |
 | Real isolation, for people who need it: everything on the fleet (AIs, fleet workers on API billing, and CI workers) runs inside a sandboxed VM or container, so nothing it runs can reach the machine's own files, logins or services. The token wall today is best effort (docs/secrets.md). Candidates to try, none chosen, by host, in docs/secrets.md "Real isolation: candidates": on Mac hosts Tart (a separate program only: source-available, never taken in), Apple's containerization and container tool, Lima, lume, vfkit, Podman's VM mode; on Linux and WSL2 libkrun through BoxLite or microsandbox, Firecracker with Fireactions for CI runners, Cloud Hypervisor, gVisor, Kata Containers, Podman, Incus; on any host Kubernetes (agent-sandbox, a runner controller) or VMs on GCP or AWS; bubblewrap and nsjail as the process-level baseline. Day-to-day AIs on a Mac stay on the process sandbox (GPU and Xcode natively). (later) | ❌ |
-| complete | 12% |
+| complete | 16% |
 
 [Source data](roadmap.sexp)
 

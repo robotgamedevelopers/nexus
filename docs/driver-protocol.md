@@ -39,6 +39,21 @@ can be retried. Different text under the same ID returns a conflict. Search and 
 an optional `limit` (1–100, default 20). Resuming a Nexus session reopens its store.
 The server chooses the directory from the numeric Nexus session ID for every driver launch.
 
+The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
+server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
+before starting work through the usual project tools. A `held` result includes the lease
+token and expiry time. A `busy` result means retry later. Pass `exclusive: true` for a
+benchmark that needs the whole pool. Repeating an acquire returns the current hold.
+Use `renew` or `release` with the token from `your_lease`. A lease defaults to 15 minutes
+and accepts 1–120 minutes per grant or renewal. An expired lease stops counting automatically,
+even after a server restart. Jobs that outlive a lease must renew it while running.
+
+`status` shows capacity, available slots and the caller's own lease. The server chooses
+the owner. All sessions share one pool per Nexus server directory. It starts with one slot.
+An operator can set a different capacity by writing an integer (1–1024) to
+`<server-dir>/reserve/capacity`. Lowering capacity preserves current reservations and
+limits new grants. Only work that participates in the pool is coordinated.
+
 The account the harness uses is chosen by the environment the server starts the driver with, never by the protocol.
 The driver's standard error is free text for logs; the server shows none of it as conversation.
 

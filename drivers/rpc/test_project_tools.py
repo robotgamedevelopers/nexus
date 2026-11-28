@@ -123,3 +123,36 @@ class Cairn(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+class Reserve(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("NEXUS_TEST_RESERVE"), "requires built reservation helper")
+    async def test_reserve_without_project_or_bus_grant(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import project_tools
+
+        with tempfile.TemporaryDirectory() as home:
+            async with project_tools(Path(home), None, [], reserve=(os.environ["NEXUS_TEST_RESERVE"], str(Path(home) / "1"))) as (_, socket):
+                reader, writer = await asyncio.open_unix_connection(str(socket))
+                try:
+                    async def request(method, params):
+                        writer.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                                                 "params": params}).encode() + bytes([10]))
+                        await writer.drain()
+                        return json.loads(await reader.readline())["result"]
+                    tools = (await request("tools/list", {}))["tools"]
+                    self.assertEqual([tool["name"] for tool in tools], ["nexus_reserve"])
+                    async def invoke(**args):
+                        result = await request("tools/call", {"name": "nexus_reserve", "arguments": args})
+                        self.assertFalse(result["isError"])
+                        return result["content"][0]["text"]
+                    hold = json.loads(await invoke(action="acquire", exclusive=True))
+                    self.assertEqual(hold["state"], "held")
+                    self.assertEqual(hold["available"], 0)
+                    self.assertEqual(json.loads(await invoke(action="status"))["your_lease"], hold["your_lease"])
+                    released = json.loads(await invoke(action="release", lease=hold["your_lease"]["token"]))
+                    self.assertEqual(released["available"], 1)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()

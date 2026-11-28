@@ -210,6 +210,10 @@ struct ServerEncoder {
             w.str("cairn", m.cairn);
             w.str("cairnStore", m.cairnStore);
         }
+        if (!m.reserve.empty() && !m.reserveContext.empty()) {
+            w.str("reserve", m.reserve);
+            w.str("reserveContext", m.reserveContext);
+        }
         if (!m.roadmap.empty()) w.str("roadmap", m.roadmap);
     }
     void operator()(const BusResult& m) {
@@ -604,7 +608,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         return result<ServerMessage>(std::move(m), f);
     }
     if (p.kind == "server") {
-        return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false)}, f);
+        return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
+            f.str("reserve", false), f.str("reserveContext", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};

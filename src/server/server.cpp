@@ -509,7 +509,9 @@ bool Server::restoreAll(std::string* why) {
                                                                   verifiedHelper_, authClaude_,
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-roadmap",
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-cairn",
-                                                                  paths_.dir + "/cairn"});
+                                                                  paths_.dir + "/cairn",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-reserve",
+                                                                  paths_.dir + "/reserve"});
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
     hub_->goalsWith([] {

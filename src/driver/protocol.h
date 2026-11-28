@@ -72,6 +72,8 @@ struct ServerInfo {
     std::string roadmap{};
     std::string cairn{};
     std::string cairnStore{};
+    std::string reserve{};
+    std::string reserveContext{};
     bool operator==(const ServerInfo&) const = default;
 };
 

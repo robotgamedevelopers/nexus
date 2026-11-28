@@ -227,11 +227,12 @@ class Turn:
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
             cairn = getattr(self, "cairn", None)
-            if project or native or roadmap or cairn:
+            reserve = getattr(self, "reserve", None)
+            if project or native or roadmap or cairn or reserve:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap, cairn=cairn))
+                    native_send=self.send_mail if native else None, roadmap=roadmap, cairn=cairn, reserve=reserve))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -391,13 +392,14 @@ async def serve(args):
                 args.roadmap = msg.get("roadmap")
                 if args.roadmap is not None and (not isinstance(args.roadmap, str) or not os.path.isabs(args.roadmap)):
                     raise ValueError("Invalid roadmap helper path")
-                helper, store = msg.get("cairn"), msg.get("cairnStore")
-                if helper is None and store is None:
-                    args.cairn = None
-                elif all(isinstance(path, str) and os.path.isabs(path) for path in (helper, store)):
-                    args.cairn = (helper, store)
-                else:
-                    raise ValueError("Invalid Cairn configuration")
+                for tool, context_key in (("cairn", "cairnStore"), ("reserve", "reserveContext")):
+                    helper, context = msg.get(tool), msg.get(context_key)
+                    if helper is None and context is None:
+                        setattr(args, tool, None)
+                    elif all(isinstance(path, str) and os.path.isabs(path) for path in (helper, context)):
+                        setattr(args, tool, (helper, context))
+                    else:
+                        raise ValueError(f"Invalid {tool} configuration")
                 args.native_bus = "native-bus" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):

@@ -1189,7 +1189,11 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.cairn = options_.cairn;
                 info.cairnStore = options_.cairnRoot + "/" + std::to_string(id);
             }
-            if (!info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            if (!options_.reserveRoot.empty() && ::access(options_.reserve.c_str(), X_OK) == 0) {
+                info.reserve = options_.reserve;
+                info.reserveContext = options_.reserveRoot + "/" + std::to_string(id);
+            }
+            if (!info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }
