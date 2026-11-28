@@ -7,6 +7,7 @@ import uuid
 import logging
 
 from .catalog import acp_catalog, discover
+from .codex_account import PERSONAL_PAID_PLANS
 from pathlib import Path
 
 
@@ -59,7 +60,7 @@ def turn_quota(provider, error):
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
 PAID_PLANS = {
-    "codex": {"go", "plus", "pro", "prolite", "promax", "team", "selfservebusinessprolite", "business",
+    "codex": PERSONAL_PAID_PLANS | {"team", "selfservebusinessprolite", "business",
               "enterprise", "edu", "eduplus", "edupro"},
     "antigravity": {"googleaipro", "googleaiultra"},
     "grok": {"supergrok", "supergrokheavy", "supergrokpro", "premium", "xpremium+"},
@@ -141,6 +142,10 @@ async def codex(rpc, turn):
     if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
         raise Failure("Sign in to the Personal workspace for the selected ChatGPT email.", "no-credential", revoked=True)
     turn.credential(subscription("codex", auth.get("planType")))
+    # Older app servers can decline the optional quota method. They can still serve the turn.
+    snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
+    if isinstance(snapshot, dict):
+        codex_quota(turn, snapshot.get("rateLimits"))
     cwd = str(Path(turn.cwd).resolve(strict=True))
     options = {
         "cwd": cwd,
@@ -167,9 +172,6 @@ async def codex(rpc, turn):
     ):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
-    snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
-    if isinstance(snapshot, dict):
-        codex_quota(turn, snapshot.get("rateLimits"))
     opts = {"threadId": sid, "input": [text(turn.prompt)]}
     if turn.effort:
         opts["effort"] = turn.effort
@@ -181,12 +183,7 @@ async def codex(rpc, turn):
     while True:
         method, params = await rpc.event()
         if method == "account/rateLimits/updated":
-            limits = params.get("rateLimits")
-            if isinstance(limits, dict) and limits.get("limitId") in (None, "codex"):
-                for key in ("primary", "secondary"):
-                    window = limits.get(key)
-                    if isinstance(window, dict):
-                        turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
+            codex_quota(turn, params.get("rateLimits"))
             continue
         thread = params.get("threadId")
         if thread != sid:
@@ -223,6 +220,9 @@ async def codex(rpc, turn):
 async def acp(rpc, turn):
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
+    if getattr(turn, "project_socket", None):
+        options["mcpServers"] = [{"name": "nexus_project", "command": "/usr/bin/nc",
+                                  "args": ["-U", str(turn.project_socket)], "env": []}]
     caps = init["agentCapabilities"]
     if turn.harness == "antigravity":
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):
@@ -258,6 +258,12 @@ async def acp(rpc, turn):
         billing = await rpc.call("_x.ai/billing", {})
         turn.credential(subscription("grok", billing.get("subscription_tier")))
     sid = turn.session(result.get("sessionId") or turn.resume)
+    if getattr(turn, "project_socket", None):
+        from . import bus_tool, project_tools
+        rpc.project_methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
+        if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
+            rpc.project_methods.add(bus_tool.TOOL)
+        rpc.project_session = sid
     if turn.model:
         choice = next(
             (
@@ -354,12 +360,17 @@ async def muse(rpc, turn):
     turn.model = turn.model or first
     turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
     opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": "denyUnmatched"}
+    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}
+    if getattr(turn, "project_socket", None):
+        config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
+                  "args": ["-U", str(turn.project_socket)], "framing": "lineDelimitedJson"}}}
+        opts["config"] = resume_opts["config"] = config
     if turn.model:
         opts["modelId"] = turn.model
     result = await session(
         rpc.call,
         ("session/start", opts),
-        ("session/resume", {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}),
+        ("session/resume", resume_opts),
         turn.resume,
         turn.missing,
     )

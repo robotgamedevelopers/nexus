@@ -72,7 +72,12 @@ struct SecretAnswer {
     bool operator==(const SecretAnswer&) const = default;
 };
 
-using ServerMessage = std::variant<Send, Stop, Settings, ServerInfo, SecretAnswer, Unknown>;
+struct BusResult {
+    std::string nonce, receipt, error;
+    bool operator==(const BusResult&) const = default;
+};
+
+using ServerMessage = std::variant<Send, Stop, Settings, ServerInfo, SecretAnswer, BusResult, Unknown>;
 
 // ---- Driver to server ----
 
@@ -180,7 +185,13 @@ struct AskSecret {
     bool operator==(const AskSecret&) const = default;
 };
 
-using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret, Unknown>;
+struct BusSend {
+    std::uint64_t turn = 0;
+    std::string nonce, to, subject, body, replyTo;
+    bool operator==(const BusSend&) const = default;
+};
+
+using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret, BusSend, Unknown>;
 
 // ---- Encoding and decoding ----
 
