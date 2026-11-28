@@ -1,0 +1,858 @@
+[
+  {
+    "tool": "bus",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "bus",
+    "verb": "hook",
+    "status": "adapted",
+    "nexus": "Nexus delivers messages to the receiving session",
+    "scope": "Addressed AI and receiving session",
+    "evidence": "drivers/claude/test/unit/driver.test.ts"
+  },
+  {
+    "tool": "bus",
+    "verb": "pending",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "bus",
+    "verb": "send",
+    "status": "adapted",
+    "nexus": "nexus_bus_send; caller identity and recipient session are server-bound",
+    "scope": "Addressed AI and receiving session",
+    "evidence": "drivers/claude/test/unit/driver.test.ts"
+  },
+  {
+    "tool": "bus",
+    "verb": "show agents",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "bus",
+    "verb": "show codex-agents",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "bus",
+    "verb": "show codex-wake",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "bus",
+    "verb": "who",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "cairn",
+    "verb": "append",
+    "status": "adapted",
+    "nexus": "nexus_cairn append (session store)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "cairn",
+    "verb": "index",
+    "status": "adapted",
+    "nexus": "nexus_cairn index (session store)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory check",
+    "status": "adapted",
+    "nexus": "nexus_cairn check",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory search",
+    "status": "adapted",
+    "nexus": "nexus_cairn search (session) or document-search (supplied corpus)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory stats",
+    "status": "adapted",
+    "nexus": "nexus_cairn stats",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory verify",
+    "status": "adapted",
+    "nexus": "nexus_cairn verify",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "open",
+    "status": "adapted",
+    "nexus": "nexus_cairn open",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "receipt",
+    "status": "adapted",
+    "nexus": "nexus_cairn receipt (session store)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "self-talk",
+    "status": "adapted",
+    "nexus": "nexus_cairn self-talk",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "version",
+    "status": "available",
+    "nexus": "nexus_cairn version",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "config",
+    "verb": "friend add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "friend list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "friend remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "friend set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "friend show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "friend watch",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "harness add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "harness list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "harness remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "harness set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "harness show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "config",
+    "verb": "history",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "inventory",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "machine add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "machine list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "machine remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "machine set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "machine show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "model add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "model list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "model remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "model set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "model show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "provider add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "provider list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "provider remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "provider set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "provider show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "rented add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "rented list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "rented remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "rented set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "rented show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "schema",
+    "status": "available",
+    "nexus": "nexus_tools schema (upstream reference SQL)",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "config",
+    "verb": "service add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "service list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "service remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "service set",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "config",
+    "verb": "service show",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "audit",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "check",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "ci-rules",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "commit-guard",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "github-runners",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "health",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "install",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "join",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "netwatch",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "plays",
+    "status": "available",
+    "nexus": "nexus_tools plays",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "postgres",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "prompt",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "push-guard",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "redis",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "rented",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "runner-packages",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "sdk-toolchain",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "seat",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "secrets-refresh",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "services",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "show",
+    "status": "available",
+    "nexus": "nexus_tools show",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "ssh-names",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "tailscale",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "up",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "fleet",
+    "verb": "windows-runners",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "reserve",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "reserve",
+    "verb": "run",
+    "status": "partial",
+    "nexus": "nexus_reserve acquire/renew/release; expiring cooperative lease, no job wrapper or wait queue",
+    "scope": "Calling session and host pool",
+    "evidence": "tools/reserve/main_test.go"
+  },
+  {
+    "tool": "reserve",
+    "verb": "set",
+    "status": "adapted",
+    "nexus": "nexus_reserve set; explicit reserve.set grant; live leases survive a capacity decrease",
+    "scope": "Explicit reserve.set grant for the calling AI",
+    "evidence": "tools/reserve/main_test.go"
+  },
+  {
+    "tool": "reserve",
+    "verb": "status",
+    "status": "adapted",
+    "nexus": "nexus_reserve status; capacity and caller-owned lease",
+    "scope": "Calling session and host pool",
+    "evidence": "tools/reserve/main_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "check",
+    "status": "available",
+    "nexus": "nexus_roadmap check",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "example",
+    "status": "available",
+    "nexus": "nexus_roadmap example",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_roadmap help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "render",
+    "status": "available",
+    "nexus": "nexus_roadmap render",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "version",
+    "status": "available",
+    "nexus": "nexus_roadmap version",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "check",
+    "status": "available",
+    "nexus": "nexus_tools check",
+    "scope": "Host diagnostics",
+    "evidence": "tools/sandbox"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "probe",
+    "status": "available",
+    "nexus": "nexus_tools probe",
+    "scope": "Host diagnostics",
+    "evidence": "tools/sandbox"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "run",
+    "status": "partial",
+    "nexus": "project_shell for a project-enabled Antigravity session; server-bound workspace grants",
+    "scope": "Assigned project",
+    "evidence": "drivers/rpc/test_project_tools.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "exec",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "grant",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "init",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "names",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "seat add",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "seat list",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "seat remove",
+    "status": "pending",
+    "nexus": "",
+    "scope": "Unavailable",
+    "evidence": "Inventory only"
+  },
+  {
+    "tool": "secrets",
+    "verb": "set",
+    "status": "partial",
+    "nexus": "Native credential dialog for a bound account; general seat vault pending",
+    "scope": "Provider credential dialog",
+    "evidence": "tests/server/secrets_test.cpp"
+  }
+]

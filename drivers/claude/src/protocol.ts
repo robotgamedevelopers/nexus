@@ -38,6 +38,9 @@ export interface ServerInfo {
     cairnStore?: string;
     reserve?: string;
     reserveContext?: string;
+    toolkit?: string;
+    sandbox?: string;
+    toolPrincipal?: string;
 }
 
 export interface SecretAnswer {
@@ -248,12 +251,18 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
                     return field('has an invalid Cairn configuration');
             }
+            const toolkit = member(value, 'toolkit'), sandbox = member(value, 'sandbox'), toolPrincipal = member(value, 'toolPrincipal');
+            if ([toolkit, sandbox].some(path => path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))))
+                return field('has an invalid packaged tool path');
+            if (toolPrincipal !== undefined && typeof toolPrincipal !== 'string') return field('has an invalid tool principal');
             const reserve = member(value, 'reserve'), reserveContext = member(value, 'reserveContext');
             if (reserve !== undefined || reserveContext !== undefined) {
                 if (typeof reserve !== 'string' || !reserve.startsWith('/') || typeof reserveContext !== 'string' || !reserveContext.startsWith('/'))
                     return field('has an invalid reservation configuration');
             }
             return { message: { kind: 'server', features,
+                ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
+                ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
                 ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
         }

@@ -443,7 +443,7 @@ if(NEXUS_LINK)
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn .
         WORKING_DIRECTORY ${cairn_src}
         DEPENDS ${cairn_src}/go.mod ${cairn_src}/main.go ${cairn_src}/call.go ${cairn_src}/store.go
-                ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
+                ${cairn_src}/inspect.go ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
         VERBATIM)
     add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
     set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
@@ -451,11 +451,27 @@ if(NEXUS_LINK)
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
         WORKING_DIRECTORY ${reserve_src}
-        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go
+        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go ${reserve_src}/grants.go
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
+
+    foreach(helper IN ITEMS tools sandbox)
+        if(helper STREQUAL "tools")
+            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
+        else()
+            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox)
+        endif()
+        file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS ${helper_src}/*.go ${helper_src}/go.mod ${helper_src}/go.sum ${helper_src}/*.tmpl ${helper_src}/assets/*)
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper}
+            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                    ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper} .
+            WORKING_DIRECTORY ${helper_src}
+            DEPENDS ${helper_inputs}
+            VERBATIM)
+        add_custom_target(nexus_${helper}_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper})
+    endforeach()
     add_executable(nexus-server src/server/main.cpp)
-    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool)
+    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool)
     target_compile_options(nexus-server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server PRIVATE nexus_server)
     if(NEXUS_SANDBOX_TOOLS)

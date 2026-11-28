@@ -19,6 +19,7 @@ import (
 )
 
 type request struct {
+	Slots     *int
 	Action    string
 	Minutes   *int
 	Lease     string
@@ -129,13 +130,13 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 }
 
 // Rename and sync under a separate, stable lock inode. No writer exposes a partial snapshot.
-func save(dir string, leases map[string]lease) error {
-	f, err := os.CreateTemp(dir, ".leases-*")
+func replaceFile(dir, name string, data []byte) error {
+	f, err := os.CreateTemp(dir, ".replace-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(leases)
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -146,7 +147,7 @@ func save(dir string, leases map[string]lease) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = os.Rename(f.Name(), filepath.Join(dir, "leases.json")); err != nil {
+	if err = os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
 		return err
 	}
 	d, err := os.Open(dir)
@@ -157,7 +158,7 @@ func save(dir string, leases map[string]lease) error {
 	return d.Sync()
 }
 
-func call(context string, in io.Reader, out io.Writer) error {
+func call(context string, in io.Reader, out io.Writer, principal ...string) error {
 	dir, owner := filepath.Dir(context), filepath.Base(context)
 	if _, err := strconv.ParseUint(owner, 10, 64); err != nil || !filepath.IsAbs(context) {
 		return errors.New("invalid reservation context")
@@ -209,12 +210,35 @@ func call(context string, in io.Reader, out io.Writer) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	set := r.Action == "set"
+	if set {
+		if len(principal) != 1 || !granted(filepath.Dir(dir), principal[0], "reserve.set") {
+			return errors.New("reserve.set requires an explicit grant for this AI")
+		}
+		if r.Slots == nil || *r.Slots < 1 || *r.Slots > 1024 {
+			return errors.New("slots must be between 1 and 1024")
+		}
+		capacity = *r.Slots
+		r.Action = "status"
+	} else if r.Slots != nil {
+		return errors.New("slots applies only to set")
+	}
 	ans, changed, err := transition(r, owner, leases, capacity, time.Now())
 	if err != nil {
 		return err
 	}
+	if set {
+		if err = replaceFile(dir, "capacity", []byte(strconv.Itoa(capacity)+"\n")); err != nil {
+			return err
+		}
+		ans.State = "configured"
+	}
 	if changed {
-		if err = save(dir, leases); err != nil {
+		data, err := json.Marshal(leases)
+		if err != nil {
+			return err
+		}
+		if err = replaceFile(dir, "leases.json", data); err != nil {
 			return err
 		}
 	}
@@ -222,11 +246,11 @@ func call(context string, in io.Reader, out io.Writer) error {
 }
 
 func main() {
-	if len(os.Args) != 3 || os.Args[1] != "mcp-call" {
+	if (len(os.Args) != 3 && len(os.Args) != 4) || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "expected mcp-call and session context")
 		os.Exit(2)
 	}
-	if err := call(os.Args[2], os.Stdin, os.Stdout); err != nil {
+	if err := call(os.Args[2], os.Stdin, os.Stdout, os.Args[3:]...); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

@@ -196,6 +196,9 @@ struct ServerEncoder {
             w.str("cairn", m.cairn);
             w.str("cairnStore", m.cairnStore);
         }
+        if (!m.toolPrincipal.empty()) w.str("toolPrincipal", m.toolPrincipal);
+        if (!m.toolkit.empty()) w.str("toolkit", m.toolkit);
+        if (!m.sandbox.empty()) w.str("sandbox", m.sandbox);
         if (!m.reserve.empty() && !m.reserveContext.empty()) {
             w.str("reserve", m.reserve);
             w.str("reserveContext", m.reserveContext);
@@ -543,7 +546,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     }
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
-            f.str("reserve", false), f.str("reserveContext", false)}, f);
+            f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};

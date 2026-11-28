@@ -259,10 +259,12 @@ async def acp(rpc, turn):
         turn.credential(subscription("grok", billing.get("subscription_tier")))
     sid = turn.session(result.get("sessionId") or turn.resume)
     if getattr(turn, "project_socket", None):
-        from . import bus_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool
+        from . import bus_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
         rpc.project_methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
         if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
             rpc.project_methods.add(bus_tool.TOOL)
+        if getattr(turn, "toolkit", None):
+            rpc.project_methods.add(toolkit.NAME)
         if getattr(turn, "reserve", None):
             rpc.project_methods.add(reserve_tool.NAME)
         if getattr(turn, "cairn", None):

@@ -228,11 +228,13 @@ class Turn:
             roadmap = getattr(self, "roadmap", None)
             cairn = getattr(self, "cairn", None)
             reserve = getattr(self, "reserve", None)
-            if project or native or roadmap or cairn or reserve:
+            toolkit = getattr(self, "toolkit", None)
+            if project or native or roadmap or cairn or reserve or toolkit:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap, cairn=cairn, reserve=reserve))
+                    native_send=self.send_mail if native else None, roadmap=roadmap, cairn=cairn, reserve=reserve,
+                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None)))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -400,6 +402,16 @@ async def serve(args):
                         setattr(args, tool, (helper, context))
                     else:
                         raise ValueError(f"Invalid {tool} configuration")
+                principal = msg.get("toolPrincipal", "")
+                if not isinstance(principal, str):
+                    raise ValueError("Invalid tool principal")
+                if args.reserve and principal:
+                    args.reserve += (principal,)
+                for name in ("toolkit", "sandbox"):
+                    path = msg.get(name)
+                    if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):
+                        raise ValueError(f"Invalid {name} helper")
+                    setattr(args, name, path)
                 args.native_bus = "native-bus" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):

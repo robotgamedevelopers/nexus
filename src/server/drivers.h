@@ -106,6 +106,8 @@ public:
         std::string cairnRoot{};
         std::string reserve{};
         std::string reserveRoot{};
+        std::string toolkit{};
+        std::string sandbox{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

@@ -15,11 +15,14 @@ import (
 )
 
 type noteRequest struct {
-	Action string
-	Entry  string
-	Text   string
-	Query  string
-	Limit  *int
+	Files                                  map[string]string
+	Links                                  string
+	Coverage, Frontmatter, Exclude, Exempt []string
+	Action                                 string
+	Entry                                  string
+	Text                                   string
+	Query                                  string
+	Limit                                  *int
 }
 
 func handleNote(store string, in io.Reader, out io.Writer) error {
@@ -53,7 +56,9 @@ func handleNote(store string, in io.Reader, out io.Writer) error {
 		if strings.TrimSpace(req.Query) == "" {
 			return errors.New("provide search terms")
 		}
-	case "index":
+	case "self-talk", "version":
+		return inspectNotes(store, req, limit, out)
+	case "open", "stats", "check", "verify", "document-search", "index":
 	default:
 		return errors.New("unknown note action")
 	}
@@ -74,6 +79,14 @@ func handleNote(store string, in io.Reader, out io.Writer) error {
 	const session = "notes"
 	now := time.Now().UTC()
 	switch req.Action {
+	case "open":
+		if _, _, err = open(store, session, "Nexus", now, "never"); err != nil {
+			return errors.New("cannot open note record")
+		}
+		_, err = io.WriteString(out, "Session notes open")
+		return err
+	case "stats", "check", "verify", "document-search":
+		return inspectNotes(store, req, limit, out)
 	case "append":
 		if _, _, err = open(store, session, "Nexus", now, "never"); err != nil {
 			return errors.New("cannot open note record")

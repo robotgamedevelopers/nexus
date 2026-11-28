@@ -65,6 +65,9 @@ struct ServerInfo {
     std::string cairnStore{};
     std::string reserve{};
     std::string reserveContext{};
+    std::string toolPrincipal{};
+    std::string toolkit{};
+    std::string sandbox{};
     bool operator==(const ServerInfo&) const = default;
 };
 

@@ -1,0 +1,123 @@
+{
+	"tagOwners": {
+		"tag:nova": [
+			"autogroup:admin"
+		],
+		"tag:runner": [
+			"autogroup:admin"
+		],
+		"tag:control": [
+			"autogroup:admin"
+		]
+	},
+	"grants": [
+		{
+			"src": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"dst": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"ip": [
+				"tcp:22",
+				"tcp:6379",
+				"tcp:5432"
+			]
+		},
+		{
+			"src": [
+				"tag:control"
+			],
+			"dst": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"ip": [
+				"tcp:22",
+				"tcp:6379",
+				"tcp:5432"
+			]
+		},
+		{
+			"src": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"dst": [
+				"tag:control"
+			],
+			"ip": [
+				"tcp:6379",
+				"tcp:5432"
+			]
+		},
+		{
+			"src": [
+				"autogroup:admin"
+			],
+			"dst": [
+				"tag:nova",
+				"tag:runner",
+				"tag:control"
+			],
+			"ip": [
+				"*"
+			]
+		},
+		{
+			"src": [
+				"tag:control"
+			],
+			"dst": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"ip": [
+				"tcp:2222"
+			]
+		}
+	],
+	"ssh": [
+		{
+			"action": "accept",
+			"src": [
+				"autogroup:admin"
+			],
+			"dst": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"users": [
+				"autogroup:nonroot",
+				"root"
+			]
+		},
+		{
+			"action": "check",
+			"src": [
+				"autogroup:admin"
+			],
+			"dst": [
+				"tag:control"
+			],
+			"users": [
+				"autogroup:nonroot"
+			]
+		},
+		{
+			"action": "accept",
+			"src": [
+				"tag:control"
+			],
+			"dst": [
+				"tag:nova",
+				"tag:runner"
+			],
+			"users": [
+				"autogroup:nonroot"
+			]
+		}
+	]
+}

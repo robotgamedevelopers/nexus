@@ -152,3 +152,13 @@ if(TARGET nexus_reserve_tool)
     set_tests_properties(driver_reserve PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/reserve
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
+
+if(TARGET nexus_tools_tool)
+    foreach(helper IN ITEMS toolkit sandbox)
+        add_test(NAME driver_${helper} COMMAND ${NEXUS_GO} test ./...)
+        set_tests_properties(driver_${helper} PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/${helper}
+            LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+    endforeach()
+    add_test(NAME driver_port_matrix COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/toolkit/check_ports.py)
+    set_tests_properties(driver_port_matrix PROPERTIES LABELS unit TIMEOUT 30)
+endif()

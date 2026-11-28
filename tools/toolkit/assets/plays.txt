@@ -1,0 +1,19 @@
+audit            checks every Linux bench and runner against runner-requirements.tsv, memlock parity and a CI job's first steps; fails by name on a gap
+ci-rules         the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups)
+github-runners   GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them
+health           guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups)
+install          install one nova-tools release, by tag, on the machines named (bench, runner and services groups)
+join             a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat
+netwatch         a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups)
+postgres         the PostgreSQL nova-config keeps the fleet in, on each machine of the services group
+prompt           each login's shell prompt, the networknext relay prompt: the machine's fleet name and kind in cyan, then the directory and # (all machines)
+push-guard       each seat login's git pre-push hook: a push sending a commit an AI made under a guarded person's address is refused (bench, runner and services groups, but nova_push_guard_skip)
+redis            the Redis nova-bus talks to, on each machine of the services group
+runner-packages  the packages a CI runner's tests need, from nova_runner_packages, on each machine of the bench and runner groups
+sdk-toolchain    the pinned language toolchains in each bench and runner login's ~/sdk, from nova_sdk_tools, with Rust through a pinned rustup
+seat             each machine's seat in the secrets store
+secrets-refresh  every machine's copy of the secrets store kept current: pushed by the control node
+services         one supervised unit per service record, on the machine the record names (bench, runner and services groups)
+ssh-names        ssh <machine> by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline)
+tailscale        each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet
+windows-runners  a WSL machine held running from boot with its SYSTEM self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners

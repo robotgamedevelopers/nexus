@@ -1190,10 +1190,13 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.cairnStore = options_.cairnRoot + "/" + std::to_string(id);
             }
             if (!options_.reserveRoot.empty() && ::access(options_.reserve.c_str(), X_OK) == 0) {
+                info.toolPrincipal = aiOf(id);
                 info.reserve = options_.reserve;
                 info.reserveContext = options_.reserveRoot + "/" + std::to_string(id);
             }
-            if (!info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            if (::access(options_.toolkit.c_str(), X_OK) == 0) info.toolkit = options_.toolkit;
+            if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
+            if (!info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }
