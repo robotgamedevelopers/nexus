@@ -508,22 +508,31 @@ foreach(group drain state handover rollback crash refusals)
     add_test(NAME handover_unit_${group} COMMAND handover_test ${group})
     set_tests_properties(handover_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+# A start goes through the launch agent that runs the server (src/server/launch_agent.h): its decisions.
+add_executable(launch_agent_test launch_agent_test.cpp)
+target_link_libraries(launch_agent_test PRIVATE nexus_handover)
+target_compile_options(launch_agent_test PRIVATE ${warnings})
+add_test(NAME launch_agent_unit COMMAND launch_agent_test)
+set_tests_properties(launch_agent_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(nexus_fake_build_server fake_build_server.cpp)
     target_link_libraries(nexus_fake_build_server PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(nexus_fake_build_server PRIVATE ${warnings})
 
+    add_executable(nexus_fake_launchd fake_launchd.cpp)
+    target_compile_options(nexus_fake_launchd PRIVATE ${warnings})
+
     add_executable(handover_functional handover_functional.cpp)
-    target_link_libraries(handover_functional PRIVATE nexus_handover nexus_builds nexus_store)
+    target_link_libraries(handover_functional PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(handover_functional PRIVATE ${warnings})
-    add_dependencies(handover_functional nexus_fake_build_server)
+    add_dependencies(handover_functional nexus_fake_build_server nexus_fake_launchd)
 
     string(MD5 handover_build_hash "${CMAKE_BINARY_DIR}")
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
     set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
     foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
-                 concurrent_and_locks)
+                 concurrent_and_locks launch_agent)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${handover_func_base}-${case})
         set_tests_properties(handover_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)

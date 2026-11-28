@@ -31,6 +31,11 @@ using store::Status;
 
 namespace {
 
+std::string homeDir() {
+    const char* h = std::getenv("HOME");
+    return h != nullptr ? std::string(h) : std::string();
+}
+
 constexpr const char* kStateHeader = "nexus-handover 1";
 constexpr int kSocketTimeoutMs = 4000;
 constexpr std::size_t kMaxLineBytes = 4096;
@@ -219,8 +224,9 @@ struct LineReader {
 class PosixServerPort final : public ServerPort {
 public:
     PosixServerPort(std::string serverDir, std::function<std::uint64_t()> now_ms,
-                    std::function<void(std::uint64_t)> sleep_ms, pid_t* adopted_pid_out)
-        : serverDir_(std::move(serverDir)),
+                    std::function<void(std::uint64_t)> sleep_ms, pid_t* adopted_pid_out, launch::Seam launch)
+        : launcher_(std::move(launch)),
+          serverDir_(std::move(serverDir)),
           socketPath_(serverDir_ + "/server.sock"),
           logPath_(serverDir_ + "/server.log"),
           programPath_(serverDir_ + "/" + builds::kStable + "/" + builds::kProgram),
@@ -386,7 +392,19 @@ public:
     }
 
 private:
+    // The server is started by its launchd agent where one runs it (server/launch_agent.h): never forked into the
+    // session that ran this command, whose keychain may be locked. The probe then sees it serve, or the start times
+    // out; there is no child to wait on or end.
     bool spawnServer(std::string* why) {
+        if (const std::optional<std::string> label = launcher_.agentToStart(serverDir_, launcher_.seam().home)) {
+            std::string kickWhy;
+            if (!launcher_.kickstart(*label, &kickWhy)) {
+                *why = "cannot start the server through its launch agent " + *label + ": " + kickWhy;
+                return false;
+            }
+            child_ = -1;
+            return true;
+        }
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
@@ -418,6 +436,7 @@ private:
         return true;
     }
 
+    launch::Launcher launcher_;
     std::string serverDir_;
     std::string socketPath_;
     std::string logPath_;
@@ -1283,8 +1302,8 @@ std::unique_ptr<PlacementPort> makeBuildsPlacement(const std::string& serverDir,
 std::unique_ptr<ServerPort> makePosixServerPort(const std::string& serverDir,
                                                 const std::function<std::uint64_t()>& now_ms,
                                                 const std::function<void(std::uint64_t)>& sleep_ms,
-                                                pid_t* adopted_pid_out) {
-    return std::make_unique<PosixServerPort>(serverDir, now_ms, sleep_ms, adopted_pid_out);
+                                                pid_t* adopted_pid_out, const launch::Seam& launch) {
+    return std::make_unique<PosixServerPort>(serverDir, now_ms, sleep_ms, adopted_pid_out, launch);
 }
 
 std::string help(const std::string& verb) {
@@ -1392,7 +1411,8 @@ int command(const std::string& serverDir, const std::vector<std::string>& given,
     }
     std::unique_ptr<PlacementPort> placement = makeBuildsPlacement(serverDir, bOpts);
     std::unique_ptr<ServerPort> server =
-        makePosixServerPort(serverDir, options.now_ms, options.sleep_ms, options.adopted_pid_out);
+        makePosixServerPort(serverDir, options.now_ms, options.sleep_ms, options.adopted_pid_out,
+                            options.launch ? *options.launch : launch::defaultSeam(homeDir()));
 
     const bool statusVerb = (!args.empty() && args[0] == "status");
     if (!statusVerb && !options.lock_already_held) {

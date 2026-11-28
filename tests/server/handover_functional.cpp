@@ -6,6 +6,8 @@
 #include "server/builds.h"
 #include "server/drain.h"
 #include "server/handover.h"
+#include "server/launch_agent.h"
+#include "server/supervision.h"
 #include "store/fs.h"
 
 #include <cerrno>
@@ -540,6 +542,130 @@ void caseConcurrentAndLocks(const fs::path& work, const std::string& serverDir, 
 
 } // namespace
 
+namespace {
+
+std::size_t countLines(const fs::path& p) {
+    std::ifstream in(p);
+    std::size_t n = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++n;
+    }
+    return n;
+}
+
+bool waitServing(const std::string& serverDir, const std::string& build) {
+    std::vector<std::string> st;
+    for (int i = 0; i < 400; ++i) {
+        if (askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[0] == "SERVING" &&
+            st[1] == "build " + build) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    return false;
+}
+
+// Where a launch agent runs the server for this directory (server/launch_agent.h), a handover and `supervise --start`
+// start it through `launchctl kickstart -k gui/<uid>/<label>`, never by forking one into their own session; the
+// agent's own job, and a machine where it is not loaded, still fork. launchctl and plutil are fake_launchd.
+void caseLaunchAgent(const fs::path& work, const std::string& serverDir, const std::string& fakeBin) {
+    const std::string b1 = placeFakeBuild(work, serverDir, fakeBin, "b1", "good");
+    const std::string b2 = placeFakeBuild(work, serverDir, fakeBin, "b2", "good");
+    {
+        builds::Builds b(serverDir, {});
+        builds::Result br;
+        CHECK(b.makeCurrent(b1, br) == builds::kExitOk);
+    }
+    const fs::path fake = fs::path(fakeBin).parent_path() / "nexus_fake_launchd";
+    const fs::path state = work / "launchd";
+    const fs::path agents = work / "LaunchAgents";
+    fs::create_directories(state);
+    fs::create_directories(agents);
+    const std::string label = "test.nexus.server";
+    const std::string program = serverDir + "/current/bin/nexus-server";
+    {
+        std::ofstream(agents / "test.nexus.server.plist")
+            << R"({"Label":")" << label << R"(","KeepAlive":true,"ProgramArguments":[")" << program
+            << R"(","serve","--dir",")" << serverDir << R"("]})";
+        std::ofstream(agents / "other.plist") << R"({"Label":"other","ProgramArguments":["/bin/true"]})";
+        std::ofstream(state / "loaded") << label << "\n";
+        std::ofstream(state / "program") << program << "\n";
+        std::ofstream(state / "dir") << serverDir << "\n";
+    }
+    ::setenv("NEXUS_FAKE_LAUNCHD", state.c_str(), 1);
+    launch::Seam seam;
+    seam.launchctl = fake.string();
+    seam.plutil = fake.string();
+    seam.agentsDir = agents.string();
+    seam.uid = ::getuid();
+    seam.home = work.string();
+    seam.enabled = true;
+    const std::string target = "kickstart -k gui/" + std::to_string(::getuid()) + "/" + label;
+
+    // A cold start (`resume`, nothing serving) through the agent.
+    Options opts;
+    opts.launch = seam;
+    pid_t adopted = 0;
+    opts.adopted_pid_out = &adopted;
+    {
+        Result r;
+        CHECK(command(serverDir, {"resume"}, opts, r) == kExitOk);
+    }
+    CHECK(countLines(state / "calls") == 1);
+    CHECK(waitServing(serverDir, b1));
+    CHECK(adopted == -1);   // nothing forked, so nothing to adopt
+
+    // A handover: drained, then started by the agent, not forked.
+    {
+        Result r;
+        CHECK(command(serverDir, {b2}, opts, r) == kExitOk);
+    }
+    CHECK(countLines(state / "calls") == 2);
+    CHECK(waitServing(serverDir, b2));
+    {
+        std::ifstream calls(state / "calls");
+        std::string first;
+        std::getline(calls, first);
+        CHECK(first == target);
+    }
+
+    // `supervise --start` from a session that is not the agent's job: the agent starts the server, the command ends.
+    stopAnyServer(serverDir);
+    {
+        supervision::Options so;
+        so.launch = seam;
+        supervision::Result sr;
+        CHECK(supervision::command(serverDir, work.string(), {"--start"}, so, sr) == supervision::kExitOk);
+        CHECK(!sr.out.empty() && sr.out.back().find("launch agent " + label) != std::string::npos);
+    }
+    CHECK(countLines(state / "calls") == 3);
+    CHECK(waitServing(serverDir, b2));
+
+    // The agent's own job (launchd gave it the label) forks the server as before: no kickstart.
+    launch::Seam own = seam;
+    own.ownLabel = label;
+    opts.launch = own;
+    {
+        Result r;
+        CHECK(command(serverDir, {b1}, opts, r) == kExitOk);
+    }
+    CHECK(countLines(state / "calls") == 3);
+    CHECK(waitServing(serverDir, b1));
+
+    // The agent not loaded (no gui login): forked as before.
+    std::ofstream(state / "loaded", std::ios::trunc) << "something.else\n";
+    opts.launch = seam;
+    {
+        Result r;
+        CHECK(command(serverDir, {b2}, opts, r) == kExitOk);
+    }
+    CHECK(countLines(state / "calls") == 3);
+    CHECK(waitServing(serverDir, b2));
+    ::unsetenv("NEXUS_FAKE_LAUNCHD");
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     ::signal(SIGPIPE, SIG_IGN);
     if (argc != 4) {
@@ -576,6 +702,8 @@ int main(int argc, char** argv) {
         caseCrashEveryStep(root, serverDir, fakeBin);
     } else if (which == "concurrent_and_locks") {
         caseConcurrentAndLocks(root, serverDir, fakeBin);
+    } else if (which == "launch_agent") {
+        caseLaunchAgent(root, serverDir, fakeBin);
     } else {
         std::fprintf(stderr, "handover_functional: unknown case `%s`\n", which.c_str());
         return 2;

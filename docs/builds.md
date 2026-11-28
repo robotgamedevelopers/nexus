@@ -236,7 +236,14 @@ and inspects `handover/state` first:
    `drain` is stopped with `stop`. A server from before the quiet point (one that counts only open turns and exits at
    its deadline) still does that: the first handover away from it can end background agents.
 4. **`starting`**: starts `<server dir>/current/bin/nexus-server serve --dir <server dir>` and waits up to 30 s for
-   `status` to answer `SERVING` with `build <target>`.
+   `status` to answer `SERVING` with `build <target>`. Where a launchd agent in the person's gui domain runs
+   `nexus-server serve` or `supervise` for this server directory (any plist in `~/Library/LaunchAgents`, whatever its
+   label, loaded in `gui/<uid>`), the server is started by that agent, `launchctl kickstart -k gui/<uid>/<label>`,
+   never forked from the session that ran `handover`: from ssh or a room's shell that is a Background session, whose
+   login keychain is locked, so a server forked there gives every AI a session where gh and keychain reads fail, and
+   the agent then starts again every `ThrottleInterval` and exits because the socket is held
+   (`src/server/launch_agent.h`). Only the agent's own job (launchd's `XPC_SERVICE_NAME` is its label), a machine with
+   no such agent loaded, and Linux fork the server themselves.
 5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
    ended, `rolling-back` is synced to `handover/state`, `builds/active` is switched back to `previous`, `previous` is
    started until it answers `SERVING`, and `handover/state` is removed and synced.
@@ -290,6 +297,10 @@ end
 
 The serving process also runs the selected Nova services for this machine. Use
 `nexus-server services status` to see their state. [Configure and transfer a service](service-migration.md).
+
+A `supervise` (with or without `--start`) run anywhere but as the job of the launch agent that runs this server (above,
+under Handover's `starting`) starts no server of its own: it clears `supervise/stopped` for `--start` (with neither,
+a stopped server stays stopped), runs `launchctl kickstart -k gui/<uid>/<label>`, says so, and exits `0`.
 
 At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `supervise/`'s own descriptor:
 

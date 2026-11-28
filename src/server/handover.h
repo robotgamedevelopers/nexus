@@ -21,11 +21,13 @@
 
 #include "server/builds.h"
 #include "server/drain.h"
+#include "server/launch_agent.h"
 #include "store/fs.h"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -141,6 +143,8 @@ struct Options {
     bool lock_already_held = false;
     pid_t* adopted_pid_out = nullptr;
     Fault fault = Fault::None;
+    // How a start reaches launchd (server/launch_agent.h); unset: the real one for $HOME.
+    std::optional<launch::Seam> launch;
 };
 
 struct Result {
@@ -189,7 +193,8 @@ std::unique_ptr<PlacementPort> makeBuildsPlacement(const std::string& serverDir,
 std::unique_ptr<ServerPort> makePosixServerPort(const std::string& serverDir,
                                                 const std::function<std::uint64_t()>& now_ms = {},
                                                 const std::function<void(std::uint64_t)>& sleep_ms = {},
-                                                pid_t* adopted_pid_out = nullptr);
+                                                pid_t* adopted_pid_out = nullptr,
+                                                const launch::Seam& launch = {});
 
 // `nexus-server handover [<hash>|resume|status|help]`: exit status as above.
 int command(const std::string& serverDir, const std::vector<std::string>& args, const Options& options, Result& r);
