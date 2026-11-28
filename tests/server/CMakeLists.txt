@@ -263,6 +263,8 @@ tlc_test(tlc_supervisor_witness_setting_ignored WSupSettingIgnored WSupSettingIg
          PROPERTY WrittenWithSetting)
 tlc_test(tlc_supervisor_witness_setting_not_cleared WSupSettingNotCleared WSupSettingNotCleared.cfg action
          PROPERTY WrittenWithSetting)
+tlc_test(tlc_supervisor_witness_starts_on_defaults WSupStartsOnDefaults WSupStartsOnDefaults.cfg action
+         PROPERTY StartsOnSetting)
 tlc_test(tlc_supervisor_witness_account_ignored WSupAccountIgnored WSupAccountIgnored.cfg action
          PROPERTY NoSendOnOldAccount)
 tlc_test(tlc_supervisor_witness_account_cuts WSupAccountCuts WSupAccountCuts.cfg action PROPERTY AccountKeepsTurn)

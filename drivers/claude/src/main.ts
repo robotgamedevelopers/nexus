@@ -12,12 +12,14 @@
 // The driver checks the SDK's billing and credential source before handing it a prompt.
 
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
+import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { harnessEnv, scrub } from './env.js';
 import { runProcess } from './run.js';
@@ -116,6 +118,15 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     }
     if (start.busSender) instructions.push('Peer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the conversation unless the person asks.');
     const startupContext = instructions.filter(Boolean).join('\n');
+    // On Claude's default, the catalog's first model as it was last read, given at the start (catalog.ts).
+    const catalogFile = join(homedir(), '.nexus', 'server', 'catalogs', 'claude.json');
+    let catalogText: string | undefined;
+    try {
+        catalogText = readFileSync(catalogFile, 'utf8');
+    } catch {
+        catalogText = undefined;
+    }
+    const model = startModel(start.model, catalogText);
     const stream = query({
         prompt: start.prompts,
         options: {
@@ -128,7 +139,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             env: harnessEnv(childEnv, account),
             ...(start.sessionId === undefined ? {} : { sessionId: start.sessionId }),
             ...(start.resume === undefined ? {} : { resume: start.resume }),
-            ...(start.model === undefined ? {} : { model: start.model }),
+            ...(model === undefined ? {} : { model }),
             ...(start.effort === undefined ? {} : { effort: start.effort }),
             ...(start.claudePath === undefined ? {} : { pathToClaudeCodeExecutable: start.claudePath }),
             // No settings files, and so no hooks and no apiKeyHelper, unless the drivers file asks for them.
@@ -146,14 +157,15 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         },
     });
     const catalogReady = stream.supportedModels().then(async (rows) => {
-        const valid = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+        const valid = kModelName;
         const models = Object.fromEntries(rows.filter(row => row.value !== "default" && valid.test(row.value))
             .map(row => [row.value, row.supportedEffortLevels ?? []]));
         if (Object.keys(models).length === 0) return;
         const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && valid.test(row.resolvedModel) && row.value in models
             ? [[row.value, row.resolvedModel]] : []));
         const order = Object.keys(models);
-        if (!start.model || start.model === 'default') await stream.setModel(order[0]);
+        const after = modelAfterStart(start.model, model, order);
+        if (after !== undefined) await stream.setModel(after);
         const data = JSON.stringify({ order, models, resolved });
         if (data.length > 16384) return;
         const directory = join(homedir(), '.nexus', 'server', 'catalogs');
