@@ -92,3 +92,34 @@ class Roadmap(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+class Cairn(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.getenv("NEXUS_TEST_CAIRN"), "requires built Cairn helper")
+    async def test_notes_without_project_or_bus_grant(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import project_tools
+
+        with tempfile.TemporaryDirectory() as home:
+            async with project_tools(Path(home), None, [], cairn=(os.environ["NEXUS_TEST_CAIRN"], str(Path(home) / "notes"))) as (_, socket):
+                reader, writer = await asyncio.open_unix_connection(str(socket))
+                try:
+                    async def request(method, params):
+                        writer.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                                                 "params": params}).encode() + bytes([10]))
+                        await writer.drain()
+                        return json.loads(await reader.readline())["result"]
+                    tools = (await request("tools/list", {}))["tools"]
+                    self.assertEqual([tool["name"] for tool in tools], ["nexus_cairn"])
+                    async def invoke(**args):
+                        result = await request("tools/call", {"name": "nexus_cairn", "arguments": args})
+                        self.assertFalse(result["isError"])
+                        return result["content"][0]["text"]
+                    words = "  Signal from a lantern.\n"
+                    await invoke(action="append", entry="sample", text=words)
+                    self.assertEqual(await invoke(action="receipt", entry="sample"), words)
+                    self.assertIn("sample", await invoke(action="search", query="lantern"))
+                finally:
+                    writer.close()
+                    await writer.wait_closed()

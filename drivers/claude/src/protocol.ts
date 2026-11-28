@@ -34,6 +34,8 @@ export interface ServerInfo {
     kind: 'server';
     features: string[];
     roadmap?: string;
+    cairn?: string;
+    cairnStore?: string;
 }
 
 export interface SecretAnswer {
@@ -239,7 +241,12 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             }
             const roadmap = member(value, 'roadmap');
             if (roadmap !== undefined && typeof roadmap !== 'string') return field('has an invalid roadmap helper');
-            return { message: { kind: 'server', features, ...(roadmap ? {roadmap} : {}) } };
+            const cairn = member(value, 'cairn'), cairnStore = member(value, 'cairnStore');
+            if (cairn !== undefined || cairnStore !== undefined) {
+                if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
+                    return field('has an invalid Cairn configuration');
+            }
+            return { message: { kind: 'server', features, ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
         }
         case 'bus-result': {
             const nonce = member(value, 'nonce'), receipt = member(value, 'receipt'), error = member(value, 'error');

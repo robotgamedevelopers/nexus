@@ -102,6 +102,8 @@ public:
         std::string verifiedHelper{};
         std::string authClaude{};
         std::string roadmap{};
+        std::string cairn{};
+        std::string cairnRoot{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

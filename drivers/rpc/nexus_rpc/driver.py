@@ -226,11 +226,12 @@ class Turn:
                        and Path(self.cwd).resolve() == Path(self.project_root).resolve())
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
-            if project or native or roadmap:
+            cairn = getattr(self, "cairn", None)
+            if project or native or roadmap or cairn:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap))
+                    native_send=self.send_mail if native else None, roadmap=roadmap, cairn=cairn))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -390,6 +391,13 @@ async def serve(args):
                 args.roadmap = msg.get("roadmap")
                 if args.roadmap is not None and (not isinstance(args.roadmap, str) or not os.path.isabs(args.roadmap)):
                     raise ValueError("Invalid roadmap helper path")
+                helper, store = msg.get("cairn"), msg.get("cairnStore")
+                if helper is None and store is None:
+                    args.cairn = None
+                elif all(isinstance(path, str) and os.path.isabs(path) for path in (helper, store)):
+                    args.cairn = (helper, store)
+                else:
+                    raise ValueError("Invalid Cairn configuration")
                 args.native_bus = "native-bus" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):

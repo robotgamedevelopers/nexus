@@ -70,6 +70,8 @@ struct Settings {
 struct ServerInfo {
     std::vector<std::string> features;
     std::string roadmap{};
+    std::string cairn{};
+    std::string cairnStore{};
     bool operator==(const ServerInfo&) const = default;
 };
 

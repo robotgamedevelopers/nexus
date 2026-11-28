@@ -31,6 +31,14 @@ is the relative link from the page to the data. Omit `page` on the first render 
 page. Check reports the changed areas on drift. The MCP call operates on supplied text. The AI
 uses its existing project tools and permissions to read and save files.
 
+The optional `cairn` and `cairnStore` fields supply the packaged helper and the private directory
+for this Nexus session. Drivers use this pair when exposing `nexus_cairn` over MCP. Use
+`append` with a stable `entry` ID and `text`, `receipt` with the ID to recover the exact
+text, `index` for recent IDs, and `search` with a keyword `query`. An identical append
+can be retried. Different text under the same ID returns a conflict. Search and index take
+an optional `limit` (1–100, default 20). Resuming a Nexus session reopens its store.
+The server chooses the directory from the numeric Nexus session ID for every driver launch.
+
 The account the harness uses is chosen by the environment the server starts the driver with, never by the protocol.
 The driver's standard error is free text for logs; the server shows none of it as conversation.
 

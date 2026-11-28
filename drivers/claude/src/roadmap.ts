@@ -1,4 +1,4 @@
-import {execFile} from 'node:child_process';
+import {callHelper} from './tool-helper.js';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
 import {z} from 'zod';
 
@@ -12,15 +12,6 @@ export function roadmapTool(getHelper: () => string | undefined) {
     }, async args => {
         const helper = getHelper();
         if (!helper) return {isError: true, content: [{type: 'text' as const, text: 'This server has no roadmap helper'}]};
-        const body = JSON.stringify(args);
-        if (Buffer.byteLength(body) > 1024 * 1024)
-            return {isError: true, content: [{type: 'text' as const, text: 'Roadmap request exceeds 1 MiB'}]};
-        return await new Promise<{isError: boolean; content: {type: 'text'; text: string}[]}>(resolve => {
-            const child = execFile(helper, ['mcp-call'], {env: {}, timeout: 15000, maxBuffer: 4 * 1024 * 1024},
-                (error, stdout, stderr) => { resolve({isError: Boolean(error), content: [
-                    {type: 'text', text: error ? stderr.trim() || 'Roadmap helper failed' : stdout}]}); });
-            child.stdin?.on('error', () => { /* execFile reports the exit status */ });
-            child.stdin?.end(body);
-        });
+        return callHelper(helper, args);
     });
 }

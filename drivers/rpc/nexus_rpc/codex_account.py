@@ -94,6 +94,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
                          'mcp_servers.nexus.tools.nexus_roadmap.approval_mode="approve"',
+                         'mcp_servers.nexus.tools.nexus_cairn.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"'])
     elif bus_sender:
         import sys
