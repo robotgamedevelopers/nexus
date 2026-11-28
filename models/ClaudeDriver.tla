@@ -413,6 +413,28 @@ AskRefused ==
 
 Ask == AskSent \/ AskRefused
 
+\* The AI calls nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): from the turn the server sent, or
+\* from a turn the harness began itself with no Nexus turn open (to deliver a background agent's result), so not only
+\* while Running. Past the credential check, on a server that echoed native-bus, once the server has sent a turn, and
+\* not while the open turn is being stopped, the driver writes bus-send naming the last turn sent; otherwise it answers
+\* the tool locally. A call from a harness the driver has replaced (a --resume id lost) or after the end is answered
+\* locally too, and changes nothing: the code records no step for it.
+BusSent ==
+    /\ phase = "ready"
+    /\ bus
+    /\ last # 0
+    /\ ~stopping
+    /\ wrote' = <<W("bus-send", last)>>
+    /\ UNCHANGED <<driver, ghost>>
+
+BusRefused ==
+    /\ phase # "ended"
+    /\ (phase # "ready" \/ ~bus \/ last = 0 \/ stopping)
+    /\ wrote' = <<>>
+    /\ UNCHANGED <<driver, ghost>>
+
+Bus == BusSent \/ BusRefused
+
 AssistantError(code) ==
     /\ Running
     /\ failure' = code
@@ -455,9 +477,14 @@ Ended == phase = "ended" /\ UNCHANGED vars
 \* Every step but a stop or a secret answer leaves `act` saying only that it was neither.
 S(A) == A /\ act' = [a |-> "step", n |-> 0] /\ UNCHANGED bus
 
-\* A witness passes its broken stop, apply, result, refusal, lost session, ask or secret in place of the real one.
-NextSecretsWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, SecretOp(_)) ==
-    \/ S(ServerSecrets)
+\* The server's features line: outside S, as it is the one step that changes bus.
+ServerStep == \E s, b \in BOOLEAN : ServerLine(s, b)
+
+\* A witness passes its broken stop, apply, result, refusal, lost session, ask, secret or bus send in place of the real
+\* one.
+NextBusWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, SecretOp(_), BusOp) ==
+    \/ ServerStep
+    \/ S(BusOp)
     \/ \E n \in Turns : S(Send(n))
     \/ \E n \in Turns : StopOp(n)
     \/ \E c \in Changes : S(Settings(c))
@@ -479,6 +506,9 @@ NextSecretsWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, Se
     \/ S(Fail)
     \/ S(NotFoundOp)
     \/ Ended
+
+NextSecretsWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, SecretOp(_)) ==
+    NextBusWith(StopOp, ApplyOp, ResultOp, RefuseOp, NotFoundOp, AskOp, SecretOp, Bus)
 
 NextWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp) ==
     NextSecretsWith(StopOp, ApplyOp, ResultOp, RefuseOp, NotFoundOp, Ask, Secret)
@@ -532,6 +562,16 @@ HasAsk(s) == \E i \in 1..Len(s) : s[i].k = "ask-secret"
 AskGate ==
     [][/\ HasAsk(wrote') => secrets /\ Running /\ ~stopping /\ asking = 0 /\ asks' = asks + 1 /\ asking' = asks'
        /\ ~secrets /\ secrets' => last = 0 /\ open = 0]_vars
+
+HasBus(s) == \E i \in 1..Len(s) : s[i].k = "bus-send"
+
+\* A bus-send is written alone, only by a driver past its credential check, on a server that echoed native-bus, never
+\* while the open turn is being stopped, and names the last turn the server sent (open, or done with the harness still
+\* at work); bus is enabled only before the first send. With no Nexus turn open is allowed: WDrvBusOnlyInTurn shows
+\* the spec takes such a send.
+BusGate ==
+    [][/\ HasBus(wrote') => phase = "ready" /\ bus /\ ~stopping /\ last \in sent /\ wrote' = <<W("bus-send", last)>>
+       /\ ~bus /\ bus' => last = 0 /\ open = 0]_vars
 
 \* Only the open ask's own secret answer settles it; an answer for any other ask (its turn stopped) changes nothing.
 SecretMatchesAsk ==

@@ -221,6 +221,17 @@ public:
     // a send first (Drivers::send). Nothing when it is already so.
     Output setPresent(bool present, Millis now);
 
+    // Whether the driver alive's bus-send naming `turn` is from the live session (docs/driver-protocol.md, "Native
+    // peer messaging"): the open turn, or, with the driver idle, the last turn it was sent, for a turn its harness began
+    // itself (a background agent's result delivered with no Nexus turn open). Never while a stop is written, while the
+    // driver starts or is being ended, with no driver, or for any other turn. Nothing is accounted by the turn: the
+    // sender is the session, and the driver is the one alive (Drivers reads the line from its process).
+    bool takesBusSend(std::uint64_t turn) const {
+        if (turn == 0) return false;
+        if (phase_ == Phase::Working) return turn == state_.openTurn;
+        return phase_ == Phase::Idle && state_.openTurn == 0 && turn + 1 == state_.nextTurn;
+    }
+
     std::optional<Millis> deadline() const;     // when tick() next has something to do
     const sync::DriverState& state() const { return state_; }
     Phase phase() const { return phase_; }

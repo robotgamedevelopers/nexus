@@ -92,6 +92,9 @@ foreach(group start turns waiting protocol deadlines text failed_starts credenti
 endforeach()
 add_test(NAME ais_unit_driver_table COMMAND driver_table_test)
 set_tests_properties(ais_unit_driver_table PROPERTIES LABELS unit TIMEOUT 30)
+# Native peer messaging: which bus-send the server takes as the live session's (Supervisor::takesBusSend).
+add_test(NAME supervisor_unit_bus_send COMMAND supervisor_test bus_send)
+set_tests_properties(supervisor_unit_bus_send PROPERTIES LABELS unit TIMEOUT 30)
 
 # The secret dialog (docs/secrets.md): the desk, the prompt, their codecs, the hub over the server's store, the account's
 # file at every crash point (all on MemFs: unit), and the leak test, which searches every output for the fake value.

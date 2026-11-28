@@ -102,8 +102,8 @@ set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
 # With SECWALK, it is tests/sync's secrets_walk (the secret dialog: the hub's desk, Drivers over a fake harness, and
 # the windows' prompts), and FAULTY one of its faults (store-late, echo, driver, driver-echo). Called from tests/sync.
 # With DRIVERWALK, it is the Claude driver's walk (drivers/claude/test/walk.ts, run under Node from its dist/), and
-# FAULTY one of its faults (settings, refusal, latch, secret); with DRIVERTESTS, the traces are those of the driver's unit
-# tests (test/unit/driver.test.ts). Both need `npm ci && npm run build` in drivers/claude first. Called from
+# FAULTY one of its faults (settings, refusal, latch, secret, bus); with DRIVERTESTS, the traces are those of the
+# driver's unit tests (test/unit/driver.test.ts). Both need `npm ci && npm run build` in drivers/claude first. Called from
 # tests/driver.
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec

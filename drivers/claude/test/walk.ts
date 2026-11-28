@@ -2,12 +2,13 @@
 // (ClaudeDriverTraceData.tla) for models/ClaudeDriverTrace.tla, under which TLC checks that each trace is a behaviour
 // of models/ClaudeDriver.tla.
 //
-//   node dist/test/walk.js <seed> <steps> [--faulty-settings | --faulty-refusal | --faulty-latch | --faulty-secret] <out.tla>
+//   node dist/test/walk.js <seed> <steps> [--faulty-settings | --faulty-refusal | --faulty-latch | --faulty-secret | --faulty-bus] <out.tla>
 //
 // The walk plays the server (its features before the first send; sends, each after the last turn's done; stops for any
 // turn; settings; secret answers, including late ones for stopped turns; the end of input) and the query (the
 // credential check's answer, reading prompts or holding them, settings and interrupts answered late, text, tools,
-// nexus_ask_secret calls, an assistant's error, results, refusals, the stream failing, a --resume id it does not know).
+// nexus_ask_secret and nexus_bus_send calls, at any time, so also from a turn Claude began itself, and the server's
+// bus-result answers; an assistant's error, results, refusals, the stream failing, a --resume id it does not know).
 // Each driver's life is one trace; when a driver exits, the next life starts, with or without a --resume id.
 //
 // It is a pure function of its arguments: its random numbers come from the seed (splitmix64), never from the clock
@@ -16,8 +17,8 @@
 // --faulty-settings walks a driver whose stop drops the settings of a turn stopped before it began;
 // --faulty-refusal one whose refusal leaves an open text block unended before its done; --faulty-latch one that keeps
 // a stop that found its turn not open and stops the next turn with it; --faulty-secret one that writes ask-secret even
-// when no server line named "secrets". TLC must reject each one's traces; that is the negative check that shows the
-// binding can fail.
+// when no server line named "secrets"; --faulty-bus one that writes bus-send while the open turn is being stopped.
+// TLC must reject each one's traces; that is the negative check that shows the binding can fail.
 
 import type { AccountInfo, EffortLevel, SDKControlInterruptResponse } from '@anthropic-ai/claude-agent-sdk';
 
@@ -94,12 +95,19 @@ class Query extends FakeHarness {
             this.asking--;
         });
     }
+
+    /** nexus_bus_send, from the turn the server sent or from one Claude began itself with no Nexus turn open. */
+    callBusSend(): void {
+        void this.start.sendMail?.({ to: 'emma', subject: 'walk', body: 'hello' });
+    }
 }
 
 class WalkHost implements Host {
     readonly trace = new Trace();
     readonly queries: Query[] = [];
     readonly asks: number[] = [];
+    /** The bus-sends written and not yet answered: their nonces. */
+    readonly mail: string[] = [];
     exited = false;
     serverSent = false;
     sentAny = false;
@@ -107,6 +115,8 @@ class WalkHost implements Host {
     awaiting = 0;
     private ids = 0;
     hold = false;
+    /** The bus events' own random numbers (event). */
+    bus = new Rng(0);
 
     write(line: string): void {
         const m = JSON.parse(line) as DriverMessage;
@@ -114,6 +124,8 @@ class WalkHost implements Host {
             this.awaiting = 0;
         } else if (m.kind === 'ask-secret') {
             this.asks.push(m.ask);
+        } else if (m.kind === 'bus-send') {
+            this.mail.push(m.nonce);
         }
         this.trace.wrote(m);
     }
@@ -233,8 +245,29 @@ function fault(name: string): void {
             });
             return;
         }
+        case 'bus': {
+            // Writes bus-send while the open turn is being stopped.
+            const sendMail = method('sendMail');
+            replace('sendMail', function (this: unknown, ...args: unknown[]) {
+                const d = this as OpenTurn & { nativeBus?: boolean; lastTurn?: number };
+                if (d.open?.stopping === true && d.nativeBus === true && (d.lastTurn ?? 0) > 0) {
+                    d.write?.({ kind: 'bus-send', turn: d.lastTurn ?? 0, nonce: '0'.repeat(32), to: 'emma', subject: 's', body: 'b' });
+                }
+                return sendMail.apply(this, args);
+            });
+            return;
+        }
         default:
-            throw new Error(`unknown fault ${name}: one of settings, refusal, latch, secret`);
+            throw new Error(`unknown fault ${name}: one of settings, refusal, latch, secret, bus`);
+    }
+}
+
+/** The server's bus-result for each of `nonces`: a receipt (no step of the model: it settles the tool call alone). */
+function answerMail(driver: Driver, host: WalkHost, nonces: string[]): void {
+    for (const nonce of nonces) {
+        if (!host.exited) {
+            driver.feed(line({ kind: 'bus-result', nonce, receipt: `nx-1-${nonce}`, error: '' }));
+        }
     }
 }
 
@@ -257,7 +290,11 @@ async function event(rng: Rng, host: WalkHost, driver: Driver, last: { turn: num
     if (!host.sentAny && !host.serverSent) {
         add(5, () => {
             host.serverSent = true;
-            driver.feed(line({ kind: 'server', features: rng.chance(75) ? ['secrets'] : ['other'] }));
+            const features = rng.chance(75) ? ['secrets'] : ['other'];
+            if (host.bus.chance(60)) {
+                features.push('native-bus');
+            }
+            driver.feed(line({ kind: 'server', features }));
         });
     }
     if (host.awaiting === 0) {
@@ -379,6 +416,18 @@ async function event(rng: Rng, host: WalkHost, driver: Driver, last: { turn: num
     });
     rng.pick(choices)();
     await settle();
+    // nexus_bus_send at any time: in a Nexus turn, or in one Claude began itself (a background agent's result), and the
+    // server's answers to sends, in any order. Chosen from a stream of their own, so every other event keeps the walk
+    // its seed had before (the faulty walks' seeds among them).
+    const b = host.bus;
+    if (!host.exited && b.chance(10)) {
+        host.query.callBusSend();
+        await settle();
+    }
+    if (host.mail.length > 0 && b.chance(30)) {
+        answerMail(driver, host, host.mail.splice(b.below(host.mail.length), 1));
+        await settle();
+    }
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -388,13 +437,14 @@ async function main(argv: readonly string[]): Promise<number> {
     const seed = Number(seedArg);
     const steps = Number(stepsArg);
     if (args.length !== 3 || out === undefined || !Number.isSafeInteger(seed) || !Number.isSafeInteger(steps) || steps < 1) {
-        process.stderr.write('usage: walk <seed> <steps> [--faulty-settings | --faulty-refusal | --faulty-latch | --faulty-secret] <out.tla>\n');
+        process.stderr.write('usage: walk <seed> <steps> [--faulty-settings | --faulty-refusal | --faulty-latch | --faulty-secret | --faulty-bus] <out.tla>\n');
         return 2;
     }
     for (const f of faults) {
         fault(f);
     }
     const rng = new Rng(seed);
+    const bus = new Rng(seed + 1000003);
     const traces: Trace[] = [];
     const ids = { n: 0 };
     let step = 0;
@@ -403,6 +453,7 @@ async function main(argv: readonly string[]): Promise<number> {
         lives++;
         const host = new WalkHost();
         host.hold = rng.chance(30);
+        host.bus = bus;
         const resume = rng.chance(40) ? `resumed-${String(lives)}` : undefined;
         const driver = new Driver(host, {
             account: 'walk', cwd: '/walk', settingSources: [], ...(resume === undefined ? {} : { resume }),
@@ -415,13 +466,16 @@ async function main(argv: readonly string[]): Promise<number> {
             step++;
             await event(rng, host, driver, last, ids);
         }
+        // Sends still waiting are answered, so no tool call's timer outlives the walk.
+        answerMail(driver, host, host.mail.splice(0));
+        await settle();
         traces.push(host.trace);
     }
     const records = traces.reduce((n, t) => n + t.records.length, 0);
     const count = (op: string): number => traces.reduce((n, t) => n + t.records.filter((r) => r['op'] === op).length, 0);
     writeTraceModule(out, traces, `walk seed ${String(seed)}, ${String(steps)} events${faults.map((f) => `, faulty ${f}`).join('')}`);
     process.stdout.write(`walk seed ${String(seed)}: ${String(lives)} lives, ${String(records)} steps; `
-        + ['server', 'send', 'stop', 'settings', 'ask', 'ask-refused', 'secret', 'apply', 'push', 'take', 'answered', 'result', 'refused', 'failed', 'lost', 'end']
+        + ['server', 'send', 'stop', 'settings', 'ask', 'ask-refused', 'bus-send', 'bus-refused', 'secret', 'apply', 'push', 'take', 'answered', 'result', 'refused', 'failed', 'lost', 'end']
             .map((op) => `${op} ${String(count(op))}`).join(', ') + '\n');
     return 0;
 }

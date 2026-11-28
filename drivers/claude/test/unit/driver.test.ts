@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
+import type { NativeSend } from '../../src/bus-sender.js';
 import {
-    Driver, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
+    Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
 import {
@@ -847,6 +848,126 @@ void test('native peer send through the SDK MCP server correlates the server rec
         await client.close();
         await mcp.instance.close();
     }
+});
+
+const kPeer = {to: 'emma', subject: 'Review', body: 'Ready?'};
+
+/** The harness's nexus_bus_send, as its in-process MCP server calls it. */
+function mail(start: HarnessStart): NativeSend {
+    const send = start.sendMail;
+    assert.ok(send);
+    return send;
+}
+
+void test('nexus_bus_send from a turn the harness began itself, with no Nexus turn open, sends as the last turn', async () => {
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: ['native-bus']}));
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'start a background agent'}));
+    await settle();
+    host.harness.emit(result(S));
+    await settle();
+    assert.ok(host.take().some(m => m.kind === 'done' && m.turn === 1));
+    // The background agent finishes: Claude starts a turn of its own to deliver it, and the AI replies to a peer.
+    const sendMail = mail(host.harness.start);
+    const reply = sendMail(kPeer);
+    const sent = host.take().find(m => m.kind === 'bus-send');
+    assert.ok(sent?.kind === 'bus-send');
+    assert.deepEqual(sent, {kind: 'bus-send', turn: 1, nonce: sent.nonce, ...kPeer});
+    driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'nx-1-' + sent.nonce, error: ''}));
+    assert.equal((await reply).receipt, 'nx-1-' + sent.nonce);
+    host.harness.emit(result(S));
+    await settle();
+    assert.ok(host.logs.some(l => l.includes('with no turn running, dropped')));
+    // A send still waiting when the next Nexus turn ends is not cancelled by that end: the server answers it.
+    const waiting = sendMail(kPeer);
+    const second = host.take().find(m => m.kind === 'bus-send');
+    assert.ok(second?.kind === 'bus-send');
+    driver.feed(line({kind: 'send', turn: 3, prompt: 'next'}));
+    await settle();
+    host.harness.emit(result(S));
+    await settle();
+    host.take();
+    driver.feed(line({kind: 'bus-result', nonce: second.nonce, receipt: 'nx-1-' + second.nonce, error: ''}));
+    assert.equal((await waiting).receipt, 'nx-1-' + second.nonce);
+    // Once a later turn has been sent, a send names it.
+    const later = sendMail(kPeer);
+    const third = host.take().find(m => m.kind === 'bus-send');
+    assert.ok(third?.kind === 'bus-send' && third.turn === 3);
+    driver.feed(line({kind: 'bus-result', nonce: third.nonce, receipt: '', error: 'refused'}));
+    assert.equal((await later).error, 'refused');
+});
+
+void test('nexus_bus_send is refused before any turn, without native-bus, while stopping, from a replaced harness, and after the end', async () => {
+    const refusedLocally = async (send: Promise<{receipt: string; error: string}>, host: TestHost, why: RegExp) => {
+        const r = await send;
+        assert.equal(r.receipt, '');
+        assert.match(r.error, why);
+        assert.ok(!host.take().some(m => m.kind === 'bus-send'));
+    };
+    const live = /live Nexus session/;
+
+    // Before the server has sent a turn: nothing to send as.
+    const first = await started();
+    first.driver.feed(line({kind: 'server', features: ['native-bus']}));
+    await refusedLocally(mail(first.host.harness.start)(kPeer), first.host, live);
+
+    // A server that did not echo native-bus.
+    const older = await started();
+    older.driver.feed(line({kind: 'server', features: []}));
+    older.driver.feed(line({kind: 'send', turn: 1, prompt: 'a'}));
+    await settle();
+    await refusedLocally(mail(older.host.harness.start)(kPeer), older.host, /native messaging/);
+
+    // The person stopped the open turn: no send while it is being stopped, and none is kept for later.
+    const stopping = await started();
+    stopping.driver.feed(line({kind: 'server', features: ['native-bus']}));
+    stopping.driver.feed(line({kind: 'send', turn: 1, prompt: 'a'}));
+    await settle();
+    stopping.driver.feed(line({kind: 'stop', turn: 1}));
+    await settle();
+    await refusedLocally(mail(stopping.host.harness.start)(kPeer), stopping.host, /not while it is being stopped/);
+    stopping.host.harness.emit(result(S));
+    await settle();
+    assert.ok(stopping.host.take().some(m => m.kind === 'done' && m.outcome === 'stopped'));
+
+    // A harness replaced (its --resume id lost): a send waiting on the old one is answered, and the old one's tool
+    // can no longer send; the new harness's can.
+    const lost = new TestHost();
+    const lostDriver = new Driver(lost, {account: 'main', cwd: '/work', resume: 'gone-bus', settingSources: []});
+    lostDriver.start();
+    await settle();
+    lost.take();
+    lostDriver.feed(line({kind: 'server', features: ['native-bus']}));
+    lostDriver.feed(line({kind: 'send', turn: 1, prompt: 'a'}));
+    await settle();
+    const old = lost.harness;
+    const inFlight = mail(old.start)(kPeer);
+    assert.ok(lost.take().some(m => m.kind === 'bus-send'));
+    old.finish(new Error('Claude Code returned an error result: No conversation found with session ID: gone-bus'));
+    assert.match((await inFlight).error, /started again/);
+    await settle();
+    assert.notEqual(lost.harness, old);
+    await refusedLocally(mail(old.start)(kPeer), lost, /has ended/);
+    const fresh = mail(lost.harness.start)(kPeer);
+    const sent = lost.take().find(m => m.kind === 'bus-send');
+    assert.ok(sent?.kind === 'bus-send' && sent.turn === 1);
+    lostDriver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'nx-1-' + sent.nonce, error: ''}));
+    assert.equal((await fresh).receipt, 'nx-1-' + sent.nonce);
+    lost.harness.emit(result('session-1'));
+    await settle();
+
+    // The end of input: a send waiting is answered, and no later one is written.
+    const ending = await started();
+    ending.driver.feed(line({kind: 'server', features: ['native-bus']}));
+    ending.driver.feed(line({kind: 'send', turn: 1, prompt: 'a'}));
+    await settle();
+    ending.host.harness.emit(result(S));
+    await settle();
+    const pending = mail(ending.host.harness.start)(kPeer);
+    assert.ok(ending.host.take().some(m => m.kind === 'bus-send'));
+    ending.driver.end();
+    assert.match((await pending).error, /driver ended/);
+    await refusedLocally(mail(ending.host.harness.start)(kPeer), ending.host, /has ended/);
 });
 
 void test('nexus_ask_secret over the SDK MCP server: writes ask-secret after server secrets, returns stored or refused', async () => {

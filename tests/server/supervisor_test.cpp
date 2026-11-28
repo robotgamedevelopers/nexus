@@ -1142,6 +1142,43 @@ void testStopHammered() {
     CHECK(whats(o).empty() && s.phase() == Phase::Idle && s.state().nextTurn == turn + 2);
 }
 
+// ---- native peer messaging: which bus-send is the live session's ----
+
+// The open turn's send is taken, and so is one from a turn the harness began itself once the Nexus turn is done (a
+// background agent's result, delivered with no Nexus turn open), naming the last turn. Refused: any other turn, a turn
+// of an earlier driver, while a stop is written, while the driver starts or is being ended, and with no driver.
+void testBusSend() {
+    Supervisor s = working("one");
+    CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0);
+    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the Nexus turn's done
+    CHECK(!s.takesBusSend(0) && !s.takesBusSend(2));
+    s.prompt("two", kStart + 3);
+    CHECK(s.phase() == Phase::Working && s.takesBusSend(2) && !s.takesBusSend(1));
+    s.stop(kStart + 4);
+    CHECK(s.phase() == Phase::Stopping && !s.takesBusSend(2) && !s.takesBusSend(1));
+    s.message(Done{2, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+    CHECK(s.phase() == Phase::Idle && s.takesBusSend(2));
+    // Being ended (a line it broke), then gone: nothing is taken.
+    s.refused("line 9: not JSON", kStart + 6);
+    CHECK(s.phase() == Phase::Ending && !s.takesBusSend(2));
+    s.exited("exited with status 3", kStart + 7);
+    CHECK(s.phase() == Phase::None && !s.takesBusSend(2));
+    // A driver starting is not yet the session's: it was sent no turn.
+    s.prompt("three", kStart + 8);
+    CHECK(s.phase() == Phase::Starting && !s.takesBusSend(2) && !s.takesBusSend(3));
+
+    // A driver started after a restart was sent turn 7 only: a send naming an earlier driver's turn is refused.
+    sync::DriverState later;
+    later.nextTurn = 7;
+    Supervisor r = make(later);
+    r.prompt("x", kStart);
+    r.message(Hello{1, "h"}, kStart + 1);
+    r.message(Done{7, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(r.phase() == Phase::Idle && r.takesBusSend(7) && !r.takesBusSend(6));
+}
+
 // ---- the AI taken out of ais.json, and added back ----
 
 // A removal with a turn open stops it as the person's stop does (a stop line, then the turn ends at its done) and ends
@@ -1625,6 +1662,7 @@ const Group kGroups[] = {
     {"credential", testCredentialAndErrors},
     {"stop", testStop},
     {"stop_hammered", testStopHammered},
+    {"bus_send", testBusSend},
     {"ai_removed", testAIRemoved},
     {"hub_ai_removed", testHubAIRemoved},
     {"queue", testQueue},
