@@ -109,6 +109,7 @@ export interface DriverState {
     secrets: boolean;                   // the server offered "secrets" before the first send
     asking: number;                     // the open ask-secret number, 0 for none
     asks: number;                       // the last ask-secret number minted
+    bus: boolean;                       // the server echoed "native-bus" before the first send
 }
 
 /** What a recorded step was given: a turn, an ask, settings, or what kind of result or failure. */
@@ -525,23 +526,35 @@ export class Driver {
             secrets: this.secrets,
             asking: this.asking?.ask ?? 0,
             asks: this.asks,
+            bus: this.nativeBus,
         };
     }
 
     private quit(code: number): void {
         this.ended = true;
         this.cancelAsk();
+        this.cancelMail('The Nexus driver ended.');
         this.prompts.close();
         this.harness?.close();
         this.host.exit(code);
     }
 
+    /**
+     * The AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"). It names the last turn the server
+     * sent, open or not: a turn the harness began itself (to deliver a background agent's result) runs with no Nexus
+     * turn open and sends as the session after that turn. Refused from a harness replaced since (`generation`), once
+     * the driver has ended, before the credential check, before any turn, while the open turn is being stopped, and on
+     * a server that did not echo native-bus.
+     */
     private async sendMail(generation: number, args: PeerMessage) {
-        const t = this.current();
-        if (!this.nativeBus || !t || this.ended || t.stopping || generation !== this.generation)
-            return {receipt: '', error: 'Send from an active turn on a Nexus server with native messaging.'};
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Send from a live Nexus session; this one has ended.'};
+        if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
+            this.record('bus-refused');
+            return {receipt: '', error: 'Send from a live Nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
+        }
         const nonce = randomUUID().replaceAll('-', '');
-        const msg = {kind: 'bus-send' as const, turn: t.turn, nonce, ...args};
+        const msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
         if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
             return {receipt: '', error: 'This message exceeds the Nexus driver line limit.'};
         return new Promise<{receipt: string; error: string}>(resolve => {
@@ -555,11 +568,17 @@ export class Driver {
             };
             this.mail.set(nonce, finish);
             this.write(msg);
+            this.record('bus-send', {turn: msg.turn});
         });
     }
 
+    /** Sends still waiting for their bus-result are answered `why`: the driver ended, or the harness was replaced. A
+     * turn's end leaves them waiting, as the server answers every bus-send it reads. */
+    private cancelMail(why: string): void {
+        for (const finish of [...this.mail.values()]) finish({receipt: '', error: why});
+    }
+
     private cancelAsk(): void {
-        for (const finish of this.mail.values()) finish({receipt: '', error: 'The sending turn ended.'});
         const open = this.asking;
         if (open !== undefined) {
             this.asking = undefined;
@@ -608,6 +627,7 @@ export class Driver {
             this.children.clear();
             this.write({kind: 'child-agents', count: 0});
         }
+        this.cancelMail('The Claude harness was started again; nothing waits for this send.');
         const generation = ++this.generation;
         this.ready = false;
         this.prompts = new Prompts((m) => { this.took(m); });
@@ -882,8 +902,8 @@ export class Driver {
                     this.sawServer = true;
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');
-                    if (m.features.includes('secrets')) {
-                        this.secrets = true;
+                    this.secrets = m.features.includes('secrets');
+                    if (this.secrets || this.nativeBus) {
                         this.record('server');
                     }
                 }

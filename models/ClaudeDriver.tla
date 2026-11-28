@@ -27,6 +27,9 @@
 (*   asking    the ask number of the open ask-secret the running turn      *)
 (*             waits on, 0 for none                                        *)
 (*   asks      the last ask number this driver minted                      *)
+(*   bus       the server's features line before the first send echoed     *)
+(*             "native-bus" (docs/driver-protocol.md, "Native peer         *)
+(*             messaging"): nexus_bus_send may write bus-send              *)
 (*                                                                         *)
 (* History, for the properties: sent (the turns sent), dones (the dones    *)
 (* written per turn), wrote (what the last step wrote), want (the latest   *)
@@ -37,7 +40,9 @@
 (* (each after the last turn's done, sequence rule 3), stops for any turn  *)
 (* at any time, settings, secret answers, and the end of input. So is the  *)
 (* harness: the credential check's answer, the query reading a prompt,     *)
-(* text, tools, nexus_ask_secret calls, an assistant's error, the result,  *)
+(* text, tools, nexus_ask_secret and nexus_bus_send calls (a send also     *)
+(* from a turn the harness began itself, with no Nexus turn open, to       *)
+(* deliver a background agent's result), an assistant's error, the result, *)
 (* a refusal (an API key, overage), the stream failing, a --resume id it   *)
 (* does not know, and an interrupt's answer.                               *)
 (***************************************************************************)
@@ -61,15 +66,17 @@ Windows == {None, "harness", "usage-limit", "model-limit"}
 NoChanges == [f \in Fields |-> None]
 Changes == [Fields -> Values \cup {None}]
 Settled == [Fields -> Values \cup {Start}]
-Kinds == {"text", "text-end", "tool", "ask-secret", "done-ok", "done-stopped", "done-error",
+Kinds == {"text", "text-end", "tool", "ask-secret", "bus-send", "done-ok", "done-stopped", "done-error",
           "error-harness", "error-no-credential", "error-session-not-found", "error-usage-limit", "error-model-limit"}
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-          secrets, asking, asks, sent, dones, wrote, want, turnWant, act
+          secrets, asking, asks, bus, sent, dones, wrote, want, turnWant, act
 
-secretVars == <<secrets, asking, asks>>
+\* The server's features and the asks. Only the server's line changes bus; every other step keeps it (S, StopWith,
+\* SecretWith, and the steps that keep secretVars or driver).
+secretVars == <<secrets, asking, asks, bus>>
 driver == <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-            secrets, asking, asks>>
+            secrets, asking, asks, bus>>
 ghost == <<sent, dones, want, turnWant>>
 vars == <<driver, ghost, wrote, act>>
 
@@ -90,6 +97,7 @@ TypeOK ==
     /\ secrets \in BOOLEAN
     /\ asks \in 0..MaxAsk
     /\ asking \in 0..asks
+    /\ bus \in BOOLEAN
     /\ sent \subseteq Turns
     /\ dones \in [Turns -> Nat]
     /\ wrote \in Seq([k : Kinds, t : Ids])
@@ -120,6 +128,7 @@ InitWith(r) ==
     /\ secrets = FALSE
     /\ asking = 0
     /\ asks = 0
+    /\ bus = FALSE
     /\ sent = {}
     /\ dones = [n \in Turns |-> 0]
     /\ wrote = <<>>
@@ -217,15 +226,20 @@ Fail ==
 -----------------------------------------------------------------------------
 \* The server.
 
-\* The server's features line, written right after hello and before any send (docs/driver-protocol.md).
-ServerSecrets ==
-    /\ MaxAsk > 0
+\* The server's features line, written right after hello and before any send (docs/driver-protocol.md): whether it
+\* names "secrets" (s) and echoes "native-bus" (b). A line naming neither changes nothing the model holds. The one step
+\* that changes bus, so it is taken outside S.
+ServerLine(s, b) ==
+    /\ s \/ b
+    /\ s => MaxAsk > 0
     /\ phase # "ended"
-    /\ ~secrets
+    /\ ~secrets /\ ~bus
     /\ last = 0
     /\ open = 0
-    /\ secrets' = TRUE
+    /\ secrets' = s
+    /\ bus' = b
     /\ wrote' = <<>>
+    /\ act' = [a |-> "step", n |-> 0]
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
                    asking, asks, ghost>>
 
@@ -259,6 +273,7 @@ StopIgnored == UNCHANGED <<driver, ghost>> /\ wrote' = <<>>
 StopWith(n, early, running) ==
     /\ phase # "ended"
     /\ act' = [a |-> "stop", n |-> n]
+    /\ UNCHANGED bus
     /\ IF n # open \/ stopping THEN StopIgnored
        ELSE IF stage # "taken" THEN early
        ELSE running
@@ -282,7 +297,7 @@ SecretWith(a, match) ==
     /\ asking' = IF match THEN 0 ELSE asking
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secrets, asks, ghost>>
+                   secrets, asks, bus, ghost>>
 
 Secret(a) == SecretWith(a, a = asking)
 
@@ -438,7 +453,7 @@ Ended == phase = "ended" /\ UNCHANGED vars
 -----------------------------------------------------------------------------
 
 \* Every step but a stop or a secret answer leaves `act` saying only that it was neither.
-S(A) == A /\ act' = [a |-> "step", n |-> 0]
+S(A) == A /\ act' = [a |-> "step", n |-> 0] /\ UNCHANGED bus
 
 \* A witness passes its broken stop, apply, result, refusal, lost session, ask or secret in place of the real one.
 NextSecretsWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, SecretOp(_)) ==
