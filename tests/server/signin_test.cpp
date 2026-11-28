@@ -1145,6 +1145,47 @@ void hub() {
 
 // A provider confirms an account through its own durable receipt. A returned process or another account's
 // completed enrollment cannot sign it in. Choosing an on-use account starts the first flow.
+void hub_slot_enrollment() {
+    store::MemFs fs;
+    Keeper keeper;
+    Server s(fs, keeper);
+    auto registry = *s.hub->accounts();
+    accounts::Account extra{"alternate", "codex"};
+    extra.signInOnUse = true;
+    registry.accounts.push_back(extra);
+    accounts::Account spare{"spare", "codex"};
+    spare.signInOnUse = true;
+    registry.accounts.push_back(spare);
+    registry.ais.push_back(accounts::AI{"reviewer", {extra.name, spare.name}, extra.name});
+    s.hub->useAccounts(registry, nullptr);
+    CHECK(!s.hub->signIns().live(extra.name));
+    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+    sync::Action ensure;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "reviewer";
+    std::string why;
+    CHECK(s.hub->apply(ensure, &why));
+    CHECK(!s.hub->signIns().live(extra.name));
+    sync::Action claim;
+    claim.kind = sync::ActionKind::SignInClaim;
+    claim.text = "w1";
+    claim.session = 1; // another open session, still on its own account
+    claim.account = extra.name;
+    CHECK(!s.hub->apply(claim, &why) && !s.hub->signIns().live(extra.name));
+    auto slot = claim;
+    slot.account = spare.name;
+    slot.aiName = "reviewer";
+    CHECK(!s.hub->apply(slot, &why));
+    slot.session = 2;
+    slot.aiName = "different-ai";
+    CHECK(!s.hub->apply(slot, &why));
+    slot.aiName = "reviewer";
+    CHECK(s.hub->apply(slot, &why) && s.hub->signIns().live(spare.name));
+    CHECK(s.hub->state().find(2)->info.account == extra.name);
+    s.hub->reportSignedIn(spare.name, true);
+    CHECK(s.hub->state().find(2)->info.account == extra.name);
+}
+
 void hub_enrolled() {
     store::MemFs fs;
     Keeper keeper;
@@ -1888,7 +1929,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_enrolled(); signOut(); }}, {"hub_switch", hubSwitch}, {"hub_late", hub_late}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", hubSwitch}, {"hub_late", hub_late}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

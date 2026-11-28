@@ -635,6 +635,9 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         return counted(action, "Resolve the pending model-limit choice or stop the interrupted work before changing its account or model.", why, client);
     SessionInfo info = session->info;
     std::string account = action.text;
+    if (action.kind == ActionKind::SetAccount && !action.account.empty() &&
+            (session->info.account != action.account || (signsIn(account) && !signedIn_.contains(account))))
+        return counted(action, "The active account or saved login changed. Choose a signed-in account again.", why, client);
     const bool chooseAuto = action.kind == ActionKind::SetAccount && account == kAutoAccountTarget;
     if (refused.empty() && chooseAuto) {
         const auto pool = subscriptionsFor(info.aiName);
@@ -1560,7 +1563,17 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
                 const auto* session = store_.find(action.session);
                 // A login switch: a session on one account signs in to another linked one. It stays where it is
                 // until that sign-in succeeds, then moves (switchSignedIn); one signed in already moves now.
-                if (isClaimToken(action.text) && session && !action.account.empty() &&
+                if (!action.aiName.empty()) {
+                    const bool ownSlot = session && session->info.aiName == action.aiName && accounts_ &&
+                        (isPrimary(action.session) ? session->info.account == action.account :
+                            accounts_->linked(action.aiName, action.account));
+                    if (!ownSlot || !isClaimToken(action.text) || !signsIn(action.account) ||
+                            signedIn_.contains(action.account)) {
+                        if (why) *why = "The selected session or its sign-in changed. Choose the account again.";
+                        return false;
+                    }
+                    // Enrollment alone leaves every session on its selected account.
+                } else if (isClaimToken(action.text) && session && !action.account.empty() &&
                         session->info.account != action.account && !isPrimary(action.session) && accounts_ &&
                         accounts_->linked(session->info.aiName, action.account) && signsIn(action.account)) {
                     if (signedIn_.contains(action.account)) {
