@@ -149,6 +149,7 @@ struct TextEnd {
 struct Quota {
     unsigned minutes = 0;
     unsigned usedPercent = 0;
+    std::string model{};
     bool operator==(const Quota&) const = default;
 };
 

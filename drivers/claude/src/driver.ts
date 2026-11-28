@@ -685,6 +685,12 @@ export class Driver {
                 if (typeof percent === 'number' && percent >= 0 && percent <= 100)
                     this.write({kind: 'quota', minutes, used_percent: Math.round(percent)});
             }
+            for (const bucket of usage.rate_limits?.model_scoped ?? []) {
+                const percent = bucket.utilization;
+                if (bucket.display_name.trim().toLowerCase().startsWith('fable') &&
+                    typeof percent === 'number' && percent >= 0 && percent <= 100)
+                    this.write({kind: 'quota', minutes: 10080, model: 'Fable', used_percent: Math.round(percent)});
+            }
         }).catch(() => process.stderr.write('Claude subscription usage is unavailable.\n'));
         this.ready = true;
         this.reportSession(sessionId);
@@ -1079,9 +1085,10 @@ export class Driver {
             }
             case 'rate_limit_event': {
                 const info = m.rate_limit_info;
-                const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' ? 10080 : 0;
+                const fable = String(info.rateLimitType) === 'seven_day_fable';
+                const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' || fable ? 10080 : 0;
                 if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1)
-                    this.write({kind: 'quota', minutes, used_percent: Math.round(info.utilization * 100)});
+                    this.write({kind: 'quota', minutes, ...(fable ? {model: 'Fable'} : {}), used_percent: Math.round(info.utilization * 100)});
                 const turn = this.current();
                 if (turn && info.status === 'rejected') {
                     // Only turn failures consume this observation. Service throttling and quota warnings do not move accounts.

@@ -1290,8 +1290,8 @@ bool Drivers::serve(Millis now, bool* changed) {
             out.usageLimit = true;
         }
         if (hub_) {
-            for (const auto& [minutes, used] : out.quota)
-                hub_->reportQuota(out.account, minutes, used);
+            for (const auto& [window, used] : out.quota)
+                hub_->reportQuota(out.account, window.first, used, window.second);
         }
         if ((out.signedIn || out.usageLimit) && !out.account.empty()) {
             reports.push_back(Report{id, out.account, out.signedIn, out.usageLimit});

@@ -44,22 +44,36 @@ def _command(state):
     if cmd == "/usage":
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /usage on its own."}]
-        groups = {}
+        accounts = {}
+        active = None
         for row in state.get("usage", []):
-            name = row["harness"]
-            if name not in groups:
-                groups[name] = []
-            minutes = row["minutes"]
-            window = {300: "5-hour", 10080: "7-day"}.get(minutes, str(minutes) + "-minute")
-            value = "usage unreported"
+            key = (row["harness"], row["account"])
+            if key not in accounts:
+                accounts[key] = {}
+            if row["active"]:
+                active = key
             if row["percent"] >= 0:
-                value = ("%s window %d%% used" % (window, row["percent"])) if minutes else "included usage exhausted"
-                value += " (reported %d min ago)" % row["age"]
-            groups[name].append("- " + _code(row["account"]) + ": " + value)
+                minutes, model = row["minutes"], row["model"]
+                label = model or {300: "5-hour", 10080: "Weekly", 0: "Included usage"}.get(minutes, str(minutes) + "-minute")
+                accounts[key][label] = "%d%% left · reported %d min ago" % (max(0, 100 - row["percent"]), row["age"])
         lines = ["**Subscription usage**"]
-        for name in sorted(groups):
-            lines += ["", "**" + _text(name) + "**"] + groups[name]
-        if not groups:
+        keys = ([active] if active else []) + [key for key in sorted(accounts) if key != active]
+        missing = []
+        for key in keys:
+            harness, account = key
+            windows = accounts[key]
+            if not windows and key != active:
+                missing.append(_text(harness) + " · " + _code(account))
+                continue
+            lines += ["", "**" + _text(harness) + "** · " + _code(account) + (" · current account" if key == active else "")]
+            labels = ["Weekly", "Fable"] if harness == "claude" else []
+            labels += [label for label in sorted(windows) if label not in labels]
+            lines += ["- **" + _text(label) + "**  " + windows.get(label, "usage unreported") for label in labels]
+            if not labels:
+                lines.append("Usage unreported")
+        if missing:
+            lines += ["", "**Usage unreported**", ", ".join(missing)]
+        if not accounts:
             lines += ["", "No subscription accounts configured."]
         return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd == "/goal":

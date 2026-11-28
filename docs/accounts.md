@@ -650,7 +650,6 @@ A Claude AI with `startup.no_sandbox: true` in nova-config runs commands with th
 
 Nexus checks the AI registry in the background (normally every 30 seconds). Changing a Claude AI’s startup.no_sandbox setting recycles that AI’s driver. Granting access lets the current turn finish. Revoking access stops the active turn. The next driver reads the current registry row and resumes the session.
 
-Run `/usage` from an AI conversation for a summary by harness and subscription account. The server shows each
-reported quota window and how long ago it was observed. Claude, Codex and Muse can report window percentages.
-Every adapter can report exhausted included usage. A subscription with no observation since the server started
-shows “usage unreported”. API-billed accounts are excluded. Reading the summary uses no model turn.
+Run `/usage` in any AI conversation to see the last reported subscription limits for each account.
+Nexus lists the session’s active account first. Claude shows the weekly and Fable percentages remaining separately.
+Nexus refreshes signed-in verified Claude and standard Codex RPC slots in the background every five minutes, including before the first turn. A missing provider reading is displayed as unreported. API-billed accounts are excluded. The command uses no model turn.

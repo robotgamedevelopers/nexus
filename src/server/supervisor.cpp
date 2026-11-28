@@ -477,8 +477,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         end(brokeProtocol("wrote a second hello"), now);
     } else if (const auto* q = std::get_if<Quota>(&message)) {
         out_.account = driverAccount_;
-        if (out_.quota.size() < 16 || out_.quota.contains(q->minutes))
-            out_.quota[q->minutes] = q->usedPercent;
+        const auto window = std::pair{q->minutes, q->model};
+        if (out_.quota.size() < 16 || out_.quota.contains(window))
+            out_.quota[window] = q->usedPercent;
     } else if (const Credential* c = std::get_if<Credential>(&message)) {
         out_.account = driverAccount_;
         out_.signedIn = c->billing == Billing::Subscription;

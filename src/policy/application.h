@@ -20,6 +20,8 @@ struct UsageRow {
     std::string harness, account;
     int minutes, percent;
     std::uint64_t ageMinutes;
+    std::string model{};
+    bool active = false;
 };
 struct MessageState {
     const std::string& text;

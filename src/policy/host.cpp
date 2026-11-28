@@ -107,6 +107,9 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             prJsonWriterBeginObject(w.get());
             field("harness", row.harness);
             field("account", row.account);
+            field("model", row.model);
+            prJsonWriterKey(w.get(), pr("active"));
+            prJsonWriterBool(w.get(), row.active);
             for (const auto& [key, value] : {std::pair{"minutes", double(row.minutes)},
                     std::pair{"percent", double(row.percent)}, std::pair{"age", double(row.ageMinutes)}}) {
                 prJsonWriterKey(w.get(), pr(key));
