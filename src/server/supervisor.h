@@ -258,6 +258,9 @@ public:
     // nothing running, nothing waiting and nothing queued that will be taken: the AI is waiting for the person.
     sync::Activity activity() const;
     std::uint32_t activeAgents() const { return childAgents_ + (state_.openTurn != 0); }
+    // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
+    // driver starting, or a background agent its driver reports.
+    bool holdsWork() const { return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0; }
 
 private:
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);

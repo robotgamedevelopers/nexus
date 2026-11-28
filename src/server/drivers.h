@@ -152,9 +152,9 @@ public:
     // The server is stopping: every driver is ended. Serve on until alive() is false.
     bool shutdown(Millis now);
     bool alive() const;     // any driver process not yet collected
-    // Any session at work: a turn open, or a driver starting for one. A server draining for a handover
-    // (server/drain.h) stops once this is false; a prompt that only waits is kept in the store, and the next server
-    // sends it.
+    // Any session at work (Supervisor::holdsWork): a turn open, a driver starting for one, or a background agent its
+    // driver reports. A server draining for a handover (server/drain.h) stops once this is false, and withdraws the
+    // drain rather than cut what runs; a prompt that only waits is kept in the store, and the next server sends it.
     bool busy() const;
 
     // The loop: the descriptors to poll and how long the poll may wait; after it, serve() writes and reads what it can,
