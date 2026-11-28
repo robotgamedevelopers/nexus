@@ -1979,14 +1979,17 @@ struct Builder {
             std::vector<std::pair<std::string_view, std::string_view>> rows;
             auto remaining = source.substr(usageTitle.size());
             constexpr std::string_view rateFooter = "\nUsing API Rate";
+            constexpr std::string_view oldFooter = "\nCredits available";
+            const bool legacyCredits = remaining.ends_with(oldFooter);
             const bool usingApiRate = remaining.ends_with(rateFooter);
-            if (usingApiRate) remaining.remove_suffix(rateFooter.size());
+            if (legacyCredits) remaining.remove_suffix(oldFooter.size());
+            else if (usingApiRate) remaining.remove_suffix(rateFooter.size());
             while (!remaining.empty()) {
                 const auto newline = remaining.find('\n');
                 const auto line = remaining.substr(0, newline);
                 const auto suffix = line.ends_with("% left") ? line.size() - 6 : line.size();
                 const auto gap = line.substr(0, suffix).rfind(' ');
-                if (gap == line.npos || (!line.ends_with("% left") && !line.ends_with(" unavailable") && line != "Credits available")) {
+                if (gap == line.npos || (!line.ends_with("% left") && !line.ends_with(" unavailable"))) {
                     rows.clear();
                     break;
                 }
@@ -2004,7 +2007,9 @@ struct Builder {
                     plainLabel(label(names, name, body));
                     plainLabel(label(balances, balance, body));
                 }
-                if (usingApiRate) select(plainLabel(label(parent, rateFooter.substr(1), body)));
+                if (usingApiRate || (legacyCredits && std::any_of(rows.begin(), rows.end(),
+                        [](const auto& row) { return row.second == "0% left"; })))
+                    select(plainLabel(label(parent, rateFooter.substr(1), body)));
                 return;
             }
         }
