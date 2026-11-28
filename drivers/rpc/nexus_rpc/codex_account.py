@@ -24,7 +24,7 @@ _AUTH = (
 
 def login_command(binary, home):
     # The launcher supplies the account's private HOME and CODEX_HOME to both processes.
-    return [binary, "login", *_AUTH]
+    return [binary, "login", "--device-auth", *_AUTH]
 
 
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None):

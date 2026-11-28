@@ -40,7 +40,9 @@ async def windows(binary, account):
                 used = row.get("usedPercent")
                 if type(used) is int and 0 <= used <= 100:
                     values[row.get("windowDurationMins")] = used
-        return values.get(10080, -1), -1, values.get(300, -1)
+        credits = limits.get("credits") or {}
+        available = credits.get("hasCredits") is True or credits.get("unlimited") is True
+        return values.get(10080, -1), -1, values.get(300, -1), int(available)
     finally:
         if proc.returncode is None:
             proc.kill()

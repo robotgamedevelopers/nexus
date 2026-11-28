@@ -46,7 +46,7 @@ class Protocol(unittest.TestCase):
             reply = subprocess.run([sys.executable, "-m", "nexus_rpc.usage", "--binary", str(fake),
                                     "--account", "sample"], cwd=HERE, env={**os.environ, "HOME": str(home)},
                                    capture_output=True, text=True, timeout=15)
-            self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37"))
+            self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37 1"))
 
     @contextlib.contextmanager
     def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False):
