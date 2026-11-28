@@ -996,13 +996,16 @@ void conversation_commands() {
     CHECK(send("/usage"));
     const auto summary = store.find(1)->transcript.back()->text;
     CHECK(summary == "**Usage**\nWeekly 63% left\nFable 18% left");
-    CHECK(summary.find("Credits") == std::string::npos);
+    CHECK(summary.find("Using API Rate") == std::string::npos);
     CHECK(summary.find("codex") == std::string::npos && summary.find("two") == std::string::npos);
     CHECK(store.find(2)->transcript.size() == siblingSize);
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
     const auto& reply = store.find(2)->transcript.back()->text;
-    CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.find("Credits available") != std::string::npos);
+    CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.ends_with("\nUsing API Rate"));
     CHECK(store.find(2)->queue.empty() && reply.find("73% left") != std::string::npos && reply.find("claude") == std::string::npos);
+    hub.setVerifiedQuota("one", 50, -1, 27, true);
+    CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
+    CHECK(store.find(2)->transcript.back()->text.find("Using API Rate") == std::string::npos);
 
 }
 
