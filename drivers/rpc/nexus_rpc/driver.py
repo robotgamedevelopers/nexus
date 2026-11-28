@@ -230,7 +230,8 @@ class Turn:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap))
+                    native_send=self.send_mail if native else None, roadmap=roadmap,
+                    routes=getattr(self, "work_routes", None) if project else None))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -425,9 +426,12 @@ def main():
     context = parser.add_mutually_exclusive_group(required=True)
     context.add_argument("--startup-context-fd", type=int)
     context.add_argument("--primary-context-fd", type=int)
+    # The server profile's work routes for this AI (nexus_policy, work-routes.json): the driver's own, never the harness's.
+    work_routes = os.environ.pop("NEXUS_WORK_ROUTES", None)
     try:
         args = parser.parse_args()
         args.provider = provider
+        args.work_routes = work_routes if args.harness == "antigravity" else None
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         if args.write_dir and args.harness != "codex":

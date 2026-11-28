@@ -150,7 +150,7 @@ def cli():
             try:
                 config = json.loads(read_profile_file(directory, "identities.json"))
                 os.environ.pop("NEXUS_WORK_ROUTES", None)
-                if args.command == "ai-driver" and args.harness == "claude":
+                if args.command == "ai-driver" and args.harness in ("claude", "antigravity"):
                     try:
                         routes = json.loads(read_profile_file(directory, "work-routes.json"))
                     except FileNotFoundError:
