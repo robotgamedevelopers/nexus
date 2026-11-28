@@ -482,16 +482,16 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         if (accounts_ && usageCommand) {
             const auto now = goalClock_();
-            for (const auto& row : accounts_->accounts) {
-                if (row.billing != accounts::Billing::Subscription) continue;
-                const auto sample = quota_.find(row.name);
+            const auto* row = accounts_->account(session.info.account);
+            if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
+                const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
-                    state.usage.push_back({row.provider, row.name, 0, -1, 0, {}, row.name == session.info.account});
-                    continue;
+                    state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
+                } else {
+                    for (const auto& [window, value] : sample->second)
+                        state.usage.push_back({row->provider, row->name, int(window.first), int(value.percent),
+                            (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, true});
                 }
-                for (const auto& [window, value] : sample->second)
-                    state.usage.push_back({row.provider, row.name, int(window.first), int(value.percent),
-                        (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, row.name == session.info.account});
             }
         }
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
@@ -1597,7 +1597,13 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     } else if (desk_.busy(name) || (flow && flow->second != SignInState::Needed)) {
         error = "Finish or cancel the open sign-in for this account, then retry /logout.";
     } else {
-        error = signOut_(*account);
+        for (SessionId other : store_.ids()) {
+            if (other != action.session && store_.find(other)->info.account == name) {
+                error = "This login is in use by another conversation. Signing out would disconnect it.";
+                break;
+            }
+        }
+        if (error.empty()) error = signOut_(*account);
     }
     if (error.empty()) {
         quota_.erase(name);

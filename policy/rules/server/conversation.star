@@ -44,37 +44,21 @@ def _command(state):
     if cmd == "/usage":
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /usage on its own."}]
-        accounts = {}
-        active = None
-        for row in state.get("usage", []):
-            key = (row["harness"], row["account"])
-            if key not in accounts:
-                accounts[key] = {}
-            if row["active"]:
-                active = key
-            if row["percent"] >= 0:
-                minutes, model = row["minutes"], row["model"]
-                label = model or {300: "5-hour", 10080: "Weekly", 0: "Included usage"}.get(minutes, str(minutes) + "-minute")
-                accounts[key][label] = "%d%% left · reported %d min ago" % (max(0, 100 - row["percent"]), row["age"])
-        lines = ["**Subscription usage**"]
-        keys = ([active] if active else []) + [key for key in sorted(accounts) if key != active]
-        missing = []
-        for key in keys:
-            harness, account = key
-            windows = accounts[key]
-            if not windows and key != active:
-                missing.append(_text(harness) + " · " + _code(account))
-                continue
-            lines += ["", "**" + _text(harness) + "** · " + _code(account) + (" · current account" if key == active else "")]
-            labels = ["Weekly", "Fable"] if harness == "claude" else []
-            labels += [label for label in sorted(windows) if label not in labels]
-            lines += ["- **" + _text(label) + "**  " + windows.get(label, "usage unreported") for label in labels]
+        lines = ["**Usage**"]
+        rows = [row for row in state.get("usage", []) if row["active"]]
+        if not rows:
+            lines.append("No subscription bound")
+        else:
+            windows = {}
+            for row in rows:
+                if row["percent"] >= 0:
+                    minutes = row["minutes"]
+                    label = row["model"] or {300: "5-hour", 10080: "Weekly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
+                    windows[label] = "%d%% left" % max(0, 100 - row["percent"])
+            labels = ["Weekly", "Fable"] if rows[0]["harness"] == "claude" else sorted(windows)
+            lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
             if not labels:
-                lines.append("Usage unreported")
-        if missing:
-            lines += ["", "**Usage unreported**", ", ".join(missing)]
-        if not accounts:
-            lines += ["", "No subscription accounts configured."]
+                lines.append("Unavailable")
         return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd == "/goal":
         text = state["text"].strip()[len(cmd):].strip()

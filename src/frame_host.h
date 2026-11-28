@@ -260,6 +260,7 @@ struct FrameHost {
     void pollLink();
     // Process link state and sign-in without drawing a frame, including while the overlay is hidden.
     void pollBackground();
+    std::string soundScope() const;
 
 private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
@@ -296,7 +297,6 @@ private:
         std::uint64_t action = 0;
     };
     std::map<sync::SessionId, PendingLogin> pendingLogins_;
-    std::string logoutNext_;    // /logout: the account the AI moves to after, chosen as the dialog opened
     const sync::ServerAI* rosterOf(sync::SessionId session) const;
     std::optional<std::string> signInTarget() const;
     std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai);

@@ -1005,27 +1005,28 @@ void FrameHost::wireAccountMenu() {
         }
         account = choice->name;
         shown = accountShownAs(*choice);
-        const auto* roster = activeAccountRoster();
-        logoutNext_ = roster ? accountAfterLogout(*roster, choice->name) : std::string{};
         next.clear();
-        if (roster) {
-            for (const auto& a : roster->accounts)
-                if (a.name == logoutNext_) next = accountShownAs(a);
-        }
         return true;
     };
     view->logout = [this] {
-        if (!model->tab_count() || !view->signOut) return false;
-        const auto session = mirror.session(model->tab(model->active()).id);
-        const auto next = logoutNext_;
-        if (!view->signOut()) return false;
-        // The server applies the actions in order: the sign-out leaves the session on its account, asking for its
-        // sign-in; the claim of the next signed-in account then switches it there at once.
-        if (!next.empty()) {
-            setAccount(session, next);
+        const auto* choice = activeChoice();
+        if (!choice || !model->tab_count() || model->tab(model->active()).id != view->accounts.dialogTab ||
+            choice->name != view->accounts.logoutAccount) {
+            view->problem = "The selection changed. Open /logout in the conversation you want to sign out.";
+            return false;
         }
-        return true;
+        return view->signOut && view->signOut();
     };
+
+}
+
+std::string FrameHost::soundScope() const {
+    if (!model || !model->tab_count()) return {};
+    const auto& tab = model->tab(model->active());
+    if (tab.kind != TabKind::AI) return {};
+    const auto* session = accountState_.find(mirror.session(tab.id));
+    if (!session) return link ? std::string{} : "local " + tab.name;
+    return std::to_string(session->id) + " " + session->info.aiName + " " + session->info.account;
 }
 
 LimitOffer FrameHost::currentLimit() const {

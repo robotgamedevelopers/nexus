@@ -197,8 +197,7 @@ leaves the selected slot awaiting sign-in.
 
 To clear an existing Nexus login, open the AI tab, type `/logout`
 in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
-or cancel an in-progress sign-in first. This removes the Nexus credential for that account across
-the AIs that share it. Other account slots and the sign-in session in your browser are independent.
+or cancel an in-progress sign-in first. Nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
 Press **Enter** on the sign-in card to enroll that account again.
 
 A configured Claude email also applies to existing accounts at upgrade. An older `setup-token`
@@ -223,8 +222,7 @@ Each configured account has a credential slot. The AI's roster determines which 
   label look exactly the same throughout.
 - **`/account`** opens the same list as a dialog. Its last row runs `/login`.
 - **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
-- **`/logout`** asks first, naming the email, then deletes that account's saved login. If the AI was on it, the
-  AI moves to its next signed-in account, or shows the sign-in prompt when there is none.
+- **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
 The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
 
@@ -650,6 +648,5 @@ A Claude AI with `startup.no_sandbox: true` in nova-config runs commands with th
 
 Nexus checks the AI registry in the background (normally every 30 seconds). Changing a Claude AI’s startup.no_sandbox setting recycles that AI’s driver. Granting access lets the current turn finish. Revoking access stops the active turn. The next driver reads the current registry row and resumes the session.
 
-Run `/usage` in any AI conversation to see the last reported subscription limits for each account.
-Nexus lists the session’s active account first. Claude shows the weekly and Fable percentages remaining separately.
+Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately.
 Nexus refreshes signed-in verified Claude and standard Codex RPC slots in the background every five minutes, including before the first turn. A missing provider reading is displayed as unreported. API-billed accounts are excluded. The command uses no model turn.

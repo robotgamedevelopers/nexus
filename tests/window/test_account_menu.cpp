@@ -726,25 +726,18 @@ void loginEnrollsOnlyItsSlot() {
     for (const auto& action : w.link.sent) CHECK(action.kind != sync::ActionKind::SignOut);
 }
 
-// /logout asks first, naming the email; only the confirm signs out (SignOut naming the session and the account), and
-// the AI moves to the next signed-in account by its claim. Plants: sign out on Enter with no confirm; move by SetAccount.
-void logoutConfirmsThenMoves() {
+// Even with another signed-in slot, confirmation only sends SignOut for the current session/account.
+void logoutKeepsSelectedSlot() {
     Window w;
     w.command("/logout");
     CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Logout);
-    CHECK(w.view.accounts.logoutShown == "person@home.test");
-    CHECK(w.view.accounts.logoutNext == kLong);
-    for (const auto& a : w.link.sent) CHECK(a.kind != sync::ActionKind::SignOut);
+    CHECK(w.view.accounts.logoutShown == "person@home.test" && w.view.accounts.logoutNext.empty());
+    const auto before = w.link.sent.size();
     CHECK(w.view.logout());
-    std::size_t signOut = w.link.sent.size(), move = w.link.sent.size();
-    for (std::size_t i = 0; i < w.link.sent.size(); ++i) {
-        if (w.link.sent[i].kind == sync::ActionKind::SignOut) signOut = i;
-        if (w.link.sent[i].kind == sync::ActionKind::SetAccount) move = i;
-    }
-    CHECK(signOut < w.link.sent.size() && w.link.sent[signOut].account == "a1" && w.link.sent[signOut].session == kRowan);
-    CHECK(move < w.link.sent.size() && move > signOut && w.link.sent[move].text == "a2" &&
-          w.link.sent[move].request == 0);
-    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
+    CHECK(w.link.sent.size() == before + 1);
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.link.sent.back().account == "a1" &&
+          w.link.sent.back().session == kRowan);
+    CHECK(w.switches().empty());
 }
 
 // /logout of the only signed-in account: the AI is left to the sign-in prompt, with no move. Plant: move anyway.
@@ -768,10 +761,7 @@ void rowsFromTheRoster() {
           rows[2].signIn);
     CHECK(accountLoginRows(roster).size() == 3 && accountLoginRows(roster)[0].account == "a1" &&
           accountLoginRows(roster)[1].account == "a2" && accountLoginRows(roster)[2].account == "a3");
-    CHECK(accountAfterLogout(roster, "a1") == "a3");
-    CHECK(accountAfterLogout(roster, "a3") == "a1");
-    roster.accounts[3].needsSignIn = true;
-    CHECK(accountAfterLogout(roster, "a1").empty());
+
 }
 
 } // namespace
@@ -797,7 +787,7 @@ int main() {
     arrowsSelectOnlySavedSlots();
     selectChoosesTheSessionSlot();
     loginEnrollsOnlyItsSlot();
-    logoutConfirmsThenMoves();
+    logoutKeepsSelectedSlot();
     logoutOfTheLastAccountMovesNowhere();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

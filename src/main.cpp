@@ -66,6 +66,8 @@
 #include <sstream>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
+#include <map>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -162,6 +164,18 @@ struct App {
     Model* model = nullptr;
     View view;
     UiAudio audio;
+    std::map<std::string, bool> sessionQuiet;
+    std::string soundServer;
+    bool defaultQuiet = false;
+    std::string soundKey() const {
+        const auto scope = host.soundScope();
+        return scope.empty() ? std::string{} : soundServer + " " + scope;
+    }
+    void play(const Chirp& cue) {
+        const auto it = sessionQuiet.find(soundKey());
+        audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
+        audio.play(cue);
+    }
     Look look;
     PrFontSet* fonts = nullptr;
     bool overlay = true;            // the overlay window; --windowed gives a normal window
@@ -276,7 +290,7 @@ void carryOut(App& a, OverlayAct act) {
         a.boardRevealStep.reset();
         a.view.accountPicker.reset();
         prAppTimerCancel(app, kKeyCheckTag);
-        if (prAppWindowIsVisible(window)) a.audio.play(a.view.windowApp.surface.closeChirp);
+        if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
         prAppWindowSetVisible(window, false);
         return;
     }
@@ -550,7 +564,7 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.copy = [&a](const std::string& text) {
         if (!a.window || prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
                 {text.data(), text.size()}) != PrStatus_Ok) return false;
-        a.audio.play(a.view.windowApp.surface.copyChirp);
+        a.play(a.view.windowApp.surface.copyChirp);
         return true;
     };
     a.view.paste = [&a] {
@@ -563,7 +577,7 @@ bool open(void* context, PrStudioWindow* window) {
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
     // shows from the start, so it may claim now.
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
-    a.view.playChirp = [&a](const Chirp& cue) { a.audio.play(cue); };
+    a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
     a.host.signIn.openUrl = openExternal;
 #if NEXUS_LINK && !defined(_WIN32)
     a.host.signIn.forwardPage = forwardSignInPage;
@@ -722,7 +736,7 @@ bool start(void* context, PrStudioApp* studio) {
         // The one launch failure the person must be told: on Windows nexus has no terminal, so a message box says it.
         showLaunchError(line);
     } else {
-        a.audio.play(a.view.windowApp.surface.startupChirp);
+        a.play(a.view.windowApp.surface.startupChirp);
     }
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
@@ -877,7 +891,7 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 // The completed frame must be visible before AppKit is asked to give the panel the keyboard.
                 prAppWindowSetOpacity(window, 1);
                 prAppWindowFocus(window);
-                a.audio.play(a.view.windowApp.surface.openChirp);
+                a.play(a.view.windowApp.surface.openChirp);
                 prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
                 // Platforms that authenticate over a visible window ask here. macOS is already unlocked.
                 if (a.lock) a.lock->shown();
@@ -1284,13 +1298,26 @@ int main(int argc, char** argv) {
     a.view.model = &model;
     a.view.look = &a.look;
     if (live && !home.empty()) {
-        const auto store = fileTabOrderStore(home + "/quiet.txt");
+        a.soundServer = server ? server : "";
         std::string saved, error;
-        if (store.read(&saved, &error)) a.audio.setQuiet(saved == "on\n");
+        if (fileTabOrderStore(home + "/quiet.txt").read(&saved, &error)) a.defaultQuiet = saved == "on\n";
+        const auto store = fileTabOrderStore(home + "/session-quiet.txt");
+        if (store.read(&saved, &error)) {
+            std::istringstream rows(saved);
+            std::string key;
+            bool quiet;
+            while (rows >> std::quoted(key) >> quiet) a.sessionQuiet[key] = quiet;
+        }
         a.view.setQuiet = [&a, store](bool quiet) {
+            const auto key = a.soundKey();
+            if (key.empty()) { a.view.problem = "Select a connected AI conversation to change its sound."; return; }
+            if (quiet == a.defaultQuiet) a.sessionQuiet.erase(key);
+            else a.sessionQuiet[key] = quiet;
             a.audio.setQuiet(quiet);
+            std::ostringstream rows;
+            for (const auto& [slot, value] : a.sessionQuiet) rows << std::quoted(slot) << ' ' << value << '\n';
             std::string why;
-            if (!store.write(quiet ? "on\n" : "off\n", &why)) a.view.problem = why;
+            if (!store.write(rows.str(), &why)) a.view.problem = why;
         };
     }
     a.host.model = &model;

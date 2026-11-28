@@ -979,22 +979,31 @@ void conversation_commands() {
     CHECK(store.find(1)->info.contextEpoch == 1 && !store.find(1)->driver.summary);
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
-    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription accounts") != std::string::npos);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription bound") != std::string::npos);
     nexus::accounts::Registry registry;
-    registry.accounts = {{"one", "codex"}, {"two", "muse"}, {"three", "claude"}, {"metered", "claude", nexus::accounts::Billing::Api}};
+    registry.accounts = {{"one", "codex"}, {"two", "claude"}, {"three", "claude"}};
+    registry.ais = {{"ada", {"three", "two"}, "three"}, {"bea", {"one"}, "one"}};
     hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("three", true);
+    hub.reportSignedIn("one", true);
+    CHECK(hub.apply(act(ActionKind::SetAccount, 1, "three")));
+    CHECK(hub.apply(act(ActionKind::SetAccount, 2, "one")));
+    CHECK(store.find(1)->info.account == "three" && store.find(2)->info.account == "one");
     hub.reportQuota("one", 300, 27);
+    hub.reportQuota("two", 10080, 1);
     hub.reportQuota("three", 10080, 37);
     hub.reportQuota("three", 10080, 82, "Fable");
     applied = std::string(NEXUS_SYNC_FIXTURES) + "/forwarding-server.json";
+    const auto siblingSize = store.find(2)->transcript.size();
     CHECK(send("/usage"));
-    const auto& summary = store.find(1)->transcript.back()->text;
-    CHECK(summary.find("**codex**") != std::string::npos && summary.find("73% left") != std::string::npos);
-    CHECK(summary.find("muse") != std::string::npos && summary.find("Usage unreported") != std::string::npos);
-    CHECK(summary.find("**Weekly**  63% left") != std::string::npos && summary.find("**Fable**  18% left") != std::string::npos);
+    const auto summary = store.find(1)->transcript.back()->text;
+    CHECK(summary == "**Usage**\nWeekly 63% left\nFable 18% left");
+    CHECK(summary.find("codex") == std::string::npos && summary.find("two") == std::string::npos);
+    CHECK(store.find(2)->transcript.size() == siblingSize);
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
-    CHECK(store.find(2)->queue.empty() && store.find(2)->transcript.back()->kind == EntryKind::Notice);
-    CHECK(summary.find("metered") == std::string::npos);
+    const auto& reply = store.find(2)->transcript.back()->text;
+    CHECK(store.find(2)->queue.empty() && reply.find("73% left") != std::string::npos && reply.find("claude") == std::string::npos);
+
 }
 
 void actions_stop_kind() {

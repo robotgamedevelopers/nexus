@@ -72,19 +72,6 @@ inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster
     return rows;
 }
 
-// Where an AI goes after /logout of `leaving`: the next signed-in account after it in the server's order, wrapping;
-// none (empty) when no other is signed in, and the AI then shows the sign-in prompt.
-inline std::string accountAfterLogout(const sync::ServerAI& roster, const std::string& leaving) {
-    const auto& list = roster.accounts;
-    const auto at = std::find_if(list.begin(), list.end(), [&](const auto& a) { return a.name == leaving; });
-    const std::size_t start = at == list.end() ? 0 : std::size_t(at - list.begin()) + 1;
-    for (std::size_t i = 0; i < list.size(); ++i) {
-        const auto& a = list[(start + i) % list.size()];
-        if (pickable(a) && !a.needsSignIn && a.name != leaving) return a.name;
-    }
-    return {};
-}
-
 // A rectangle in the window's viewport, in points (layout px).
 struct MenuBox {
     float left = 0, top = 0, right = 0, bottom = 0;

@@ -49,7 +49,7 @@ _COMMAND_HELP = {
     "/help": "Show all commands and keyboard actions.",
     "/model": "Open the model selector. Use /model <model> [effort] to switch directly.",
     "/effort": "Open the effort selector. Use /effort <level> to switch directly.",
-    "/usage": "Show the last reported subscription usage across harnesses and accounts.",
+    "/usage": "Show subscription usage for this conversation’s selected account.",
     "/info": "Show the AI, account, model, effort, repository and working directories.",
     "/clear": "Clear the conversation and its context. When signed out, clear the local conversation.",
     "/goal": "Show the active goal for this session.",
@@ -61,8 +61,8 @@ _COMMAND_HELP = {
     "/select [email]": "Select an account for this conversation. Omit the email to choose from this AI’s slots.",
     "/login": "Choose a configured account slot to sign in. Other saved logins stay available.",
     "/logout": "Sign out of this AI's account and delete its saved login, after a confirm that names the email.",
-    "/quiet": "Mute nexus sounds.",
-    "/quiet off": "Turn sounds back on.",
+    "/quiet": "Mute sounds for this conversation and selected account.",
+    "/quiet off": "Restore sounds for this conversation and selected account.",
     "/loud": "Turn sounds back on (same as /quiet off).",
 }
 

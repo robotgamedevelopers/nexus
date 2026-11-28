@@ -1934,7 +1934,7 @@ struct Builder {
             const View::GlyphTrail* trail = nullptr, size_t entryIndex = SIZE_MAX) {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
         const bool usage = cost || (speaker == EntryKind::AI && answersUsage(model.tab(model.active()), entryIndex)) ||
-            (speaker == EntryKind::Notice && source.starts_with("**Subscription usage**"));
+            (speaker == EntryKind::Notice && (source.starts_with("**Usage**\n") || source.starts_with("**Subscription usage**")));
         if (usage) {
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
             auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
@@ -3170,7 +3170,7 @@ struct Builder {
         const std::string name(model.tab(model.active()).displayName());
         if (menu.dialog == Dialog::Logout) {
             label(body, uiFormat(look.words.logout_confirmation, {{"ai", name}, {"account", menu.logoutShown}}), about);
-            label(body, uiFormat(menu.logoutNext.empty() ? look.words.logout_needs_sign_in : look.words.logout_next_account,
+            label(body, uiFormat(look.words.logout_needs_sign_in,
                 {{"ai", name}, {"account", menu.logoutNext}}), textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
             const auto row = prKitBox(kit, body, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center});
             const auto cancel = prKitButton(kit, row, {.key = prHashString(sv("logout-cancel"), 0), .text = sv(look.words.cancel)}, {});
