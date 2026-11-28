@@ -29,7 +29,7 @@ below says what the binding covers, and what it does not yet.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
 4. A window shows a dialog for the oldest open request it has not answered, one at a time. A person pastes the value
-   into one window and presses Enter, or presses Escape to cancel.
+   into one window and presses Enter, or presses Escape to cancel. The field stays masked. Holding **Hold to reveal** previews the current entry inside the dialog until the person releases it.
 5. Enter sends the value up that window's actions to the server, once, and closes that window's dialog. Escape sends
    a cancel. Nothing is ever sent to another window.
 6. The server takes the first answer for an open request, against the request's state when it processes it. A value

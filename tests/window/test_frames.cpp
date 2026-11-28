@@ -900,6 +900,26 @@ void secretDialog(Window& w) {
     CHECK(w.fieldShows() == " ");
     w.type("abc");
     CHECK(w.fieldShows() == bullets(3) && !w.holdsText("abc"));
+    auto dialogRoot = w.view.secretField;
+    while (prLayoutNodeParent(w.tree, dialogRoot) != kPrLayoutNodeNone)
+        dialogRoot = prLayoutNodeParent(w.tree, dialogRoot);
+    const auto reveal = w.findPart(dialogRoot, "Hold to reveal");
+    CHECK(reveal != kPrLayoutNodeNone);
+    if (reveal != kPrLayoutNodeNone) {
+        const auto box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, reveal, PrLayoutCoordinates_Viewport));
+        PrAppEvent press{};
+        press.pointer.position = {(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+        press.pointer.primary = true;
+        press.pointer.type = PrAppPointerType_Mouse;
+        press.kind = PrAppEventKind_PointerDown;
+        w.push(press);
+        w.frames(2);
+        CHECK(w.holdsText("abc") && w.fieldShows() == bullets(3));
+        press.kind = PrAppEventKind_PointerUp;
+        w.push(press);
+        w.frames(2);
+        CHECK(!w.holdsText("abc") && w.prUiFocusIsField());
+    }
     for (int i = 0; i < 3; ++i) {
         w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     }

@@ -2937,7 +2937,7 @@ struct Builder {
 
     // The secret dialog (docs/secrets.md), over whatever tab shows: Prax's dialog (a modal card with a title and a
     // close button), naming the account and what is asked, who asks, and the asker's reason as quoted text; then one
-    // masked field and nothing else, with no placeholder. Enter sends the value; Escape, the close button or a press
+    // masked field with a press-and-hold preview. Enter sends the value; Escape, the close button or a press
     // outside the card cancels the request. The value is never in the view: the field shows what Secrets::typed() gives
     // each round, masked by Prax, and each edit goes back through Secrets::type(). Nothing here waits on the network or
     // the disk: an answer is one action handed to the link thread (frame_host.h LinkSecrets).
@@ -2988,6 +2988,13 @@ struct Builder {
         PrStringView changed{};
         if (prKitTextChanged(kit, edit, &changed)) {
             view.secrets->type(std::string_view(changed.data, changed.size));
+        }
+        const auto reveal = prKitButton(kit, body, {
+            .key = prHashString(sv("secret-reveal"), asking->id),
+            .text = sv(look.words.secret_reveal)
+        }, {});
+        if (!fresh && prUiIsPressed(ui, reveal, 0)) {
+            label(body, view.secrets->typed(), textStyle(PrKitTextRole_Body, PrKitTone_Primary));
         }
         if (enter) {
             view.secrets->submit();

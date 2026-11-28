@@ -372,6 +372,7 @@
     "logout_needs_sign_in": "{ai} will ask you to sign in.",
     "logout_next_account": "{ai} moves to {account}.",
     "account_switch_pending": "{ai} has no accounts on this server, or a switch is on its way.",
+    "secret_reveal": "Hold to reveal",
     "secret_requested_by_app": "asked by nexus",
     "secret_requested_by": "asked by {asker}",
     "account_title": "Account",
