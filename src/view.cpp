@@ -1978,6 +1978,9 @@ struct Builder {
             // Size both columns to their contents so every balance ends at the same edge.
             std::vector<std::pair<std::string_view, std::string_view>> rows;
             auto remaining = source.substr(usageTitle.size());
+            constexpr std::string_view rateFooter = "\nUsing API Rate";
+            const bool usingApiRate = remaining.ends_with(rateFooter);
+            if (usingApiRate) remaining.remove_suffix(rateFooter.size());
             while (!remaining.empty()) {
                 const auto newline = remaining.find('\n');
                 const auto line = remaining.substr(0, newline);
@@ -2001,6 +2004,7 @@ struct Builder {
                     plainLabel(label(names, name, body));
                     plainLabel(label(balances, balance, body));
                 }
+                if (usingApiRate) select(plainLabel(label(parent, rateFooter.substr(1), body)));
                 return;
             }
         }

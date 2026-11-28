@@ -59,8 +59,8 @@ def _command(state):
             lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
             if not labels:
                 lines.append("Unavailable")
-            if state.get("credits_available", False):
-                lines.append("Credits available")
+            if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
+                lines.append("Using API Rate")
         return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd == "/goal":
         text = state["text"].strip()[len(cmd):].strip()
