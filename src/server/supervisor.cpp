@@ -777,6 +777,7 @@ void Supervisor::startDriver(Millis now) {
         give("--model", config_.model);
         give("--effort", config_.effort);
     }
+    const bool named = !argv.empty();
     command(Command::Kind::Start, std::move(argv));
     phase_ = Phase::Starting;
     stage_ = Stage::None;
@@ -791,8 +792,9 @@ void Supervisor::startDriver(Millis now) {
     sandboxChanged_ = false;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};
-    driverModel_ = config_.model;     // given at the start, above (Supervisor.tla StartDriver: told is the setting)
-    driverEffort_ = config_.effort;
+    // Given at the start, above (Supervisor.tla StartDriver: told is the setting); a start naming no program tells none.
+    driverModel_ = named ? config_.model : std::string();
+    driverEffort_ = named ? config_.effort : std::string();
     retiring_ = false;
 }
 

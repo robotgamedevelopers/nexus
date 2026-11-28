@@ -8,14 +8,14 @@ import { firstCatalogModel, modelAfterStart, onDefault, startModel } from '../..
 
 const catalog = JSON.stringify({ order: ['sonnet', 'opus'], models: { sonnet: [], opus: [] }, resolved: {} });
 
-test('the session on the default is the one without a model', () => {
+void test('the session on the default is the one without a model', () => {
     assert.equal(onDefault(undefined), true);
     assert.equal(onDefault(''), true);
     assert.equal(onDefault('default'), true);
     assert.equal(onDefault('opus'), false);
 });
 
-test('the first model of a catalog, or none', () => {
+void test('the first model of a catalog, or none', () => {
     assert.equal(firstCatalogModel(catalog), 'sonnet');
     assert.equal(firstCatalogModel(undefined), undefined);
     assert.equal(firstCatalogModel('not json'), undefined);
@@ -25,12 +25,12 @@ test('the first model of a catalog, or none', () => {
     assert.equal(firstCatalogModel('{"order":[7]}'), undefined);
 });
 
-test('a session with a model starts on it, and nothing is set after the start', () => {
+void test('a session with a model starts on it, and nothing is set after the start', () => {
     assert.equal(startModel('opus', catalog), 'opus');
     assert.equal(modelAfterStart('opus', 'opus', ['sonnet', 'opus']), undefined);
 });
 
-test('a session on the default starts on the catalog it knows, and sets nothing after unless that changed', () => {
+void test('a session on the default starts on the catalog it knows, and sets nothing after unless that changed', () => {
     assert.equal(startModel(undefined, catalog), 'sonnet');
     assert.equal(startModel('default', catalog), 'sonnet');
     assert.equal(modelAfterStart(undefined, 'sonnet', ['sonnet', 'opus']), undefined);

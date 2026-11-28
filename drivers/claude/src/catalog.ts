@@ -15,8 +15,9 @@ export function onDefault(model: string | undefined): boolean {
 export function firstCatalogModel(text: string | undefined): string | undefined {
     if (text === undefined) return undefined;
     try {
-        const data = JSON.parse(text) as { order?: unknown };
-        const first = Array.isArray(data.order) ? data.order[0] : undefined;
+        const data: unknown = JSON.parse(text);
+        const order: unknown = typeof data === 'object' && data !== null ? (data as { order?: unknown }).order : undefined;
+        const first: unknown = Array.isArray(order) ? (order as unknown[])[0] : undefined;
         return typeof first === 'string' && first !== 'default' && kModelName.test(first) ? first : undefined;
     } catch {
         return undefined;

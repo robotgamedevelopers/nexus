@@ -689,7 +689,8 @@ void testSettings() {
     // A drivers file line that gives a model or effort of its own: the session's replaces it, never doubles it.
     Config lined = config();
     lined.command = {"drv", "--model", "line-model", "--effort", "max"};
-    Supervisor u(lined, {}, kStart, nullptr);
+    Output first;
+    Supervisor u(lined, {}, kStart, &first);
     u.setOptions("opus", "", kStart);
     o = u.prompt("p", kStart + 1);
     CHECK((o.commands.size() == 1 && o.commands[0].argv ==
@@ -1642,8 +1643,10 @@ void testContinuation() {
     CHECK(o.commands.empty());
     restored.acceptModelChoice(selected);
     restored.setOptions("fallback", "", kStart);
-    CHECK(kinds(restored.setAccount("second", kStart)) == std::vector<Kind>{Kind::Start});
-    CHECK(written(restored.message(Hello{1, "h"}, kStart)).size() == 2);
+    // The fallback model goes with the start (--model), so the continuation's send comes with no settings line.
+    const Output started = restored.setAccount("second", kStart);
+    CHECK(kinds(started) == std::vector<Kind>{Kind::Start} && hasArgs(started, {"--model", "fallback"}));
+    CHECK(written(restored.message(Hello{1, "h"}, kStart)).size() == 1);
 }
 
 struct Group {

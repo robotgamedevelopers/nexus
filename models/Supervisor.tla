@@ -198,7 +198,8 @@ StartDriverWith(D(_), x) ==
     IF x.phase = "none" /\ x.waiting # <<>> /\ ~x.blocked /\ ~x.down /\ x.here /\ ~x.absent
     THEN LET y == D(x) IN
          [y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
-                   !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account, !.told = y.setting,
+                   !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account,
+                   !.told = IF y.unconf THEN Default ELSE y.setting,
                    !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim]
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
@@ -725,7 +726,7 @@ StartsSound == [][s'.procs > s.procs => ~s'.blocked /\ s'.resumed = IF s'.unconf
 \* A driver starts on the session's setting as it is then (--model and --effort), so that one started again (a
 \* handover, a resume) is told no model after its start: the harness shows a change after its start in the conversation
 \* as the person's /model (docs/roadmap.sexp, t-takeover-no-interrupt). Only the person's own change is ever told later.
-StartsOnSetting == [][s'.procs > s.procs => s'.told = s'.setting]_vars
+StartsOnSetting == [][s'.procs > s.procs => s'.told = IF s'.unconf THEN Default ELSE s'.setting]_vars
 
 \* A send is written with the setting the session has when it is written: a change applies from the next turn.
 WrittenWithSetting ==
