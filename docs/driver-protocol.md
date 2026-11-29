@@ -268,7 +268,10 @@ server's supervisor and to the driver's side (`src/driver/steering.h`, which the
    (and its `text-end`, if a text block is open), then `done` with outcome `stopped`. If no text block is open, the
    driver writes just the `done`. Any other `stop` (for a turn that is not open, or with no turn open) is ignored and
    answered by nothing. So a `stop` that crosses a turn's `done` on the way, or that is meant for a turn already ended,
-   does nothing.
+   does nothing. A stopped turn's tool commands end with it: before its `done` the driver ends the harness and every
+   process group the harness started, a shell command the harness ran in a group of its own among them, and it never
+   waits on output such a command holds open. The server's stop deadline (10 s) ends a driver that has not written the
+   `done` by then (models/TurnStop.tla).
 8. A message of an unknown kind is skipped silently, by either side.
 9. When its standard input ends, the driver stops the harness and exits, owing no `done` for an open turn (above). If
    the driver exits for any reason, the open turn gets no `done` from it; the server ends that turn itself and marks it

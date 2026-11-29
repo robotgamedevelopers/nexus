@@ -624,8 +624,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
             if (plan.delivery == policy::Delivery::Clear || plan.delivery == policy::Delivery::Compact) {
                 const bool compact = plan.delivery == policy::Delivery::Compact;
-                if (session.driver.openTurn || !session.driver.waiting.empty() || !session.queue.empty() ||
-                        !session.driver.continuationPrompt.empty()) {
+                if (compact && (session.driver.openTurn || !session.driver.waiting.empty() || !session.queue.empty() ||
+                        !session.driver.continuationPrompt.empty())) {
                     refused = "Finish or stop the current work before changing its context.";
                 } else {
                     DriverState fresh;
@@ -634,6 +634,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     auto changes = responder_ ? responder_->resetContext(action.session, session.driver, compact)
                                               : std::vector<SessionChange>{{nullptr, {}, fresh}};
                     if (!compact) {
+                        changes.insert(changes.end(), session.queue.size(), takeQueued());
                         SessionChange reset{};
                         reset.clearTranscript = true;
                         changes.push_back(reset);

@@ -496,7 +496,7 @@ The stock server message handler implements `/model`, `/effort`, `/compact` and 
 The first two list choices or accept a value from the session's harness catalog. Switching
 models resets the effort to the new model's default. Clearing retains the AI, account
 and model settings. Compaction releases the provider session and starts the next turn with
-Nexus's bounded transcript handoff. Both context operations require an idle conversation.
+Nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.

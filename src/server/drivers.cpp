@@ -287,6 +287,7 @@ Drivers::Drivers(const sync::SessionStore& store, Options options)
     : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()) {}
 
 void Drivers::log(sync::SessionId id, const std::string& what) const {
+    if (options_.logged) options_.logged("session " + std::to_string(id) + ": " + what);
     if (!options_.quiet) {
         std::fprintf(stderr, "nexus-server: session %llu: %s\n", static_cast<unsigned long long>(id), what.c_str());
     }
@@ -731,10 +732,18 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
     pendingOut_ = Output{};
     auto it = slots_.find(id);
     if (it == slots_.end()) {
+        log(id, "stop: no driver runs, nothing to stop");
         return {};      // no supervisor: no driver runs for the id, so nothing to stop
     }
+    // Every stop is logged with what it did, so that a stop that never arrived is told from one that did nothing.
+    const Phase before = it->second.sup.phase();
+    const std::uint64_t turn = it->second.sup.state().openTurn;
     pendingSup_ = it->second.sup;
     append(pendingOut_, pendingSup_->stop(options_.clock()));
+    log(id, before == Phase::Working ? "stop: turn " + std::to_string(turn) + " is being stopped"
+        : before == Phase::Stopping ? "stop: turn " + std::to_string(turn) + " is already being stopped"
+        : pendingOut_.effects.empty() ? "stop: no turn running, nothing to stop"
+        : "stop: the waiting work was cancelled");
     return changes(pendingOut_, *pendingSup_);
 }
 
@@ -1467,6 +1476,31 @@ bool Drivers::serve(Millis now, bool* changed) {
         }
     }
     return hub_ == nullptr || !hub_->failed();
+}
+
+bool stopTurnTarget(const sync::SessionStore& store, const std::string& target, sync::SessionId* id, std::string* why) {
+    std::vector<sync::SessionId> found;
+    if (!target.empty() && target.size() <= 20 && target.find_first_not_of("0123456789") == std::string::npos) {
+        const sync::SessionId n = std::stoull(target);
+        if (store.find(n)) found.push_back(n);
+    } else {
+        for (const auto n : store.ids()) {
+            const auto* row = store.find(n);
+            if (row && row->info.aiName == target && row->info.aiName != kPrimaryChat) found.push_back(n);
+        }
+    }
+    if (found.size() == 1) {
+        *id = found.front();
+        return true;
+    }
+    if (found.empty()) {
+        *why = "no session " + target;
+    } else {
+        std::string ids;
+        for (const auto n : found) ids += " " + std::to_string(n);
+        *why = target + " has more than one session (" + ids.substr(1) + "): name one by number";
+    }
+    return false;
 }
 
 } // namespace nexus::server

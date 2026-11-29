@@ -834,6 +834,23 @@ void escapeHidesAndCommandEscapeStops() {
     CHECK(h.model.tab(0).draft == "more!");
 }
 
+// Command-Escape handed over by the platform (View::forwardedChords; on macOS AppKit never gives the view the key,
+// key_forward.h) runs the binding as a press would: one stop, no hide, the draft kept; once, not again next round; and
+// nothing while the account dialog owns the keys.
+void forwardedCommandEscapeStops() {
+    Harness h;
+    h.type("draft");
+    h.view.forwardedChords.emplace_back(PrAppKey_Escape, style::kCommand);
+    h.frame();
+    CHECK(h.stops == 1 && h.hides == 0);
+    CHECK(h.active().draft == "draft");
+    h.frame();
+    CHECK(h.stops == 1 && h.view.forwardedChords.empty());
+    h.view.forwardedChords.emplace_back(PrAppKey_Escape, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift));
+    h.frame();
+    CHECK(h.stops == 1);      // no binding for Command-Shift-Escape
+}
+
 // Windowed, nothing is connected to hide: Escape requests no hide and changes nothing.
 void escapeWindowedHidesNothing() {
     Harness h;
@@ -4843,6 +4860,7 @@ int main(int argc, char** argv) {
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
     escapeHidesAndCommandEscapeStops();
+    forwardedCommandEscapeStops();
     typedStopTargetsActiveTurn();
     quitCommandQuitsTheClientOnly();
     escapeWindowedHidesNothing();

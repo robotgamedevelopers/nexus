@@ -113,6 +113,9 @@
 #include "offscreen.h"
 #include "overlay.h"
 #include "platform.h"
+#if NEXUS_MACOS
+#include "key_forward.h"
+#endif
 #include "style.h"
 #include "tab_order.h"
 #include "terminals.h"
@@ -194,6 +197,7 @@ struct App {
     bool failed = false;            // Prax closed the overlay's window before it opened (overlayCloseFailed)
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
+    void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
@@ -535,6 +539,20 @@ bool open(void* context, PrStudioWindow* window) {
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
         trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
+#endif
+#if NEXUS_MACOS
+    // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
+    PrSurface keySurface{};
+    if (prAppWindowSurface(prStudioWindowAppWindow(window), &keySurface) == PrStatus_Ok &&
+            keySurface.kind == PrSurfaceKind_NsView)
+        a.keyForward = forwardCommandEscape(keySurface.handle, [&a](unsigned held) {
+            auto modifiers = PrAppModifierFlags(style::kCommand);
+            if (held & kForwardShift) modifiers |= PrAppModifierFlag_Shift;
+            if (held & kForwardControl) modifiers |= PrAppModifierFlag_Control;
+            if (held & kForwardAlt) modifiers |= PrAppModifierFlag_Alt;
+            a.view.forwardedChords.emplace_back(PrAppKey_Escape, modifiers);
+            if (a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        });
 #endif
     const auto power = prAppPower(prStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;

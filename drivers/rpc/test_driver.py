@@ -5,11 +5,19 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime, backends
+from nexus_rpc import account_runtime, backends, driver
+
+
+def alive(pid):
+    """Whether process `pid` runs: a zombie, killed and waiting to be reaped, does not."""
+    state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 HERE = Path(__file__).resolve().parent
 HARNESSES = ("codex", "antigravity", "grok", "muse")
@@ -404,6 +412,46 @@ class Protocol(unittest.TestCase):
                     pass
                 self.assertEqual(event["outcome"], "stopped")
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_stop_ends_a_tool_command_in_its_own_group(self):
+        # The failure this guards: a stop ended the turn, but a shell command the harness ran in a process group of
+        # its own (as Codex runs one) went on after the harness was killed.
+        for h in HARNESSES:
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                self.send(p, "send", turn=1, prompt="hold-tool")
+                marker = account / "tool-pid"
+                while (event := self.read(p))["kind"] != "session":
+                    self.assertNotIn(event["kind"], {"done", "error"}, event)
+                for _ in range(500):
+                    if marker.exists() and marker.read_text():
+                        break
+                    time.sleep(0.01)
+                tool = int(marker.read_text())
+                try:
+                    self.send(p, "stop", turn=1)
+                    # Before the fix the driver never wrote its done: it waited on the harness's output, which the
+                    # orphaned tool held open. The wait is bounded so that the failure is a failure, not a hang.
+                    done = []
+                    reader = threading.Thread(target=lambda: done.append(
+                        next(e for e in iter(lambda: self.read(p), None) if e["kind"] == "done")), daemon=True)
+                    reader.start()
+                    reader.join(20)
+                    if not done:
+                        p.kill()
+                        self.fail(f"no done within 20 s of the stop: the tool command {tool} held the turn open")
+                    self.assertEqual(done[0]["outcome"], "stopped")
+                    # The driver kills the tool before its done: by then the process is gone or a zombie waiting for
+                    # init to reap it.
+                    self.assertFalse(alive(tool), f"the tool command {tool} outlived the stopped turn")
+                finally:
+                    if alive(tool):
+                        os.kill(tool, 9)
+
+    def test_process_tree_follows_children_across_groups(self):
+        table = [(10, 1, 10), (11, 10, 10), (12, 11, 12), (13, 12, 12), (20, 1, 20), (21, 20, 20)]
+        self.assertEqual(driver.process_tree(table, 10), {11: 10, 12: 12, 13: 12})
+        self.assertEqual(driver.process_tree(table, 13), {})
+        self.assertEqual(driver.process_tree([(5, 5, 5)], 5), {})
 
     def test_pasted_images_reach_the_harness(self):
         # A 1 x 1 PNG as the window encodes a pasted one, uploaded by nexus-receive into the session's incoming folder.

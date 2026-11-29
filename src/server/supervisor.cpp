@@ -266,6 +266,10 @@ Output Supervisor::rotationExhausted() {
 }
 
 Output Supervisor::resetContext(bool compact, Millis now) {
+    if (!compact) {
+        if (phase_ == Phase::Working) stopOpen(now);
+        queue_.clear();
+    }
     const auto next = state_.nextTurn;
     state_ = {};
     state_.nextTurn = next;

@@ -159,6 +159,20 @@ foreach(witness Twice:invariant:AtMostOnce Drop:invariant:NeverLost EarlyFollow:
         tlc_test(tlc_supervisor_steering_witness_${lower} Steering witnesses/WSteer${fault}.cfg ${expect})
     endif()
 endforeach()
+# A turn's stop, end to end (models/TurnStop.tla): the spec on a queue of two, and a reversed witness per property, each
+# one of the failures of 2026-11-29 planted for TLC to reject: a stop that never reaches the server (keylost), a tool
+# command in a group of its own outliving the stopped turn (toolsurvives), the driver then waiting without bound for
+# the harness's output the tool holds (pipeheld), and a stop that discards the queued prompts, which only /clear may.
+tlc_test(tlc_turn_stop TurnStop TurnStop.cfg pass)
+foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsTools PipeHeld:invariant:StopIsClean
+                StopDropsQueue:action:StopKeepsQueue)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 expect)
+    list(GET parts 2 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_turn_stop_witness_${lower} TurnStop witnesses/WTurn${fault}.cfg ${expect} PROPERTY ${property})
+endforeach()
 # The trace checks run tests/model/tlc.cmake with steering_walk as its WALK (its arguments: SEED, STEPS, and the mode
 # in AIS's place), as tlc_test does for the walks it names.
 function(steering_trace_test name seed steps mode expect)

@@ -3289,6 +3289,8 @@ struct Builder {
 
     // Both the window root and the detached account menu surface use these same policy bindings.
     void captureShortcuts(PrLayoutNode keys) {
+        // A chord the platform handed over (View::forwardedChords) counts once, in this round, whatever follows.
+        const auto forwarded = std::exchange(view.forwardedChords, {});
         // A modal owns its keys. The signed-out page underneath also binds arrows, Enter and Escape;
         // capturing those first would move its hidden picker instead of the visible sign-in card.
         if (view.accounts.dialog != AccountMenuView::Dialog::None || asking ||
@@ -3298,7 +3300,11 @@ struct Builder {
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
                     binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker)
                 continue;
-            if ((!view.secrets || !view.secrets->showing()) && prUiKeyCaptured(ui, keys, binding.key, binding.modifiers))
+            if (view.secrets && view.secrets->showing()) continue;
+            const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);
+            const bool handed = std::find(forwarded.begin(), forwarded.end(),
+                std::pair{binding.key, binding.modifiers}) != forwarded.end();
+            if (captured || handed)
                 pressed.push_back(binding);
         }
         for (std::size_t i = 0; i < pressed.size(); ++i) {

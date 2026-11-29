@@ -52,7 +52,7 @@ _COMMAND_HELP = {
     "/secrets": "View this account’s vault. Use /secrets set NAME to store a value.",
     "/usage": "Show subscription usage for this conversation’s selected account.",
     "/info": "Show the AI, account, model, effort, repository and working directories.",
-    "/clear": "Clear the conversation and its context. When signed out, clear the local conversation.",
+    "/clear": "Stop the current turn, discard queued prompts and clear the conversation and its context. When signed out, clear the local conversation.",
     "/goal": "Show the active goal for this session.",
     "/goal <text>": "Send the text now, then repeat every five minutes across any harness. Replaces the previous goal.",
     "/goal clear": "Stop future goal repetitions and remove its orange bubble (same as /goal off).",

@@ -979,7 +979,17 @@ void conversation_commands() {
     CHECK(send("/model m1 high") && store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(send("remember me"));
     CHECK(send("/compact") && store.find(1)->driver.summary);
+    DriverState busy = store.find(1)->driver;
+    busy.openTurn = 7;
+    busy.nextTurn = 8;
+    busy.waiting = {"waiting"};
+    busy.continuationPrompt = "old continuation";
+    CHECK(store.commit(1, {{nullptr, {}, busy}, {nullptr, "queued"}}, "", 0, nullptr));
+    CHECK(!send("/compact") && store.find(1)->driver.openTurn == 7);
     CHECK(send("/clear"));
+    CHECK(store.find(1)->queue.empty() && store.find(1)->driver.waiting.empty());
+    CHECK(store.find(1)->driver.openTurn == 0 && store.find(1)->driver.nextTurn == 8);
+    CHECK(store.find(1)->driver.continuationPrompt.empty());
     CHECK(store.find(1)->transcript.empty());
     CHECK(hub.state().find(1)->entries.empty());
     CHECK(store.find(1)->info.contextEpoch == 1 && !store.find(1)->driver.summary);
