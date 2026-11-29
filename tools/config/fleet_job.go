@@ -21,6 +21,7 @@ var jobName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 var jobID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 type jobProfile struct {
+	ReleaseSHA256 string
 	ApprovedHosts map[string]string
 	Steps         []string
 	Play          string
@@ -66,11 +67,23 @@ func profile(dir, name string) (jobProfile, string, error) {
 	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &p) != nil || !jobName.MatchString(p.Play) || p.Minutes < 1 || p.Minutes > 120 {
 		return p, "", errors.New("invalid fleet profile")
 	}
-	if p.Play == "up" && (len(p.Steps) == 0 || len(p.Steps) > 32) || p.Play != "up" && len(p.Steps) > 0 {
+	if len(p.Steps) > 32 || p.Play != "up" && len(p.Steps) > 0 {
 		return p, "", errors.New("invalid fleet sequence")
 	}
+	if p.bootstrap() {
+		if !hostDigest.MatchString(p.ReleaseSHA256) {
+			return p, "", errors.New("Nexus bootstrap needs a pinned release SHA-256")
+		}
+		for _, file := range []string{"release.tar.gz", "release.evidence"} {
+			if err := ownerPath(filepath.Join(base, file), false); err != nil {
+				return p, "", errors.New("install the target release and its test evidence in the profile")
+			}
+		}
+	} else if p.ReleaseSHA256 != "" {
+		return p, "", errors.New("releaseSHA256 belongs to a Nexus bootstrap")
+	}
 	for _, step := range p.plays() {
-		if !jobName.MatchString(step) || step == "up" || step == "requirements" {
+		if !jobName.MatchString(step) || step == "up" || step == "requirements" || step == "nexus-bootstrap" && !p.bootstrap() {
 			return p, "", errors.New("invalid fleet play")
 		}
 	}
@@ -92,8 +105,13 @@ func profile(dir, name string) (jobProfile, string, error) {
 	return p, base, nil
 }
 
-// "up" uses the operator's ordered play sequence and requires each constituent grant.
+// Enroll Nexus by default. An explicit play sequence requires each separate grant.
+func (p jobProfile) bootstrap() bool { return p.Play == "up" && len(p.Steps) == 0 }
+
 func (p jobProfile) plays() []string {
+	if p.bootstrap() {
+		return []string{"nexus-bootstrap"}
+	}
 	if p.Play == "up" {
 		return p.Steps
 	}
@@ -102,6 +120,9 @@ func (p jobProfile) plays() []string {
 func (p jobProfile) allowed(dir, actor, name string) bool {
 	if !capabilities.Granted(filepath.Dir(dir), actor, "fleet."+p.Play+"."+name) {
 		return false
+	}
+	if p.bootstrap() {
+		return true // fleet.up.PROFILE covers only the built-in Nexus enrollment.
 	}
 	for _, play := range p.plays() {
 		if !capabilities.Granted(filepath.Dir(dir), actor, "fleet."+play+"."+name) {
@@ -277,6 +298,17 @@ func workFleet(dir, actor, scope, name, id string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if p.bootstrap() {
+		binding, err := json.Marshal(map[string]string{
+			"nexus_bootstrap_archive":  filepath.Join(base, "release.tar.gz"),
+			"nexus_bootstrap_evidence": filepath.Join(base, "release.evidence"),
+			"nexus_bootstrap_digest":   p.ReleaseSHA256,
+		})
+		if err != nil {
+			return err
+		}
+		args = append(args, "--extra-vars", string(binding))
+	}
 	baseArgs := append([]string{}, args...)
 	args = append(args, plays...)
 	cmd := exec.CommandContext(ctx, filepath.Join(bundle, "python/bin/python3.13"), args...)
@@ -284,15 +316,15 @@ func workFleet(dir, actor, scope, name, id string) error {
 	cmd.Dir = tmp
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	// A successful Ansible exit with no target is not a successful fleet job.
-	// List exactly the same plays and fail before execution if any host set is empty.
+	// Require a target for each requested playbook. A book can include an
+	// optional group, such as install's bench-only opencode play.
 	listArgs := append(baseArgs, "--list-hosts")
 	listArgs = append(listArgs, plays...)
 	list := exec.CommandContext(ctx, cmd.Path, listArgs...)
 	list.Dir = tmp
 	list.Env = cmd.Env
 	hosts, err := list.Output()
-	if err != nil || !strings.Contains(string(hosts), "hosts (") || strings.Contains(string(hosts), "hosts (0)") {
+	if err != nil || !targetedPlaybooks(string(hosts), plays) {
 		state = "unmatched"
 		return errors.New("inventory does not match this play")
 	}
@@ -338,4 +370,23 @@ func workFleet(dir, actor, scope, name, id string) error {
 			}
 		}
 	}
+}
+
+var nonemptyHosts = regexp.MustCompile(`^    hosts \([1-9][0-9]*\):$`)
+
+func targetedPlaybooks(output string, plays []string) bool {
+	seen := 0
+	matched := false
+	for line := range strings.SplitSeq(output, "\n") {
+		if path, header := strings.CutPrefix(line, "playbook: "); header {
+			if seen == len(plays) || path != plays[seen] || (seen > 0 && !matched) {
+				return false
+			}
+			seen++
+			matched = false
+		} else if seen > 0 && nonemptyHosts.MatchString(line) {
+			matched = true
+		}
+	}
+	return seen == len(plays) && matched
 }

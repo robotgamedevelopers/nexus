@@ -86,32 +86,32 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `audit` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers missing host prerequisites | tests/driver/fleet_roles.py |
 | `check` | adapted | nexus_tools check fleet | Checks the packaged controller; no connection to hosts | tests/driver/fleet_package.py |
-| `ci-rules` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `ci-rules` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile installed hooks and allowed push branches on a disposable runner | tests/driver/fleet_package.py |
 | `commit-guard` | adapted | nexus_config fleet commit-guard | Current project, one commit or explicit range, operator rules | tests/driver/config_package.py |
-| `github-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `health` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `github-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers missing runner scopes | tests/driver/fleet_roles.py |
+| `health` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers disk cleanup quarantine and live process protection | tests/driver/fleet_roles.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `install` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `join` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `netwatch` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `install` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit profile; checked local release applied to a disposable runner, corrupted asset refused | tests/driver/fleet_package.py |
+| `join` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers existing seat detection | tests/driver/fleet_roles.py |
+| `netwatch` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers recovery, backoff and reboot behavior | tests/driver/fleet_roles.py |
 | `plays` | available | nexus_tools plays | Read-only bundled data | tools/toolkit/check_ports.py |
-| `postgres` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `postgres` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers atomic password-file creation | tests/driver/fleet_roles.py |
 | `prompt` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit fleet.prompt.PROFILE grant; disposable-login apply verified | tests/driver/fleet_package.py |
-| `push-guard` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `redis` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `push-guard` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit profile; installed Nexus guard checks a real push and chains the repository hook | tests/driver/fleet_package.py |
+| `redis` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers empty password rejection | tests/driver/fleet_roles.py |
 | `rented` | available | nexus_config fleet rented | Read-only shared rental records | tests/driver/config_package.py |
-| `runner-packages` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `sdk-toolchain` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `seat` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `secrets-refresh` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `services` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `runner-packages` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers VM kernel hook | tests/driver/fleet_roles.py |
+| `sdk-toolchain` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers held SDK path migration | tests/driver/fleet_roles.py |
+| `seat` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers invalid age key rejection | tests/driver/fleet_roles.py |
+| `secrets-refresh` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers store-root symlink handling | tests/driver/fleet_roles.py |
+| `services` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Native records started a real systemd unit in an offline VM; seat-backed units still use the legacy target helper | tests/driver/fleet_guest_services.py |
 | `show` | available | nexus_tools show | Read-only bundled data | tools/toolkit/check_ports.py |
-| `ssh-names` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `tailscale` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
-| `up` | partial | nexus_config fleet apply (ordered up profile) | Explicit up and step grants; provider bootstrap not ported | tests/driver/fleet_package.py |
-| `windows-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `ssh-names` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers host-key mismatch handling | tests/driver/fleet_roles.py |
+| `tailscale` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers SSH access preservation | tests/driver/fleet_roles.py |
+| `up` | adapted | nexus_config fleet apply (Nexus enrollment or explicit play sequence) | Install a pinned, tested Nexus release for the target login; explicit up grant, with per-step grants for custom sequences | tests/driver/fleet_guest_bootstrap.py |
+| `windows-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers runner install arguments | tests/driver/fleet_roles.py |
 
 ## nova-reserve
 
