@@ -40,7 +40,7 @@
 #               AI taken out of ais.json and put back (supervisor_walk --ais-churn)
 #   DRIVERWALK  optional, in place of WALK: the Claude driver's walk (drivers/claude/dist/test/walk.js), run under
 #               NODE; it is run first and writes ClaudeDriverTraceData.tla into WORK, with SEED and STEPS, and FAULTY
-#               one of settings, refusal, latch
+#               one of settings, refusal, latch, secret, bus
 #   DRIVERTESTS optional, in place of WALK: the Claude driver's unit tests (drivers/claude/dist/test/unit/
 #               driver.test.js), run under NODE with NEXUS_DRIVER_TRACE set; they write ClaudeDriverTraceData.tla
 #               into WORK, the traces of every test that keeps to the model
@@ -194,10 +194,11 @@ if((DEFINED DRIVERWALK AND NOT "${DRIVERWALK}" STREQUAL "") OR (DEFINED DRIVERTE
     endif()
     if(DEFINED DRIVERWALK AND NOT "${DRIVERWALK}" STREQUAL "")
         set(walk_args "${DRIVERWALK}" "${SEED}" "${STEPS}")
-        if(FAULTY STREQUAL "settings" OR FAULTY STREQUAL "refusal" OR FAULTY STREQUAL "latch" OR FAULTY STREQUAL "secret")
+        if(FAULTY STREQUAL "settings" OR FAULTY STREQUAL "refusal" OR FAULTY STREQUAL "latch" OR FAULTY STREQUAL "secret"
+                OR FAULTY STREQUAL "bus")
             list(APPEND walk_args "--faulty-${FAULTY}")
         elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-            message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not settings, refusal, latch or secret")
+            message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not settings, refusal, latch, secret or bus")
         endif()
         execute_process(COMMAND "${NODE}" ${walk_args} "${WORK}/ClaudeDriverTraceData.tla"
             RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

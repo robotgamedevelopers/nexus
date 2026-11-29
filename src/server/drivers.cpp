@@ -1162,10 +1162,11 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         const Phase before = t.sup.phase();
         const bool talking = before == Phase::Idle || before == Phase::Working || before == Phase::Stopping;
         if (const auto* send = std::get_if<driver::BusSend>(&*item.message)) {
-            if (p.nativeBus && before == Phase::Working && t.sup.state().openTurn == send->turn) {
+            if (p.nativeBus && t.sup.takesBusSend(send->turn)) {
                 mail_.push_back({id, p.pid, *send});
             } else {
-                tell(p, driver::encode(driver::BusResult{send->nonce, {}, "Send from an active Nexus turn."}).line, now);
+                tell(p, driver::encode(driver::BusResult{send->nonce, {},
+                    "Send from a live Nexus session, after its last turn and not while it is being stopped."}).line, now);
             }
             continue;
         }
