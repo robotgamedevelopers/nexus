@@ -5,7 +5,7 @@ Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
 commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on demand.
 Stage the Nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
-The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand.
+The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand.
 
 How nexus-server keeps the builds it runs from: each one immutable, complete, and switched to in one atomic rename.
 This is placement, layer 2 of replacing a running server with a new build (docs/roadmap.sexp, `takeover-placement`):

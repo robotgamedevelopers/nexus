@@ -515,7 +515,9 @@ bool Server::restoreAll(std::string* why) {
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-tools",
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sandbox",
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-secrets",
-                                                                  paths_.dir + "/vault"});
+                                                                  paths_.dir + "/vault",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-config",
+                                                                  paths_.dir + "/fleet-config"});
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
     hub_->goalsWith([] {

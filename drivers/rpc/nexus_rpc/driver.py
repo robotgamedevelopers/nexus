@@ -226,15 +226,16 @@ class Turn:
                        and Path(self.cwd).resolve() == Path(self.project_root).resolve())
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
+            fleet_config = getattr(self, "fleet_config", None)
             vault = getattr(self, "vault", None)
             cairn = getattr(self, "cairn", None)
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
-            if project or native or roadmap or vault or cairn or reserve or toolkit:
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None)))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -406,6 +407,13 @@ async def serve(args):
                 principal = msg.get("toolPrincipal", "")
                 if not isinstance(principal, str):
                     raise ValueError("Invalid tool principal")
+                config, store = msg.get("fleetConfig"), msg.get("fleetStore")
+                if config is None and store is None:
+                    args.fleet_config = None
+                elif principal and all(isinstance(p, str) and os.path.isabs(p) for p in (config, store)):
+                    args.fleet_config = (config, store, principal)
+                else:
+                    raise ValueError("Invalid fleet config binding")
                 if args.reserve and principal:
                     args.reserve += (principal,)
                 for name in ("toolkit", "sandbox"):

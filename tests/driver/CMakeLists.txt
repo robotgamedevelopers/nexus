@@ -228,6 +228,8 @@ if(TARGET nexus_reserve_tool)
 endif()
 
 if(TARGET nexus_tools_tool)
+    add_test(NAME driver_config_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/config_package.py ${CMAKE_BINARY_DIR}/nexus-config)
+    set_tests_properties(driver_config_package PROPERTIES LABELS functional TIMEOUT 120)
     add_test(NAME driver_vault_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/vault_package.py ${CMAKE_BINARY_DIR})
     set_tests_properties(driver_vault_package PROPERTIES LABELS functional TIMEOUT 120)
     foreach(helper IN ITEMS toolkit sandbox secrets)

@@ -1,0 +1,57 @@
+"""Run every config operation on disposable state using the shipped helper."""
+import concurrent.futures
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+def check(binary):
+    fixtures = {
+        "machine": ("bench", {"user":"tester","os":"darwin"}),
+        "service": ("build", {"machine":"bench","keepalive":"true","argv":'["/bin/true"]'}),
+        "harness": ("claude", {"display_name":"Claude"}),
+        "friend": ("rowan", {"harness":"claude"}),
+        "provider": ("p1", {"url":"https://example.invalid","api":"openai"}),
+        "model": ("p1/m", {}),
+        "rented": ("box", {"provider":"latitude","purpose":"fixture","rented_by":"fixture","rented_at":"2026-11-13T00:00:00Z"}),
+    }
+    updates={"machine":{"note":"updated"},"service":{"seat":"bench"},"harness":{"display_name":"Updated"},"friend":{"model":"updated"},"provider":{"url":"https://new.example.invalid"},"model":{"note":"updated"},"rented":{"purpose":"updated"}}
+    with tempfile.TemporaryDirectory() as temp:
+        root=Path(temp)
+        grants=root/"tool-grants"
+        grants.touch(mode=0o600)
+        def call(action, ok=True, **kwargs):
+            p=subprocess.run([binary,"mcp-call",root/"fleet-config","tester"],input=json.dumps(dict(action=action,**kwargs)),capture_output=True,text=True,timeout=12)
+            assert (p.returncode==0)==ok,(action,p.stderr)
+            return p.stdout
+        grants.write_text("other config.machine.add\n")
+        call("machine add",False,name="bench",fields={"user":"tester"})
+        grants.write_text("".join(f"tester config.{kind}.{op}\n" for kind in fixtures for op in ("add","set","remove")))
+        call("machine add",False,name="bench",fields={"user":"tester","actor":"someone"})
+        call("machine add",name="dry",fields={"user":"tester"},dryRun=True)
+        call("machine show",False,name="dry")
+        for kind,(name,fields) in fixtures.items():
+            call(kind+" add",name=name,fields=fields)
+            assert name in call(kind+" list")
+            assert name in call(kind+" show",name=name)
+            call(kind+" set",name=name,fields=updates[kind])
+        assert "bench" in call("inventory")
+        assert "tester" in call("history",kind="machine",name="bench")
+        snapshot=json.loads(call("friend watch"))
+        assert snapshot["directory"]["friends"]["rowan"]["display_name"]=="Updated"
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            future=pool.submit(call,"friend watch",after=snapshot["cursor"],waitSeconds=3)
+            call("friend set",name="rowan",fields={"model":"next"})
+            assert json.loads(future.result())["directory"]["friends"]["rowan"]["model"]=="next"
+            list(pool.map(lambda i: call("machine add",name=f"node-{i}",fields={"user":"tester"}),range(4)))
+        call("machine remove",False,name="bench")
+        for kind in reversed(fixtures):
+            call(kind+" remove",name=fixtures[kind][0],reason="fixture cleanup")
+        grants.write_text("")
+        call("machine remove",False,name="node-0")
+        assert all(f"node-{i}" in call("machine list") for i in range(4))
+    print("Fleet config matrix passed for seven record types, revisions, isolation of grants, watch and inventory.")
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]).resolve())

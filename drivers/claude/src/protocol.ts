@@ -34,6 +34,8 @@ export interface ServerInfo {
     kind: 'server';
     features: string[];
     roadmap?: string;
+    fleetConfig?: string;
+    fleetStore?: string;
     vault?: string;
     vaultContext?: string;
     cairn?: string;
@@ -248,6 +250,11 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             }
             const roadmap = member(value, 'roadmap');
             if (roadmap !== undefined && typeof roadmap !== 'string') return field('has an invalid roadmap helper');
+            const fleetConfig = member(value, 'fleetConfig'), fleetStore = member(value, 'fleetStore');
+            if (fleetConfig !== undefined || fleetStore !== undefined) {
+                if (typeof fleetConfig !== 'string' || !fleetConfig.startsWith('/') || typeof fleetStore !== 'string' || !fleetStore.startsWith('/'))
+                    return field('has an invalid fleetConfig configuration');
+            }
             const vault = member(value, 'vault'), vaultContext = member(value, 'vaultContext');
             if (vault !== undefined || vaultContext !== undefined) {
                 if (typeof vault !== 'string' || !vault.startsWith('/') || typeof vaultContext !== 'string' || !vaultContext.startsWith('/'))
@@ -271,6 +278,7 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
                 ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
+                ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore} : {}),
                 ...(typeof vault === 'string' && typeof vaultContext === 'string' ? {vault, vaultContext} : {}),
                 ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
         }

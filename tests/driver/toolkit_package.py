@@ -16,6 +16,7 @@ async def check(tree):
         root = Path(tmp)
         grants = root / "tool-grants"
         async with project_tools(root, None, [], toolkit_path=str(helper / "nexus-tools"),
+                                 fleet_config=(str(helper / "nexus-config"), str(root / "fleet-config"), "fixture"),
                                  vault=(str(helper / "nexus-secrets"), str(root / "vault/fixture/first")),
                                  cairn=(str(helper / "nexus-cairn"), str(root / "notes/1")),
                                  reserve=(str(helper / "nexus-reserve"), str(root / "reserve/1"), "fixture")) as (_, socket):
@@ -30,6 +31,8 @@ async def check(tree):
 
             try:
                 names = {tool["name"] for tool in (await rpc("tools/list", {}))["tools"]}
+                assert not (await call("nexus_config", action="machine list")).get("isError")
+                assert (await call("nexus_config", action="machine add", name="bench", fields={"user":"tester"}))["isError"]
                 assert (await call("nexus_secrets", action="names"))["content"][0]["text"] == "None."
                 assert (await call("nexus_secrets", action="init"))["isError"]
                 assert (await call("nexus_secrets", action="show", name="EXAMPLE"))["isError"]

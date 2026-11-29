@@ -37,6 +37,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { cairnTool } from './cairn.js';
 import { vaultTool } from './vault.js';
+import { configTool } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
@@ -87,6 +88,7 @@ export interface HarnessStart {
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
     cairn?: () => SessionToolContext | undefined;
     vault?: () => SessionToolContext | undefined;
+    fleetConfig?: () => ReserveContext | undefined;
     reserve?: () => ReserveContext | undefined;
     toolkit?: () => string | undefined;
     roadmap?: () => string | undefined;
@@ -401,7 +403,7 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => SessionToolContext | undefined): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => SessionToolContext | undefined, fleetConfig?: () => ReserveContext | undefined): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -411,6 +413,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(toolkit ? [toolkitTool(toolkit)] : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
+            ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(vault ? [vaultTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
@@ -459,6 +462,7 @@ export class Driver {
     private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
     private vault: SessionToolContext | undefined;
+    private fleetConfig: ReserveContext | undefined;
     private toolkit: string | undefined;
     private roadmap: string | undefined;
     private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
@@ -636,6 +640,7 @@ export class Driver {
         start.reserve = () => this.reserve;
         start.cairn = () => this.cairn;
         start.vault = () => this.vault;
+        start.fleetConfig = () => this.fleetConfig;
         start.toolkit = () => this.toolkit;
         start.roadmap = () => this.roadmap;
         start.supportsNativeMail = () => this.nativeBus;
@@ -903,6 +908,7 @@ export class Driver {
                     this.sawServer = true;
                     this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext, ...(m.toolPrincipal ? {principal: m.toolPrincipal} : {})} : undefined;
                     this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
+                    this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext} : undefined;
                     this.toolkit = m.toolkit;
                     this.roadmap = m.roadmap;

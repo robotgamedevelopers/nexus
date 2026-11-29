@@ -110,6 +110,8 @@ public:
         std::string sandbox{};
         std::string vault{};
         std::string vaultRoot{};
+        std::string fleetConfig{};
+        std::string fleetStore{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
