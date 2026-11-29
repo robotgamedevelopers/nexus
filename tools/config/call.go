@@ -64,7 +64,7 @@ func command(q request, actor string) ([]string, string, error) {
 		if q.Limit != nil {
 			args = append(args, "--max", strconv.Itoa(*q.Limit))
 		}
-	case "friend watch", "fleet rented", "fleet commit-guard", "fleet apply", "fleet status", "fleet cancel":
+	case "friend watch", "fleet targets", "fleet rented", "fleet commit-guard", "fleet apply", "fleet status", "fleet cancel":
 	default:
 		if len(args) != 2 || kinds[args[0]] == nil || !slices.Contains(kindOps, args[1]) || strings.Join(args, " ") != q.Action {
 			return nil, "", invalid
@@ -184,6 +184,22 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if q.Action == "fleet targets" {
+			deps := deps{getenv: func(string) string { return "" }, hostname: os.Hostname, now: time.Now, store: &st}
+			var rows bytes.Buffer
+			if err := runInventory(context.Background(), []string{"--list"}, deps, &rows); err != nil {
+				return err
+			}
+			var inv inventory
+			if err := json.Unmarshal(rows.Bytes(), &inv); err != nil {
+				return err
+			}
+			hashes, err := hostHashes(&inv)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(hashes)
 		}
 		if q.Action == "fleet rented" {
 			return rentReport(&st, time.Now(), out)
