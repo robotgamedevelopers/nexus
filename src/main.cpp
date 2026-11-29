@@ -98,6 +98,7 @@
 #include "board.h"
 #include "client_home.h"
 #include "client_lock.h"
+#include "client_restart.h"
 #include "client_lock_platform.h"
 #include "window_lock.h"
 #include "font_prefetch.h"
@@ -172,6 +173,9 @@ struct App {
         return scope.empty() ? std::string{} : soundServer + " " + scope;
     }
     void play(const Chirp& cue) {
+#if !defined(_WIN32)
+        if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
+#endif
         const auto it = sessionQuiet.find(soundKey());
         audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
         audio.play(cue);
@@ -230,6 +234,15 @@ struct App {
 #if NEXUS_LIVE_LINK
     std::unique_ptr<LinkPort> link;
 #endif
+#if !defined(_WIN32)
+    // /restart (client_restart.h). The old window's side: the rules over this process's ports, and the new window
+    // it started. The new window's side: its end of the socket, and what the old window showed.
+    std::unique_ptr<ClientRestart> restart;
+    std::unique_ptr<RestartChild> restartChild;
+    RestartParent restartFrom;
+    std::optional<RestartState> restored;
+    double restartShowUntil = 0;
+#endif
 };
 
 // The hitch budget from the main display's refresh rate (120 Hz on ProMotion), or 120 Hz when Prax gives none.
@@ -249,6 +262,10 @@ constexpr uint64_t kPolicyCheckTag = 3;
 // The client lock's idle check (ClientLock::tick), and how often it runs: a window locks within this of its timeout.
 constexpr uint64_t kLockTickTag = 4;
 constexpr uint64_t kClockTickTag = 5;
+// /restart: the old window's poll of the new one, and the new window's wait for the old one to end before it shows.
+constexpr uint64_t kRestartTag = 6;
+constexpr uint64_t kRestartShowTag = 7;
+constexpr double kRestartPollSeconds = 0.05;
 constexpr double kLockTickSeconds = 5;
 // How long after a show the overlay must have the keyboard. Not measured: Prax gives an overlay the keyboard within
 // prAppWindowFocus, so this only has to outlast the frames that report it (a guess, as the earlier code's was).
@@ -599,6 +616,20 @@ bool open(void* context, PrStudioWindow* window) {
         a.lockInbox->app = prStudioWindowApp(window);
         if (a.lock) a.lock->ask();
     }
+#if !defined(_WIN32)
+    // A restarted normal window stands where the old one stood, then tells it that it is up (client_restart.h).
+    if (!a.overlay && a.restartFrom.restarting()) {
+        auto* appWindow = prStudioWindowAppWindow(window);
+        if (a.restored && a.restored->havePosition) {
+            if (a.restored->width && a.restored->height)
+                prAppWindowSetExtent(appWindow, PrUVec2{a.restored->width, a.restored->height});
+            const PrAppDisplayPosition place{PrAppDisplayId(a.restored->display), PrVec2{a.restored->x, a.restored->y}};
+            prAppWindowSetPosition(appWindow, &place);
+        }
+        a.restartFrom.ready();
+        a.restartFrom.close();
+    }
+#endif
     return true;
 }
 
@@ -741,6 +772,18 @@ bool start(void* context, PrStudioApp* studio) {
     }
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
+    // A restart is the exception: the overlay shows again if it showed, once the old window has ended.
+#if !defined(_WIN32)
+    if (a.restartFrom.restarting()) {
+        a.restartFrom.ready();
+        if (a.restored && a.restored->overlayVisible && status == PrStatus_Ok) {
+            a.restartShowUntil = lockNow() + kRestartShowSeconds;
+            prAppTimerSet(prStudioAppApp(studio), kRestartShowTag, kRestartPollSeconds, kRestartPollSeconds);
+        } else {
+            a.restartFrom.close();
+        }
+    }
+#endif
     if (status != PrStatus_Ok)
         carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     return true;
@@ -783,6 +826,20 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+#if !defined(_WIN32)
+    if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
+        if (a.restart) a.restart->tick(lockNow());
+        if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(prStudioAppApp(studio), kRestartTag);
+        return;
+    }
+    if (e->kind == PrAppEventKind_Timer && e->tag == kRestartShowTag) {
+        if (!a.restartFrom.parentGone() && lockNow() < a.restartShowUntil) return;
+        prAppTimerCancel(prStudioAppApp(studio), kRestartShowTag);
+        a.restartFrom.close();
+        if (!overlayVisible(a)) carryOut(a, a.rules.hotkey(false, false));
+        return;
+    }
+#endif
     if (!a.overlay) {
         // A normal window has no hotkey; the policy's idle timeout is all it reads.
         if (a.lock && e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
@@ -1047,6 +1104,7 @@ int main(int argc, char** argv) {
     bool lost = false;
     bool lockedShot = false;
     bool usage = false;
+    const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
     for (int i = 1; i < argc && !usage; ++i) {
         if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server = argv[++i];
@@ -1083,12 +1141,27 @@ int main(int argc, char** argv) {
     // terminal: its error lines go to nexus.log there (src/platform.h). Then its config, whose problems are logged
     // (clientConfig also says when there is no home to read it from). A screenshot of a state file reads neither.
     std::string home;
+    // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
+    // second window does. The variable leaves the environment either way, so no child of this window sees it.
+#if !defined(_WIN32)
+    RestartParent restartFrom;
+    const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
+#else
+    const bool restarted = false;
+#endif
     if (state == nullptr) {
         std::string homeWhy;
         const bool haveHome = clientHome(&home, &homeWhy);
         const bool madeHome = haveHome && makeClientHome(home, &homeWhy);
         if (!usage && !shot && !printConfig) {
-            if (!madeHome || !claimClientHome(home, &homeWhy)) {
+            bool claimed = madeHome && claimClientHome(home, &homeWhy);
+            for (int i = 0; restarted && madeHome && !claimed && homeWhy.empty() && i < int(kRestartLockSeconds * 20); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                claimed = claimClientHome(home, &homeWhy);
+            }
+            if (restarted && !claimed && homeWhy.empty())
+                homeWhy = "the window being restarted did not let the client home go";
+            if (!claimed) {
                 if (homeWhy.empty()) return 0;
                 std::fprintf(stderr, "nexus: %s\n", homeWhy.c_str());
                 return 1;
@@ -1247,6 +1320,22 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus: the server \"%s\" holds a space or a control character, so the drafts of "
                 "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
         }
+    }
+    // What the window being restarted showed (client_restart.h): its drafts are given back with the kept ones (once
+    // each), and the file goes once read.
+    std::optional<RestartState> restored;
+    if (restarted && !home.empty()) {
+        const std::string path = home + "/" + kRestartStateFile;
+        std::string text, why;
+        RestartState saved;
+        if (fileTabOrderStore(path).read(&text, &why) && parseRestartState(text, &saved, &why)) {
+            carryRestartDrafts(&kept, saved.drafts);
+            restored = std::move(saved);
+        } else if (!why.empty()) {
+            std::fprintf(stderr, "nexus: %s could not be restored (%s)\n", path.c_str(), why.c_str());
+        }
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
     }
     // The sprint tab first, and no AIs yet.
     static Model model({}, fromState || clientConfig().sprintEnabled);
@@ -1428,6 +1517,106 @@ int main(int argc, char** argv) {
         };
     }
     a.host.hitch = &a.hitch;
+#if !defined(_WIN32)
+    a.restartFrom = std::move(restartFrom);
+    a.restored = std::move(restored);
+    // /restart (client_restart.h): this window's side of the handshake, over its own processes, lock, hotkey and files.
+    if (live && !home.empty()) {
+        struct Saved {
+            std::vector<std::pair<std::string, std::string>> drafts;
+            bool kept = false;      // the drafts went into the kept drafts' file, to be taken back on a failure
+            bool released = false;  // the client home's lock and the hotkey were let go
+        };
+        auto saved = std::make_shared<Saved>();
+        const std::string statePath = home + "/" + kRestartStateFile;
+        const std::string keptHost = server ? server : "";
+        RestartPorts ports;
+        ports.save = [&a, saved, statePath, keptHost](std::string* why) {
+            *saved = Saved{};
+            saved->drafts = restartDrafts(*a.model);
+            if (a.host.keptStore && keptServer(keptHost) && !saved->drafts.empty()) {
+                if (!saveKeptChange(*a.host.keptStore, KeptChange{keptHost, saved->drafts, {}}, why)) return false;
+                saved->kept = true;
+            }
+            // The selected tab, the layout and the terminals as they are now (each is saved as it changes, too).
+            if (a.terminals) a.terminals->readDirectories();
+            a.host.keepTerminals();
+            a.host.keepSelection();
+            RestartState state;
+            state.overlayVisible = a.overlay && overlayVisible(a);
+            state.drafts = saved->drafts;
+            PrAppDisplayPosition place{};
+            if (!a.overlay && a.window && prAppWindowPosition(prStudioWindowAppWindow(a.window), &place)) {
+                state.havePosition = true;
+                state.display = place.display;
+                state.x = place.position.x;
+                state.y = place.position.y;
+                state.width = unsigned(a.view.extent.x);
+                state.height = unsigned(a.view.extent.y);
+            }
+            if (!fileTabOrderStore(statePath).write(formatRestartState(state), why)) return false;
+            writer.flush();
+            writer.hold();
+            return true;
+        };
+        ports.spawn = [&a, args = restartArguments(launchArgs)](std::string* why) {
+            a.restartChild = std::make_unique<RestartChild>();
+            return a.restartChild->start(currentExecutable(), args, why);
+        };
+        ports.release = [&a, saved] {
+            if (a.overlay && a.window) prAppHotkeyUnregister(prStudioWindowApp(a.window), kHotkeyTag);
+            releaseClientHome();
+            saved->released = true;
+        };
+        ports.poll = [&a] { return a.restartChild ? a.restartChild->poll() : RestartSignal::Gone; };
+        ports.stop = [&a](bool force) { if (a.restartChild) a.restartChild->stop(force); };
+        ports.ended = [&a] { return !a.restartChild || a.restartChild->ended(); };
+        ports.reclaim = [&a, saved, home, statePath, keptHost](std::string* why) {
+            a.restartChild.reset();
+            bool ok = true;
+            if (saved->released) {
+                std::string claimWhy;
+                if (!claimClientHome(home, &claimWhy)) {
+                    *why = claimWhy.empty() ? "another Nexus window now holds the client home, so this one saves "
+                        "nothing more" : claimWhy;
+                    writer.discard();
+                    ok = false;
+                }
+                if (a.overlay && a.window)
+                    prAppHotkeyRegister(prStudioWindowApp(a.window), a.registeredHotkey, kHotkeyTag);
+            }
+            if (ok) {
+                writer.resume();
+                if (saved->kept) {
+                    std::string ignored;
+                    saveKeptChange(*a.host.keptStore, KeptChange{keptHost, {}, saved->drafts}, &ignored);
+                }
+            }
+            std::error_code ignored;
+            std::filesystem::remove(statePath, ignored);
+            *saved = Saved{};
+            return ok;
+        };
+        ports.exit = [&a] {
+            writer.discard();   // nothing this window still has to write lands over what the new one reads
+            if (a.window) {
+                prAppWindowSetVisible(prStudioWindowAppWindow(a.window), false);
+                prAppStop(prStudioWindowApp(a.window));
+            }
+        };
+        ports.failed = [&a](const std::string& why) {
+            std::fprintf(stderr, "nexus: /restart: %s; this window keeps running\n", why.c_str());
+            a.view.problem = "Restart failed: " + why + ". This window keeps running.";
+            requestFrame(a);
+        };
+        a.restart = std::make_unique<ClientRestart>(std::move(ports));
+        a.view.restartClient = [&a] {
+            if (!a.window) return;
+            if (a.restart->begin(lockNow()))
+                prAppTimerSet(prStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
+        };
+    }
+#endif
 #if NEXUS_LIVE_LINK
     if (server != nullptr) {
 #if NEXUS_LINK

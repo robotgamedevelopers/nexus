@@ -237,6 +237,8 @@ struct View {
     bool dialogVisible = false, savingPower = false;
     double lastInput = -100;
     std::function<void(bool)> setQuiet;
+    // /restart (client_restart.h): quits this window and starts it again; unset where that is not supported.
+    std::function<void()> restartClient;
     ChatMarkdownCache markdown;
     struct TableFrame {
         std::vector<std::string> headings;

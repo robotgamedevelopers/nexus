@@ -145,14 +145,36 @@ bool makeClientHome(const std::string& dir, std::string* why) {
 #endif
 }
 
+namespace {
+// The claim's handle, kept open until the OS tears down the process (static destructors included), or until
+// releaseClientHome lets it go for a restart.
+#if defined(_WIN32)
+HANDLE claimed = INVALID_HANDLE_VALUE;
+#else
+int claimed = -1;
+#endif
+} // namespace
+
+void releaseClientHome() {
+#if defined(_WIN32)
+    if (claimed != INVALID_HANDLE_VALUE) CloseHandle(claimed);
+    claimed = INVALID_HANDLE_VALUE;
+#else
+    if (claimed >= 0) close(claimed);
+    claimed = -1;
+#endif
+}
+
 bool claimClientHome(const std::string& dir, std::string* why) {
-    // Keep the handle open until the OS tears down the process, including static destructors.
     why->clear();
 #if defined(_WIN32)
     const auto path = std::filesystem::path(std::u8string(dir.begin(), dir.end())) / L"client.lock";
     HANDLE lock = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (lock != INVALID_HANDLE_VALUE) return true;
+    if (lock != INVALID_HANDLE_VALUE) {
+        claimed = lock;
+        return true;
+    }
     DWORD error = GetLastError();
     if (error != ERROR_SHARING_VIOLATION)
         *why = "cannot lock the client home: Windows error " + std::to_string(error);
@@ -163,7 +185,10 @@ bool claimClientHome(const std::string& dir, std::string* why) {
         do {
             result = flock(fd, LOCK_EX | LOCK_NB);
         } while (result < 0 && errno == EINTR);
-        if (result == 0) return true;
+        if (result == 0) {
+            claimed = fd;
+            return true;
+        }
         int error = errno;
         close(fd);
         if (error == EWOULDBLOCK) return false;

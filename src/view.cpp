@@ -2419,8 +2419,18 @@ struct Builder {
             }
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
-        if (view.helpTab == tab.id)
-            message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.helpText, EntryKind::Notice);
+        if (view.helpTab == tab.id) {
+            // The help's tables take the transcript's whole width, so that keys and descriptions wrap between words,
+            // not inside a key, as they did in a bubble of the reply's width in a normal window.
+            const auto bubble = element(element(column, Part::ReplyRow), Part::CaptionBubble);
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.width = prLayoutLengthPercent(100);
+            box.maxWidth = prLayoutLengthPercent(100);
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
+            message(bubble, view.helpText, EntryKind::Notice);
+        }
         if (!view.problem.empty()) {
             message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.problem, EntryKind::Notice);
         }
@@ -2658,6 +2668,20 @@ struct Builder {
         if (logout && (plan.delivery != policy::Delivery::None || plan.text)) {
             // A fork using the older send/queue policy must never turn the command into a message.
             view.problem = look.words.enable_sign_out;
+            return;
+        }
+        // An applied bundle from before /restart sends it as a message: the command is the window's, never the AI's.
+        const auto last = tab.draft.find_last_not_of(" \t\r\n");
+        const bool restartText = first != std::string::npos &&
+            std::string_view(tab.draft).substr(first, last - first + 1) == "/restart";
+        if (plan.delivery == policy::Delivery::Restart ||
+                (restartText && (plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Queue ||
+                                 plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release))) {
+            model.set_draft(active, {});    // the command itself is no draft to keep
+            view.problem.clear();
+            if (view.restartClient) view.restartClient();
+            else view.problem = "/restart is not supported here yet: quit Nexus and start it again. The server and "
+                "the AIs keep running either way.";
             return;
         }
         if (plan.delivery == policy::Delivery::Quiet || plan.delivery == policy::Delivery::Loud) {

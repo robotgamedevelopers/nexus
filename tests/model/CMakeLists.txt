@@ -567,6 +567,16 @@ foreach(fault stale draw idle)
              PROPERTY TraceMatches LOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
+# /restart's handshake (ClientRestart.tla, src/client_restart.h): the whole state space, and a reversed witness per
+# property: the old window that ends before the new one is up (no window), the one that takes the lock back from a
+# new window still running (two writers), and the one with no deadline (a hung new window keeps the restart for good).
+tlc_test(tlc_client_restart_spec ClientRestart ClientRestart.cfg pass)
+tlc_test(tlc_client_restart_witness_exits_early WClientRestartExitsEarly WClientRestartExitsEarly.cfg invariant
+         PROPERTY AlwaysAWindow)
+tlc_test(tlc_client_restart_witness_reclaims_live WClientRestartReclaimsLive WClientRestartReclaimsLive.cfg invariant
+         PROPERTY OneWriter)
+tlc_test(tlc_client_restart_witness_no_deadline WClientRestartNoDeadline WClientRestartNoDeadline.cfg liveness)
+
 # Foreground-group synchronization between the background poll thread and the frame thread (src/terminal_watch.h,
 # TerminalWatch.tla): the whole bounded state space with temporal liveness, a witness per property, code traces, and
 # faulty ABA / stale-poll traces rejected.

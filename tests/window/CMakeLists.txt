@@ -50,6 +50,14 @@ if(NEXUS_WINDOW_LOGIC)
     add_test(NAME client_home_unit COMMAND nexus_client_home_tests)
     set_tests_properties(client_home_unit PROPERTIES LABELS unit)
 
+    # /restart's rules (src/client_restart.h): restart.txt, the drafts carried, the arguments, and the handshake over
+    # fake ports. Pure logic.
+    add_executable(nexus_client_restart_tests test_client_restart.cpp)
+    target_compile_options(nexus_client_restart_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_client_restart_tests PRIVATE nexus_window_logic)
+    add_test(NAME client_restart_unit COMMAND nexus_client_restart_tests)
+    set_tests_properties(client_restart_unit PROPERTIES LABELS unit)
+
     # Running a command (src/command.h runCommand): real child processes and a real clock.
     add_executable(nexus_command_tests test_command.cpp)
     target_compile_options(nexus_command_tests PRIVATE ${NEXUS_WARNINGS})
@@ -291,6 +299,19 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/state_screenshot
             -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_state_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+    endif()
+
+    # /restart's handshake with the real, built window, in a home of its own under the build directory
+    # (restart_functional.cpp): it waits for the lock, reads restart.txt, opens and says it is up. Skipped (77) where no
+    # window can open.
+    if(APPLE AND TARGET nexus)
+        add_executable(nexus_restart_functional restart_functional.cpp)
+        target_compile_options(nexus_restart_functional PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_restart_functional PRIVATE nexus_window_logic)
+        add_dependencies(nexus_restart_functional nexus)
+        add_test(NAME window_functional_restart COMMAND nexus_restart_functional $<TARGET_FILE:nexus>
+            ${CMAKE_CURRENT_BINARY_DIR}/restart_functional)
+        set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60 SKIP_RETURN_CODE 77)
     endif()
 
     # On Windows the window's link through WSL2 does not pass a server command on (docs/mock.md), so --server-command

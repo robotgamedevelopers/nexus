@@ -1020,12 +1020,23 @@ struct StoreWriter::Impl {
     std::deque<KeptJob> changes;        // the kept drafts' changes, oldest first, each made
     std::size_t writing = 0;            // writes taken from the queues and not yet made
     bool ending = false;
+    bool held = false;
+    bool discarding = false;
     std::thread thread;
+
+    void drop() {
+        for (auto& slot : queue) slot->waiting = false;
+        queue.clear();
+        changes.clear();
+    }
 
     void run() {
         std::unique_lock<std::mutex> lock(mutex);
         for (;;) {
-            wake.wait(lock, [this] { return ending || !queue.empty() || !changes.empty(); });
+            wake.wait(lock, [this] { return ending || (!held && (!queue.empty() || !changes.empty())); });
+            if (discarding) drop();
+            if (held && !ending) continue;
+            if (held) return;   // ending while held: the waiting writes are not made
             if (queue.empty() && changes.empty()) {
                 return;     // ending, with nothing left to write
             }
@@ -1113,6 +1124,30 @@ KeptDraftsStore StoreWriter::wrap(KeptDraftsStore store) {
         return true;
     };
     return store;
+}
+
+void StoreWriter::hold() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->held = true;
+}
+
+void StoreWriter::resume() {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->held = false;
+        impl_->discarding = false;
+    }
+    impl_->wake.notify_all();
+}
+
+void StoreWriter::discard() {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->held = true;
+        impl_->discarding = true;
+        impl_->drop();
+    }
+    impl_->wake.notify_all();
 }
 
 void StoreWriter::flush() {

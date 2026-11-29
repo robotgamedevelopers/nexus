@@ -8,6 +8,7 @@
 //                     its saved preferences (tab_order.h)
 //   kept-drafts.txt   the drafts of AIs with no tab, by server and AI name (tab_order.h KeptDraftsStore),
 //   kept-drafts.lock  and the lock each window's change of them takes
+//   restart.txt       for the moment of a /restart only: what the old window showed (client_restart.h)
 //   nexus.log         on Windows only, its error lines (platform.h startErrorLog)
 //
 // ~/.nexus is made mode 0700 by whichever of the window and the server starts first; the window makes ~/.nexus/client,
@@ -33,6 +34,10 @@ bool makeClientHome(const std::string& dir, std::string* why);
 
 // Claim this client home until process exit. A duplicate returns false with an empty error.
 bool claimClientHome(const std::string& dir, std::string* why);
+
+// Lets this process's claim go, for the window that restarts it (client_restart.h). A later claimClientHome claims
+// again.
+void releaseClientHome();
 
 // The window's settings, read from its config file.
 struct ClientConfig {

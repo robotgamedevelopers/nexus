@@ -197,6 +197,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (!client && text.data && (name == "set_model" || name == "set_effort")) {
             plan.delivery = name == "set_model" ? Delivery::SetModel : Delivery::SetEffort;
             plan.text.emplace(text.data, text.size);
+        } else if (client && !text.data && name == "restart" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Restart;
         } else if (client && !text.data && (name == "quiet" || name == "loud")) {
             plan.delivery = name == "quiet" ? Delivery::Quiet : Delivery::Loud;
         } else if (client && !text.data && (name == "hold" || name == "release")) {
