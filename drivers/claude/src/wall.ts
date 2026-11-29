@@ -235,7 +235,7 @@ export const kRunsLaterUnderHome = [
 
 /** The names nexus-server keeps in its directory, ~/.nexus/server (src/server/home.h), whether they exist yet or not. */
 const kServerNames = [
-    'config', 'drivers', 'nexus-config', 'store', 'server.sock', 'server.log', 'signin.sock', 'signin-bin', 'accounts', 'harness', 'vault', 'vault-jobs', 'tool-grants',
+    'config', 'drivers', 'nexus-config', 'store', 'server.sock', 'server.log', 'signin.sock', 'signin-bin', 'accounts', 'harness', 'vault', 'vault-jobs', 'tool-grants', 'fleet-config',
 ];
 
 /**

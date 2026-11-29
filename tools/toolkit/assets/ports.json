@@ -154,90 +154,90 @@
   {
     "tool": "config",
     "verb": "friend add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config friend add",
+    "scope": "Nexus fleet records; explicit config.friend.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "friend list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config friend list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "friend remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config friend remove",
+    "scope": "Nexus fleet records; explicit config.friend.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "friend set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config friend set",
+    "scope": "Nexus fleet records; explicit config.friend.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "friend show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config friend show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "friend watch",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_config friend watch with a resumable revision cursor",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "harness add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config harness add",
+    "scope": "Nexus fleet records; explicit config.harness.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "harness list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config harness list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "harness remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config harness remove",
+    "scope": "Nexus fleet records; explicit config.harness.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "harness set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config harness set",
+    "scope": "Nexus fleet records; explicit config.harness.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "harness show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config harness show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
@@ -250,178 +250,178 @@
   {
     "tool": "config",
     "verb": "history",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config history",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "inventory",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config inventory",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "machine add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config machine add",
+    "scope": "Nexus fleet records; explicit config.machine.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "machine list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config machine list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "machine remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config machine remove",
+    "scope": "Nexus fleet records; explicit config.machine.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "machine set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config machine set",
+    "scope": "Nexus fleet records; explicit config.machine.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "machine show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config machine show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "model add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config model add",
+    "scope": "Nexus fleet records; explicit config.model.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "model list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config model list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "model remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config model remove",
+    "scope": "Nexus fleet records; explicit config.model.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "model set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config model set",
+    "scope": "Nexus fleet records; explicit config.model.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "model show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config model show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "provider add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config provider add",
+    "scope": "Nexus fleet records; explicit config.provider.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "provider list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config provider list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "provider remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config provider remove",
+    "scope": "Nexus fleet records; explicit config.provider.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "provider set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config provider set",
+    "scope": "Nexus fleet records; explicit config.provider.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "provider show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config provider show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "rented add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config rented add",
+    "scope": "Nexus fleet records; explicit config.rented.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "rented list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config rented list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "rented remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config rented remove",
+    "scope": "Nexus fleet records; explicit config.rented.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "rented set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config rented set",
+    "scope": "Nexus fleet records; explicit config.rented.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "rented show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config rented show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
@@ -434,42 +434,42 @@
   {
     "tool": "config",
     "verb": "service add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config service add",
+    "scope": "Nexus fleet records; explicit config.service.add capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "service list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config service list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "service remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config service remove",
+    "scope": "Nexus fleet records; explicit config.service.remove capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "service set",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config service set",
+    "scope": "Nexus fleet records; explicit config.service.set capability",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "config",
     "verb": "service show",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config service show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "fleet",

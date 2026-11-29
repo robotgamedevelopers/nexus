@@ -222,3 +222,9 @@ A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its
 A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
 included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates
 the sample with the account assigned to that driver. Older servers skip this event. It never triggers rotation.
+
+## Packaged vault and fleet records
+
+The optional `vault` and `vaultContext` server fields bind the vault helper to this AI and selected account. The `fleetConfig` and `fleetStore` fields bind the config helper to the server's shared fleet inventory. The server supplies `toolPrincipal`. Neither MCP schema accepts a filesystem path or actor override.
+
+`nexus_config` manages machine, service, friend, harness, rented, provider and model records. Each kind supports list, show, add, set and remove. A write requires the exact operator capability (for example, `rowan config.machine.set`). Supply `fields` as a map of string values and optionally `dryRun` or `reason`. History and inventory read a consistent snapshot. `friend watch` returns the friend directory and its revision. Pass that revision as `after` and optionally `waitSeconds` (0–8) for changes. The data and write history live together in `fleet-config/state.json` under the server directory and survive a restart. This fleet catalog starts empty. Live Nexus sign-in slots and conversation assignments remain in the server's account registry.

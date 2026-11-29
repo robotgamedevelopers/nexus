@@ -192,6 +192,10 @@ struct ServerEncoder {
     }
     void operator()(const ServerInfo& m) {
         w.str("kind", "server").strings("features", m.features);
+        if (!m.fleetConfig.empty() && !m.fleetStore.empty()) {
+            w.str("fleetConfig", m.fleetConfig);
+            w.str("fleetStore", m.fleetStore);
+        }
         if (!m.vault.empty() && !m.vaultContext.empty()) {
             w.str("vault", m.vault);
             w.str("vaultContext", m.vaultContext);
@@ -550,7 +554,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     }
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
-            f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false)}, f);
+            f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};

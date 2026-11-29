@@ -70,6 +70,8 @@ struct ServerInfo {
     std::string sandbox{};
     std::string vault{};
     std::string vaultContext{};
+    std::string fleetConfig{};
+    std::string fleetStore{};
     bool operator==(const ServerInfo&) const = default;
 };
 
