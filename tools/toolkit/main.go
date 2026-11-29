@@ -91,7 +91,10 @@ func call(raw []byte) (string, error) {
 		if r.Tool == "config" && r.Name == "" {
 			return read("schema.sql")
 		}
-	case "check", "probe":
+	case "plan", "check", "probe":
+		if r.Tool == "fleet" && r.Action != "probe" {
+			return fleetPreview(r.Action, r.Name)
+		}
 		if r.Tool == "sandbox" && r.Name == "" {
 			self, err := os.Executable()
 			if err != nil {
