@@ -475,8 +475,8 @@
     "tool": "fleet",
     "verb": "audit",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet audit",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
@@ -491,8 +491,8 @@
     "tool": "fleet",
     "verb": "ci-rules",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet ci-rules",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
@@ -507,16 +507,16 @@
     "tool": "fleet",
     "verb": "github-runners",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet github-runners",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "health",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet health",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
@@ -531,24 +531,24 @@
     "tool": "fleet",
     "verb": "install",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet install",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "join",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet join",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "netwatch",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet netwatch",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
@@ -563,32 +563,32 @@
     "tool": "fleet",
     "verb": "postgres",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet postgres",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "prompt",
-    "status": "partial",
-    "nexus": "nexus_tools plan fleet prompt",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "status": "adapted",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Explicit fleet.prompt.PROFILE grant; disposable-login apply verified",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "push-guard",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet push-guard",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "redis",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet redis",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
@@ -603,40 +603,40 @@
     "tool": "fleet",
     "verb": "runner-packages",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet runner-packages",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "sdk-toolchain",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet sdk-toolchain",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "seat",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet seat",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "secrets-refresh",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet secrets-refresh",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "services",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet services",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
@@ -651,32 +651,32 @@
     "tool": "fleet",
     "verb": "ssh-names",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet ssh-names",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "tailscale",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet tailscale",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "up",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_config fleet apply (ordered up profile)",
+    "scope": "Explicit up and step grants; provider bootstrap not ported",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "windows-runners",
     "status": "partial",
-    "nexus": "nexus_tools plan fleet windows-runners",
-    "scope": "Offline task plan with bundled roles and sample inventory",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Scoped profile execution; task plan tested on synthetic inventory",
     "evidence": "tests/driver/fleet_package.py"
   },
   {
