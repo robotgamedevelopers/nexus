@@ -63,7 +63,7 @@ func command(q request, actor string) ([]string, string, error) {
 		if q.Limit != nil {
 			args = append(args, "--max", strconv.Itoa(*q.Limit))
 		}
-	case "friend watch":
+	case "friend watch", "fleet rented":
 	default:
 		if len(args) != 2 || kinds[args[0]] == nil || !slices.Contains(kindOps, args[1]) || strings.Join(args, " ") != q.Action {
 			return nil, "", invalid
@@ -168,6 +168,9 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if q.Action == "fleet rented" {
+			return rentReport(&st, time.Now(), out)
 		}
 		if q.Action == "friend watch" {
 			var cursor int64

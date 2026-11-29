@@ -594,10 +594,10 @@
   {
     "tool": "fleet",
     "verb": "rented",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_config fleet rented",
+    "scope": "Read-only shared rental records",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "fleet",
