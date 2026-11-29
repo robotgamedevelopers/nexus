@@ -914,7 +914,7 @@ export class Driver {
                     this.sawServer = true;
                     this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext, ...(m.toolPrincipal ? {principal: m.toolPrincipal, project:this.args.cwd} : {})} : undefined;
                     this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
-                    this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd} : undefined;
+                    this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext} : undefined;
                     this.toolkit = m.toolkit;
                     this.roadmap = m.roadmap;

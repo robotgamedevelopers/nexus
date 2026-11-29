@@ -1217,6 +1217,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.toolPrincipal = binding->info.aiName;
                 info.fleetConfig = options_.fleetConfig;
                 info.fleetStore = options_.fleetStore;
+                if (accounts::isName(binding->info.account) && binding->info.account == t.sup.account())
+                    info.fleetScope = std::to_string(id) + "." + binding->info.account;
             }
             if (!info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }

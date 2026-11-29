@@ -16,6 +16,7 @@ import (
 	"nexus.local/capabilities"
 )
 
+var jobScope = regexp.MustCompile(`^[0-9]+\.[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 var jobName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 var jobID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
@@ -117,12 +118,12 @@ func setReceipt(dir, state string, exit *int) error {
 	return os.Rename(f.Name(), filepath.Join(dir, "status"))
 }
 
-func fleetJob(dir, actor string, q request, out io.Writer) error {
-	if !jobID.MatchString(actor) || !jobName.MatchString(q.Name) || !jobID.MatchString(q.RunID) {
+func fleetJob(dir, actor, scope string, q request, out io.Writer) error {
+	if !jobScope.MatchString(scope) || !jobID.MatchString(actor) || !jobName.MatchString(q.Name) || !jobID.MatchString(q.RunID) {
 		return errors.New("supply a profile name and a unique runId")
 	}
 	root := filepath.Join(dir, "runs")
-	runDir := filepath.Join(root, actor, q.Name, q.RunID)
+	runDir := filepath.Join(root, actor, scope, q.Name, q.RunID)
 	if q.Action == "fleet apply" {
 		p, _, err := profile(dir, q.Name)
 		if err != nil {
@@ -190,7 +191,7 @@ func fleetJob(dir, actor string, q request, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "fleet-worker", dir, actor, q.Name, q.RunID)
+	cmd := exec.Command(exe, "fleet-worker", dir, actor, scope, q.Name, q.RunID)
 	cmd.Dir = runDir
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	cmd.ExtraFiles = []*os.File{lock, global}
@@ -203,8 +204,8 @@ func fleetJob(dir, actor string, q request, out io.Writer) error {
 	return json.NewEncoder(out).Encode(jobReceipt{State: "starting"})
 }
 
-func workFleet(dir, actor, name, id string) error {
-	if !jobID.MatchString(actor) || !jobName.MatchString(name) || !jobID.MatchString(id) {
+func workFleet(dir, actor, scope, name, id string) error {
+	if !jobScope.MatchString(scope) || !jobID.MatchString(actor) || !jobName.MatchString(name) || !jobID.MatchString(id) {
 		return errors.New("invalid job binding")
 	}
 	locks := []*os.File{os.NewFile(3, "run lock"), os.NewFile(4, "fleet lock")}
@@ -215,7 +216,7 @@ func workFleet(dir, actor, name, id string) error {
 		defer f.Close()
 		syscall.CloseOnExec(int(f.Fd()))
 	}
-	runDir := filepath.Join(dir, "runs", actor, name, id)
+	runDir := filepath.Join(dir, "runs", actor, scope, name, id)
 	state := "failed"
 	var exit *int
 	defer func() { _ = setReceipt(runDir, state, exit) }()

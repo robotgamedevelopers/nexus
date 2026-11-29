@@ -330,7 +330,7 @@ export function wallOf(home: string, cwd: string, configDir: string, realpath: (
         return bothForms(f.slice(0, i), realpath).map((d) => `${d}${f.slice(i)}`);
     };
     return {
-        secrets: [accountsDir(home), ...['vault', 'vault-jobs', 'tool-grants'].map(name => dirname(accountsDir(home)) + '/' + name)]
+        secrets: [accountsDir(home), ...['vault', 'vault-jobs', 'tool-grants', 'fleet-config'].map(name => dirname(accountsDir(home)) + '/' + name)]
             .flatMap(path => bothForms(path, realpath)),
         config: [...new Set(configFiles(cwd, configDir, home, programs).flatMap(resolveDir))],
     };
