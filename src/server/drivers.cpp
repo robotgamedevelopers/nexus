@@ -731,10 +731,18 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
     pendingOut_ = Output{};
     auto it = slots_.find(id);
     if (it == slots_.end()) {
+        log(id, "stop: no driver runs, nothing to stop");
         return {};      // no supervisor: no driver runs for the id, so nothing to stop
     }
+    // Every stop is logged with what it did, so that a stop that never arrived is told from one that did nothing.
+    const Phase before = it->second.sup.phase();
+    const std::uint64_t turn = it->second.sup.state().openTurn;
     pendingSup_ = it->second.sup;
     append(pendingOut_, pendingSup_->stop(options_.clock()));
+    log(id, before == Phase::Working ? "stop: turn " + std::to_string(turn) + " is being stopped"
+        : before == Phase::Stopping ? "stop: turn " + std::to_string(turn) + " is already being stopped"
+        : pendingOut_.effects.empty() ? "stop: no turn running, nothing to stop"
+        : "stop: the waiting work was cancelled");
     return changes(pendingOut_, *pendingSup_);
 }
 

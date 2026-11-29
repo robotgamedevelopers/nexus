@@ -404,6 +404,9 @@ private:
     dev_t socketDev_ = 0;
     ino_t socketIno_ = 0;
     void control(int fd);
+    // Sessions `nexus-server stop-turn` asked to stop: applied as stop actions in the next pass's batch, as a window's
+    // Command-Escape is, so the stop takes the one path every stop takes (Hub::apply, Drivers::stop).
+    std::vector<sync::SessionId> controlStops_;
     bool endDrivers();
     std::size_t shutDownLinks();
     void configApply(int fd, const std::string& request);
@@ -942,6 +945,33 @@ void Server::control(int fd) {
         if (page.find(id)) writeAll(fd, page.init_diff());
         return;
     }
+    // `nexus-server stop-turn <session|ai>`: a stop of the session's current turn, for when no window can send one.
+    if (request.starts_with("stop-turn ")) {
+        const std::string target = request.substr(10);
+        std::vector<sync::SessionId> found;
+        if (!target.empty() && target.size() <= 20 && target.find_first_not_of("0123456789") == std::string::npos) {
+            const sync::SessionId id = std::stoull(target);
+            if (store_.find(id)) found.push_back(id);
+        } else {
+            for (const auto id : store_.ids()) {
+                const auto* row = store_.find(id);
+                if (row && row->info.aiName == target && row->info.aiName != kPrimaryChat) found.push_back(id);
+            }
+        }
+        if (found.empty()) {
+            writeAll(fd, "ERROR no session " + target + "\n");
+        } else if (found.size() > 1) {
+            std::string ids;
+            for (const auto id : found) ids += " " + std::to_string(id);
+            writeAll(fd, "ERROR " + target + " has more than one session (" + ids.substr(1) + "): name one by number\n");
+        } else {
+            controlStops_.push_back(found.front());
+            std::fprintf(stderr, "nexus-server: session %llu: stop asked for by nexus-server stop-turn\n",
+                static_cast<unsigned long long>(found.front()));
+            writeAll(fd, "OK session " + std::to_string(found.front()) + "\n");
+        }
+        return;
+    }
     if (request == "stop") {
         supervision::noteIntentionalStopAt(dirNow(supervision::kSuperviseDir));
         writeAll(fd, "OK\n");
@@ -1435,6 +1465,20 @@ PassOrder::Outcome Server::apply(std::string* why) {
         checkLogins();
         nextLoginCheck_ = nowMs() + kLoginCheckMs;
         changed = true;
+    }
+    for (const sync::SessionId id : std::exchange(controlStops_, {})) {
+        sync::Action stop;
+        stop.kind = sync::ActionKind::Stop;
+        stop.session = id;
+        std::string refused;
+        hub_->apply(stop, &refused, std::string());
+        changed = true;
+        if (!refused.empty())
+            std::fprintf(stderr, "nexus-server: stop-turn: %s\n", refused.c_str());
+        if (hub_->failed()) {
+            *why = "the store failed; stopping without acknowledging the actions since";
+            return PassOrder::Outcome::Failed;
+        }
     }
     std::string linkWhy;
     for (std::size_t k = 1; k < pass_.linkFds; ++k) {
@@ -2301,6 +2345,28 @@ int stop(const Paths& p) {
     // The server removes its socket as it ends: wait for that, so that a server started next does not find it.
     for (int i = 0; i < 250 && access(p.socket.c_str(), F_OK) == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return 0;
+}
+
+// `nexus-server stop-turn <session|ai>`: stops the session's current turn as Command-Escape does, through the server.
+int stopTurn(const Paths& p, const std::vector<std::string>& args) {
+    signal(SIGPIPE, SIG_IGN);
+    if (args.size() != 1 || args[0].empty() || args[0].size() > 64 ||
+            args[0].find_first_of(" \t\r\n") != std::string::npos) {
+        std::fprintf(stderr, "usage: nexus-server stop-turn <session number|AI name> [--dir DIR]\n");
+        return 2;
+    }
+    std::string reply;
+    std::string why;
+    if (!ask(p, "stop-turn " + args[0], std::string(), &reply, &why)) {
+        std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+        return 1;
+    }
+    if (!reply.starts_with("OK")) {
+        std::fprintf(stderr, "nexus-server: %s\n", reply.starts_with("ERROR ") ? reply.substr(6).c_str() : reply.c_str());
+        return 1;
+    }
+    std::printf("stop sent to %s; the server log says what it stopped\n", reply.substr(3).c_str());
     return 0;
 }
 
