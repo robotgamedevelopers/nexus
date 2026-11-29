@@ -236,7 +236,7 @@ A turn the harness fails, with its cause first:
 < {"kind":"done","turn":3,"outcome":"error"}
 ```
 
-A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit.
+A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit. The rpc driver counts Codex's spawned agents (Codex's `subAgentActivity` and `collabAgentToolCall` items, and each agent's own turns) and writes zero when a turn ends, however it ends, before its `done`: the harness process, and every agent in it, ends with the turn (`models/RpcChildAgents.tla`). Its Antigravity, Grok and Muse profiles give the model no tool that starts an agent, so it reports none for them.
 
 A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
 included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates

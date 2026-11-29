@@ -204,6 +204,43 @@ class Protocol(unittest.TestCase):
                 self.assertFalse((home / "sent").exists())
                 self.assertTrue((home / account_runtime.RECEIPT).exists())
 
+    def test_codex_reports_its_spawned_agents(self):
+        # Codex 0.167's multi-agent v2, as the app server writes it on the spawning thread: three agents start, one
+        # is given a message as it runs, and two end before the turn does; the third ends with the app server.
+        def activity(kind, agent, thread="provider-session"):
+            return {"method": "item/completed", "params": {"threadId": thread, "turnId": "t", "item": {
+                "type": "subAgentActivity", "id": "call-" + agent, "kind": kind, "agentThreadId": agent,
+                "agentPath": "/root/" + agent}}}
+        script = [activity("started", "a"), activity("started", "b"), activity("started", "c"),
+                  activity("interacted", "b"), activity("completed", "a"), activity("started", "x", thread="other"),
+                  activity("completed", "b")]
+        with self.driver("codex") as (p, home):
+            (home / "codex-events.json").write_text(json.dumps(script))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 3, 2, 1, 0])
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            # The zero comes before the turn's done, so the server never sees the turn over with agents counted.
+            self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
+            (home / "codex-events.json").unlink()
+            events = self.reply(p, 2)
+            self.assertEqual([e for e in events if e["kind"] == "child-agents"], [])
+
+    def test_codex_reports_zero_when_a_turn_with_agents_fails(self):
+        # The turn fails with an agent still counted: the driver reaps the app server and reports zero all the same,
+        # where it once left the count standing until the driver exited.
+        script = [{"method": "item/completed", "params": {"threadId": "provider-session", "turnId": "t", "item": {
+                      "type": "subAgentActivity", "id": "call-a", "kind": "started", "agentThreadId": "a",
+                      "agentPath": "/root/a"}}},
+                  {"method": "turn/completed", "params": {"threadId": "provider-session",
+                                                          "turn": {"id": "t", "status": "failed"}}}]
+        with self.driver("codex") as (p, home):
+            (home / "codex-events.json").write_text(json.dumps(script))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
+            self.assertEqual(events[-1]["outcome"], "error", events)
+            kinds = [e["kind"] for e in events]
+            self.assertLess(kinds.index("child-agents", kinds.index("child-agents") + 1), kinds.index("done"))
+
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
             (home / "temporary-auth-error").touch()
@@ -404,6 +441,73 @@ class Protocol(unittest.TestCase):
                 else:
                     self.assertEqual(seen["images"], [f"image/png;{b64}"])
 
+
+
+class CodexAgentCount(unittest.TestCase):
+    """backends.CodexAgents over notifications as Codex's app server writes them (models/RpcChildAgents.tla)."""
+
+    ROOT = "root-thread"
+
+    @staticmethod
+    def activity(kind, agent, thread=ROOT):
+        return "item/completed", {"threadId": thread, "turnId": "t", "item": {
+            "type": "subAgentActivity", "id": "call-" + agent, "kind": kind, "agentThreadId": agent,
+            "agentPath": "/root/" + agent}}
+
+    def counts(self, notifications):
+        agents = backends.CodexAgents(self.ROOT)
+        return [agents.update(method, params) for method, params in notifications]
+
+    def test_v2_activity_starts_and_ends_each_agent(self):
+        self.assertEqual(self.counts([
+            self.activity("started", "a"), self.activity("started", "b"), self.activity("started", "b"),
+            self.activity("completed", "a"), self.activity("interrupted", "b"), self.activity("completed", "b"),
+        ]), [1, 2, 2, 1, 0, 0])
+
+    def test_an_agent_given_work_again_counts_again(self):
+        self.assertEqual(self.counts([
+            self.activity("started", "a"), self.activity("completed", "a"), self.activity("interacted", "a"),
+            self.activity("interacted", "a"), self.activity("completed", "a"),
+        ]), [1, 0, 1, 1, 0])
+
+    def test_an_agents_own_thread_reports_its_turns(self):
+        self.assertEqual(self.counts([
+            self.activity("started", "a"),
+            ("turn/completed", {"threadId": "a", "turn": {"id": "u", "status": "completed"}}),
+            ("turn/started", {"threadId": "a", "turn": {"id": "v"}}),
+            ("thread/closed", {"threadId": "a"}),
+            # The parent's own turns never count as an agent.
+            ("turn/started", {"threadId": self.ROOT, "turn": {"id": "w"}}),
+        ]), [1, 0, 1, 0, 0])
+
+    def test_agents_of_an_agent_count_and_strangers_do_not(self):
+        self.assertEqual(self.counts([
+            self.activity("started", "a"), self.activity("started", "a1", thread="a"),
+            self.activity("started", "z", thread="stranger"),
+            ("turn/started", {"threadId": "stranger", "turn": {"id": "s"}}),
+            self.activity("started", self.ROOT), self.activity("completed", "a1", thread="a"),
+        ]), [1, 2, 2, 2, 2, 1])
+
+    def test_legacy_collaboration_tool_states(self):
+        def call(states, thread=self.ROOT):
+            return "item/completed", {"threadId": thread, "turnId": "t", "item": {
+                "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed", "senderThreadId": thread,
+                "receiverThreadIds": list(states), "agentsStates": {k: {"status": v} for k, v in states.items()}}}
+        self.assertEqual(self.counts([
+            call({"a": "pendingInit"}), call({"b": "running"}), call({"a": "completed", "b": "running"}),
+            call({"b": "errored"}), call({"c": "shutdown"}),
+        ]), [1, 2, 1, 0, 0])
+
+    def test_malformed_notifications_change_nothing(self):
+        self.assertEqual(self.counts([
+            self.activity("started", "a"),
+            ("item/completed", {"threadId": ["a"], "item": {}}),
+            ("item/completed", {"threadId": self.ROOT, "item": "text"}),
+            ("item/completed", {"threadId": self.ROOT, "item": {"type": "subAgentActivity", "kind": "started"}}),
+            ("item/completed", {"threadId": self.ROOT, "item": {"type": "subAgentActivity", "kind": "renamed",
+                                                                 "agentThreadId": "b"}}),
+            ("item/completed", {"threadId": self.ROOT, "item": {"type": "collabAgentToolCall", "agentsStates": []}}),
+        ]), [1, 1, 1, 1, 1, 1])
 
 
 class AccountFiles(unittest.TestCase):
