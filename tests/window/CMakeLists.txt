@@ -116,6 +116,13 @@ target_link_libraries(nexus_hitch_tests PRIVATE nexus_hitch)
 add_test(NAME hitch_unit COMMAND nexus_hitch_tests)
 set_tests_properties(hitch_unit PROPERTIES LABELS unit)
 
+# The UI voice's session (src/ui_audio_session.h): a refused output, a lost one, quiet, on a fake clock. Pure logic.
+add_executable(nexus_ui_audio_session_tests test_ui_audio_session.cpp)
+target_compile_options(nexus_ui_audio_session_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_ui_audio_session_tests PRIVATE nexus_ui_audio_session)
+add_test(NAME ui_audio_session_unit COMMAND nexus_ui_audio_session_tests)
+set_tests_properties(ui_audio_session_unit PROPERTIES LABELS unit)
+
 # The settings files' parsing (src/config.h), the window's and nexus-server's. Pure logic.
 add_executable(nexus_config_tests test_config.cpp)
 target_compile_options(nexus_config_tests PRIVATE ${NEXUS_WARNINGS})

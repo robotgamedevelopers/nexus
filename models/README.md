@@ -391,6 +391,28 @@ The model found five bugs in the driver, each fixed with a failing unit test fir
 
 The binding: `tests/model/glide_walk.cpp` (`glide_walk <seed> <steps> [--faulty-keyup] <out.tla>`) drives the real `GlideScroller` over a fake page in whole px (2000 of scroll, 800 high, lines of 40) with a seeded walk of presses, repeats, releases, page and end keys, notches, trackpad scrolls, clicks, the page's own scrolls, hides and frames of 4 to 33 ms, in time it counts itself. `GlideTrace.tla` pins each step's next state to the record (scroll, band, motion, target, cap left, hold) and takes the `Glide` action it names; a step the spec cannot take is a deadlock. Five seeds of 1000 steps run per commit; `--faulty-keyup` walks a scroller that loses the arrow's release, and TLC must report the deadlock.
 
+## UiAudio.tla: the UI voice
+
+`UiAudio.tla` models `nexus::UiAudioSession` (`src/ui_audio_session.h`) and the worker of `nexus::UiAudio` (`src/ui_audio.cpp`) that runs it. A cue waits (`queued`) until the worker opens an output, afresh per burst on the default device; the device may refuse to start (`refuses`: Core Audio out of wired memory, the silence of 2026-11-29), start and never render (`stops`), or work (`ok`). An open output that renders (`alive`) takes the cue handed to it (`inHand`) and plays it (`playing`), and may die mid-burst (its device gone, a sleep, coreaudiod restarted). The worker lets it go when the burst has drained, when the voice turns quiet, and, with the stall check (`Watchdog`), when it has work in hand and no render comes; the newest cue not yet played then goes to a fresh output, at most `Replays` times without a render. The environment is bounded (`Requests`, `Faults`, `Toggles`), so every behaviour comes to rest and weak fairness on the worker and the output suffices. `last` is a ghost: what became of the newest cue asked for.
+
+| Property | Kind | What it says |
+|---|---|---|
+| `TypeOK` | invariant | every variable has its type |
+| `Shut` | invariant | a closed output holds nothing and plays nothing |
+| `QuietHoldsNothing` | invariant | nothing waits while quiet (a lost output's cue is not put back once quiet came) |
+| `PlaysAlive` | invariant | a tone plays only on an open output |
+| `NoLatch` | liveness | every output opened is let go: none is held for ever |
+| `CueServed` | liveness | every waiting cue is handed to an output or dropped |
+| `PlaysWhenHealthy` | liveness | once the device works and nothing more goes wrong, the newest cue asked for plays |
+
+`UiAudio.cfg` is the instance: three cues, three faults, two toggles, two replays, 2,901 states in under a second. Its reversed witness:
+
+| Witness | Fault | Rejected by |
+|---|---|---|
+| `WUiAudioNoWatchdog` | the worker before the stall check waits for a dead output's tone to drain | `NoLatch` |
+
+There is no trace binding yet: `tests/window/test_ui_audio_session.cpp` drives the session over a fake output and a fake clock through the same cases (a refusal streak, a loss mid-tone and its replay, an output that never renders, quiet).
+
 ## Overlay.tla: when the overlay shows and hides
 
 `Overlay.tla` is when the overlay shows and hides: `nexus::OverlayRules` in `src/overlay.h`, with the window that carries out its answers (`main.cpp` `carryOut`, through Prax) and the OS around it. Variables: `visible` (`prAppWindowIsVisible`), `active` (`prAppWindowIsActive`: the overlay has the keyboard), `keyed` (the rules' note that it has had the keyboard since it was last shown), `armed` (the key check after a show is pending, a Prax timer), `last`, the input just handled and the act answered, and `held`, whether nexus holds the window (`main.cpp` `a.window`): `carryOut` acts only on a window it holds. Inputs: `Hotkey`, `Escape`, `Observe` (a frame; a change of `visible` or `active` asks for one) and `KeyCheck`. The OS: a show gets the keyboard or not, `Lose` (Command-Tab, a click on another app), `Click` (a click on the overlay gives it back). Prax: `Open`, the window's open, which comes only with a frame of a shown window (a hidden window has no frames). `start()` creates the overlay window itself, so `Init` holds it from the start. `Spec` has weak fairness on `Observe` and `KeyCheck`: the frames and the check that a change asks for do come.

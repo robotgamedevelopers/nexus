@@ -465,6 +465,10 @@ if(NEXUS_WINDOW_LOGIC)
              LABEL SEED 1 STEPS 1000 AIS 2 FAULTY before)
 endif()
 
+# The UI voice's session (src/ui_audio_session.h): UiAudio.tla, every property; and the worker before its stall check,
+# which holds an output that died with a tone in hand for ever, rejected (NoLatch).
+tlc_test(tlc_ui_audio_spec UiAudio UiAudio.cfg pass)
+tlc_test(tlc_ui_audio_witness_no_watchdog UiAudio witnesses/WUiAudioNoWatchdog.cfg liveness)
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass)
 # Its reversed witnesses.
