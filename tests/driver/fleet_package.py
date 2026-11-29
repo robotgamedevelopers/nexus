@@ -1,6 +1,9 @@
 """Exercise the installed play planner using only packaged inventory and no network targets."""
 import concurrent.futures
+import getpass
+import hashlib
 import json
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +26,12 @@ def verify(stage):
     assert len(verified)==19
     assert call("plan","../other").returncode and call("plan","requirements").returncode
     config=stage/"bin/nexus-config"
+    schema = subprocess.check_output([config, "schema"], text=True)
+    assert "CREATE TABLE" in schema
+    catalog_schema = subprocess.run([tool, "mcp-call"], input=json.dumps({"tool":"config", "action":"schema"}),
+                                    text=True, check=True, capture_output=True).stdout
+    assert schema.strip() == catalog_schema.strip()
+
     with tempfile.TemporaryDirectory() as temp:
         root=Path(temp)
         store=root/"fleet-config"
@@ -67,6 +76,9 @@ def verify(stage):
         grants.write_text("")
         assert finish("third")=="revoked"
         run("apply",key="../other",ok=False)
+        (profile / "profile.json").write_text(json.dumps({"play":"up","minutes":1}))
+        grants.write_text("fixture-ai fleet.up.fixture\n")
+        run("apply", "missing-release", ok=False)
         (profile/"profile.json").write_text(json.dumps({"Play":"up","Steps":["prompt","prompt"],"Minutes":1}))
         grants.write_text("fixture-ai fleet.up.fixture\n")
         run("apply","sequence",ok=False)
@@ -74,6 +86,84 @@ def verify(stage):
         run("apply","sequence")
         assert finish("sequence")=="finished"
         assert (target/".bashrc").read_text().count("# BEGIN nova-fleet")==1
+        # A runner-only install skips the optional bench component. Install a local
+        # checksummed asset, then prove a modified source cannot replace it.
+        inventory_path = profile / "inventory.yml"
+        inventory = json.loads(inventory_path.read_text())
+        groups = inventory["all"]["children"]
+        groups.update(bench={"hosts": {}}, services={"hosts": {}}, runner={"hosts": {"fixture": {}}})
+        inventory_path.write_text(json.dumps(inventory))
+        original_vars = (profile / "vars.json").read_text()
+        dist = root / "release-fixture"
+        dist.mkdir()
+        arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
+        asset = dist / f"demo_local_{platform.system().lower()}_{arch}"
+        contents = b"fixture package content\n"
+        asset.write_bytes(contents)
+        (dist / "SHA256SUMS").write_text(f"{hashlib.sha256(contents).hexdigest()}  {asset.name}\n")
+        (profile / "vars.json").write_text(json.dumps(dict(
+            nova_home=str(target), nova_bin_dir=str(target / "bin"), nova_tools_names=["demo"],
+            nova_tools_version="local", nova_tools_local_dir=str(dist), github_runner_user=getpass.getuser())))
+        (profile / "profile.json").write_text(json.dumps({"play": "install", "minutes": 1}))
+        grants.write_text("fixture-ai fleet.install.fixture\n")
+        run("apply", "install")
+        assert finish("install") == "finished"
+        assert (target / "bin/demo").read_bytes() == contents
+        asset.write_bytes(b"changed fixture")
+        run("apply", "invalid-digest")
+        assert finish("invalid-digest") == "failed"
+        assert (target / "bin/demo").read_bytes() == contents
+        runner = target / "fixture-runner"
+        runner.mkdir()
+        (profile / "profile.json").write_text(json.dumps({"play": "ci-rules", "minutes": 1}))
+        (profile / "vars.json").write_text(json.dumps(dict(
+            ci_rules_dirs=[str(runner)], ci_rules_become=False,
+            github_runner_ci_limit_seconds=90, github_runner_ci_push_branches=["main", "release/*"])))
+        grants.write_text("fixture-ai fleet.ci-rules.fixture\n")
+        run("apply", "ci-rules")
+        assert finish("ci-rules") == "finished"
+        assert (runner / ".nova-ci-rules/push-branches").read_text() == "main release/*\n"
+        assert "ACTIONS_RUNNER_HOOK_JOB_STARTED" in (runner / ".env").read_text()
+        # Install the release's actual push hook, then exercise it through git's
+        # normal pre-push path against an offline bare repository.
+        (profile / "profile.json").write_text(json.dumps({"play": "push-guard", "minutes": 1}))
+        (profile / "vars.json").write_text(json.dumps(dict(
+            nova_home=str(target), nexus_guard_binary=str(config),
+            nova_push_guard_people=["owner@example.invalid"], nova_push_guard_markers=["AI-MARKER"])))
+        grants.write_text("fixture-ai fleet.push-guard.fixture\n")
+        run("apply", "push-guard")
+        assert finish("push-guard") == "finished"
+        hooks = target / ".config/nova-fleet/git-hooks"
+        repo, remote = root / "project", root / "remote.git"
+        git_env = {"HOME": str(target), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file"}
+        def git(cwd, *args, ok=True):
+            result = subprocess.run(["git", *args], cwd=cwd, env=git_env, text=True,
+                                    capture_output=True, timeout=10)
+            assert (result.returncode == 0) == ok, (args, result.stderr)
+            return result
+        git(root, "init", "--bare", str(remote))
+        git(root, "init", "-b", "main", str(repo))
+        git(repo, "config", "core.hooksPath", str(hooks))
+        git(repo, "config", "user.name", "Fixture")
+        git(repo, "config", "user.email", "owner@example.invalid")
+        own = repo / ".git/hooks/pre-push"
+        own.write_text('#!/bin/sh\ncat > .git/fixture-forwarded\n')
+        own.chmod(0o755)
+        git(repo, "commit", "--allow-empty", "-m", "plain fixture")
+        git(repo, "push", str(remote), "main")
+        assert "refs/heads/main" in (repo / ".git/fixture-forwarded").read_text()
+        before = git(remote, "rev-parse", "refs/heads/main").stdout
+        (repo / ".git/fixture-forwarded").unlink()
+        git(repo, "commit", "--allow-empty", "-m", "AI-MARKER")
+        rejected = git(repo, "push", str(remote), "main", ok=False)
+        assert "Nexus refused commit" in rejected.stderr
+        assert git(remote, "rev-parse", "refs/heads/main").stdout == before
+        assert not (repo / ".git/fixture-forwarded").exists()
+        git(repo, "config", "user.email", "fixture-ai@example.invalid")
+        git(repo, "commit", "--amend", "--allow-empty", "--no-edit", "--reset-author")
+        git(repo, "push", str(remote), "main")
+        (profile / "vars.json").write_text(original_vars)
         # An operator may pin inventory rows instead of duplicating host settings.
         (profile/"inventory.yml").unlink()
         def catalog(action,**kwargs):
@@ -94,7 +184,7 @@ def verify(stage):
         catalog("machine set",name="fixture",fields={"address":"192.0.2.20"})
         run("apply","changed-record")
         assert finish("changed-record")=="inventory_changed"
-    print(f"Packaged controller loaded {len(verified)} upstream plays. Scoped apply, retries, cancellation, revocation and ordered plays passed on a disposable login.")
+    print(f"Packaged controller loaded {len(verified)} upstream plays. Scoped apply, install checksums, runner hooks, Git push policy, cancellation and ordered plays passed on a disposable login.")
 
 if __name__=="__main__":
     verify(Path(sys.argv[1]).resolve())

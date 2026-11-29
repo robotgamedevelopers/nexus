@@ -237,6 +237,21 @@ func call(args []string, in io.Reader, out io.Writer) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "schema" {
+		fmt.Print(schemaSQL)
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "pre-push" {
+		if os.Args[2] == "--help" {
+			fmt.Println("nexus-config pre-push RULES < git-updates")
+			return
+		}
+		if err := checkPush(os.Args[2], os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 7 && os.Args[1] == "fleet-worker" {
 		if err := workFleet(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6]); err != nil {
 			os.Exit(1)
