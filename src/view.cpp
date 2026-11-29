@@ -2813,6 +2813,12 @@ struct Builder {
                 "the AIs keep running either way.";
             return;
         }
+        if (plan.delivery == policy::Delivery::Quit) {
+            model.set_draft(active, {});
+            if (view.quit) view.quit();
+            else view.problem = "This window cannot quit itself.";
+            return;
+        }
         if (plan.delivery == policy::Delivery::Quiet || plan.delivery == policy::Delivery::Loud) {
             if (view.setQuiet) view.setQuiet(plan.delivery == policy::Delivery::Quiet);
             model.set_draft(active, {});

@@ -21,6 +21,7 @@ reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an im
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison
 policy_unit_stale_bundle_applied            pr       NEXUS_POLICY_TOOL_TESTS            # what apply writes from this commit is not stale
+policy_unit_quit                            pr       NEXUS_POLICY_TOOL_TESTS            # /quit quits the client only, through the shipped policy
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator
 

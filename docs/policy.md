@@ -499,6 +499,11 @@ and model settings. Compaction releases the provider session and starts the next
 Nexus's bounded transcript handoff. Both context operations require an idle conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
+`/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
+the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and
+stops its own loop, as Command-Q does: no message goes to the server or any AI, and the server, its
+drivers, sessions and services keep running. It works while signed out.
+
 ### Conversation commands and the activity indicator
 
 The server handles `/info` and `/model [model [effort]]` in the conversation Starlark module.

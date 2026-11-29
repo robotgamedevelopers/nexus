@@ -205,6 +205,7 @@ struct Harness {
     PrVec2 extent{1000, 780};
     int hides = 0;      // hide requests reaching the host seam (View::hide), which the overlay connects to hideOverlay
     int stops = 0;      // stop requests (View::stop)
+    int quits = 0;      // /quit requests (View::quit), which main.cpp connects to stopping the app loop
     int saves = 0;      // tab order saves asked for after a move (View::moved)
     uint32_t rounds = 8; // the most rounds a frame runs
 
@@ -228,6 +229,7 @@ struct Harness {
         view.extent = PrVec2{1000, 780};
         view.hide = [this] { ++hides; };
         view.stop = [this] { ++stops; };
+        view.quit = [this] { ++quits; };
         view.moved = [this] { ++saves; };
         frame();
         frame();
@@ -753,6 +755,30 @@ void textKeysWorkWithCapsLock() {
     h.smaller(PrAppModifierFlag_CapsLock);
     CHECK(h.look.textSteps == -1);
     CHECK(h.active().draft.empty());
+}
+
+// /quit asks this window alone to quit (View::quit): no message is sent or held, the draft is cleared, and it is
+// listed by /help. Typed text that only starts with it is an ordinary message and does not quit.
+void quitCommandQuitsTheClientOnly() {
+    Harness h;
+    h.type("/quit");
+    h.enter();
+    h.frame();
+    CHECK(h.quits == 1);
+    CHECK(h.active().draft.empty() && h.active().transcript.empty() && h.active().queue.empty() && h.active().held.empty());
+    h.type("/quit");
+    h.enter(style::kCommand);
+    h.frame();
+    CHECK(h.quits == 2);
+    h.type("/quitter");
+    h.enter();
+    h.frame();
+    CHECK(h.quits == 2);
+    h.type("/help");
+    h.enter();
+    h.frame();
+    CHECK(h.view.helpText.find("/quit") != std::string::npos);
+    CHECK(h.quits == 2);
 }
 
 // Escape asks for the overlay to hide and does not stop; Command-Escape stops and does not hide. With Caps Lock on, both
@@ -4800,6 +4826,7 @@ int main(int argc, char** argv) {
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
     escapeHidesAndCommandEscapeStops();
+    quitCommandQuitsTheClientOnly();
     escapeWindowedHidesNothing();
     escapeWhileComposingDoesNotHide();
     dragMovesATab();
