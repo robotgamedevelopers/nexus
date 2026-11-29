@@ -20,8 +20,14 @@ add_executable(client_lock_test client_lock_test.cpp)
 target_link_libraries(client_lock_test PRIVATE nexus_model)
 target_compile_options(client_lock_test PRIVATE ${warnings})
 
+# The prompt's pending attachments (src/attachments.h): their unit tests, and the walk whose traces
+# PromptAttachmentsTrace.tla checks.
+add_executable(attachments_test attachments_test.cpp)
+target_link_libraries(attachments_test PRIVATE nexus_model)
+target_compile_options(attachments_test PRIVATE ${warnings})
+
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
-add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test)
+add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
 # (tlc_test below) and so no walks (NEXUS_SERVER_PARTS in CMakeLists.txt).
@@ -89,6 +95,12 @@ if(NEXUS_SERVER_PARTS)
 
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk strip_walk watch_walk account_menu_walk)
     add_dependencies(model_checks reply_images_walk)
+
+    # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
+    add_executable(attachments_walk attachments_walk.cpp)
+    target_link_libraries(attachments_walk PRIVATE nexus_model)
+    target_compile_options(attachments_walk PRIVATE ${warnings})
+    add_dependencies(model_checks attachments_walk)
 endif()
 
 add_test(NAME model_unit COMMAND model_test)
@@ -97,6 +109,8 @@ add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME attachments_unit COMMAND attachments_test)
+set_tests_properties(attachments_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 # What an image's bytes are, and the window's record of the images replies name (src/image_check.h, src/reply_images.h).
 add_executable(reply_images_test reply_images_test.cpp)
@@ -153,7 +167,7 @@ function(tlc_test name module cfg expect)
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
-        IMAGEWALK)
+        IMAGEWALK ATTACHWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
@@ -268,6 +282,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DLINKWALK=$<TARGET_FILE:link_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS} -DWINDOWS=${T_WINDOWS})
     elseif(DEFINED T_SEED AND T_OVERLAY)
         list(APPEND defs -DOVERLAYWALK=$<TARGET_FILE:overlay_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(DEFINED T_SEED AND T_ATTACHWALK)
+        list(APPEND defs -DATTACHWALK=$<TARGET_FILE:attachments_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(DEFINED T_SEED AND T_LOCKWALK)
         list(APPEND defs -DLOCKWALK=$<TARGET_FILE:lock_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_WATCHWALK)
@@ -623,6 +639,27 @@ endforeach()
 foreach(fault stale draw idle)
     tlc_test(tlc_client_lock_trace_faulty_${fault}_rejected ClientLockTrace ClientLockTrace.cfg invariant
              PROPERTY TraceMatches LOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
+endforeach()
+
+# The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness
+# per property (a send that takes a loading attachment, one that drops it instead of carrying it over, a load that
+# stages while locked, an upload put back out of paste order), code traces, and faulty traces rejected.
+tlc_test(tlc_prompt_attachments_spec PromptAttachments PromptAttachments.cfg pass)
+tlc_test(tlc_prompt_attachments_witness_sends_loading WPromptAttachmentsSendsLoading
+         witnesses/WPromptAttachmentsSendsLoading.cfg invariant PROPERTY OnlyReadySent)
+tlc_test(tlc_prompt_attachments_witness_drops_at_send WPromptAttachmentsDropsAtSend
+         witnesses/WPromptAttachmentsDropsAtSend.cfg invariant PROPERTY Conserved)
+tlc_test(tlc_prompt_attachments_witness_stages_locked WPromptAttachmentsStagesLocked
+         witnesses/WPromptAttachmentsStagesLocked.cfg action PROPERTY StagesOnlyUnlocked)
+tlc_test(tlc_prompt_attachments_witness_restores_last WPromptAttachmentsRestoresLast
+         witnesses/WPromptAttachmentsRestoresLast.cfg invariant PROPERTY InPasteOrder)
+foreach(seed 1 2 3)
+    tlc_test(tlc_prompt_attachments_trace_seed_${seed} PromptAttachmentsTrace PromptAttachmentsTrace.cfg pass ATTACHWALK
+             SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault sends-loading drops locked)
+    tlc_test(tlc_prompt_attachments_trace_faulty_${fault}_rejected PromptAttachmentsTrace PromptAttachmentsTrace.cfg
+             invariant PROPERTY TraceMatches ATTACHWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
 # /restart's handshake (ClientRestart.tla, src/client_restart.h): the whole state space, and a reversed witness per
