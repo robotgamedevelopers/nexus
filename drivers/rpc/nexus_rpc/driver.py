@@ -423,6 +423,10 @@ async def serve(args):
                     args.fleet_config = None
                 elif principal and all(isinstance(p, str) and os.path.isabs(p) for p in (config, store)):
                     args.fleet_config = (config, store, principal, args.cwd)
+                    if "fleetScope" in msg:
+                        if not isinstance(msg["fleetScope"],str):
+                            raise ValueError("Invalid fleet job scope")
+                        args.fleet_config += (msg["fleetScope"],)
                 else:
                     raise ValueError("Invalid fleet config binding")
                 if args.reserve and principal:

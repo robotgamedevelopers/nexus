@@ -36,8 +36,8 @@ def verify(stage):
         (profile/"vars.json").write_text(json.dumps({"nova_home":str(target),"nova_prompt_shell":"/bin/zsh"}))
         grants=root/"tool-grants"
         grants.touch(mode=0o600)
-        def run(action,key="first",actor="fixture-ai",ok=True):
-            result=subprocess.run([config,"mcp-call",store,actor],input=json.dumps(dict(action="fleet "+action,runId=key,name="fixture")),capture_output=True,text=True,timeout=8)
+        def run(action,key="first",actor="fixture-ai",scope="1.first",ok=True):
+            result=subprocess.run([config,"mcp-call",store,actor,target,scope],input=json.dumps(dict(action="fleet "+action,runId=key,name="fixture")),capture_output=True,text=True,timeout=8)
             assert (result.returncode==0)==ok,(action,result.stderr,result.stdout)
             return json.loads(result.stdout)["state"] if ok else None
         def finish(key):
@@ -58,6 +58,8 @@ def verify(stage):
         assert "fixture" in (target/".zshrc").read_text()
         assert run("apply")=="finished"
         run("status",actor="ungranted",ok=False)
+        run("status",scope="2.first",ok=False)
+        run("cancel",scope="1.second",ok=False)
         run("apply",key="second")
         run("cancel",key="second")
         assert finish("second")=="cancelled"

@@ -3,7 +3,7 @@ import {z} from 'zod';
 import type {ReserveContext} from './reserve.js';
 import {callHelper} from './tool-helper.js';
 
-export interface ConfigContext extends ReserveContext { project?: string }
+export interface ConfigContext extends ReserveContext { project?: string; scope?: string }
 
 export function configTool(getContext: () => ConfigContext | undefined) {
     return tool('nexus_config', 'Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Run operator-defined fleet jobs with action fleet apply, fleet status, or fleet cancel. Supply name (profile) and a unique runId; reuse the ID to retry. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).', {
@@ -21,6 +21,6 @@ export function configTool(getContext: () => ConfigContext | undefined) {
     }, async args => {
         const context = getContext();
         if (!context?.principal) return {isError: true, content: [{type: 'text' as const, text: 'Fleet inventory unavailable'}]};
-        return callHelper(context.helper, args, context.store, context.principal, ...(context.project ? [context.project] : []));
+        return callHelper(context.helper, args, context.store, context.principal, ...(context.project ? [context.project] : []), ...(context.project && context.scope ? [context.scope] : []));
     });
 }

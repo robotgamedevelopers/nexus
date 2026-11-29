@@ -36,6 +36,7 @@ export interface ServerInfo {
     roadmap?: string;
     fleetConfig?: string;
     fleetStore?: string;
+    fleetScope?: string;
     vault?: string;
     vaultContext?: string;
     cairn?: string;
@@ -252,6 +253,8 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             const roadmap = member(value, 'roadmap');
             if (roadmap !== undefined && typeof roadmap !== 'string') return field('has an invalid roadmap helper');
             const fleetConfig = member(value, 'fleetConfig'), fleetStore = member(value, 'fleetStore');
+            const fleetScope = member(value, 'fleetScope');
+            if (fleetScope !== undefined && typeof fleetScope !== 'string') return field('has an invalid fleet scope');
             if (fleetConfig !== undefined || fleetStore !== undefined) {
                 if (typeof fleetConfig !== 'string' || !fleetConfig.startsWith('/') || typeof fleetStore !== 'string' || !fleetStore.startsWith('/'))
                     return field('has an invalid fleetConfig configuration');
@@ -279,7 +282,7 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
                 ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
-                ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore} : {}),
+                ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore, ...(typeof fleetScope === 'string' ? {fleetScope} : {})} : {}),
                 ...(typeof vault === 'string' && typeof vaultContext === 'string' ? {vault, vaultContext} : {}),
                 ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
         }

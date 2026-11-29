@@ -107,7 +107,7 @@ func command(q request, actor string) ([]string, string, error) {
 }
 
 func call(args []string, in io.Reader, out io.Writer) error {
-	if (len(args) != 3 && len(args) != 4) || args[0] != "mcp-call" || !filepath.IsAbs(args[1]) || filepath.Base(args[1]) != "fleet-config" || args[2] == "" {
+	if (len(args) < 3 || len(args) > 5) || args[0] != "mcp-call" || !filepath.IsAbs(args[1]) || filepath.Base(args[1]) != "fleet-config" || args[2] == "" {
 		return errors.New("missing server binding")
 	}
 	dir, actor := args[1], args[2]
@@ -147,13 +147,16 @@ func call(args []string, in io.Reader, out io.Writer) error {
 		return errors.New("unsafe config store")
 	}
 	if q.Action == "fleet apply" || q.Action == "fleet status" || q.Action == "fleet cancel" {
-		return fleetJob(dir, actor, q, out)
+		if len(args) != 5 {
+			return errors.New("missing fleet session binding")
+		}
+		return fleetJob(dir, actor, args[4], q, out)
 	}
 	if q.RunID != "" {
 		return errors.New("runId only applies to fleet jobs")
 	}
 	if q.Action == "fleet commit-guard" {
-		if len(args) != 4 {
+		if len(args) < 4 {
 			return errors.New("missing project binding")
 		}
 		return checkCommits(dir, args[3], q.Name, out)
@@ -218,8 +221,8 @@ func call(args []string, in io.Reader, out io.Writer) error {
 }
 
 func main() {
-	if len(os.Args) == 6 && os.Args[1] == "fleet-worker" {
-		if err := workFleet(os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
+	if len(os.Args) == 7 && os.Args[1] == "fleet-worker" {
+		if err := workFleet(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6]); err != nil {
 			os.Exit(1)
 		}
 		return
