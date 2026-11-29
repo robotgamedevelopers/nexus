@@ -28,7 +28,10 @@ void test('the wall names the accounts\' directory and the config files in both 
     assert.deepEqual(bothForms('/var/h', realpath), ['/var/h', '/private/var/h']);
     assert.deepEqual(bothForms('/gone', () => { throw new Error('ENOENT'); }), ['/gone']);
     const wall = wallOf('/var/home', '/w', '/var/home/.nexus/server/harness/claude/main', realpath);
-    assert.deepEqual(wall.secrets, ['/var/home/.nexus/server/accounts', '/private/var/home/.nexus/server/accounts']);
+    for (const name of ['accounts', 'vault', 'vault-jobs', 'tool-grants']) {
+        assert.ok(wall.secrets.includes('/var/home/.nexus/server/' + name));
+        assert.ok(wall.secrets.includes('/private/var/home/.nexus/server/' + name));
+    }
     for (const f of configFiles('/w', '/var/home/.nexus/server/harness/claude/main', '/var/home')) {
         assert.ok(wall.config.includes(f), f);
     }

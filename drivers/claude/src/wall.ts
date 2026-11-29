@@ -235,7 +235,7 @@ export const kRunsLaterUnderHome = [
 
 /** The names nexus-server keeps in its directory, ~/.nexus/server (src/server/home.h), whether they exist yet or not. */
 const kServerNames = [
-    'config', 'drivers', 'nexus-config', 'store', 'server.sock', 'server.log', 'signin.sock', 'signin-bin', 'accounts', 'harness',
+    'config', 'drivers', 'nexus-config', 'store', 'server.sock', 'server.log', 'signin.sock', 'signin-bin', 'accounts', 'harness', 'vault', 'vault-jobs', 'tool-grants',
 ];
 
 /**
@@ -330,7 +330,8 @@ export function wallOf(home: string, cwd: string, configDir: string, realpath: (
         return bothForms(f.slice(0, i), realpath).map((d) => `${d}${f.slice(i)}`);
     };
     return {
-        secrets: bothForms(accountsDir(home), realpath),
+        secrets: [accountsDir(home), ...['vault', 'vault-jobs', 'tool-grants'].map(name => dirname(accountsDir(home)) + '/' + name)]
+            .flatMap(path => bothForms(path, realpath)),
         config: [...new Set(configFiles(cwd, configDir, home, programs).flatMap(resolveDir))],
     };
 }
