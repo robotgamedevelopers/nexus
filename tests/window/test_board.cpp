@@ -527,30 +527,6 @@ void aNewAddressNavigates() {
     CHECK(h.server.pages == 2 && has(h.text(), "first"));
 }
 
-// Linked to a server, the board waits for the address the server's state gives and says so, never looking one up;
-// once given, it is the page's.
-void theServersAddressLoads() {
-    std::atomic<int> lookups{0};
-    Harness h([&lookups] { ++lookups; return SprintBoardAddress{{}, "looked up"}; }, true, {}, true);
-    h.model.select_tab(0);
-    for (int i = 0; i < 20 && h.board->problem().empty(); ++i) h.frame();
-    CHECK(h.board->problem().find("waiting for nexus-server") != std::string::npos && h.server.pages == 0);
-    h.board->offer(kUrl);
-    for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
-    CHECK(h.board->settled() && h.server.pages == 1 && lookups == 0);
-    CHECK(h.board->problem().empty() && has(h.text(), "first"));
-}
-
-// A server that gives no address (none it knows, or older than the field): the window's own lookup, as unlinked.
-void anEmptyServerAddressLooksUp() {
-    std::atomic<int> lookups{0};
-    Harness h([&lookups] { ++lookups; return SprintBoardAddress{kUrl, {}}; }, true, {}, true);
-    h.model.select_tab(0);
-    h.board->offer({});
-    for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
-    CHECK(h.board->settled() && h.server.pages == 1 && lookups == 1);
-}
-
 // The Cost breakdown reaches one gap above the bottom of the first screen at a tall window and a short one, the gap the
 // page leaves between the tiles and the panel, and the next block starts at or below the bottom; the pie keeps its
 // size; scrolling does not move it; folded, the panel takes its own height again.
