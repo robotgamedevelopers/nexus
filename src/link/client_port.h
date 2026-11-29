@@ -13,6 +13,7 @@
 #include <mutex>
 #include <utility>
 
+#include "build_parts.h"
 #include "link_port.h"
 #include "link/client.h"
 
