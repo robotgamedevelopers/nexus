@@ -20,3 +20,4 @@ reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an im
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       ALWAYS              # the stale applied-bundle warning's comparison
 policy_unit_stale_bundle_applied            pr       ALWAYS              # what apply writes from this commit is not stale
+policy_unit_quit                            pr       ALWAYS              # /quit quits the client only, through the shipped policy
