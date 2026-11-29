@@ -39,6 +39,26 @@ def event(method, **params):
     print(json.dumps({"method": method, "params": params}), flush=True)
 
 
+# Antigravity's ACP lists the effort levels of the session's current model only.
+LEVELS = {"gemini-4-neon": ["low", "medium", "high", "xhigh"], "gemini-4-carbon": ["low", "medium", "high"],
+          "gemini-pro-orchestrator": []}
+model, effort = "gemini-4-neon", None
+
+
+def config_options():
+    options = [{"id": "model", "category": "model", "currentValue": model,
+                "options": [{"value": name, "name": name} for name in LEVELS]}]
+    if LEVELS[model]:
+        options.append({"id": "thought_level", "category": "thought_level", "currentValue": LEVELS[model][0],
+                        "options": [{"value": level, "name": level} for level in LEVELS[model]]})
+    return options
+
+
+def record(call):
+    with open(home / "config-calls.jsonl", "a") as f:
+        f.write(json.dumps(call) + "\n")
+
+
 for line in sys.stdin:
     msg = json.loads(line)
     m = msg["method"]
@@ -110,6 +130,19 @@ for line in sys.stdin:
             "viewCursor": "0",
             "_meta": {"antigravity": {"tier": {"name": "free" if bad else "Google AI Pro"}}},
         }
+        if mode == "antigravity":
+            model, effort = "gemini-4-neon", None
+            result["configOptions"] = config_options()
+    elif m == "session/set_config_option" and mode == "antigravity":
+        assert p["sessionId"] == session
+        record({"on": model, p["configId"]: p["value"]})
+        if p["configId"] == "model":
+            assert p["value"] in LEVELS
+            model, effort = p["value"], None
+        else:
+            assert p["configId"] == "thought_level" and p["value"] in LEVELS[model]
+            effort = p["value"]
+        result = {"configOptions": config_options()}
     elif m in {"session/prompt", "turn/start"}:
         parts = p.get("input", p.get("prompt"))
         if mode == "grok":
@@ -123,6 +156,8 @@ for line in sys.stdin:
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
+        if mode == "antigravity":
+            record({"prompt": model, "effort": effort})
         scenario = home / "prompt-errors.json"
         if scenario.exists():
             fault = json.loads(scenario.read_text())

@@ -58,19 +58,30 @@ async def discover(rpc, provider):
     return save(provider, rows, targets, efforts)
 
 
-def acp_catalog(provider, session):
-    def values(options):
-        for item in options:
-            if "options" in item:
-                yield from values(item["options"])
-            elif "value" in item:
-                yield item["value"]
+def acp_values(options):
+    for item in options:
+        if "options" in item:
+            yield from acp_values(item["options"])
+        elif "value" in item:
+            yield item["value"]
 
+
+def acp_option(configs, kind):
+    """The model or effort entry of an ACP session's configOptions, or None."""
+    names = ("model",) if kind == "model" else ("reasoning_effort", "effort")
+    category = "model" if kind == "model" else "thought_level"
+    return next((c for c in configs if c.get("category") == category or c.get("id") in names), None)
+
+
+def acp_catalog(provider, session, efforts=None):
+    """Save an ACP session's models. efforts maps a model to the levels it was seen to offer; without it only
+    the session's current model has the effort levels the session lists, since ACP lists them for that model alone."""
     configs = session.get("configOptions", [])
-    model = next((c for c in configs if c.get("category") == "model" or c.get("id") == "model"), {})
-    effort = next((c for c in configs if c.get("category") == "thought_level" or c.get("id") in ("reasoning_effort", "effort")), {})
+    model = acp_option(configs, "model") or {}
+    effort = acp_option(configs, "effort") or {}
     legacy = session.get("models") or {}
-    offered = list(values(model.get("options", []))) or [r["modelId"] for r in legacy.get("availableModels", [])]
+    offered = list(acp_values(model.get("options", []))) or [r["modelId"] for r in legacy.get("availableModels", [])]
     current = model.get("currentValue") or legacy.get("currentModelId")
-    efforts = list(values(effort.get("options", [])))
-    return save(provider, [(value, efforts if value == current else [], value == current) for value in offered])
+    if efforts is None:
+        efforts = {current: list(acp_values(effort.get("options", [])))}
+    return save(provider, [(value, efforts.get(value, []), value == current) for value in offered])

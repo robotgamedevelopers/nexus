@@ -95,8 +95,11 @@ def _command(state):
         return [{"op": "notice", "text": "\n".join(lines)}]
     choices = order if cmd == "/model" else models.get(model, [])
     current = model if cmd == "/model" else state.get("effort", "")
+    harness = state.get("harness") or "this harness"
+    if not choices and cmd == "/effort" and model in models:
+        return [{"op": "notice", "text": model + " has no effort levels in " + harness + "; it runs at the model's own."}]
     if not choices:
-        return [{"op": "notice", "text": "No " + cmd[1:] + " choices reported by " + (state.get("harness") or "this harness") + "."}]
+        return [{"op": "notice", "text": "No " + cmd[1:] + " choices reported by " + harness + "."}]
     if len(words) == 1:
         if cmd == "/model":
             targets = catalog.get("resolved", {})
@@ -113,8 +116,10 @@ def _command(state):
             words = [cmd, selected] + words[2:]
     if cmd == "/model" and len(words) == 3 and words[1] in models:
         efforts = models[words[1]]
+        if not efforts:
+            return [{"op": "notice", "text": words[1] + " has no effort levels in " + harness + "; use /model " + words[1] + " on its own."}]
         if words[2] not in efforts:
-            return [{"op": "notice", "text": "Available effort levels for " + words[1] + ": " + (", ".join(efforts) or "none reported") + "."}]
+            return [{"op": "notice", "text": "Available effort levels for " + words[1] + ": " + ", ".join(efforts) + "."}]
         return [{"op": "set_model", "text": words[1], "effort": words[2]}]
     if len(words) != 2 or words[1] not in choices:
         return [{"op": "notice", "text": "Unknown " + cmd[1:] + ". Use " + cmd + " to list choices."}]

@@ -38,6 +38,12 @@ writable directories. The Google login stays in the separate harness process.
 | Grok | `grok agent --no-leader stdio` | Named ACP context resource alongside the person's message | Grok account billing extension returns a subscription tier |
 | Muse | `muse serve --provider meta` | Opening text part followed by the person's text, with the original prompt as the display text | MSP `account/read` and `usage/refresh` confirm an active subscription |
 
+Antigravity's ACP session lists the effort levels (its `thought_level` option) of
+the current model only, and they differ by model. Before each prompt the adapter
+selects each offered model in turn, records the levels it reports in the model
+catalog, then selects the turn's model and sets its effort. A model with no
+levels runs at its own, and an effort it lacks is refused before sending.
+
 Each adapter resumes the specific conversation from the server. A missing conversation
 starts a fresh one with the same identity. A stop ends the provider process for the
 current turn. Nexus controls the next prompt and can restart the driver.

@@ -290,6 +290,42 @@ class Protocol(unittest.TestCase):
                     self.assertEqual(reply[-1]["outcome"], "error")
                     self.assertEqual(reply[-2]["code"], "usage-limit" if turn == 1 else "harness")
 
+    def test_antigravity_reports_and_applies_effort_per_model(self):
+        def calls(account):
+            lines = (account / "config-calls.jsonl").read_text().splitlines()
+            (account / "config-calls.jsonl").unlink()
+            return [json.loads(line) for line in lines]
+
+        with self.driver("antigravity", "--model", "gemini-4-carbon", "--effort", "high") as (p, account):
+            events = self.reply(p, 1)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            catalog = json.loads((account.parents[2] / "catalogs/antigravity.json").read_text())
+            self.assertEqual(catalog["models"], {"gemini-4-neon": ["low", "medium", "high", "xhigh"],
+                                                 "gemini-4-carbon": ["low", "medium", "high"],
+                                                 "gemini-pro-orchestrator": []})
+            self.assertEqual(calls(account), [
+                {"on": "gemini-4-neon", "model": "gemini-4-carbon"},
+                {"on": "gemini-4-carbon", "model": "gemini-pro-orchestrator"},
+                {"on": "gemini-pro-orchestrator", "model": "gemini-4-neon"},
+                {"on": "gemini-4-neon", "model": "gemini-4-carbon"},
+                {"on": "gemini-4-carbon", "thought_level": "high"},
+                {"prompt": "gemini-4-carbon", "effort": "high"},
+            ])
+            # An effort the model does not have, and a model with no effort levels, are refused before the prompt.
+            for turn, model, effort in ((2, "gemini-4-carbon", "xhigh"), (3, "gemini-pro-orchestrator", "high")):
+                self.send(p, "settings", model=model, effort=effort)
+                events = self.reply(p, turn)
+                self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["other"], events)
+                self.assertIn(model, events[-2]["cause"])
+                self.assertNotIn({"prompt": model, "effort": effort}, calls(account))
+            self.send(p, "settings", model="gemini-4-neon", effort="xhigh")
+            self.assertEqual(self.reply(p, 4)[-1]["outcome"], "ok")
+            self.assertEqual(calls(account)[-2:], [{"on": "gemini-4-neon", "thought_level": "xhigh"},
+                                                   {"prompt": "gemini-4-neon", "effort": "xhigh"}])
+        with self.driver("antigravity", "--model", "gemini-pro-orchestrator") as (p, account):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            self.assertEqual(calls(account)[-1], {"prompt": "gemini-pro-orchestrator", "effort": None})
+
     def test_two_accounts_of_same_provider(self):
         for provider in HARNESSES:
             with self.subTest(provider=provider), tempfile.TemporaryDirectory() as root:
