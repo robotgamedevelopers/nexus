@@ -23,7 +23,8 @@ def same_signer(installed, staged):
     description = checked("/usr/bin/codesign", "-dv", "--verbose=4", installed).stderr.splitlines()
     if "Signature=adhoc" in description:
         return
-    rules = checked("/usr/bin/codesign", "-d", "-r-", installed).stderr.splitlines()
+    result = checked("/usr/bin/codesign", "-d", "-r-", installed)
+    rules = (result.stdout + "\n" + result.stderr).splitlines()
     requirement = next((line.partition(" => ")[2] for line in rules if line.startswith("designated => ")), "")
     if not requirement:
         raise ValueError("could not read the installed client's signing requirement")
