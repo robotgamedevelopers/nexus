@@ -95,8 +95,10 @@ elseif(EXPECT STREQUAL "deadlock")
         message(FATAL_ERROR "expected a deadlock, TLC exit ${rc}:\n${out}")
     endif()
 elseif(EXPECT STREQUAL "temporal")
-    # The configuration checks one PROPERTY, so the violation TLC reports is that one.
-    if(NOT out MATCHES "Temporal properties were violated")
+    # The configuration checks one PROPERTY, so the violation TLC reports is that one. TLC 1.8 names it ("Temporal
+    # property P was violated"); earlier releases do not.
+    if(NOT out MATCHES "Temporal properties were violated" AND
+       NOT out MATCHES "Temporal property ${PROPERTY} was violated")
         message(FATAL_ERROR "expected the temporal property ${PROPERTY} to be violated, TLC exit ${rc}:\n${out}")
     endif()
 elseif(EXPECT STREQUAL "action")

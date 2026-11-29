@@ -797,6 +797,231 @@ void testRefusals() {
     CHECK(h.status(r) == kExitFailed);
 }
 
+// Where a launchd agent runs the server (server/launch_agent.h): a command's start is a `launchctl kickstart`, and the
+// agent's supervisor resumes `handover/state` once the handover lock is free (Handover.tla Sup, Await, StartServes).
+// AgentPort is the command's view of the server: everything as FakeServer, but a start only kicks the agent. The
+// supervisor is a second Handover over the same MemFs that forks (FakeServer itself), run from the command's sleeps
+// whenever `handover/state` is left (or no server runs) and no one holds the handover lock, as supervision.cpp's
+// Check does.
+struct AgentPort final : ServerPort {
+    FakeServer& srv;
+    int kicks = 0;
+    bool kicked = false;
+
+    explicit AgentPort(FakeServer& s) : srv(s) {}
+
+    store::Status probe(ServerSeen* out) override { return srv.probe(out); }
+    DrainReply requestDrain(std::string* why) override { return srv.requestDrain(why); }
+    store::Status stop() override { return srv.stop(); }
+    StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
+                         std::string* why) override {
+        if (!kicked) {
+            kicked = true;
+            ++kicks;
+            return StartReply::Delegated;
+        }
+        // Awaited under the lock (Fault::HoldLockStart): the supervisor cannot start it, so the start times out.
+        if (elapsed_ms >= limit_ms) {
+            *why = "build " + expectedBuild + " did not answer SERVING within " + std::to_string(limit_ms) + " ms";
+            return StartReply::Failed;
+        }
+        return StartReply::Waiting;
+    }
+    void keepStarted() override { kicked = false; }
+    void abortStarted() override { kicked = false; }
+};
+
+struct AgentRig {
+    store::MemFs fs;
+    FakePlacement pl;
+    std::uint64_t now = 0;
+    FakeServer srv{pl, now};
+    AgentPort port{srv};
+    bool supAlive = true;    // the agent's supervisor runs (launchd keeps it alive)
+    bool inSup = false;
+    int supRuns = 0;
+    int supRolledBack = 0;
+    std::vector<std::string> steps;
+    bool lockHeldInAwait = false;
+    std::unique_ptr<Handover> sup;
+    std::unique_ptr<Handover> cli;
+
+    explicit AgentRig(Fault fault = Fault::None) {
+        Options so;
+        so.now_ms = [this] { return now; };
+        so.sleep_ms = [this](std::uint64_t ms) { now += ms; };
+        so.lock_wait_ms = 0;
+        sup = std::make_unique<Handover>(fs, pl, srv, "handover", so);
+
+        Options co;
+        co.fault = fault;
+        co.now_ms = [this] { return now; };
+        co.sleep_ms = [this](std::uint64_t ms) {
+            now += ms;
+            supervise();
+        };
+        co.hook = [this](const std::string& step) {
+            if (step != "idle") {
+                steps.push_back(step);
+            }
+            if (step == "await" && cli->holdsLock()) {
+                lockHeldInAwait = true;
+            }
+        };
+        cli = std::make_unique<Handover>(fs, pl, port, "handover", co);
+    }
+
+    bool handoverLockFree() {
+        std::unique_ptr<store::FileLock> peek;
+        const store::Status ls = fs.lock("handover", store::LockMode::Shared, peek);
+        return ls.is_ok() || ls.code() == store::Status::Code::NotFound;
+    }
+
+    // supervision.cpp Check: paused while another holds the handover lock; otherwise resumes what is left.
+    void supervise() {
+        if (!supAlive || inSup || !handoverLockFree()) {
+            return;
+        }
+        if (!fs.has("handover/state") && !srv.down) {
+            return;
+        }
+        inSup = true;
+        Result r;
+        const int rc = sup->resume(r);
+        CHECK(rc != kExitBusy);
+        ++supRuns;
+        if (rc == kExitRolledBack) {
+            ++supRolledBack;
+        }
+        inSup = false;
+    }
+
+    std::string stateStage() {
+        store::Bytes raw;
+        if (!fs.read_all("handover/state", raw).is_ok()) {
+            return "none";
+        }
+        StateRecord rec;
+        std::string why;
+        if (!readState(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()), &rec, &why)) {
+            return "damaged";
+        }
+        return stageName(rec.stage);
+    }
+
+    bool sawStep(const std::string& s) const { return std::find(steps.begin(), steps.end(), s) != steps.end(); }
+};
+
+void testAgent() {
+    // 1. A working target: the command drains, records `starting`, kicks the agent once, hands the lock over and
+    //    awaits; the supervisor starts kB2 and clears the state; the command reports it serving.
+    {
+        AgentRig g;
+        Result r;
+        CHECK(g.cli->to(kB2, r) == kExitOk);
+        CHECK(g.port.kicks == 1);
+        CHECK(g.supRuns >= 1);
+        CHECK(g.pl.cur == kB2 && g.pl.prev == kB1);
+        CHECK(!g.srv.down && g.srv.build == kB2 && !g.srv.draining);
+        CHECK(!g.fs.has("handover/state"));
+        CHECK(g.sawStep("start") && g.sawStep("await") && !g.lockHeldInAwait);
+        CHECK(!g.sawStep("wrollback"));
+        CHECK(std::find(r.out.begin(), r.out.end(), "serving " + kB2 + " (previous " + kB1 + ")") != r.out.end());
+        CHECK(!g.cli->holdsLock());
+    }
+
+    // 2. A broken target: the supervisor's start fails and it rolls back to kB1 itself; the command reports the
+    //    rollback (exit 5) and kB1 serves.
+    {
+        AgentRig g;
+        Result r;
+        CHECK(g.cli->to(kBad, r) == kExitRolledBack);
+        CHECK(g.port.kicks == 1);
+        CHECK(g.supRolledBack == 0);  // the supervisor resumes: its own exit is OK once kB1 serves
+        CHECK(g.pl.cur == kB1);
+        CHECK(!g.srv.down && g.srv.build == kB1);
+        CHECK(!g.fs.has("handover/state"));
+        CHECK(std::find(r.out.begin(), r.out.end(), "rolled back to " + kB1) != r.out.end());
+        CHECK(!r.err.empty());
+    }
+
+    // 3. Reversed (the code before 2026-11-29, the studio's 2026-11-28 handover): awaited under the lock, the
+    //    supervisor is paused on it, the target's start times out, the rollback's start times out the same way, and
+    //    the command fails with no server; the supervisor finishes the rollback only once the command has ended.
+    {
+        AgentRig g(Fault::HoldLockStart);
+        Result r;
+        CHECK(g.cli->to(kB2, r) == kExitFailed);
+        CHECK(g.port.kicks == 2);
+        CHECK(g.supRuns == 0);
+        CHECK(g.srv.down);
+        CHECK(g.stateStage() == "rolling-back");
+        CHECK(!r.err.empty() && r.err.back().find("rollback to " + kB1 + " failed") != std::string::npos);
+        g.supervise();
+        CHECK(g.supRuns == 1 && !g.srv.down && g.srv.build == kB1 && g.pl.cur == kB1);
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 4. The agent never comes (its supervisor is not running): the command gives up after agent_wait_ms without the
+    //    lock, `starting` stays durable, and a resume (the supervisor once launchd starts it) finishes it.
+    {
+        AgentRig g;
+        g.supAlive = false;
+        Result r;
+        const std::uint64_t before = g.now;
+        CHECK(g.cli->to(kB2, r) == kExitFailed);
+        CHECK(g.now - before >= kAgentWaitMs);
+        CHECK(g.stateStage() == "starting");
+        CHECK(g.handoverLockFree());
+        g.supAlive = true;
+        g.supervise();
+        CHECK(!g.srv.down && g.srv.build == kB2 && g.pl.cur == kB2);
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 5. A handover left `starting` by a cut run (kB1 -> kB2): `handover kB3` resumes it first through the agent, takes
+    //    the lock back once the supervisor has finished it, then hands over to kB3 the same way.
+    {
+        AgentRig g;
+        g.supAlive = false;
+        {
+            Result r0;
+            CHECK(g.cli->to(kB2, r0) == kExitFailed);  // its own run ends; the record stays `starting`
+        }
+        CHECK(g.stateStage() == "starting" && g.srv.down);
+        g.supAlive = true;
+        g.steps.clear();
+        g.port.kicks = 0;
+        Result r;
+        CHECK(g.cli->to(kB3, r) == kExitOk);
+        CHECK(g.port.kicks == 2);
+        CHECK(g.pl.cur == kB3 && g.pl.prev == kB2);
+        CHECK(!g.srv.down && g.srv.build == kB3);
+        CHECK(!g.fs.has("handover/state"));
+        CHECK(std::count(g.steps.begin(), g.steps.end(), "await") >= 2);
+        CHECK(std::count(g.steps.begin(), g.steps.end(), "lock") == 2);
+    }
+
+    // 6. `handover resume` of an interrupted rollback goes through the agent too: the supervisor starts previous.
+    {
+        AgentRig g;
+        CHECK(g.fs.private_dir("handover").is_ok());
+        const std::string text = formatState(StateRecord{kBad, kB1, Stage::RollingBack});
+        CHECK(g.fs.write_new("handover/state", std::span<const std::uint8_t>(
+                                                   reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
+                  .is_ok());
+        g.pl.cur = kBad;
+        g.pl.prev = kB1;
+        g.srv.down = true;
+        g.srv.build.clear();
+        Result r;
+        CHECK(g.cli->resume(r) == kExitOk);
+        CHECK(g.port.kicks == 1);
+        CHECK(g.pl.cur == kB1 && !g.srv.down && g.srv.build == kB1);
+        CHECK(!g.fs.has("handover/state"));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -811,6 +1036,7 @@ int main(int argc, char** argv) {
         {"rollback", testRollback},
         {"crash", testCrash},
         {"refusals", testRefusals},
+        {"agent", testAgent},
     };
     int ran = 0;
     for (const auto& g : groups) {

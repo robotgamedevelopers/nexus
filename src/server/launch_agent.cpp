@@ -150,6 +150,10 @@ bool runsServerFor(const Agent& a, const std::string& serverDir, const std::stri
     return trimSlash(dir) == trimSlash(serverDir);
 }
 
+bool supervises(const Agent& a) {
+    return a.args.size() >= 2 && a.args[1] == "supervise";
+}
+
 std::optional<std::string> agentFor(const std::vector<Agent>& agents, const std::string& serverDir,
                                     const std::string& home) {
     std::optional<std::string> best;
@@ -183,7 +187,11 @@ Seam defaultSeam(const std::string& home) {
     return s;
 }
 
-std::optional<std::string> Launcher::agentToStart(const std::string& serverDir, const std::string& home) const {
+std::optional<std::string> Launcher::agentToStart(const std::string& serverDir, const std::string& home,
+                                                 bool* supervising) const {
+    if (supervising != nullptr) {
+        *supervising = false;
+    }
     if (!seam_.enabled || seam_.agentsDir.empty()) {
         return std::nullopt;
     }
@@ -212,7 +220,18 @@ std::optional<std::string> Launcher::agentToStart(const std::string& serverDir, 
         return std::nullopt;
     }
     const bool loaded = run({seam_.launchctl, "print", serviceTarget(seam_.uid, *label)}, nullptr) == 0;
-    return throughAgent(label, loaded, seam_.ownLabel) ? label : std::nullopt;
+    if (!throughAgent(label, loaded, seam_.ownLabel)) {
+        return std::nullopt;
+    }
+    if (supervising != nullptr) {
+        for (const Agent& a : agents) {
+            if (a.label == *label && runsServerFor(a, serverDir, home)) {
+                *supervising = supervises(a);
+                break;
+            }
+        }
+    }
+    return label;
 }
 
 bool Launcher::kickstart(const std::string& label, std::string* why) const {

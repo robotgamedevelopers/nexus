@@ -34,6 +34,15 @@
 (*   - If the target build fails to serve in time, handover records        *)
 (*     `rolling-back`, switches `builds/active` back to `previous`, starts *)
 (*     `previous` until it serves, and only then removes `handover/state`. *)
+(*   - Where a launchd agent runs the server (`Agent`, server/launch_agent.h)*)
+(*     a handover command never forks the server: it kickstarts the agent, *)
+(*     whose supervisor (`Sup`) resumes `handover/state` under the lock    *)
+(*     and forks the build itself. So the command, its stage `starting` or *)
+(*     `rolling-back` durable, hands the lock to that supervisor and waits *)
+(*     for `handover/state` to clear (pc "await"). Holding the lock while  *)
+(*     it waits (Bug "hold_lock_start", the code before 2026-11-29) leaves *)
+(*     the supervisor paused on the lock: the start and then the rollback  *)
+(*     time out (StartServes).                                             *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -48,18 +57,25 @@ CONSTANTS
     MaxCrashes,   \* machine power-cut crashes
     MaxDeaths,    \* actors killed (SIGKILL)
     MaxTurns,     \* AI work begun on the running server: turns opened and background agents started
+    Agent,        \* TRUE: a launchd agent's supervisor (Sup) runs the server, and only it forks one
     Bug           \* "none", or one reversed witness's break
 
 LegacyBuild == 9
 None == "none"
+\* The supervisor the launch agent runs (`nexus-server supervise`): it resumes `handover/state` whenever the handover
+\* lock is free (supervision.cpp Check: resumeIfNeeded), or starts `current` when no server runs, through the same
+\* steps as `handover resume`, forking the server itself because it is the agent's own job.
+Sup == "sup"
+Procs == IF Agent THEN Actors \cup {Sup} ELSE Actors
 Fids == 1..5
 
 ASSUME Builds \subseteq 1..3 /\ Tested \subseteq Builds /\ Broken \subseteq Builds
 ASSUME Initial \in (Tested \ Broken)
 ASSUME StartSrv \in {0, Initial, LegacyBuild}
+ASSUME Agent \in BOOLEAN /\ Sup \notin Actors
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
-                "cut_at_deadline", "agents_ignored", "defer_stops"}
+                "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -102,10 +118,11 @@ VARIABLES
     hdirD,    \* handover/ directory entries as last fsync'd
     hpend,    \* pending directory operations since last sync_dir("handover")
     srv,      \* running server: [b, draining, turn, agents, late]
+    failed,   \* each command's outcome: TRUE once it ended with neither its target nor its previous build serving
     ops, crashes, deaths, turns
 
 vars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-          hf, hfd, hdir, hdirD, hpend, srv, ops, crashes, deaths, turns>>
+          hf, hfd, hdir, hdirD, hpend, srv, failed, ops, crashes, deaths, turns>>
 
 Remove(d, n) == [m \in DOMAIN d \ {n} |-> d[m]]
 Add(d, n, f) == (n :> f) @@ d
@@ -148,13 +165,13 @@ HasState == SName \in DOMAIN hdir
 StateRec == hf[hdir[SName]]
 
 Init ==
-    /\ pc = [a \in Actors |-> "idle"]
-    /\ verb = [a \in Actors |-> "resume"]
-    /\ tgt = [a \in Actors |-> 0]
-    /\ rtgt = [a \in Actors |-> 0]
-    /\ rprev = [a \in Actors |-> 0]
-    /\ didOwn = [a \in Actors |-> FALSE]
-    /\ wf = [a \in Actors |-> 0]
+    /\ pc = [a \in Procs |-> "idle"]
+    /\ verb = [a \in Procs |-> "resume"]
+    /\ tgt = [a \in Procs |-> 0]
+    /\ rtgt = [a \in Procs |-> 0]
+    /\ rprev = [a \in Procs |-> 0]
+    /\ didOwn = [a \in Procs |-> FALSE]
+    /\ wf = [a \in Procs |-> 0]
     /\ lock = None
     /\ cur = Initial
     /\ prev = 0
@@ -164,7 +181,8 @@ Init ==
     /\ hdirD = hdir
     /\ hpend = <<>>
     /\ srv = IF StartSrv = 0 THEN DownSrv ELSE UpSrv(StartSrv)
-    /\ ops = [a \in Actors |-> 0]
+    /\ failed = [a \in Procs |-> FALSE]
+    /\ ops = [a \in Procs |-> 0]
     /\ crashes = 0
     /\ deaths = 0
     /\ turns = 0
@@ -178,16 +196,17 @@ ResetLocals(a) ==
     /\ wf' = [wf EXCEPT ![a] = 0]
 
 ResetAll ==
-    /\ verb' = [a \in Actors |-> "resume"]
-    /\ tgt' = [a \in Actors |-> 0]
-    /\ rtgt' = [a \in Actors |-> 0]
-    /\ rprev' = [a \in Actors |-> 0]
-    /\ didOwn' = [a \in Actors |-> FALSE]
-    /\ wf' = [a \in Actors |-> 0]
+    /\ verb' = [a \in Procs |-> "resume"]
+    /\ tgt' = [a \in Procs |-> 0]
+    /\ rtgt' = [a \in Procs |-> 0]
+    /\ rprev' = [a \in Procs |-> 0]
+    /\ didOwn' = [a \in Procs |-> FALSE]
+    /\ wf' = [a \in Procs |-> 0]
 
 HDisk == <<hf, hfd, hdir, hdirD, hpend>>
 Locals == <<verb, tgt, rtgt, rprev, didOwn, wf>>
-Counts == <<ops, crashes, deaths, turns>>
+Tallies == <<ops, crashes, deaths, turns>>
+Counts == <<failed, Tallies>>
 
 \* Start a handover command: `handover <t>` (v = "to"), `handover <t> --interrupt` (v = "to!") or `handover resume`
 \* (v = "resume", t = 0).
@@ -203,6 +222,7 @@ Start(a, v, t) ==
     /\ didOwn' = [didOwn EXCEPT ![a] = FALSE]
     /\ wf' = [wf EXCEPT ![a] = 0]
     /\ ops' = [ops EXCEPT ![a] = @ + 1]
+    /\ failed' = [failed EXCEPT ![a] = FALSE]
     /\ UNCHANGED <<lock, cur, prev, HDisk, srv, crashes, deaths, turns>>
 
 \* Acquire exclusive flock on `<server dir>/handover`.
@@ -358,20 +378,33 @@ DrainWait(a) ==
     /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
 
 \* Start `rtgt[a]` (through `current/bin/nexus-server serve`) and wait for it to answer SERVING.
+\* Where the launch agent runs the server, a command other than its supervisor starts it with `launchctl kickstart`
+\* (Forks is FALSE): its supervisor resumes `handover/state` once the lock is free, so the command hands the lock over
+\* and awaits the outcome. `hold_lock_start` keeps the lock while it waits: no server can come, and the start times out.
+Forks(a) == ~Agent \/ a = Sup
+
+\* The command's outcome: a start that failed or timed out fails its own handover (didOwn), not one it resumed first.
+StartFails(a, fails) == failed' = [failed EXCEPT ![a] = fails /\ didOwn[a]]
+
 StartStep(a) ==
     /\ pc[a] = "start"
     /\ IF srv.b = rtgt[a] /\ ~srv.draining
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
-            /\ UNCHANGED srv
+            /\ UNCHANGED <<srv, lock, failed>>
        ELSE IF srv.b # 0
        THEN /\ pc' = [pc EXCEPT ![a] = "wdrain"]
-            /\ UNCHANGED srv
-       ELSE IF rtgt[a] \notin Broken \/ Bug = "serve_broken"
+            /\ UNCHANGED <<srv, lock, failed>>
+       ELSE IF ~Forks(a) /\ Bug # "hold_lock_start"
+       THEN /\ lock' = IF lock = a THEN None ELSE lock
+            /\ pc' = [pc EXCEPT ![a] = "await"]
+            /\ UNCHANGED <<srv, failed>>
+       ELSE IF Forks(a) /\ (rtgt[a] \notin Broken \/ Bug = "serve_broken")
        THEN /\ srv' = UpSrv(rtgt[a])
-            /\ UNCHANGED pc
-       ELSE /\ UNCHANGED srv
+            /\ UNCHANGED <<pc, lock, failed>>
+       ELSE /\ UNCHANGED <<srv, lock>>
+            /\ StartFails(a, Bug = "no_rollback" \/ rprev[a] = 0)
             /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_rollback" \/ rprev[a] = 0 THEN "clear" ELSE "wrollback"]
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies>>
 
 \* Switch `builds/active` back to `rprev[a]` (idempotent via `Builds::makeCurrent(rprev[a])`).
 RollbackSwitch(a) ==
@@ -389,13 +422,44 @@ StartRollback(a) ==
     /\ pc[a] = "start_rb"
     /\ IF srv.b = rprev[a] /\ ~srv.draining
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
-            /\ UNCHANGED srv
-       ELSE IF srv.b = 0 /\ rprev[a] \notin Broken
+            /\ UNCHANGED <<srv, lock, failed>>
+       ELSE IF srv.b = 0 /\ ~Forks(a) /\ Bug # "hold_lock_start"
+       THEN /\ lock' = IF lock = a THEN None ELSE lock
+            /\ pc' = [pc EXCEPT ![a] = "await"]
+            /\ UNCHANGED <<srv, failed>>
+       ELSE IF srv.b = 0 /\ Forks(a) /\ rprev[a] \notin Broken
        THEN /\ srv' = UpSrv(rprev[a])
-            /\ UNCHANGED pc
+            /\ UNCHANGED <<pc, lock, failed>>
        ELSE /\ pc' = [pc EXCEPT ![a] = "unlock"]
-            /\ UNCHANGED srv
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
+            /\ failed' = [failed EXCEPT ![a] = TRUE]
+            /\ UNCHANGED <<srv, lock>>
+    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies>>
+
+\* A command that handed the start to the launch agent waits, without the lock, until no `handover/state` is left (the
+\* supervisor finished it, rolled back or not, or a later handover did). Its own handover done, it reports what serves;
+\* resuming another's interrupted handover first, it takes the lock again and goes on with its own.
+Await(a) ==
+    /\ pc[a] = "await"
+    /\ IF ~HasState
+       THEN IF didOwn[a]
+            THEN /\ pc' = [pc EXCEPT ![a] = "idle"]
+                 /\ StartFails(a, ~(srv.b \in {rtgt[a], rprev[a]} \ {0} /\ ~srv.draining))
+                 /\ ResetLocals(a)
+            ELSE /\ pc' = [pc EXCEPT ![a] = "lock"]
+                 /\ UNCHANGED <<Locals, failed>>
+       ELSE UNCHANGED <<pc, Locals, failed>>
+    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies>>
+
+\* The launch agent's supervisor polls: with the handover lock free and `handover/state` left, or no server running,
+\* it runs the steps of `handover resume` (Start does not count it in `ops`: it runs as often as it is needed).
+SupStart ==
+    /\ Agent
+    /\ pc[Sup] = "idle" /\ lock = None
+    /\ HasState \/ srv.b = 0
+    /\ pc' = [pc EXCEPT ![Sup] = "lock"]
+    /\ ResetLocals(Sup)
+    /\ failed' = [failed EXCEPT ![Sup] = FALSE]
+    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies>>
 
 \* Remove `handover/state`, then sync `handover/`.
 ClearState(a) ==
@@ -424,7 +488,7 @@ TurnOpen ==
     /\ srv.b # 0 /\ ~srv.turn /\ turns < MaxTurns
     /\ srv' = [srv EXCEPT !.turn = TRUE]
     /\ turns' = turns + 1
-    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, ops, crashes, deaths>>
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, failed, ops, crashes, deaths>>
 
 TurnEnd ==
     /\ srv.turn
@@ -436,7 +500,7 @@ AgentsStart ==
     /\ srv.b # 0 /\ ~srv.agents /\ turns < MaxTurns
     /\ srv' = [srv EXCEPT !.agents = TRUE]
     /\ turns' = turns + 1
-    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, ops, crashes, deaths>>
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, failed, ops, crashes, deaths>>
 
 AgentsEnd ==
     /\ srv.agents
@@ -468,7 +532,7 @@ Die(a) ==
     /\ lock' = IF lock = a THEN None ELSE lock
     /\ deaths' = deaths + 1
     /\ ResetLocals(a)
-    /\ UNCHANGED <<cur, prev, HDisk, srv, ops, crashes, turns>>
+    /\ UNCHANGED <<cur, prev, HDisk, srv, failed, ops, crashes, turns>>
 
 \* Machine crash: all processes end (locks released, server down); unsynced file bytes revert or stay, and any ordered
 \* subset of unsynced handover/ directory ops survives.
@@ -482,12 +546,12 @@ Crash ==
         IN /\ hdir' = d /\ hdirD' = d
            /\ hpend' = <<>>
            /\ hf' = f /\ hfd' = f
-    /\ pc' = [a \in Actors |-> "idle"]
+    /\ pc' = [a \in Procs |-> "idle"]
     /\ lock' = None
     /\ srv' = DownSrv
     /\ crashes' = crashes + 1
     /\ ResetAll
-    /\ UNCHANGED <<cur, prev, ops, deaths, turns>>
+    /\ UNCHANGED <<cur, prev, failed, ops, deaths, turns>>
 
 Step(a) ==
     \/ LockTry(a) \/ LockGiveUp(a) \/ Settle(a) \/ CleanOne(a) \/ Inspect(a)
@@ -504,16 +568,18 @@ Step(a) ==
     \/ SyncState(a, "srollback", "rollback")
     \/ RollbackSwitch(a) \/ StartRollback(a)
     \/ ClearState(a) \/ SyncClear(a) \/ Unlock(a)
+    \/ Await(a)
 
 Done ==
     /\ \A a \in Actors : pc[a] = "idle" /\ ops[a] = MaxOps
+    /\ \A a \in Procs : pc[a] = "idle"
     /\ ~srv.draining
     /\ UNCHANGED vars
 
 Next ==
-    \/ \E a \in Actors : \/ \E v \in Verbs, t \in Builds \cup {0} : Start(a, v, t)
-                         \/ Step(a)
-                         \/ Die(a)
+    \/ \E a \in Actors : \E v \in Verbs, t \in Builds \cup {0} : Start(a, v, t)
+    \/ \E a \in Procs : Step(a) \/ Die(a)
+    \/ SupStart
     \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
     \/ Crash
     \/ Done
@@ -525,7 +591,8 @@ Spec == Init /\ [][Next]_vars
 \* never assumed.
 Live ==
     /\ Spec
-    /\ (\A a \in Actors : WF_vars(Step(a)))
+    /\ (\A a \in Procs : WF_vars(Step(a)))
+    /\ WF_vars(SupStart)
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
     /\ WF_vars(Withdraw)
@@ -540,6 +607,7 @@ CutResumeNext ==
     \/ Step("a1") \/ Die("a1")
     \/ ResumeTrigger
     \/ Step("a2")
+    \/ (Agent /\ (Step(Sup) \/ SupStart))
     \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
     \/ (ops["a2"] = 0 /\ Crash)
     \/ Done
@@ -554,6 +622,8 @@ CutResumeLive ==
     /\ WF_vars(SrvDrainExit)
     /\ WF_vars(Withdraw)
     /\ WF_vars(ResumeTrigger)
+    /\ WF_vars(Agent /\ Step(Sup))
+    /\ WF_vars(SupStart)
 
 -----------------------------------------------------------------------------
 \* Properties
@@ -563,20 +633,23 @@ AllPcs == {"idle", "lock", "settle", "clean", "inspect",
            "wdrain", "sdrain", "drain", "drain_wait",
            "wstart", "sstart", "start",
            "wrollback", "srollback", "rollback", "start_rb",
-           "clear", "sclear", "unlock"}
+           "clear", "sclear", "unlock", "await"}
 
 TypeOK ==
-    /\ pc \in [Actors -> AllPcs]
-    /\ lock \in Actors \cup {None}
+    /\ pc \in [Procs -> AllPcs]
+    /\ failed \in [Procs -> BOOLEAN]
+    /\ lock \in Procs \cup {None}
     /\ cur \in Builds
     /\ prev \in Builds \cup {0}
     /\ srv.b \in Builds \cup {0, LegacyBuild}
     /\ srv.draining \in BOOLEAN /\ srv.turn \in BOOLEAN /\ srv.agents \in BOOLEAN /\ srv.late \in BOOLEAN
 
-\* At most one handover runs past the lock at a time, and its holder owns every step.
+\* At most one handover runs past the lock at a time, and its holder owns every step. A command awaiting the launch
+\* agent's supervisor holds no lock and takes no step on disk or on the server.
+Running == {"idle", "lock", "await"}
 OneHandover ==
-    /\ Cardinality({a \in Actors : pc[a] \notin {"idle", "lock"}}) <= 1
-    /\ \A a \in Actors : pc[a] \notin {"idle", "lock"} => lock = a
+    /\ Cardinality({a \in Procs : pc[a] \notin Running}) <= 1
+    /\ \A a \in Procs : pc[a] \notin Running => lock = a
 
 \* `current` always names a tested build.
 CurrentTested == cur \in Tested
@@ -594,7 +667,7 @@ StateValid ==
 
 \* Whenever no handover is running and no unfinished `handover/state` is on disk, `current` is a working build.
 IdleCurrentWorks ==
-    (~HasState /\ \A a \in Actors : pc[a] = "idle") => cur \in (Tested \ Broken)
+    (~HasState /\ \A a \in Procs : pc[a] = "idle") => cur \in (Tested \ Broken)
 
 \* A non-legacy server with an open turn never stops for a handover before its drain deadline (unless the machine crashes).
 DrainCutsOnlyLate ==
@@ -613,13 +686,21 @@ NeverCutsWork ==
          => \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
 
 \* Every handover or resume begun finishes (done, rolled back, refused, or busy).
-HandoverEnds == \A a \in Actors : (pc[a] # "idle") ~> (pc[a] = "idle")
+HandoverEnds == \A a \in Procs : (pc[a] # "idle") ~> (pc[a] = "idle")
+
+\* A handover that reaches `starting` (a working target, or a broken one with a previous build to roll back to) ends
+\* with its target or its previous build serving: the start the launch agent makes is never blocked by the command
+\* waiting on it (2026-11-28, the studio: `did not answer SERVING within 30000 ms ... rollback ... failed`). A command
+\* killed or cut by a crash ends without failing; `handover resume` or the supervisor then finishes it
+\* (AlwaysRecoversToServing).
+StartServes ==
+    \A a \in Actors : (pc[a] = "start" /\ (rtgt[a] \notin Broken \/ rprev[a] # 0)) ~> (pc[a] = "idle" /\ ~failed[a])
 
 \* Cut anywhere (SIGKILL or power loss, target working or broken, turn open or not), `handover resume` brings a
 \* working tested build to SERVING, clears `handover/state`, and leaves `current` matching the serving build, unless
 \* work kept running on the serving build and the handover was deferred rather than cut it.
 AlwaysRecoversToServing ==
     <>[](srv.b \in (Tested \ Broken) /\ ~srv.draining /\ (cur = srv.b \/ Work(srv)) /\ ~HasState
-         /\ \A a \in Actors : pc[a] = "idle")
+         /\ \A a \in Procs : pc[a] = "idle")
 
 =============================================================================
