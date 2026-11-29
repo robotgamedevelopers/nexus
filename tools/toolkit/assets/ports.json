@@ -690,10 +690,10 @@
   {
     "tool": "reserve",
     "verb": "run",
-    "status": "partial",
-    "nexus": "nexus_reserve acquire/renew/release; expiring cooperative lease, no job wrapper or wait queue",
-    "scope": "Calling session and host pool",
-    "evidence": "tools/reserve/main_test.go"
+    "status": "adapted",
+    "nexus": "nexus_reserve run",
+    "scope": "Granted AI, bound project, network denied; bounded wait and expiring job-owned slot",
+    "evidence": "tests/driver/reserve_run_package.py"
   },
   {
     "tool": "reserve",
@@ -778,10 +778,10 @@
   {
     "tool": "sandbox",
     "verb": "run",
-    "status": "partial",
-    "nexus": "project_shell for a project-enabled Antigravity session; server-bound workspace grants",
-    "scope": "Assigned project",
-    "evidence": "drivers/rpc/test_project_tools.py"
+    "status": "adapted",
+    "nexus": "nexus_reserve sandbox",
+    "scope": "Granted AI, bound project, network denied; isolated scratch and bounded runtime",
+    "evidence": "tests/driver/reserve_run_package.py"
   },
   {
     "tool": "secrets",

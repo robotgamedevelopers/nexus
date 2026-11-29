@@ -118,7 +118,7 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `run` | partial | nexus_reserve acquire/renew/release; expiring cooperative lease, no job wrapper or wait queue | Calling session and host pool | tools/reserve/main_test.go |
+| `run` | adapted | nexus_reserve run | Granted AI, bound project, network denied; bounded wait and expiring job-owned slot | tests/driver/reserve_run_package.py |
 | `set` | adapted | nexus_reserve set; explicit reserve.set grant; live leases survive a capacity decrease | Explicit reserve.set grant for the calling AI | tools/reserve/main_test.go |
 | `status` | adapted | nexus_reserve status; capacity and caller-owned lease | Calling session and host pool | tools/reserve/main_test.go |
 
@@ -139,7 +139,7 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 | `check` | available | nexus_tools check | Host diagnostics | tools/sandbox |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
 | `probe` | available | nexus_tools probe | Host diagnostics | tools/sandbox |
-| `run` | partial | project_shell for a project-enabled Antigravity session; server-bound workspace grants | Assigned project | drivers/rpc/test_project_tools.py |
+| `run` | adapted | nexus_reserve sandbox | Granted AI, bound project, network denied; isolated scratch and bounded runtime | tests/driver/reserve_run_package.py |
 
 ## nova-secrets
 

@@ -20,6 +20,11 @@ import (
 )
 
 type request struct {
+	Argv        []string
+	WaitSeconds *int
+	Seconds     *int
+	job         bool
+
 	Slots     *int
 	Action    string
 	Minutes   *int
@@ -28,6 +33,7 @@ type request struct {
 }
 
 type lease struct {
+	Job       bool   `json:"job,omitempty"`
 	Token     string `json:"token"`
 	Until     int64  `json:"expires_unix"`
 	Exclusive bool   `json:"exclusive"`
@@ -78,6 +84,10 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 	case "acquire":
 		exclusive := r.Exclusive != nil && *r.Exclusive
 		if exists {
+			if r.job || mine.Job {
+				out.State = "busy"
+				return out, false, nil
+			}
 			if r.Exclusive != nil && exclusive != mine.Exclusive {
 				return out, false, errors.New("release your current reservation before changing its mode")
 			}
@@ -90,7 +100,7 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 			if _, err := rand.Read(token[:]); err != nil {
 				return out, false, err
 			}
-			mine = lease{hex.EncodeToString(token[:]), now.Unix() + int64(minutes*60), exclusive}
+			mine = lease{Token: hex.EncodeToString(token[:]), Until: now.Unix() + int64(minutes*60), Exclusive: exclusive, Job: r.job}
 			leases[owner] = mine
 			exists, changed = true, true
 			out.Available--
@@ -100,6 +110,9 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 		}
 		out.State = "held"
 	case "renew", "release":
+		if exists && mine.Job && !r.job {
+			return out, false, errors.New("the command owns this lease")
+		}
 		if !exists {
 			if r.Action == "release" {
 				out.State = "no_lease"
@@ -164,8 +177,8 @@ func call(context string, in io.Reader, out io.Writer, principal ...string) erro
 	if _, err := strconv.ParseUint(owner, 10, 64); err != nil || !filepath.IsAbs(context) {
 		return errors.New("invalid reservation context")
 	}
-	raw, err := io.ReadAll(io.LimitReader(in, 4097))
-	if err != nil || len(raw) > 4096 || !json.Valid(raw) {
+	raw, err := io.ReadAll(io.LimitReader(in, 65537))
+	if err != nil || len(raw) > 65536 || !json.Valid(raw) {
 		return errors.New("invalid reservation request")
 	}
 	var r request
@@ -174,6 +187,22 @@ func call(context string, in io.Reader, out io.Writer, principal ...string) erro
 	if err = dec.Decode(&r); err != nil {
 		return errors.New("invalid reservation arguments")
 	}
+	if r.Action == "run" || r.Action == "sandbox" {
+		if len(principal) != 2 {
+			return errors.New("missing bound project")
+		}
+		return runProject(dir, owner, principal[0], principal[1], r, out)
+	}
+	if len(r.Argv) > 0 || r.WaitSeconds != nil || r.Seconds != nil {
+		return errors.New("execution arguments apply only to a job")
+	}
+	if len(principal) > 1 {
+		principal = principal[:1]
+	}
+	return operate(dir, owner, r, out, principal...)
+}
+func operate(dir, owner string, r request, out io.Writer, principal ...string) error {
+	var err error
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -221,6 +250,10 @@ func call(context string, in io.Reader, out io.Writer, principal ...string) erro
 		}
 		capacity = *r.Slots
 		r.Action = "status"
+	} else if r.Slots != nil && r.job {
+		if *r.Slots != capacity {
+			return errors.New("capacity differs from the requested slot count")
+		}
 	} else if r.Slots != nil {
 		return errors.New("slots applies only to set")
 	}
@@ -247,7 +280,7 @@ func call(context string, in io.Reader, out io.Writer, principal ...string) erro
 }
 
 func main() {
-	if (len(os.Args) != 3 && len(os.Args) != 4) || os.Args[1] != "mcp-call" {
+	if (len(os.Args) < 3 || len(os.Args) > 5) || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "expected mcp-call and session context")
 		os.Exit(2)
 	}
