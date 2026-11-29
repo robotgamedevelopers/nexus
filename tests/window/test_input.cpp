@@ -1430,6 +1430,81 @@ void outputParagraphSelection() {
     CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt && h.hides == 0);
 }
 
+// A double-click in a list item selects the item's own text: never its marker (•, "1." or "10.") nor the space after
+// it, in the highlight or in the copy. A nested item selects only itself; a plain paragraph is the control. A drag
+// across items, and a selection extended over items with the keyboard, leave the markers out the same way.
+void listItemSelectionLeavesOutTheMarker() {
+    struct Case { std::string source, item, marker; };
+    const std::vector<Case> cases = {
+        {"* star item words\n* another star item", "star item words", "• "},
+        {"- dash item words\n- another dash item", "dash item words", "• "},
+        {"1. first numbered words\n2. second numbered", "first numbered words", "1. "},
+        {"10. tenth numbered words\n11. eleventh numbered", "tenth numbered words", "10. "},
+        {"- outer item words\n    - nested item words\n- last item", "nested item words", "• "},
+        {"- outer item words\n    - nested item words\n- last item", "outer item words", "• "},
+        {"A plain paragraph of words.\n\nAnother paragraph.", "A plain paragraph of words.", ""},
+    };
+    for (const auto& c : cases) {
+        Harness h;
+        h.model.append(0, {EntryKind::AI, c.source});
+        h.frame(); h.frame();
+        FrameHost host;
+        host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+        std::string copied;
+        h.view.copy = [&](const std::string& s) { copied = s; return true; };
+        const auto leaf = h.findText(h.window(), c.item);
+        CHECK(leaf);
+        if (!leaf) continue;
+        const auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+        CHECK(h.view.selection.hasAI());
+        CHECK(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0) == 1);
+        if (!c.marker.empty()) {
+            // The marker is drawn, and outside the selection.
+            const auto marker = h.findText(h.window(), c.marker);
+            CHECK(marker);
+            if (marker) CHECK(prLayoutNodeHighlights(h.tree, marker, nullptr, 0) == 0);
+        }
+        CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+        if (copied != c.item) std::fprintf(stderr, "double-click in \"%s\" copied \"%s\"\n", c.item.c_str(), copied.c_str());
+        CHECK(copied == c.item);
+    }
+
+    // Over several items: the keyboard extends the double-clicked item, and a drag runs from one item into the next.
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "1. first numbered words\n2. second numbered words"});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    std::string copied;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    const auto first = h.findText(h.window(), "first numbered words"), second = h.findText(h.window(), "second numbered words");
+    CHECK(first && second);
+    if (!first || !second) return;
+    const auto a = h.bounds(first), b = h.bounds(second);
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {a.left + 2, (a.top + a.bottom) / 2});
+    e.pointer.clicks = 2;
+    CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
+    h.frame();
+    CHECK(prLayoutNodeHighlights(h.tree, h.findText(h.window(), "2. "), nullptr, 0) == 0);
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    CHECK(copied == "first numbered words\n\nsecond numbered words");
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    h.frame();
+    copied.clear();
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, {a.left + 0.1f, (a.top + a.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerMove, {b.right - 0.1f, (b.top + b.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, {b.right - 0.1f, (b.top + b.bottom) / 2})));
+    h.frame();
+    CHECK(prLayoutNodeHighlights(h.tree, h.findText(h.window(), "2. "), nullptr, 0) == 0);
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    if (copied != "first numbered words\n\nsecond numbered words") std::fprintf(stderr, "drag copied \"%s\"\n", copied.c_str());
+    CHECK(copied == "first numbered words\n\nsecond numbered words");
+}
+
 void markdownTablesKeepColumns() {
     Harness h;
     const std::string table = "Before\n\n| Name | State |\n| :--- | ---: |\n| Alpha | **Ready** |\n| Beta | `Waiting` |\n\nAfter";
@@ -3850,6 +3925,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--clean-notices") { cleanNoticePresentation(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--prompt-follow") { promptReturnsToLatest(); return failures ? 1 : 0; }
@@ -4382,6 +4458,7 @@ int main(int argc, char** argv) {
     copyMarkdownConversation();
     { Harness h; checkMarkdownQuote(h, false); }
     outputParagraphSelection();
+    listItemSelectionLeavesOutTheMarker();
     markdownTablesKeepColumns();
     markdownTableRowsMeetAndWrap();
     usageReportBubble();

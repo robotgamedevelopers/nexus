@@ -2262,7 +2262,9 @@ struct Builder {
                 content.flex = PrKitFlex_Fill;
                 prKitPlace(kit, text, content);
             }
-            select(paragraph.depth ? row : text);
+            // A list item's selectable text is its own: the marker (•, 1., 10., a task box) and the space after it are
+            // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
+            select(text);
         }
     }
 
@@ -4199,7 +4201,8 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
     const bool cost = isCostReport(*source);
     const auto report = cost ? costReportBlocks(*source) : ChatMarkdown{};
     for (const auto& block : cost ? report : view.markdown.get(*source, answersUsage(tab, entry))) {
-        auto text = block.marker;
+        // The item's text alone, as the selection highlights it (message() selects a list item's text, not its marker).
+        std::string text;
         if (!block.tableRows.empty()) {
             for (size_t i = 0; i < block.tableRows.size(); ++i) {
                 if (i) text += "\n";
