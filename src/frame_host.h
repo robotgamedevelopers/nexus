@@ -152,15 +152,6 @@ public:
     void choose(const std::string& account);
     // Reopen an owned page on explicit retry. A page not opened yet is handled by step().
     std::string reopen(const sync::SignInOffer& offer);
-    const sync::SignInOffer* codeAsk() const;
-    const sync::SecretValue& typedCode() const { return typed_; }
-    void typeCode(std::string_view text);
-    void submitCode();
-    void dismissCode();
-    void askCodeAgain(std::uint64_t id);
-    bool codeSent(std::uint64_t id) const { return codeSent_.contains(id); }
-
-    std::function<std::pair<sync::SessionId, std::string>()> activeTab;
     bool gateOpen() const { return gate_ != nullptr; }
 
     // The paste of a vendor's code (sync/signin.h signsInByPastedCode; models/SignInPaste.tla Paste): the offer this

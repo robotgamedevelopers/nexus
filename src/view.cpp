@@ -1898,6 +1898,8 @@ struct Builder {
         style.place.flex = PrKitFlex_Fixed;
         prKitImage(kit, parent, {.key = prHashMixKeys(std::hash<std::string>{}(paragraph.image), session),
             .image = picture.source}, style);
+    }
+
     struct QuoteStyle { bool marks = false; float width = 3; };
 
     QuoteStyle quoteStyle() const {

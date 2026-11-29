@@ -56,7 +56,7 @@ void stateFile() {
 }
 
 void drafts() {
-    Model model({AIInfo{"alex", "m"}, AIInfo{"emma", "m"}, AIInfo{"f1", "m"}}, true);
+    Model model({AIInfo{"alex", "m"}, AIInfo{"emma", "m"}, AIInfo{"f1", "m"}}, {"board"});   // a dashboard tab first
     model.add_terminal();
     model.set_draft(1, "unsent to alex");
     model.set_draft(3, "held part");

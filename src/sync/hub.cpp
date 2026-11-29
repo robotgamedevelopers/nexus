@@ -14,10 +14,6 @@
 
 namespace nexus::sync {
 
-static std::uint64_t quotaNowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 const char* const kReceived = "(received)";
 const char* const kDefaultHarness = "claude";
 
