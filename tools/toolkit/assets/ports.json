@@ -474,26 +474,26 @@
   {
     "tool": "fleet",
     "verb": "audit",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet audit",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "check",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_tools check fleet",
+    "scope": "Checks the packaged controller; no connection to hosts",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "ci-rules",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet ci-rules",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
@@ -506,18 +506,18 @@
   {
     "tool": "fleet",
     "verb": "github-runners",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet github-runners",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "health",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet health",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
@@ -530,26 +530,26 @@
   {
     "tool": "fleet",
     "verb": "install",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet install",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "join",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet join",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "netwatch",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet netwatch",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
@@ -562,34 +562,34 @@
   {
     "tool": "fleet",
     "verb": "postgres",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet postgres",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "prompt",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet prompt",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "push-guard",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet push-guard",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "redis",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet redis",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
@@ -602,42 +602,42 @@
   {
     "tool": "fleet",
     "verb": "runner-packages",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet runner-packages",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "sdk-toolchain",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet sdk-toolchain",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "seat",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet seat",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "secrets-refresh",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet secrets-refresh",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "services",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet services",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
@@ -650,18 +650,18 @@
   {
     "tool": "fleet",
     "verb": "ssh-names",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet ssh-names",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
     "verb": "tailscale",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet tailscale",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "fleet",
@@ -674,10 +674,10 @@
   {
     "tool": "fleet",
     "verb": "windows-runners",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "partial",
+    "nexus": "nexus_tools plan fleet windows-runners",
+    "scope": "Offline task plan with bundled roles and sample inventory",
+    "evidence": "tests/driver/fleet_package.py"
   },
   {
     "tool": "reserve",

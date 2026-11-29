@@ -1,5 +1,14 @@
 # Installed builds
 
+Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
+`nexus-roadmap` and `nexus-cairn` beside the server, with each tool's `LICENSE` as
+`nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
+commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on demand.
+Stage the Nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
+The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand.
+
+For the fleet controller stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`. The packager verifies the wheel digest, reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`.
+
 How nexus-server keeps the builds it runs from: each one immutable, complete, and switched to in one atomic rename.
 This is placement, layer 2 of replacing a running server with a new build (docs/roadmap.sexp, `takeover-placement`):
 it places builds and switches between them, and never starts, stops or signals a server, writes a service file or

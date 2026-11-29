@@ -86,32 +86,32 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | pending | — | Unavailable | Inventory only |
-| `check` | pending | — | Unavailable | Inventory only |
-| `ci-rules` | pending | — | Unavailable | Inventory only |
+| `audit` | partial | nexus_tools plan fleet audit | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `check` | adapted | nexus_tools check fleet | Checks the packaged controller; no connection to hosts | tests/driver/fleet_package.py |
+| `ci-rules` | partial | nexus_tools plan fleet ci-rules | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 | `commit-guard` | adapted | nexus_config fleet commit-guard | Current project, one commit or explicit range, operator rules | tests/driver/config_package.py |
-| `github-runners` | pending | — | Unavailable | Inventory only |
-| `health` | pending | — | Unavailable | Inventory only |
+| `github-runners` | partial | nexus_tools plan fleet github-runners | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `health` | partial | nexus_tools plan fleet health | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `install` | pending | — | Unavailable | Inventory only |
-| `join` | pending | — | Unavailable | Inventory only |
-| `netwatch` | pending | — | Unavailable | Inventory only |
+| `install` | partial | nexus_tools plan fleet install | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `join` | partial | nexus_tools plan fleet join | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `netwatch` | partial | nexus_tools plan fleet netwatch | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 | `plays` | available | nexus_tools plays | Read-only bundled data | tools/toolkit/check_ports.py |
-| `postgres` | pending | — | Unavailable | Inventory only |
-| `prompt` | pending | — | Unavailable | Inventory only |
-| `push-guard` | pending | — | Unavailable | Inventory only |
-| `redis` | pending | — | Unavailable | Inventory only |
+| `postgres` | partial | nexus_tools plan fleet postgres | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `prompt` | partial | nexus_tools plan fleet prompt | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `push-guard` | partial | nexus_tools plan fleet push-guard | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `redis` | partial | nexus_tools plan fleet redis | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 | `rented` | available | nexus_config fleet rented | Read-only shared rental records | tests/driver/config_package.py |
-| `runner-packages` | pending | — | Unavailable | Inventory only |
-| `sdk-toolchain` | pending | — | Unavailable | Inventory only |
-| `seat` | pending | — | Unavailable | Inventory only |
-| `secrets-refresh` | pending | — | Unavailable | Inventory only |
-| `services` | pending | — | Unavailable | Inventory only |
+| `runner-packages` | partial | nexus_tools plan fleet runner-packages | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `sdk-toolchain` | partial | nexus_tools plan fleet sdk-toolchain | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `seat` | partial | nexus_tools plan fleet seat | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `secrets-refresh` | partial | nexus_tools plan fleet secrets-refresh | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `services` | partial | nexus_tools plan fleet services | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 | `show` | available | nexus_tools show | Read-only bundled data | tools/toolkit/check_ports.py |
-| `ssh-names` | pending | — | Unavailable | Inventory only |
-| `tailscale` | pending | — | Unavailable | Inventory only |
+| `ssh-names` | partial | nexus_tools plan fleet ssh-names | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `tailscale` | partial | nexus_tools plan fleet tailscale | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 | `up` | pending | — | Unavailable | Inventory only |
-| `windows-runners` | pending | — | Unavailable | Inventory only |
+| `windows-runners` | partial | nexus_tools plan fleet windows-runners | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
 
 ## nova-reserve
 
