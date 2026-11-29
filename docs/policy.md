@@ -214,7 +214,15 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws across the transcript's width. A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+
+`/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
+handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
+window keeps what a quit would lose: every AI tab's unsent draft and held message (through the kept drafts), the
+selected tab, the layout and the terminals, whether the overlay showed, and a normal window's place. The old window
+ends only once the new one is up; if the new one cannot start, the old one stays and says why. An applied bundle from
+before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. Not
+supported on Windows and iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active

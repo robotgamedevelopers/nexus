@@ -242,6 +242,8 @@ struct View {
     bool dialogVisible = false, savingPower = false;
     double lastInput = -100;
     std::function<void(bool)> setQuiet;
+    // /restart (client_restart.h): quits this window and starts it again; unset where that is not supported.
+    std::function<void()> restartClient;
     ChatMarkdownCache markdown;
     // The images AI replies name by path (reply_images.h): asked of the server by the host (frame_host.cpp), drawn here.
     ReplyImages images;

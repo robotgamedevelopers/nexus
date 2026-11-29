@@ -2,7 +2,9 @@
 // fed events as the window would feed them, with the model checked after each. Frames carry a
 // made-up clock (from 1000 s), never the real one. Text is set in the system's fonts, so these are functional tests.
 
+#include <algorithm>
 #include <cstdio>
+#include <sstream>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -3246,6 +3248,85 @@ void aTerminalThatCannotStartLeavesNoTab() {
 
 // Terminals stand after the AIs: a drag across the zones changes nothing; a drag among terminals reorders them;
 // Command-digits follow positions.
+// /restart reaches the window's restart seam (main.cpp, client_restart.h) and is never sent; the command leaves no draft
+// behind, the other tabs keep theirs, and where the window cannot restart it says so.
+void slashRestartRestartsTheWindowOnly() {
+    Harness h;
+    int restarts = 0;
+    h.view.restartClient = [&] { ++restarts; };
+    h.model.set_draft(1, "emma's unsent words");
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(restarts == 1 && h.active().draft.empty() && h.active().transcript.empty() && h.active().queue.empty());
+    CHECK(h.model.tab(1).draft == "emma's unsent words");
+    h.type("  /restart  ");
+    h.enter(style::kCommand);
+    h.frame();
+    CHECK(restarts == 2 && h.active().draft.empty());
+    // Anything after it is refused with a line that says what /restart does, and the draft stays.
+    h.type("/restart now");
+    h.enter();
+    h.frame();
+    CHECK(restarts == 2 && h.active().draft == "/restart now" && h.active().transcript.empty());
+    CHECK(h.view.problem.find("never the server") != std::string::npos);
+    h.model.set_draft(h.model.active(), {});
+    // A window with no restart (iOS, Windows) says so cleanly.
+    h.view.restartClient = nullptr;
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(h.active().draft.empty() && h.active().transcript.empty());
+    CHECK(h.view.problem.find("not supported here") != std::string::npos);
+}
+
+// /help is Markdown in sections: an intro, then headings each over a two-column table, one row per key or command,
+// and no line a run-on of several. /restart is among the commands, saying it restarts the window only.
+void helpReadsAsSections() {
+    Harness h;
+    h.type("/help");
+    h.enter();
+    h.frame();
+    h.frame();
+    const std::string& help = h.view.helpText;
+    CHECK(help.starts_with("## Nexus help\n"));
+    std::vector<std::string> headings;
+    std::size_t rows = 0, longest = 0;
+    bool inTable = false;
+    std::istringstream lines(help);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.starts_with("### ")) {
+            headings.push_back(line.substr(4));
+            inTable = false;
+        } else if (line.starts_with("|")) {
+            CHECK(line.ends_with("|"));
+            if (!inTable) {
+                // Each table opens right below its heading: a header row, then the alignment row.
+                CHECK(!headings.empty());
+                inTable = true;
+            } else if (line != "|:--|:--|") {
+                ++rows;
+                longest = std::max(longest, line.size());
+            }
+        } else {
+            CHECK(!inTable || line.empty());
+            inTable = false;
+        }
+    }
+    CHECK((headings == std::vector<std::string>{"Slash commands", "Window and overlay", "Tabs",
+                                                "Prompt and transcript", "Editing the prompt"}));
+    CHECK(rows >= 40 && longest < 300);
+    CHECK(help.find("| `/restart` | ") != std::string::npos);
+    CHECK(help.find("never the server or any AI's session") != std::string::npos);
+    for (const char* word : {"/goal <text>", "/login", "Command+Escape", "Shift+Enter", "PageUp",
+                             "Command+Shift+ArrowLeft", "Scroll the transcript", "⌘+ / ⌘−", "Focus protection"})
+        CHECK(help.find(word) != std::string::npos);
+    // It renders as headings over tables: the heading text, and the command in a cell of its own.
+    CHECK(h.view.helpTab == h.active().id);
+    CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "Editing the prompt"));
+    CHECK(h.hasText(h.view.transcript, "/restart"));
+}
+
 void dragsStayInTheirZone() {
     Harness h;
     h.commandT();   // 2
@@ -4144,7 +4225,7 @@ int main(int argc, char** argv) {
         CHECK(h.view.helpText.find("Scroll the transcript") != std::string::npos);
         CHECK(h.view.helpText.find("⌘+ / ⌘−") != std::string::npos);
         CHECK(h.view.helpText.find("/login") != std::string::npos);
-        CHECK(h.hasText(h.view.transcript, "Keyboard actions") && h.hasText(h.view.transcript, "/goal <text>"));
+        CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "/goal <text>"));
         h.model.append(h.model.active(), {EntryKind::Notice, "local history"});
         h.model.set_draft(h.model.active(), "/clear");
         h.frame();
@@ -4502,6 +4583,8 @@ int main(int argc, char** argv) {
     aTerminalThatCannotStartLeavesNoTab();
     aTerminalWithNoShellShowsItsLine();
     dragsStayInTheirZone();
+    slashRestartRestartsTheWindowOnly();
+    helpReadsAsSections();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

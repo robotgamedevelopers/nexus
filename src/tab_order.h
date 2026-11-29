@@ -272,8 +272,14 @@ public:
     // `store` with its update handed to this thread: every change is made, in the order given, none dropped for a
     // newer one (each is a change, not the whole file). A change that fails is logged on stderr with its cause.
     KeptDraftsStore wrap(KeptDraftsStore store);
-    // Waits until every write handed over so far is made.
+    // Waits until every write handed over so far is made. Not while held.
     void flush();
+    // A restarting window's (client_restart.h): hold makes no write until resume, which makes the waiting ones; discard
+    // drops every waiting write and every later one, so the window that ends after a restart writes nothing over what
+    // the new window reads.
+    void hold();
+    void resume();
+    void discard();
 
 private:
     struct Impl;
