@@ -6,7 +6,7 @@ import time
 import uuid
 import logging
 
-from .catalog import acp_catalog, discover
+from .catalog import acp_catalog, acp_option, acp_values, discover
 from .codex_account import PERSONAL_PAID_PLANS
 from pathlib import Path
 
@@ -217,6 +217,33 @@ async def codex(rpc, turn):
             return
 
 
+async def acp_efforts(rpc, sid, configs):
+    """An ACP session lists the effort levels of its current model only, and Antigravity's differ by model (Gemini 4
+    Neon has xhigh, Carbon stops at high, an orchestrator has none). Select each other model in turn, read the levels
+    its reply lists, then select the session's own model again. Returns the levels by model, None when the session
+    has no model choice, and the configOptions as the session last reported them."""
+    model = acp_option(configs, "model")
+    original = (model or {}).get("currentValue")
+    if not isinstance((model or {}).get("id"), str) or not isinstance(original, str):
+        return None, configs
+    efforts = {original: list(acp_values((acp_option(configs, "effort") or {}).get("options", [])))}
+    last = configs
+    for value in list(acp_values(model.get("options", [])))[:32]:
+        if value in efforts or not isinstance(value, str):
+            continue
+        reply = await rpc.call("session/set_config_option", {"sessionId": sid, "configId": model["id"], "value": value})
+        last = reply.get("configOptions") if isinstance(reply, dict) else None
+        if not isinstance(last, list):
+            raise ValueError("The ACP session did not report its options after a model change.")
+        efforts[value] = list(acp_values((acp_option(last, "effort") or {}).get("options", [])))
+    if last is not configs:
+        reply = await rpc.call("session/set_config_option", {"sessionId": sid, "configId": model["id"], "value": original})
+        last = reply.get("configOptions") if isinstance(reply, dict) else None
+        if not isinstance(last, list):
+            raise ValueError("The ACP session did not report its options after a model change.")
+    return efforts, last
+
+
 async def acp(rpc, turn):
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
@@ -243,9 +270,11 @@ async def acp(rpc, turn):
         turn.resume,
         turn.missing,
     )
+    # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
-        first = acp_catalog(turn.harness, result)
-        turn.model = turn.model or first
+        if turn.harness != "antigravity":
+            first = acp_catalog(turn.harness, result)
+            turn.model = turn.model or first
     except (OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", turn.harness)
     # ACP load can replay old transcript updates before the response.
@@ -278,17 +307,24 @@ async def acp(rpc, turn):
         if getattr(turn, "roadmap", None):
             rpc.project_methods.add(roadmap_tool.NAME)
         rpc.project_session = sid
+    configs = result.get("configOptions", [])
+    known = True
+    if turn.harness == "antigravity":
+        try:
+            efforts, configs = await acp_efforts(rpc, sid, configs)
+            # The first model listed is the catalog's default, as for the other harnesses.
+            first = acp_catalog(turn.harness, result, efforts)
+            turn.model = turn.model or first
+        except (Failure, OSError, ValueError, KeyError, TypeError):
+            # The catalog stays as last written. The session may be left on any model it was selecting, so the
+            # turn's model, or else the session's own, is selected again below.
+            logging.warning("antigravity did not report the effort levels of each model")
+            turn.model = turn.model or (acp_option(result.get("configOptions", []), "model") or {}).get("currentValue")
+            known = False
     if turn.model:
-        choice = next(
-            (
-                c
-                for c in result.get("configOptions", [])
-                if c.get("category") == "model" or c.get("id") == "model"
-            ),
-            None,
-        )
+        choice = acp_option(configs, "model")
         if choice:
-            current = choice.get("currentValue")
+            current = choice.get("currentValue") if known else None
             offered = {opt.get("value") for opt in choice.get("options", [])}
             uses_family_default = (
                 turn.model.isalpha()
@@ -297,23 +333,25 @@ async def acp(rpc, turn):
                 and current.startswith(turn.model + "-")
             )
             if current != turn.model and not uses_family_default:
-                await rpc.call(
+                reply = await rpc.call(
                     "session/set_config_option",
                     {"sessionId": sid, "configId": choice["id"], "value": turn.model},
                 )
+                # The effort levels a session lists are those of its model as it is now.
+                if isinstance(reply, dict) and isinstance(reply.get("configOptions"), list):
+                    configs = reply["configOptions"]
         else:
             await rpc.call("session/set_model", {"sessionId": sid, "modelId": turn.model})
     if turn.effort:
-        config = next(
-            (
-                c
-                for c in result.get("configOptions", [])
-                if c.get("category") == "thought_level" or c.get("id") in {"reasoning_effort", "effort"}
-            ),
-            None,
-        )
+        config = acp_option(configs, "effort")
+        name = "Antigravity" if turn.harness == "antigravity" else "This ACP session"
         if not config:
-            raise Failure("This ACP session does not expose reasoning effort.")
+            raise Failure(f"{name} has no effort levels for {turn.model or 'this model'}; it runs at the model's own.",
+                          "other")
+        levels = list(acp_values(config.get("options", [])))
+        if levels and turn.effort not in levels:
+            raise Failure(f"{name} offers {', '.join(levels)} effort for {turn.model or 'this model'}, not {turn.effort}.",
+                          "other")
         await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )

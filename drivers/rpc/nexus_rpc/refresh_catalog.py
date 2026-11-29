@@ -33,7 +33,11 @@ async def account_catalog(provider, binary, home):
                 if provider == "grok" and any(a.get("id") == "cached_token" for a in init.get("authMethods", [])):
                     await rpc.call("authenticate", {"methodId":"cached_token", "_meta":{"headless":True}})
                 result = await rpc.call("session/new", {"cwd":str(room), "mcpServers":[]})
-                acp_catalog(provider, result)
+                efforts = None
+                if provider == "antigravity":
+                    from .backends import acp_efforts
+                    efforts, _ = await acp_efforts(rpc, result["sessionId"], result.get("configOptions", []))
+                acp_catalog(provider, result, efforts)
             else:
                 await rpc.call("initialize", {"clientInfo":{"name":"nexus","version":"1"}, "capabilities":{"experimentalApi":True}})
                 await rpc.notify("initialized", {})

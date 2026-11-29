@@ -952,7 +952,7 @@ public:
 void conversation_commands() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {
-            return R"({"default":"m0","models":{"m0":["low"],"m1":["high"]}})";
+            return R"({"default":"m0","models":{"m0":["low"],"m1":["high"],"m2":[]}})";
         }
     } responder;
     MemoryStore store;
@@ -969,6 +969,12 @@ void conversation_commands() {
     CHECK(send("/model m1") && store.find(1)->info.model == "m1");
     CHECK(send("/effort high") && store.find(1)->info.effort == "high");
     CHECK(send("/effort low") && store.find(1)->info.effort == "high");
+    // A model the harness lists with no effort levels says so, rather than that the harness reported none.
+    const auto said = [&](const char* text) { return store.find(1)->transcript.back()->text.starts_with(text); };
+    CHECK(send("/model m2 high") && store.find(1)->info.model == "m1" && said("m2 has no effort levels in "));
+    CHECK(send("/model m2") && store.find(1)->info.model == "m2" && store.find(1)->info.effort.empty());
+    CHECK(send("/effort high") && store.find(1)->info.effort.empty() && said("m2 has no effort levels in "));
+    CHECK(send("/model m1 high") && store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(send("remember me"));
     CHECK(send("/compact") && store.find(1)->driver.summary);
     CHECK(send("/clear"));
