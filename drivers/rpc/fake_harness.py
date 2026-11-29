@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -151,7 +152,7 @@ for line in sys.stdin:
             check_context(parts[0]["text"])
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
-        assert prompt in ("Example?", "hold")
+        assert prompt in ("Example?", "hold", "hold-tool")
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
@@ -165,7 +166,11 @@ for line in sys.stdin:
                 event(notification["method"], **notification["params"])
             print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
             continue
-        if prompt == "hold":
+        if prompt == "hold-tool":
+            # A tool command started in a process group of its own, as Codex starts a shell command.
+            tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+            (home / "tool-pid").write_text(str(tool.pid))
+        if prompt in ("hold", "hold-tool"):
             time.sleep(50)
         if m == "session/prompt":
             event(

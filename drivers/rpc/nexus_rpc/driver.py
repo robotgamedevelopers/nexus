@@ -42,6 +42,44 @@ def error(code, cause, *, account=None, **fields):
     )
 
 
+def process_tree(table, root):
+    """The processes below `root` in a process table of (pid, ppid, pgid) rows: each pid with its process group."""
+    children = {}
+    for pid, ppid, pgid in table:
+        children.setdefault(ppid, []).append((pid, pgid))
+    found, todo = {}, [root]
+    while todo:
+        for pid, pgid in children.get(todo.pop(), []):
+            if pid not in found and pid != root:
+                found[pid] = pgid
+                todo.append(pid)
+    return found
+
+
+def harness_tree(root):
+    """The harness's processes as they stand, read before it is ended: a tool command a harness starts in a process
+    group of its own (as Codex and Claude Code start their shell commands) is out of reach of the harness's group, and
+    once the harness exits it belongs to no one."""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=5,
+                         check=False).stdout
+    rows = [tuple(int(f) for f in line.split()) for line in out.splitlines() if len(line.split()) == 3]
+    return process_tree(rows, root)
+
+
+def end_tree(tree, keep=()):
+    """SIGKILL to every process group in `tree` and every process in it, but the groups in `keep` (the driver's own)."""
+    for pgid in sorted(set(tree.values()) - {0, 1, *keep}):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for pid in tree:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 class Rpc:
     def __init__(self, proc):
         self.proc = proc
@@ -315,6 +353,15 @@ class Turn:
             )
         finally:
             if proc is not None:
+                # A stopped turn ends its tool commands too: the harness's processes are read while it still holds
+                # them, and every group among them is ended once the harness is, so that a shell command running in
+                # a group of its own does not outlive the turn (models/TurnStop.tla StopEndsTools).
+                tree = {}
+                if outcome == "stopped" or self.abandoned:
+                    try:
+                        tree = await asyncio.to_thread(harness_tree, proc.pid)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        tree = {}
                 # Allow the provider to persist a completed or interrupted turn before reaping it.
                 try:
                     async with asyncio.timeout(1):
@@ -327,7 +374,17 @@ class Turn:
                         os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    await proc.communicate()
+                    # The tools go before the reaping: one holding the harness's output open would keep that from
+                    # ever reaching its end, and the turn from its done.
+                    end_tree(tree, keep=(os.getpgrp(),))
+                    try:
+                        async with asyncio.timeout(2):
+                            await proc.communicate()
+                    except TimeoutError:
+                        # Something outside the harness's processes still holds its output: the harness is dead,
+                        # and the turn ends without waiting for that.
+                        proc._transport.close()
+                end_tree(tree, keep=(os.getpgrp(),))
             await resources.aclose()
             if not self.abandoned:
                 # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
