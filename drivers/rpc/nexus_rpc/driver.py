@@ -426,7 +426,7 @@ async def serve(args):
                 else:
                     raise ValueError("Invalid fleet config binding")
                 if args.reserve and principal:
-                    args.reserve += (principal,)
+                    args.reserve += (principal, args.cwd)
                 for name in ("toolkit", "sandbox"):
                     path = msg.get(name)
                     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):
