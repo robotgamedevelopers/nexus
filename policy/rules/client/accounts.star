@@ -46,7 +46,7 @@ def describe(window, state, config):
     if names:
         index = names.index(highlighted) if highlighted in names else 0
         steps = {"next": 1, "previous": -1, "open": 0}
-        opening = config.get("account_picker_shortcuts", {"Command+ArrowUp": "previous", "Command+ArrowDown": "next"})
+        opening = config.get("account_picker_shortcuts", {})
         def bind(chord, command):
             if command in steps:
                 target = names[(index + (steps[command] if visible else 0)) % len(names)]
@@ -59,8 +59,7 @@ def describe(window, state, config):
             bind(chord, command)
         if visible:
             for chord, command in config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}).items():
-                if chord != "Enter" or not prompt_command or opened:
-                    bind(chord, command)
+                bind(chord, command)
         elif signed_out and not prompt_command:
             bindings["Enter"] = ["account_action", "reveal"]
     window["shortcuts"] = [b for b in window["shortcuts"] if b[1] != "account_picker" and b[0] not in bindings] + [[key] + action for key, action in bindings.items()]

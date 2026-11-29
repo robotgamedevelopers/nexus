@@ -332,7 +332,7 @@ public:
         hOpts.adopted_pid_out = &resumedPid_;
         handover::Result hr;
         const int rc = handover::command(serverDir_, {"resume"}, hOpts, hr);
-        if (rc == handover::kExitOk || rc == handover::kExitRolledBack) {
+        if (rc == handover::kExitOk || rc == handover::kExitRolledBack || rc == handover::kExitDeferred) {
             return Status::ok();
         }
         if (!lockAlreadyHeld && rc == handover::kExitBusy) {
@@ -1953,6 +1953,40 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     std::unique_ptr<handover::PlacementPort> placement = handover::makeBuildsPlacement(serverDir, bOpts);
     std::unique_ptr<HandoverGate> gate = makePosixHandoverGate(serverDir, runOpts.now_ms, runOpts.sleep_ms);
     std::unique_ptr<ChildPort> child = makePosixChildPort(serverDir, runOpts.now_ms, runOpts.sleep_ms);
+
+    // A supervisor that is not the job of the launch agent running this server starts none of its own: it asks the
+    // agent (server/launch_agent.h), so the server runs in the person's gui session, never in the one that ran this
+    // command (an ssh session's, whose keychain is locked).
+    if (!statusOnly && !runOpts.stop_requested) {
+        const launch::Launcher launcher(runOpts.launch ? *runOpts.launch : launch::defaultSeam(home));
+        if (const std::optional<std::string> label = launcher.agentToStart(serverDir, launcher.seam().home)) {
+            const std::string sdir = trimTrailingSlash(serverDir) + "/" + kSuperviseDir;
+            if (hasStoppedMarker(*fs, sdir) && !runOpts.clear_stopped_on_start) {
+                r.out.push_back("stopped by `nexus-server stop`; `nexus-server supervise --start` starts it through "
+                                "its launch agent " + *label);
+                r.exit = kExitOk;
+                return r.exit;
+            }
+            if (runOpts.clear_stopped_on_start) {
+                const Status cs = clearStoppedMarker(*fs, sdir);
+                if (!cs.is_ok() && cs.code() != Status::Code::NotFound) {
+                    r.err.push_back(cs.message());
+                    r.exit = kExitFailed;
+                    return r.exit;
+                }
+            }
+            std::string why;
+            if (!launcher.kickstart(*label, &why)) {
+                r.err.push_back(why);
+                r.exit = kExitFailed;
+                return r.exit;
+            }
+            r.out.push_back("started through its launch agent " + *label + " (" +
+                            launch::serviceTarget(launcher.seam().uid, *label) + ")");
+            r.exit = kExitOk;
+            return r.exit;
+        }
+    }
 
     if (!statusOnly && !runOpts.stop_requested) {
         gSuperviseStop = 0;

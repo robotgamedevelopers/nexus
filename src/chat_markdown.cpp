@@ -16,25 +16,33 @@ struct Writer {
     int strong = 0, emphasis = 0, code = 0, codeBlock = 0, quote = 0;
     unsigned heading = 0;
     bool preserveBreaks = false;
+    bool merge = true;          // a run of the same look takes the next text; off, each text is a run of its own
     bool newParagraph = true;
-    unsigned cells = 0;
+    bool inTable = false;
+
+    bool inImage = false;       // inside a path image: its description goes to its alt, not the text
+    std::string alt;
 
     void put(std::string_view text) {
         if (text.empty()) return;
-        if (newParagraph) {
+        if (inImage) {
+            alt.append(text);
+            return;
+        }
+        if (newParagraph && !inTable) {
             paragraphs.emplace_back();
             newParagraph = false;
             auto& paragraph = paragraphs.back();
             paragraph.depth = lists.size();
             paragraph.marker.swap(marker);
-            if (quote) paragraph.runs.push_back({"│ ", PrKitTextRole_Body, {}});
+            if (quote) paragraph.runs.push_back({"│ ", PrKitTextRole_Body, {}, false, true});
 
         }
         const auto role = code || codeBlock ? PrKitTextRole_Mono : heading == 1 ? PrKitTextRole_Title :
             heading ? PrKitTextRole_Heading : strong ? PrKitTextRole_Strong :
             emphasis ? PrKitTextRole_BodyItalic : PrKitTextRole_Body;
-        auto& runs = paragraphs.back().runs;
-        if (!runs.empty() && runs.back().role == role && runs.back().href == href && runs.back().inlineCode == (code > 0)) runs.back().text.append(text);
+        auto& runs = inTable ? paragraphs.back().tableRows.back().back().runs : paragraphs.back().runs;
+        if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href && runs.back().inlineCode == (code > 0)) runs.back().text.append(text);
         else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0});
     }
 
@@ -84,9 +92,20 @@ struct Writer {
                 list.columns = std::max(list.columns, columns);
             } else marker.clear();
             break;
-        case PrMarkdownNodeKind_TableRow: newParagraph = true; cells = 0; break;
+        case PrMarkdownNodeKind_Table:
+            if (enter) paragraphs.emplace_back();
+            inTable = enter;
+            newParagraph = true;
+            break;
+        case PrMarkdownNodeKind_TableRow:
+            if (enter) paragraphs.back().tableRows.emplace_back();
+            break;
         case PrMarkdownNodeKind_TableCell:
-            if (enter && cells++) put("   │   ");
+            if (enter) {
+                auto& cell = paragraphs.back().tableRows.back().emplace_back();
+                cell.align = static_cast<PrKitTextAlign>(s.alignment == PrMarkdownAlignment_Right ? PrKitTextAlign_End :
+                    s.alignment == PrMarkdownAlignment_Center ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+            }
             if (s.header) strong += delta;
             break;
         case PrMarkdownNodeKind_SoftBreak: if (enter) put(preserveBreaks ? "\n" : " "); break;
@@ -100,7 +119,20 @@ struct Writer {
             break;
         }
         case PrMarkdownNodeKind_Image:
-            if (!enter && s.destination.size) {
+            // A local file by its absolute path: its own paragraph, the image itself (the server reads it).
+            if (s.destination.size && s.destination.data[0] == '/' && (enter || inImage)) {
+                if (enter) {
+                    inImage = true;
+                    alt.clear();
+                } else {
+                    inImage = false;
+                    paragraphs.emplace_back();
+                    auto& p = paragraphs.back();
+                    p.image.assign(s.destination.data, s.destination.size);
+                    p.alt.swap(alt);
+                    newParagraph = true;
+                }
+            } else if (!enter && s.destination.size) {
                 put(" ("); put({s.destination.data, s.destination.size}); put(")");
             }
             break;
@@ -111,13 +143,7 @@ struct Writer {
 
 } // namespace
 
-const ChatMarkdown& ChatMarkdownCache::get(std::string_view source, bool preserveBreaks) {
-    const auto found = std::find_if(messages_.begin(), messages_.end(),
-        [&](const Message& message) { return message.source == source && message.preserveBreaks == preserveBreaks; });
-    if (found != messages_.end()) {
-        messages_.splice(messages_.begin(), messages_, found);
-        return messages_.front().paragraphs;
-    }
+ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, bool merge) {
     PrMarkdownOptions options{};
     options.extensions = PrMarkdownExtensionFlag_TaskLists | PrMarkdownExtensionFlag_Tables | PrMarkdownExtensionFlag_Autolinks;
     options.rawHtml = PrMarkdownRawHtml_Escape;
@@ -126,9 +152,85 @@ const ChatMarkdown& ChatMarkdownCache::get(std::string_view source, bool preserv
     prMarkdownParse(doc.get(), {source.data(), source.size()});
     Writer writer;
     writer.preserveBreaks = preserveBreaks;
+    writer.merge = merge;
     prMarkdownWalk(doc.get(), 0, prMarkdownBlockCount(doc.get()),
         [](void* out, const PrMarkdownStep* step) { static_cast<Writer*>(out)->visit(*step); }, &writer);
-    messages_.push_front({std::string(source), std::move(writer.paragraphs), preserveBreaks});
+    return std::move(writer.paragraphs);
+}
+
+std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source) {
+    std::vector<ChatSourceRun> out;
+    size_t at = 0;
+    const auto add = [&](size_t start, size_t end, const ChatRun& run) {
+        if (start < end) out.push_back({start, end, run.role, run.inlineCode, run.href});
+    };
+    const auto place = [&](const std::vector<ChatRun>& runs) {
+        for (const auto& run : runs) {
+            if (run.text.empty() || run.decoration) continue;
+            const auto found = source.find(run.text, at);
+            if (found != source.npos) {
+                at = found + run.text.size();
+                add(found, at, run);
+                continue;
+            }
+            // A text the parse changed (an escape's backslash gone, an entity decoded, a code span's edge space
+            // trimmed): its characters in order, the source's others between them markup. Given up past a bound, so
+            // that a text the source does not hold at all (a quote's bar) costs little and moves nothing.
+            const size_t bound = 16 + 8 * run.text.size();
+            std::vector<std::pair<size_t, size_t>> pieces;
+            size_t i = at, skipped = 0, from = std::string_view::npos;
+            bool whole = true;
+            for (const char c : run.text) {
+                while (i < source.size() && source[i] != c && skipped <= bound) {
+                    if (from != std::string_view::npos) { pieces.push_back({from, i}); from = std::string_view::npos; }
+                    ++i;
+                    ++skipped;
+                }
+                if (i >= source.size() || skipped > bound) { whole = false; break; }
+                if (from == std::string_view::npos) from = i;
+                ++i;
+            }
+            if (!whole) continue;
+            if (from != std::string_view::npos) pieces.push_back({from, i});
+            for (const auto& [start, end] : pieces) add(start, end, run);
+            at = i;
+        }
+    };
+    for (const auto& paragraph : paragraphs) {
+        place(paragraph.runs);
+        for (const auto& row : paragraph.tableRows)
+            for (const auto& cell : row) place(cell.runs);
+    }
+    return out;
+}
+
+std::vector<ChatSourceRun> chatSourceRuns(std::string_view source, bool preserveBreaks) {
+    return chatSourceRuns(parseChatMarkdown(source, preserveBreaks, false), source);
+}
+
+std::vector<ChatLink> chatLinks(const ChatMarkdown& paragraphs, std::string_view source) {
+    std::vector<ChatLink> links;
+    for (auto& run : chatSourceRuns(paragraphs, source))
+        if (!run.href.empty()) links.push_back({run.start, run.end, std::move(run.href)});
+    return links;
+}
+
+std::vector<ChatLink> chatLinks(std::string_view source, bool preserveBreaks) {
+    // A link the bubbles show is an http or https destination (Writer::visit): written out, from a www autolink, or
+    // through an entity. Text with none of those has none, and is not parsed.
+    if (source.find("http") == source.npos && source.find("www.") == source.npos && source.find('&') == source.npos)
+        return {};
+    return chatLinks(parseChatMarkdown(source, preserveBreaks, false), source);
+}
+
+const ChatMarkdown& ChatMarkdownCache::get(std::string_view source, bool preserveBreaks) {
+    const auto found = std::find_if(messages_.begin(), messages_.end(),
+        [&](const Message& message) { return message.source == source && message.preserveBreaks == preserveBreaks; });
+    if (found != messages_.end()) {
+        messages_.splice(messages_.begin(), messages_, found);
+        return messages_.front().paragraphs;
+    }
+    messages_.push_front({std::string(source), parseChatMarkdown(source, preserveBreaks), preserveBreaks});
     if (messages_.size() > 32) messages_.pop_back();
     return messages_.front().paragraphs;
 }

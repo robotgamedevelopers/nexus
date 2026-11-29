@@ -14,13 +14,17 @@
 #   FAULTY      with WALK: send walks the test-only model with a faulty send, queue the one with a faulty queue,
 #               move the one whose move_tab leaves active behind, queue-cap the one whose queue drops its oldest past
 #               four, send-trim the one whose send strips trailing spaces, send-dedup the one whose send of the
-#               text just sent appends nothing, close the one whose close_tab removes an AI, sprint-move the one
-#               whose move_tab puts the sprint tab among the AIs, sprint-close the one whose close_tab removes the
-#               sprint tab, close-fallback the one whose close of the active tab ignores the selection history,
-#               remove-ai (with CHURN) the one whose remove_ai leaves the tab's id in the history;
+#               text just sent appends nothing, close the one whose close_tab removes an AI, board-move the one
+#               whose move_tab puts a dashboard among the AIs, board-close the one whose close_tab removes a
+#               dashboard, close-fallback the one whose close of the active tab ignores the selection history,
+#               remove-ai (with CHURN) the one whose remove_ai leaves the tab's id in the history, add-board (with
+#               BOARDCHURN) the one whose add_dashboard puts the tab at the AIs' end, remove-board (with BOARDCHURN)
+#               the one whose remove_dashboard leaves the tab's id in the history;
 #               for label_walk, before the one that takes the label to return to at a session's first observation
-#   NOSPRINT    with WALK: ON walks a model made without the sprint tab
+#   BOARDS      with WALK: the constructor's dashboard list trace_walk makes the model with (--boards, 0 to 3; 1 unless
+#               given)
 #   CHURN       with WALK: ON walks the AIs coming and going (trace_walk --ais-churn)
+#   BOARDCHURN  with WALK: ON walks the dashboards coming and going (trace_walk --boards-churn)
 #   LINKWALK    optional, in place of WALK: tests/sync's link_walk program; it is run first and writes
 #               LinkTraceData.tla into WORK, with SEED, STEPS and WINDOWS (its windows), and FAULTY one of applier,
 #               mirror, tail, close or ensure
@@ -37,7 +41,7 @@
 #               AI taken out of ais.json and put back (supervisor_walk --ais-churn)
 #   DRIVERWALK  optional, in place of WALK: the Claude driver's walk (drivers/claude/dist/test/walk.js), run under
 #               NODE; it is run first and writes ClaudeDriverTraceData.tla into WORK, with SEED and STEPS, and FAULTY
-#               one of settings, refusal, latch
+#               one of settings, refusal, latch, secret, bus
 #   DRIVERTESTS optional, in place of WALK: the Claude driver's unit tests (drivers/claude/dist/test/unit/
 #               driver.test.js), run under NODE with NEXUS_DRIVER_TRACE set; they write ClaudeDriverTraceData.tla
 #               into WORK, the traces of every test that keeps to the model
@@ -47,6 +51,8 @@
 #               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
 #   SIGNWALK    optional, in place of WALK: tests/sync's signin_walk; it is run first and writes
 #               SignInTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of claim, callback, stray
+#   PASTEWALK   optional, in place of WALK: tests/sync's signin_paste_walk; it is run first and writes
+#               SignInPasteTraceData.tla into WORK, with SEED and STEPS, and FAULTY code
 #   ACCWALK     optional, in place of WALK: tests/accounts' accounts_walk; it is run first and writes
 #               AccountsTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of stay, harness, instance, limit
 #   RECONNECTWALK optional, in place of WALK: tests/sync's reconnect_walk; it is run first and writes
@@ -54,7 +60,8 @@
 #   RELAYWALK   optional, in place of WALK: tests/relay's relay_walk; it is run first and writes
 #               RelayLifeTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of resend, early-end, ack-delivered
 #   OVERLAYWALK optional, in place of WALK: tests/model's overlay_walk program; it is run first and writes
-#               OverlayTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of hide-unkeyed, hotkey-hides
+#               OverlayTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of hide-unkeyed, hotkey-hides,
+#               strand
 #   LOCKWALK    optional, in place of WALK: tests/model's lock_walk program; it is run first and writes
 #               ClientLockTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of stale, draw, idle
 #   TSWALK      optional, in place of WALK: the Tailscale shim's lifecycle module (src/tailscale/lifecycle), whose walk
@@ -62,6 +69,8 @@
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down
 #   GO          with TSWALK: a go command, 1.21 or newer
+#   IMAGEWALK   optional, in place of WALK: tests/model's reply_images_walk; it is run first and writes
+#               ReplyImagesTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of recheck, cap, retry
 #   NOCHECK_DEADLOCK  optional: ON passes -deadlock (TLC then does not report deadlock)
 #   WORKERS     optional: TLC's worker count (-workers), 2 unless given
 #   CAP         optional: the cap on the TLC run in seconds, 60 unless given; 0 for none (NEXUS_TLC_UNCAPPED)
@@ -193,10 +202,11 @@ if((DEFINED DRIVERWALK AND NOT "${DRIVERWALK}" STREQUAL "") OR (DEFINED DRIVERTE
     endif()
     if(DEFINED DRIVERWALK AND NOT "${DRIVERWALK}" STREQUAL "")
         set(walk_args "${DRIVERWALK}" "${SEED}" "${STEPS}")
-        if(FAULTY STREQUAL "settings" OR FAULTY STREQUAL "refusal" OR FAULTY STREQUAL "latch" OR FAULTY STREQUAL "secret")
+        if(FAULTY STREQUAL "settings" OR FAULTY STREQUAL "refusal" OR FAULTY STREQUAL "latch" OR FAULTY STREQUAL "secret"
+                OR FAULTY STREQUAL "bus")
             list(APPEND walk_args "--faulty-${FAULTY}")
         elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-            message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not settings, refusal, latch or secret")
+            message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not settings, refusal, latch, secret or bus")
         endif()
         execute_process(COMMAND "${NODE}" ${walk_args} "${WORK}/ClaudeDriverTraceData.tla"
             RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
@@ -312,6 +322,19 @@ elseif(DEFINED SIGNWALK AND NOT "${SIGNWALK}" STREQUAL "")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "signin_walk failed (${walk_rc}): ${walk_out}")
     endif()
+elseif(DEFINED PASTEWALK AND NOT "${PASTEWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}")
+    if(FAULTY STREQUAL "code")
+        list(APPEND walk_args "--faulty-code")
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not code")
+    endif()
+    execute_process(COMMAND "${PASTEWALK}" ${walk_args} "${WORK}/SignInPasteTraceData.tla"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "signin_paste_walk failed (${walk_rc}): ${walk_out}")
+    endif()
 elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
     if(FAULTY STREQUAL "turn" OR FAULTY STREQUAL "resume" OR FAULTY STREQUAL "queue" OR FAULTY STREQUAL "setting" OR
@@ -419,10 +442,10 @@ elseif(DEFINED LINKWALK AND NOT "${LINKWALK}" STREQUAL "")
     endif()
 elseif(DEFINED OVERLAYWALK AND NOT "${OVERLAYWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
-    if(FAULTY STREQUAL "hide-unkeyed" OR FAULTY STREQUAL "hotkey-hides")
+    if(FAULTY STREQUAL "hide-unkeyed" OR FAULTY STREQUAL "hotkey-hides" OR FAULTY STREQUAL "strand")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not hide-unkeyed or hotkey-hides")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not hide-unkeyed, hotkey-hides or strand")
     endif()
     execute_process(COMMAND "${OVERLAYWALK}" ${walk_args} "${WORK}/OverlayTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
@@ -473,6 +496,18 @@ elseif(DEFINED SERVICEWALK)
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "managed service trace failed (${walk_rc}): ${walk_out}")
     endif()
+elseif(DEFINED IMAGEWALK AND NOT "${IMAGEWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}" "${WORK}/ReplyImagesTraceData.tla")
+    if(FAULTY STREQUAL "recheck" OR FAULTY STREQUAL "cap" OR FAULTY STREQUAL "retry")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not recheck, cap or retry")
+    endif()
+    execute_process(COMMAND "${IMAGEWALK}" ${walk_args}
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "reply_images_walk failed (${walk_rc}): ${walk_out}")
+    endif()
 elseif(DEFINED PICKERWALK)
     set(walk_args "${WORK}/AccountPickerTraceData.tla")
     if(FAULTY STREQUAL "cancel")
@@ -499,10 +534,14 @@ elseif(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
         list(APPEND walk_args --faulty-send-dedup)
     elseif(FAULTY STREQUAL "close")
         list(APPEND walk_args --faulty-close)
-    elseif(FAULTY STREQUAL "sprint-move")
-        list(APPEND walk_args --faulty-sprint-move)
-    elseif(FAULTY STREQUAL "sprint-close")
-        list(APPEND walk_args --faulty-sprint-close)
+    elseif(FAULTY STREQUAL "board-move")
+        list(APPEND walk_args --faulty-board-move)
+    elseif(FAULTY STREQUAL "board-close")
+        list(APPEND walk_args --faulty-board-close)
+    elseif(FAULTY STREQUAL "add-board")
+        list(APPEND walk_args --faulty-add-board)
+    elseif(FAULTY STREQUAL "remove-board")
+        list(APPEND walk_args --faulty-remove-board)
     elseif(FAULTY STREQUAL "close-fallback")
         list(APPEND walk_args --faulty-close-fallback)
     elseif(FAULTY STREQUAL "remove-ai")
@@ -511,13 +550,16 @@ elseif(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
         list(APPEND walk_args --faulty-before)
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not send, queue, move, queue-cap, send-trim, send-dedup, "
-            "close, sprint-move, sprint-close, close-fallback, remove-ai or before")
+            "close, board-move, board-close, close-fallback, remove-ai, add-board, remove-board or before")
     endif()
-    if(NOSPRINT)
-        list(APPEND walk_args --no-sprint)
+    if(DEFINED BOARDS AND NOT "${BOARDS}" STREQUAL "")
+        list(APPEND walk_args --boards "${BOARDS}")
     endif()
     if(CHURN)
         list(APPEND walk_args --ais-churn)
+    endif()
+    if(BOARDCHURN)
+        list(APPEND walk_args --boards-churn)
     endif()
     if(NOT DEFINED DATA OR "${DATA}" STREQUAL "")
         set(DATA WindowTraceData)
@@ -571,7 +613,8 @@ elseif(EXPECT STREQUAL "action")
         message(FATAL_ERROR "expected action property ${PROPERTY} to be violated, TLC exit ${rc}:\n${out}")
     endif()
 elseif(EXPECT STREQUAL "liveness")
-    if(NOT out MATCHES "Temporal properties were violated")
+    # TLC 1.8's wording names the property ("Temporal property P was violated"); older builds say "properties were".
+    if(NOT out MATCHES "Temporal propert(ies were|y [^\n]* was) violated")
         message(FATAL_ERROR "expected a temporal property to be violated, TLC exit ${rc}:\n${out}")
     endif()
 elseif(EXPECT STREQUAL "deadlock")

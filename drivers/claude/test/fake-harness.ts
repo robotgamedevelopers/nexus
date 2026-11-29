@@ -18,6 +18,8 @@ export class FakeHarness implements Harness {
     /** What the driver called, in order: `interrupt`, `model <m>`, `effort <e>`, `close`. */
     readonly calls: string[] = [];
     readonly prompts: string[] = [];
+    /** Each prompt's content as pushed: its text, or its blocks (text and images). */
+    readonly contents: SDKUserMessage['message']['content'][] = [];
     onPrompt: (text: string) => void = () => undefined;
     onInterrupt: () => void = () => undefined;
     interruptFails: Error | undefined;
@@ -53,7 +55,9 @@ export class FakeHarness implements Harness {
                 return;
             }
             const content = next.value.message.content;
-            const text = typeof content === 'string' ? content : '';
+            const text = typeof content === 'string' ? content :
+                content.map((b) => (typeof b === 'object' && b.type === 'text' ? b.text : '')).join('');
+            this.contents.push(content);
             this.prompts.push(text);
             this.onPrompt(text);
         }

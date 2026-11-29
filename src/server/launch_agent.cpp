@@ -1,0 +1,248 @@
+// Launch agent (server/launch_agent.h): the agent that runs the server, found and started through launchd.
+
+#include "server/launch_agent.h"
+
+#include "pr/json.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <memory>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
+
+namespace nexus::server::launch {
+
+namespace {
+
+std::string trimSlash(std::string p) {
+    while (p.size() > 1 && p.back() == '/') {
+        p.pop_back();
+    }
+    return p;
+}
+
+std::string text(const PrJson* doc, PrJsonValueIndex i) {
+    const PrStringView v = prJsonString(doc, i);
+    return std::string(v.data ? v.data : "", v.size);
+}
+
+// Runs `argv` with no input; its standard output into `*out` when given (at most 1 MiB), its standard error dropped.
+// The exit status, or -1 when it could not run or ended on a signal.
+int run(const std::vector<std::string>& args, std::string* out) {
+    int pipeFds[2] = {-1, -1};
+    if (out != nullptr && ::pipe(pipeFds) != 0) {
+        return -1;
+    }
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+    if (out != nullptr) {
+        posix_spawn_file_actions_adddup2(&files, pipeFds[1], 1);
+        posix_spawn_file_actions_addclose(&files, pipeFds[0]);
+        posix_spawn_file_actions_addclose(&files, pipeFds[1]);
+    } else {
+        posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    }
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    std::vector<std::string> owned = args;
+    std::vector<char*> argv;
+    for (std::string& a : owned) {
+        argv.push_back(a.data());
+    }
+    argv.push_back(nullptr);
+    pid_t pid = -1;
+    const int rc = ::posix_spawn(&pid, owned[0].c_str(), &files, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&files);
+    if (out != nullptr) {
+        ::close(pipeFds[1]);
+    }
+    if (rc != 0) {
+        if (out != nullptr) {
+            ::close(pipeFds[0]);
+        }
+        return -1;
+    }
+    if (out != nullptr) {
+        char buf[4096];
+        for (;;) {
+            const ssize_t n = ::read(pipeFds[0], buf, sizeof buf);
+            if (n > 0) {
+                if (out->size() < (1u << 20)) {
+                    out->append(buf, static_cast<std::size_t>(n));
+                }
+            } else if (n == 0 || errno != EINTR) {
+                break;
+            }
+        }
+        ::close(pipeFds[0]);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return -1;
+        }
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+} // namespace
+
+std::optional<Agent> readAgentJson(std::string_view json) {
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!doc || !prJsonParse(doc.get(), {json.data(), json.size()}, nullptr) ||
+        prJsonKind(doc.get(), 0) != PrJsonKind_Object) {
+        return std::nullopt;
+    }
+    Agent a;
+    const PrJsonValueIndex label = prJsonMember(doc.get(), 0, {"Label", 5});
+    if (label == kPrJsonMissing || prJsonKind(doc.get(), label) != PrJsonKind_String) {
+        return std::nullopt;
+    }
+    a.label = text(doc.get(), label);
+    const PrJsonValueIndex args = prJsonMember(doc.get(), 0, {"ProgramArguments", 16});
+    if (args != kPrJsonMissing && prJsonKind(doc.get(), args) == PrJsonKind_Array) {
+        for (auto i = prJsonFirst(doc.get(), args); i != kPrJsonMissing; i = prJsonAfter(doc.get(), args, i)) {
+            if (prJsonKind(doc.get(), i) != PrJsonKind_String) {
+                return std::nullopt;
+            }
+            a.args.push_back(text(doc.get(), i));
+        }
+    }
+    const PrJsonValueIndex program = prJsonMember(doc.get(), 0, {"Program", 7});
+    if (program != kPrJsonMissing && prJsonKind(doc.get(), program) == PrJsonKind_String) {
+        if (a.args.empty()) {
+            a.args.push_back(text(doc.get(), program));
+        } else {
+            a.args[0] = text(doc.get(), program);   // Program names what runs; ProgramArguments[0] is then argv[0]
+        }
+    }
+    if (a.label.empty() || a.args.empty()) {
+        return std::nullopt;
+    }
+    return a;
+}
+
+bool runsServerFor(const Agent& a, const std::string& serverDir, const std::string& home) {
+    if (a.args.size() < 2) {
+        return false;
+    }
+    const std::string& program = a.args[0];
+    const std::size_t slash = program.rfind('/');
+    if ((slash == std::string::npos ? program : program.substr(slash + 1)) != "nexus-server") {
+        return false;
+    }
+    if (a.args[1] != "serve" && a.args[1] != "supervise") {
+        return false;
+    }
+    std::string dir = trimSlash(home) + "/.nexus/server";
+    for (std::size_t i = 2; i + 1 < a.args.size(); ++i) {
+        if (a.args[i] == "--dir") {
+            dir = a.args[i + 1];
+        }
+    }
+    return trimSlash(dir) == trimSlash(serverDir);
+}
+
+bool supervises(const Agent& a) {
+    return a.args.size() >= 2 && a.args[1] == "supervise";
+}
+
+std::optional<std::string> agentFor(const std::vector<Agent>& agents, const std::string& serverDir,
+                                    const std::string& home) {
+    std::optional<std::string> best;
+    for (const Agent& a : agents) {
+        if (runsServerFor(a, serverDir, home) && (!best || a.label < *best)) {
+            best = a.label;
+        }
+    }
+    return best;
+}
+
+std::string serviceTarget(uid_t uid, const std::string& label) {
+    return "gui/" + std::to_string(uid) + "/" + label;
+}
+
+bool throughAgent(const std::optional<std::string>& label, bool loaded, const std::string& ownLabel) {
+    return label.has_value() && loaded && ownLabel != *label;
+}
+
+Seam defaultSeam(const std::string& home) {
+    Seam s;
+#if defined(__APPLE__)
+    s.enabled = !home.empty();
+#endif
+    s.agentsDir = home.empty() ? std::string() : trimSlash(home) + "/Library/LaunchAgents";
+    s.uid = ::getuid();
+    s.home = home;
+    if (const char* own = std::getenv("XPC_SERVICE_NAME")) {
+        s.ownLabel = own;
+    }
+    return s;
+}
+
+std::optional<std::string> Launcher::agentToStart(const std::string& serverDir, const std::string& home,
+                                                 bool* supervising) const {
+    if (supervising != nullptr) {
+        *supervising = false;
+    }
+    if (!seam_.enabled || seam_.agentsDir.empty()) {
+        return std::nullopt;
+    }
+    std::vector<Agent> agents;
+    if (DIR* d = ::opendir(seam_.agentsDir.c_str())) {
+        std::vector<std::string> names;
+        while (const dirent* e = ::readdir(d)) {
+            const std::string n = e->d_name;
+            if (n.size() > 6 && n.compare(n.size() - 6, 6, ".plist") == 0 && n[0] != '.') {
+                names.push_back(n);
+            }
+        }
+        ::closedir(d);
+        std::sort(names.begin(), names.end());
+        for (const std::string& n : names) {
+            std::string json;
+            if (run({seam_.plutil, "-convert", "json", "-o", "-", seam_.agentsDir + "/" + n}, &json) == 0) {
+                if (std::optional<Agent> a = readAgentJson(json)) {
+                    agents.push_back(std::move(*a));
+                }
+            }
+        }
+    }
+    const std::optional<std::string> label = agentFor(agents, serverDir, home);
+    if (!label) {
+        return std::nullopt;
+    }
+    const bool loaded = run({seam_.launchctl, "print", serviceTarget(seam_.uid, *label)}, nullptr) == 0;
+    if (!throughAgent(label, loaded, seam_.ownLabel)) {
+        return std::nullopt;
+    }
+    if (supervising != nullptr) {
+        for (const Agent& a : agents) {
+            if (a.label == *label && runsServerFor(a, serverDir, home)) {
+                *supervising = supervises(a);
+                break;
+            }
+        }
+    }
+    return label;
+}
+
+bool Launcher::kickstart(const std::string& label, std::string* why) const {
+    const std::string target = serviceTarget(seam_.uid, label);
+    const int rc = run({seam_.launchctl, "kickstart", "-k", target}, nullptr);
+    if (rc != 0) {
+        *why = "`" + seam_.launchctl + " kickstart -k " + target + "` failed (" +
+               (rc < 0 ? std::string("it did not run") : "exit " + std::to_string(rc)) + ")";
+        return false;
+    }
+    return true;
+}
+
+} // namespace nexus::server::launch

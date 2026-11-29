@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -410,6 +411,11 @@ private:
     Paths paths_;
     std::unique_ptr<ServiceProcesses> services_;
     std::string serviceProblem_;
+    void refreshSubscriptionUsage(Millis now);
+    std::map<std::pair<std::string, std::string>, Millis> nextUsage_;
+    std::future<CommandResult> pendingUsage_;
+    std::pair<std::string, std::string> usageSlot_;
+    std::string usageProvider_;
     std::string verifiedHelper_;
     std::string authClaude_;
     std::unique_ptr<store::Fs> fs_;
@@ -500,7 +506,18 @@ bool Server::restoreAll(std::string* why) {
     drivers_ = std::make_unique<Drivers>(store_, Drivers::Options{paths_.drivers, paths_.home, Timing{}, nowMs,
                                                                   machine, host, true,
                                                                   [this] { return dirNow("drivers"); }, nullptr, {}, false,
-                                                                  verifiedHelper_, authClaude_});
+                                                                  verifiedHelper_, authClaude_,
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-roadmap",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-cairn",
+                                                                  paths_.dir + "/cairn",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-reserve",
+                                                                  paths_.dir + "/reserve",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-tools",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sandbox",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-secrets",
+                                                                  paths_.dir + "/vault",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-config",
+                                                                  paths_.dir + "/fleet-config"});
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
     hub_->goalsWith([] {
@@ -544,13 +561,17 @@ bool Server::restoreAll(std::string* why) {
     // where the driver reads it (server/home.h accountsDir, under HOME whatever --dir says; server/login_life.h).
     hub_->probeSignInWith([logins = paths_.accounts, home = paths_.home](const accounts::Account& a) {
         if (a.requiresVerifiedEmail()) return hasVerifiedClaude(logins + "/" + a.name, a.email);
-        if (sync::usesLocalSignInPage(a.provider)) {
+        if (sync::enrollsByHelper(a.provider)) {
             return hasEnrollment(home, a.provider, a.name);
         }
         const std::string file = sync::loginFile(a.provider);
         return !file.empty() &&
             loginLive(a.provider, inspectLogin(logins + "/" + a.name + "/" + file),
                       static_cast<std::uint64_t>(wallMs()));
+    });
+    // Who a Claude login with no email set signed in as: the email in its verified grant (server/login_life.h).
+    hub_->identityWith([logins = paths_.accounts](const accounts::Account& a) {
+        return a.provider == "claude" ? verifiedClaudeEmail(logins + "/" + a.name) : std::string();
     });
     // A login lost: ask in the window only when a paste can fix it, saying why (server/login_life.h loginAsk).
     hub_->loginsWith([logins = paths_.accounts](const accounts::Account& a) {
@@ -737,6 +758,7 @@ void Server::openSignIn(const std::string& host) {
     e.url = [this](const std::string& account, std::uint64_t id, const sync::SecretValue& url) {
         hub_->signInUrl(account, id, url);
     };
+    e.codeWanted = [this](const std::string& account, std::uint64_t id) { hub_->signInCodeWanted(account, id); };
     e.printed = [this](const std::string& account, const sync::SecretValue& token) {
         hub_->signInPrinted(account, token);
     };
@@ -773,6 +795,14 @@ void Server::openSignIn(const std::string& host) {
             return;
         }
         if (a->provider == "claude") {
+            // No email set: the same verified login, with no identity asked for. The identity Claude reports for it
+            // is stored with the grant, and the hub takes it as the account's email (Hub::signInEnrolled). Without
+            // the helper, the older `claude setup-token`, which proves no identity.
+            if (!authClaude_.empty() && !verifiedHelper_.empty() && access(verifiedHelper_.c_str(), X_OK) == 0) {
+                signIns_->start(id, account, a->provider, {verifiedHelper_, "enroll", "--account-dir",
+                    paths_.accounts + "/" + account, "--claude", authClaude_});
+                return;
+            }
             signIns_->start(id, account);
             return;
         }
@@ -792,6 +822,9 @@ void Server::openSignIn(const std::string& host) {
     hooks.stop = [this](const std::string& account) { signIns_->stop(account); };
     hooks.replay = [this](std::uint64_t id, const std::string& account, const sync::SignInTarget& target,
                           const sync::SecretValue& query) { signIns_->replay(id, account, target, query); };
+    hooks.code = [this](std::uint64_t id, const std::string& account, const sync::SecretValue& code) {
+        signIns_->code(id, account, code);
+    };
     // A window acts on a sign-in when its link is of format 5 or later, the older of the two Hellos' protos
     // (sync/formats.h takesSignIn): that alone.
     hooks.takers = [this] {
@@ -868,6 +901,36 @@ void Server::control(int fd) {
     std::string request;
     if (!readLine(fd, &request, kControlTimeoutMs)) {
         writeAll(fd, "ERROR no request within 2 s\n");
+        return;
+    }
+    if (request.starts_with("vault-scope ")) {
+        std::istringstream fields(request.substr(12));
+        sync::SessionId id{};
+        std::string ai, slot, extra;
+        if (!(fields >> id >> ai >> slot) || fields >> extra) return;
+        const auto* row = store_.find(id);
+        if (row && !ai.empty() && !slot.empty() && row->info.aiName == ai && row->info.account == slot)
+            writeAll(fd, "OK\n");
+        return;
+    }
+    // `nexus-server reply-image`'s question (replyImageCommand): where session N's reply images may come from. The
+    // server answers with the places alone; the command, a process of its own, reads the file, off this loop.
+    if (request.starts_with("reply-image-scope ")) {
+        const std::string digits = request.substr(18);
+        if (digits.empty() || digits.size() > 20 || digits.find_first_not_of("0123456789") != std::string::npos) {
+            writeAll(fd, "ERROR the session is not a number\n");
+            return;
+        }
+        ImageScope scope;
+        std::string why;
+        if (!drivers_ || !drivers_->imageScope(std::stoull(digits), &scope, &why)) {
+            writeAll(fd, "ERROR " + (why.empty() ? std::string("the server runs no drivers") : why) + "\n");
+            return;
+        }
+        std::string reply = "OK\n";
+        for (const auto& r : scope.roots) reply += "root " + r + "\n";
+        for (const auto& d : scope.denied) reply += "deny " + d + "\n";
+        writeAll(fd, reply + "END\n");
         return;
     }
     if (request.starts_with("history-page ")) {
@@ -1149,6 +1212,66 @@ void Server::checkLogins() {
     }
 }
 
+// A subscription lookup runs outside the serving loop, once per signed-in subscription slot per five minutes.
+void Server::refreshSubscriptionUsage(Millis now) {
+    const auto* registry = hub_->accounts();
+    if (!registry) return;
+    if (pendingUsage_.valid()) {
+        if (pendingUsage_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        const auto result = pendingUsage_.get();
+        const auto* slot = registry->account(usageSlot_.first);
+        if (slot && slot->provider == usageProvider_ && slot->email == usageSlot_.second &&
+            hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
+            int weekly, fable, shortWindow;
+            std::istringstream sample(result.out);
+            if (sample >> weekly >> fable >> shortWindow) {
+                int credits = 0;
+                sample >> credits;
+                hub_->setVerifiedQuota(slot->name, weekly, fable, shortWindow, slot->provider == "codex" && credits == 1);
+            }
+        }
+    }
+    std::erase_if(nextUsage_, [&](const auto& item) {
+        const auto* slot = registry->account(item.first.first);
+        return !slot || slot->email != item.first.second || !hub_->signedIn().contains(slot->name);
+    });
+    for (const auto& slot : registry->accounts) {
+        if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
+            slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) continue;
+        const auto key = std::pair{slot.name, slot.email};
+        auto& due = nextUsage_[key];
+        if (due > now) continue;
+        due = now + 5 * 60 * 1000;
+        nexus::Command command;
+        if (slot.provider == "codex") {
+            // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
+            // Custom non-RPC drivers still publish their own quota events.
+            std::ifstream file(dirNow("drivers"));
+            std::ostringstream contents;
+            contents << file.rdbuf();
+            const auto table = parseDriverTable(contents.str(), paths_.home);
+            const auto configured = table.drivers.find("codex");
+            if (configured == table.drivers.end()) continue;
+            const auto& words = configured->second;
+            const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
+            if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
+                module[-2] != "-I" || !module[-3].starts_with('/')) continue;
+            const auto binary = std::find(module, words.end(), "--binary");
+            if (binary == words.end() || std::next(binary) == words.end()) continue;
+            command = {module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
+                       "--account", slot.name}, "Codex subscription usage"};
+        } else {
+            if (verifiedHelper_.empty() || authClaude_.empty()) continue;
+            command = {verifiedHelper_, {"usage", "--account-dir", paths_.accounts + "/" + slot.name,
+                       "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
+        }
+        usageSlot_ = key;
+        usageProvider_ = slot.provider;
+        pendingUsage_ = std::async(std::launch::async, [command] { return runCommand(command, 15); });
+        break;
+    }
+}
+
 void Server::tick() {
     services_->tick(nowMs());
     link::freezeClock();
@@ -1190,6 +1313,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
         }
     }
     const auto now = nowMs();
+    if (!drain_.draining() && !stopping_) refreshSubscriptionUsage(now);
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now);
@@ -1334,22 +1458,15 @@ PassOrder::Outcome Server::apply(std::string* why) {
                 std::fprintf(stderr, "nexus-server: leaky witness build: callback %s\n", a.secret.bytes().c_str());
             }
 #endif
-            // The claim token a window claims by names its link: that link's state carries the URLs it holds.
-            if (a.kind == sync::ActionKind::SignInClaim && sync::isClaimToken(a.text) && s.signIn != a.text) {
+            // The claim token a window claims by names its link: that link's state carries the URLs it holds. An
+            // opened, a callback or a pasted code counts only from the link that claimed by its token: no other window
+            // speaks for a flow (sync::Hub::fromLink; models/SignInPaste.tla CodeOnlyFromHolder).
+            const sync::Hub::LinkAction named = sync::Hub::fromLink(a, s.signIn);
+            if (named.renamed) {
                 hub_->signInWindowGone(s.signIn);
-                s.signIn = a.text;
+                s.signIn = named.token;
             }
-            // An opened or a callback counts only from the link that claimed by its token: no other window speaks
-            // for a flow (the state never shows one window's token to another, sync/signin.h kSignInHeldBy).
-            if ((a.kind == sync::ActionKind::SignInOpened || a.kind == sync::ActionKind::SignInCallback ||
-                    a.kind == sync::ActionKind::SignInCancel) &&
-                    a.text != s.signIn) {
-                sync::Action named = a;
-                named.text = s.signIn;
-                hub_->apply(named, &refused, s.client);
-            } else {
-                hub_->apply(a, &refused, s.client);
-            }
+            hub_->apply(named.action, &refused, s.client);
             changed = true;
             if (!refused.empty())
                 std::fprintf(stderr, "nexus-server: link %llu, action %llu: %s\n",
@@ -1502,8 +1619,18 @@ int Server::run() {
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
     int status = 0;
     bool drained = false;
+    // A drain ends at a quiet point; work outlasting its deadline withdraws it, and nothing is cut (server/drain.h).
+    auto quietNow = [this] {
+        const DrainVerdict v = drain_.step(drivers_->busy(), static_cast<std::uint64_t>(nowMs()));
+        if (v == DrainVerdict::Withdraw) {
+            std::fprintf(stderr, "nexus-server: drain withdrawn: work was still running when its deadline passed (an "
+                                 "open turn or a background agent), so this server serves on and cuts nothing; hand "
+                                 "over again at a quiet point\n");
+        }
+        return v == DrainVerdict::Exit;
+    };
     while (!stopping_ && !gStop) {
-        if (drain_.stopNow(drivers_->busy(), static_cast<std::uint64_t>(nowMs()))) {
+        if (quietNow()) {
             drained = true;
             break;
         }
@@ -1535,7 +1662,7 @@ int Server::run() {
                 close(fd);
             }
         }
-        if (drain_.stopNow(drivers_->busy(), static_cast<std::uint64_t>(nowMs()))) {
+        if (quietNow()) {
             drained = true;
             break;
         }
@@ -1913,6 +2040,29 @@ int config(const Paths& p, const std::vector<std::string>& args) {
     return 2;
 }
 
+// This private SSH request returns only to its requesting window. The main
+// server checks the live binding; its control socket never carries the value.
+int vaultWindow(const Paths& p, const std::vector<std::string>& args, const std::string& self) {
+    if ((args.size() != 4 && args.size() != 5) || self.empty() ||
+        args[0].empty() || args[0].size() > 20 || args[0].find_first_not_of("0123456789") != std::string::npos ||
+        !accounts::isName(args[1]) || !accounts::isName(args[2])) return 1;
+    if (args.size() == 4 ? args[3] != "names" : (args[3] != "show" && args[3] != "set")) return 1;
+    const int fd = connectControl(p.socket);
+    if (fd < 0) return 1;
+    std::string reply;
+    const bool ok = writeAll(fd, "vault-scope " + args[0] + " " + args[1] + " " + args[2] + "\n") &&
+        readLine(fd, &reply, kControlTimeoutMs) && reply == "OK";
+    close(fd);
+    if (!ok) return 1;
+    const auto slash = self.rfind('/');
+    if (slash == std::string::npos) return 1;
+    const std::string helper = self.substr(0, slash + 1) + "nexus-secrets";
+    const char* key = args.size() == 5 ? args[4].c_str() : nullptr;
+    execl(helper.c_str(), helper.c_str(), "popup", p.dir.c_str(), args[1].c_str(), args[2].c_str(),
+          args[3].c_str(), key, static_cast<char*>(nullptr));
+    return 1;
+}
+
 int historyCommand(const Paths& p, const std::vector<std::string>& args) {
     if (args.size() != 3 || std::any_of(args.begin(), args.end(), [](const auto& arg) {
             return arg.empty() || arg.size() > 20 || arg.find_first_not_of("0123456789") != arg.npos;
@@ -1929,6 +2079,50 @@ int historyCommand(const Paths& p, const std::vector<std::string>& args) {
     }
     close(fd);
     return ok && n == 0 && bytes ? 0 : 1;
+}
+
+// `nexus-server reply-image <session> <path>`, run by a window over ssh (link/client_port.h requestImage): the image a
+// reply of that session names, its bytes alone on standard output, exit 0. Refused (server/reply_image.h), the reason
+// on one line of standard error and exit 3; the window shows the reason where the image would be.
+int replyImageCommand(const Paths& p, const std::vector<std::string>& args) {
+    const auto refuse = [](const std::string& why) {
+        std::string line = why.substr(0, 400);
+        for (char& c : line) if (static_cast<unsigned char>(c) < 32) c = ' ';
+        std::fprintf(stderr, "%s\n", line.c_str());
+        return 3;
+    };
+    if (args.size() != 2 || args[0].empty() || args[0].size() > 20 ||
+            args[0].find_first_not_of("0123456789") != std::string::npos) {
+        std::fprintf(stderr, "usage: nexus-server reply-image <session> <absolute path> [--dir DIR]\n");
+        return 2;
+    }
+    std::string why;
+    if (!replyImagePathShape(args[1], &why)) return refuse(why);
+    const int fd = connectControl(p.socket);
+    if (fd < 0) return refuse("nexus-server is not running, so no image can be shown");
+    std::string reply;
+    if (writeAll(fd, "reply-image-scope " + args[0] + "\n")) {
+        char buf[4096];
+        ssize_t n = 0;
+        while (reply.size() <= 256 * 1024 && (n = read(fd, buf, sizeof buf)) > 0) reply.append(buf, static_cast<std::size_t>(n));
+    }
+    close(fd);
+    ImageScope scope;
+    std::istringstream lines(reply);
+    std::string line;
+    bool ok = false, ended = false;
+    while (std::getline(lines, line)) {
+        if (line.starts_with("ERROR ")) return refuse(line.substr(6));
+        if (line == "OK") ok = true;
+        else if (ok && line.starts_with("root ")) scope.roots.push_back(line.substr(5));
+        else if (ok && line.starts_with("deny ")) scope.denied.push_back(line.substr(5));
+        else if (ok && line == "END") { ended = true; break; }
+    }
+    if (!ok || !ended) return refuse("nexus-server did not say where the session's images may come from");
+    std::string bytes;
+    ImageFacts facts;
+    if (!readReplyImage(scope, args[1], &bytes, &facts, &why)) return refuse(why);
+    return std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size() && std::fflush(stdout) == 0 ? 0 : 1;
 }
 
 int storeCommand(const Paths& p, const std::vector<std::string>& args) {

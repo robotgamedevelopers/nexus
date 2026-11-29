@@ -11,18 +11,26 @@
 (*   last     history: the input just handled and the act answered         *)
 (*   held     nexus holds the window (main.cpp a.window): carryOut acts    *)
 (*            only on a window it holds                                    *)
+(*   prior    the app the person was in before the overlay showed has the  *)
+(*            keyboard (platform.h rememberOverlayFocusOwner)              *)
 (*                                                                         *)
 (* Inputs: the hotkey, Escape, a frame (observe: a change of visible or    *)
 (* active asks for one), the key check firing. The OS: a show gets the     *)
 (* keyboard or not; the overlay loses it (Command-Tab, a click on another  *)
 (* app); a click on the overlay gives it back. Prax: the window's open,    *)
 (* which comes only with a frame of a shown window.                        *)
+(*                                                                         *)
+(* The keyboard is one: the overlay and the app from before never both     *)
+(* have it. A hide of an overlay that has the keyboard gives it back to    *)
+(* that app (main.cpp carryOut, platform.h returnOverlayFocus): the        *)
+(* panel's orderOut alone left Safari frontmost without a key window       *)
+(* (owner, 2026-11-29; witnesses/WOverlayHideStrands).                     *)
 (***************************************************************************)
 EXTENDS TLC
 
-VARIABLES visible, active, keyed, armed, last, held
+VARIABLES visible, active, keyed, armed, last, held, prior
 
-vars == <<visible, active, keyed, armed, last, held>>
+vars == <<visible, active, keyed, armed, last, held, prior>>
 
 Acts == {"None", "Show", "Hide"}
 Ops == {"init", "hotkey", "escape", "observe", "keycheck", "lose", "click", "restore", "open"}
@@ -37,6 +45,7 @@ TypeOK ==
     /\ armed \in BOOLEAN
     /\ last \in [op : Ops, act : Acts]
     /\ held \in BOOLEAN
+    /\ prior \in BOOLEAN
 
 \* `h`: whether nexus holds the window before the first input. main.cpp start creates the overlay window itself
 \* (prStudioWindowCreate returns it at once), so it does: Init.
@@ -47,17 +56,22 @@ InitWith(h) ==
     /\ armed = FALSE
     /\ last = [op |-> "init", act |-> "None"]
     /\ held = h
+    /\ prior = TRUE
 
 Init == InitWith(TRUE)
 
 \* The window carrying out an act (main.cpp carryOut). Show covers the screen, shows the window and focuses it, which
 \* the OS may or may not answer with the keyboard (`granted`); Hide hides the window, which then has no keyboard. A
-\* window nexus does not hold is left as it is.
-Carry(a, granted) ==
-    CASE ~held      -> UNCHANGED <<visible, active>>
-      [] a = "Show" -> visible' = TRUE /\ active' = granted
-      [] a = "Hide" -> visible' = FALSE /\ active' = FALSE
-      [] OTHER      -> UNCHANGED <<visible, active>>
+\* window nexus does not hold is left as it is. A show that gets the keyboard takes it from the app from before; a hide
+\* of the overlay that has it gives it back when `giveBack` (overlay.h overlayReturnsFocus), and one that has lost it
+\* leaves it where it went.
+CarryWith(a, granted, giveBack) ==
+    CASE ~held      -> UNCHANGED <<visible, active, prior>>
+      [] a = "Show" -> visible' = TRUE /\ active' = granted /\ prior' = (prior /\ ~granted)
+      [] a = "Hide" -> visible' = FALSE /\ active' = FALSE /\ prior' = (prior \/ (active /\ giveBack))
+      [] OTHER      -> UNCHANGED <<visible, active, prior>>
+
+Carry(a, granted) == CarryWith(a, granted, TRUE)
 
 \* The key check's timer: Show arms it (prAppTimerSet replaces a pending one), Hide cancels it. carryOut sets no timer
 \* for a window it does not hold.
@@ -99,15 +113,18 @@ KeyCheck ==
     /\ Did("keycheck", a)
 
 \* The OS. The rules see these at the next frame (Observe).
+\* Lose: the keyboard goes to another app, which may be the one from before.
 Lose ==
     /\ active
     /\ active' = FALSE
+    /\ prior' \in BOOLEAN
     /\ UNCHANGED <<visible, keyed, armed>>
     /\ Did("lose", "None")
 
 Click ==
     /\ visible /\ ~active
     /\ active' = TRUE
+    /\ prior' = FALSE
     /\ UNCHANGED <<visible, keyed, armed>>
     /\ Did("click", "None")
 
@@ -116,6 +133,7 @@ Click ==
 Restore ==
     /\ visible /\ ~active /\ keyed
     /\ active' \in BOOLEAN
+    /\ prior' = (prior /\ ~active')
     /\ UNCHANGED <<visible, keyed, armed>>
     /\ Did("restore", "None")
 
@@ -125,7 +143,7 @@ Restore ==
 Open ==
     /\ ~held /\ visible
     /\ held' = TRUE
-    /\ UNCHANGED <<visible, active, keyed, armed>>
+    /\ UNCHANGED <<visible, active, keyed, armed, prior>>
     /\ last' = [op |-> "open", act |-> "None"]
 
 \* A witness passes its broken action in place of the real one.
@@ -144,6 +162,12 @@ SafeSpec == Init /\ [][Next]_vars
 
 \* Only a shown overlay has had the keyboard.
 KeyedOnlyVisible == keyed => visible
+
+\* A hidden overlay never has the keyboard: no focus recovery follows a hide.
+NoKeyWhileHidden == active => visible
+
+\* One keyboard: the overlay and the app from before never both have it.
+OneKeyboard == ~(active /\ prior)
 
 \* A shown overlay that has not had the keyboard always has a key check coming.
 UnkeyedIsChecked == visible /\ ~keyed => armed
@@ -171,6 +195,13 @@ LossHides == [][last'.op = "observe" /\ visible /\ keyed /\ ~active => ~visible'
 
 \* The key check hides an overlay shown without the keyboard.
 RefusedShowHides == [][last'.op = "keycheck" /\ visible /\ ~active => ~visible']_vars
+
+\* A hide of the overlay that has the keyboard gives it back to the app the person was in before it showed, with no
+\* click: Escape, Command-Q and the hotkey.
+HideReturnsKeyboard == [][last'.act = "Hide" /\ held /\ active => prior']_vars
+
+\* A hide of an overlay that has lost the keyboard (Command-Tab, a click on another app) leaves it where it went.
+HideKeepsOthers == [][last'.act = "Hide" /\ ~active => prior' = prior]_vars
 
 \* The overlay never stands over other apps without the keyboard for good.
 NeverStranded == (visible /\ ~active) ~> (~visible \/ active)

@@ -1,4 +1,4 @@
-// Drain (server/drain.h): open-turn drain decisions and `status` second-line formatting/parsing.
+// Drain (server/drain.h): quiet-point drain decisions and `status` second-line formatting/parsing.
 
 #include "server/drain.h"
 
@@ -6,11 +6,29 @@
 
 namespace nexus::server {
 
+DrainVerdict drainVerdict(bool draining, bool busy, bool late) {
+    if (!draining) {
+        return DrainVerdict::Serve;
+    }
+    if (!busy) {
+        return DrainVerdict::Exit;
+    }
+    return late ? DrainVerdict::Withdraw : DrainVerdict::Serve;
+}
+
 void Drain::request(std::uint64_t now_ms) {
     if (!draining_) {
         draining_ = true;
         deadline_ms_ = now_ms + limit_ms_;
     }
+}
+
+DrainVerdict Drain::step(bool busy, std::uint64_t now_ms) {
+    const DrainVerdict v = drainVerdict(draining_, busy, late(now_ms));
+    if (v == DrainVerdict::Withdraw) {
+        draining_ = false;
+    }
+    return v;
 }
 
 std::optional<std::uint64_t> Drain::untilDeadline(std::uint64_t now_ms) const {

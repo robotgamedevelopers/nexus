@@ -9,16 +9,17 @@
 (* Trace: one record per step. Trace[1] is the start (op "init"); each     *)
 (* later record is the input, the act the rules answered, and the state    *)
 (* after it: visible, active, the rules' keyed() and whether the key check *)
-(* is pending.                                                             *)
+(* is pending, and whether the app from before the show has the keyboard. *)
 (*                                                                         *)
 (* Each step takes the Overlay action the record names. The OS's choice    *)
-(* (whether a show got the keyboard) is the record's. The invariant        *)
+(* (whether a show got the keyboard, and where the keyboard went when it   *)
+(* was lost) is the record's. The invariant                                *)
 (* TraceMatches requires the spec's state and act to equal the code's; a  *)
 (* step the spec cannot take is a deadlock.                                *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OverlayTraceData
 
-VARIABLES visible, active, keyed, armed, last, held, l
+VARIABLES visible, active, keyed, armed, last, held, prior, l
 
 O == INSTANCE Overlay
 
@@ -30,15 +31,17 @@ Matches(k) ==
     /\ active = s.active
     /\ keyed = s.keyed
     /\ armed = s.armed
+    /\ prior = s.prior
     /\ last = [op |-> s.op, act |-> s.act]
     \* the walk's window exists from the start, as main.cpp start's does
     /\ held
 
 TraceMatches == Matches(l)
 
-\* the Overlay action a trace record names; the OS's answer to a show is the record's
+\* the Overlay action a trace record names; the OS's answer to a show, and where a lost keyboard went, are the record's
 Step(s) ==
     /\ active' = s.active
+    /\ s.op = "lose" => prior' = s.prior
     /\ CASE s.op = "hotkey"   -> O!Hotkey
          [] s.op = "escape"   -> O!Escape
          [] s.op = "observe"  -> O!Observe
@@ -48,7 +51,7 @@ Step(s) ==
          [] s.op = "restore"  -> O!Restore
          [] OTHER             -> FALSE
 
-traceVars == <<visible, active, keyed, armed, last, held, l>>
+traceVars == <<visible, active, keyed, armed, last, held, prior, l>>
 
 TraceInit == l = 1 /\ O!Init
 
@@ -74,5 +77,9 @@ NoHideWhileActive == O!NoHideWhileActive
 NoHideBeforeKey == O!NoHideBeforeKey
 LossHides == O!LossHides
 RefusedShowHides == O!RefusedShowHides
+NoKeyWhileHidden == O!NoKeyWhileHidden
+OneKeyboard == O!OneKeyboard
+HideReturnsKeyboard == O!HideReturnsKeyboard
+HideKeepsOthers == O!HideKeepsOthers
 
 =============================================================================

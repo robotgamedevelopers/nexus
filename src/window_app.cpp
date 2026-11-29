@@ -57,7 +57,7 @@ bool accountAction(std::string_view action) {
     const auto colon = action.find(':');
     if (colon == action.npos || colon + 1 == action.size() || action.size() > 80) return false;
     const auto op = action.substr(0, colon);
-    return op == "focus" || op == "select" || op == "sign_in";
+    return op == "switch" || op == "focus" || op == "select" || op == "sign_in";
 }
 
 bool shortcut(const PrJson* d, Index row, Shortcut& out) {
@@ -76,6 +76,11 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
             op == "move_tab" ? WindowCommand::MoveTab : WindowCommand::SelectTab;
         out.argument = static_cast<int>(value);
         return true;
+    }
+    if (op == "output_selection") {
+        out.command = WindowCommand::OutputSelection;
+        out.type = stringAt(d, prJsonElement(d, row, 2));
+        return prJsonCount(d, row) == 3 && (out.type == "previous" || out.type == "next" || out.type == "dismiss");
     }
     if (op == "scroll_transcript") {
         out.command = WindowCommand::ScrollTranscript;
@@ -112,7 +117,7 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     if (op == "account_menu") {
         out.command = WindowCommand::AccountMenu;
         out.type = stringAt(d, prJsonElement(d, row, 2));
-        return prJsonCount(d, row) == 3 && (out.type == "account" || out.type == "login" || out.type == "logout");
+        return prJsonCount(d, row) == 3 && (out.type == "account" || out.type == "select" || out.type == "login" || out.type == "logout");
     }
     if (op == "open_tab" || op == "account_command") {
         out.command = op == "open_tab" ? WindowCommand::OpenTab : WindowCommand::AccountCommand;
@@ -148,7 +153,7 @@ bool readGroups(const PrJson* d, const std::map<std::string, TabType>& types, st
         return false;
     }
     closable = mayClose == PrJsonKind_True;
-    std::set<std::string> members{"ai", "terminal", "sprint"}, ids;
+    std::set<std::string> members{"ai", "terminal", "dashboard"}, ids;
     for (const auto& type : types) {
         if (!members.insert(type.first).second) {
             why = "tab type conflicts with a native type: " + type.first;
@@ -261,6 +266,7 @@ bool readMessageCard(const PrJson* d, Index obj, MessageCardStyle& card) {
         readColor(d, obj, {"email_ink", 9}, card.emailInk) &&
         readPoints(d, obj, {"text_size", 9}, card.textSize, 12, 72) &&
         readPoints(d, obj, {"selector_width_em", 17}, card.selectorWidthEm, 6, 80) &&
+        readPoints(d, obj, {"backdrop_opacity", 16}, card.backdropOpacity, 0, 1) &&
         readPoints(d, obj, {"vertical_extension", 18}, card.verticalExtension, 0, 50) &&
         readPoints(d, obj, {"side_extension", 14}, card.sideExtension, 0, 50) &&
         readPoints(d, obj, {"row_height", 10}, card.rowHeight, 1, 4) &&
@@ -285,7 +291,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
-                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
+                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
@@ -344,20 +350,22 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             style.toolInks.emplace(name, color);
         }
     }
-    const auto prompts = prJsonMember(d, obj, {"tool_prompts", 12});
-    if (prompts != kPrJsonMissing) {
-        if (prJsonKind(d, prompts) != PrJsonKind_Object) {
-            why = "tool_prompts must map tool names to prompt strings";
+    for (const std::string_view key : {"tool_prompts", "tool_previews"}) {
+        const auto values = prJsonMember(d, obj, {key.data(), key.size()});
+        if (values == kPrJsonMissing) continue;
+        if (prJsonKind(d, values) != PrJsonKind_Object) {
+            why = std::string(key) + " must map tool names to strings";
             return false;
         }
-        for (auto i = prJsonFirst(d, prompts); i != kPrJsonMissing; i = prJsonAfter(d, prompts, i)) {
+        auto& target = key == "tool_prompts" ? style.toolPrompts : style.toolPreviews;
+        for (auto i = prJsonFirst(d, values); i != kPrJsonMissing; i = prJsonAfter(d, values, i)) {
             const auto name = stringAt(d, i);
-            const auto value = prJsonMember(d, prompts, {name.data(), name.size()});
+            const auto value = prJsonMember(d, values, {name.data(), name.size()});
             if (prJsonKind(d, value) != PrJsonKind_String) {
-                why = "tool_prompts needs a string for " + std::string(name);
+                why = std::string(key) + " needs a string for " + std::string(name);
                 return false;
             }
-            style.toolPrompts.emplace(name, stringAt(d, value));
+            target.emplace(name, stringAt(d, value));
         }
     }
     const bool valid =
@@ -614,9 +622,11 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.zoom_step < 0.01 || metricsValue.zoom_step > 1 || metricsValue.zoom_min < 0.1 ||
         metricsValue.zoom_min > 1 || metricsValue.zoom_max < 1 || metricsValue.zoom_max > 8 ||
         metricsValue.bubble_max_percent < 1 || metricsValue.bubble_max_percent > 100 ||
+        metricsValue.desktop_person_viewport_percent < 1 || metricsValue.desktop_person_viewport_percent > 100 ||
         metricsValue.person_bubble_max_percent < 1 || metricsValue.person_bubble_max_percent > 100 ||
         metricsValue.action_width < 1 || metricsValue.action_width > 100 ||
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
+        metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
         metricsValue.scanner_spread < 0.01 || metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
         metricsValue.regular_width_column < 0.1 || metricsValue.regular_width_column > 1 ||
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
@@ -770,7 +780,7 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     for (uint32_t i = 0; i < prJsonCount(d, list); ++i) {
         const auto panelName = stringAt(d, prJsonElement(d, list, i));
         Panel panel;
-        if (panelName == "board" && tab == "sprint") panel = Panel::Board;
+        if (panelName == "board" && tab == "dashboard") panel = Panel::Board;
         else if (panelName == "terminal" && tab == "terminal") panel = Panel::Terminal;
         else if (panelName == "spacer") panel = Panel::Spacer;
         else if (panelName == "transcript" && (tab == "ai" || tab == "empty")) panel = Panel::Transcript;

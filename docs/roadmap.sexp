@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
   (:id "watch" :type :roadmap :title "Apple Watch: talk to your AIs, and they talk back (docs/watch.md)"
    :rows (
      ("watch-turn" "1. The voice turn: hold to talk, the AI named first (\"Hey Rowan, ...\") or with no name the first AI in the server's list, the reply spoken; every refusal said and shown; locked (not on the wrist since the passcode), it neither listens nor reads a reply")
@@ -36,6 +36,7 @@
      ("takeover-supervision" "4. Supervision, systemd included: the service starts, restarts and rolls back, so that a build that fails later (after it has started) still rolls back (docs/builds.md)")
      ("takeover-migration" "5. Old-layout migration and the store's format against rollback: a store from the old ~/.nexus layout moves once, and a store a newer build wrote stays readable by the build rolled back to")
      ("takeover-binding" "6. The model bound to the real steps: the takeover's TLA+ model checked against traces of the real placement, handover, supervision and migration in CI")
+     ("takeover-no-interrupt" "7. An upgrade never interrupts a working AI: a turn in progress and its background agents survive a server handover (the driver outlives the old server and the new one reattaches it, or the handover waits for a quiet point), and nothing the handover does appears in the conversation as an act of the person, such as a model switch")
      )
    :columns (("done" "done"))
    :cells (
@@ -45,7 +46,10 @@
      ("takeover-supervision" "done" "t-takeover-supervision")
      ("takeover-migration" "done" "t-takeover-migration")
      ("takeover-binding" "done" "t-takeover-binding")
+     ("takeover-no-interrupt" "done" "t-takeover-no-interrupt")
      ))
+  (:id "t-takeover-no-interrupt" :type :task :title "An upgrade never interrupts a working AI, and never shows a model switch the person did not make" :state :todo
+   :note "Glenn, 2026-11-28, on finding why his session's work kept stopping: \"We definitely do not want that\". Measured in server.log and builds/ on the studio: nine builds installed 13:49 to 15:37 EST; at each, session 1's driver exited with status 0 and a new one started, which ended the session's six background agents (reported 'the previous session ended') three times. Each restart left a /model sonnet then /model opus pair in the transcript, recorded as run in Claude Code; Glenn typed none of them (inferred: the driver re-applying the session's model on resume, unconfirmed). Model in models/handover first.")
   (:id "t-takeover-store-lock" :type :task :title "Store lock: one writer by the OS's lock, taken before the store is read; start-up order lock, replay, socket, drivers" :state :done
    :evidence ("models/store/StoreLock.tla: ctest -L model tlc_store_lock_*" "tests/store/store_lock_walk.cpp: ctest -L model tlc_store_lock_trace_*" "tests/store/store_test.cpp: ctest -L unit store_unit_lock store_unit_start_order" "tests/store/store_functional_test.cpp: ctest -L functional store_functional" "tests/link/server_lock.cpp: ctest -L functional server_lock_functional"))
   (:id "t-takeover-placement" :type :task :title "Side-by-side placement with one atomic switch" :state :done
@@ -58,6 +62,27 @@
    :evidence ("models/migration/Migration.tla: ctest -L model tlc_migration_spec tlc_migration_conflict tlc_migration_rollback tlc_migration_witness_*; -L model_nightly tlc_migration_wide" "tests/server/migration_walk.cpp, models/migration/MigrationTrace.tla: ctest -L model tlc_migration_trace_*" "tests/server/migration_test.cpp, tests/store/store_test.cpp: ctest -L unit migration_unit_* store_unit_formats" "tests/server/migration_functional.cpp: ctest -L functional migration_functional_*" "docs/builds.md, docs/formats.md"))
   (:id "t-takeover-binding" :type :task :title "The takeover's model bound to the real steps by trace checks in CI" :state :done
    :evidence ("models/takeover/Takeover.tla: ctest -L model tlc_takeover_spec tlc_takeover_format_rollback tlc_takeover_witness_*; -L model_nightly tlc_takeover_large" "tests/server/takeover_walk.cpp, models/takeover/TakeoverTrace.tla: ctest -L model tlc_takeover_trace_*" "tests/server/takeover_test.cpp: ctest -L unit takeover_unit_*" "tests/server/takeover_functional.cpp: ctest -L functional takeover_functional_*" "docs/builds.md, models/takeover/README.md"))
+  (:id "install" :type :roadmap :title "Install: one robust way to put a new server and client in place, on top of takeover"
+   :rows (
+     ("install-agent-handover" "7. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock")
+     ("install-command" "8. One install command: `nexus-server install <build>` checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager")
+     ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
+     ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
+     ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("install-agent-handover" "done" "t-install-agent-handover")
+     ("install-command" "done" "t-install-command")
+     ("install-from-ci" "done" "t-install-from-ci")
+     ("install-client" "done" "t-install-client")
+     ("install-functional" "done" "t-install-functional")
+     ))
+  (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :doing :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29.")
+  (:id "t-install-command" :type :task :title "One install command, safe from any session" :state :todo)
+  (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
+  (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
+  (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input (in progress)")
@@ -68,7 +93,15 @@
      ("machines-from-server" "The fleet's machine list from the server, as the AIs are: the server sends the machines it knows in its state, and the window stops reading nova-config for the terminal tabs' machine labels, its last outside tool")
      ("sprint" "6. Sprint: see and deal cards without leaving the window")
      ("panels" "7. Panels: AIs add UI elements when asked; a panel is data (what to show, which tool's output feeds it, what each button sends) rendered by nexus, never code loaded into it")
-     ("one-app" "One install: nexus-server on macOS, Linux or Windows (WSL2) starts and supervises the configured nova-tools and nova-sprint services as child processes, including Redis, message bus listeners, Sprint scheduling and workers. The host starts nexus-server at boot. Closing a client leaves the services running. iPad and iPhone connect as clients.")
+     ("one-app" "One self-contained Nexus installation per host. Nexus is the sole required resident application process. Its server embeds durable storage, message delivery, the MCP endpoint, and Sprint scheduling and worker coordination. Closing every client leaves this work running. iPad and iPhone connect as clients.")
+     ("nexus-ai-tools" "One Nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse. Attach it on new and resumed sessions through MCP or the harness tool protocol. Verify discovery and execution from each real harness.")
+     ("nexus-ai-inbox" "Nexus owns each AI inbox and its designated receiving session. Prove a message and reply across harnesses, with two sessions for the same AI and a server restart. Preserve existing inboxes and explicitly hand off each external listener.")
+     ("nexus-reserve-slots" "Coordinate cooperating work on a Nexus host with session-owned, expiring compute slots over MCP.")
+     ("nexus-cairn-notes" "Save, retrieve and search durable session notes through the bundled Cairn MCP tool.")
+     ("nexus-roadmap-tool" "Render and check source-controlled roadmaps, including evidence overlays, through the bundled content-only MCP tool.")
+     ("nexus-ai-work" "Port the capabilities of nova-cairn, nova-reserve, nova-config, nova-fleet, nova-sandbox and nova-secrets into the Nexus MCP catalog. Bind each operation to the calling AI and its permitted workspace. Package any short-lived helpers with Nexus. Keep credential values inside the host and migrate existing records before retiring their original tools.")
+     ("nexus-ai-sprint" "Run the Sprint card lifecycle from Nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery. The dashboard and AI tools read the same card state.")
+     ("nexus-ai-install" "Verify on a clean host with only Nexus installed and started: send a message, schedule and complete a Sprint card, close the clients, restart Nexus and check the receipt and card. Inspect startup registrations and running processes during the workflow and after it. Verify migration preserves messages, memory, credentials, reservations and active cards.")
      ("writer-thread" "Writer thread: the store's write and flush run off the server loop's thread, and the loop keeps sending state to the windows while a flush runs, holding back only the acknowledgement until it is durable. mosh cannot hold that back: unmodified, it sends as ack_num the newest remote state it has received, on any tick, so the acknowledgement is bound to received state, and modifying mosh is out (AGENTS.md). So the acknowledgement moves up into nexus: the server's state carries each window's durable applied counter (the number the store has flushed), and the window trims its held actions by that counter, not by mosh's ack, and sends them again after a reconnect as it does now; the state shown is the durable state, or marks what is not yet durable. Changes the Link model (the window's held list, ExactlyOnce across a crash), the Applier, the window's trimming, and their trace binding")
      ("loop-trace" "Server loop bound to a model: a spec of one pass of nexus-server's loop (the batch applied with the drivers held, its one flush, the drivers released, the state set, the links' ticks at the next pass, and a crash anywhere in it), and the real loop's trace (hold, flush, release, tick, with the fs seam's crashes) checked against it in CI, with reversed witnesses for a release, a state or a tick before the flush")
      ("iphone-scroll-model" "iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask")
@@ -89,6 +122,14 @@
      ("sprint" "done" "t-sprint")
      ("panels" "done" "t-panels")
      ("one-app" "done" "t-one-app")
+     ("nexus-ai-tools" "done" "t-nexus-ai-tools")
+     ("nexus-ai-inbox" "done" "t-nexus-ai-inbox")
+     ("nexus-reserve-slots" "done" "t-nexus-reserve-slots")
+     ("nexus-cairn-notes" "done" "t-nexus-cairn-notes")
+     ("nexus-roadmap-tool" "done" "t-nexus-roadmap-tool")
+     ("nexus-ai-work" "done" "t-nexus-ai-work")
+     ("nexus-ai-sprint" "done" "t-nexus-ai-sprint")
+     ("nexus-ai-install" "done" "t-nexus-ai-install")
      ("writer-thread" "done" "t-writer-thread")
      ("loop-trace" "done" "t-loop-trace")
      ("ios-client" "done" "t-ios-client")
@@ -102,6 +143,7 @@
    :rows (
      ("screen-observation" "Let an AI see a display or window the human chooses with Screen Recording permission" :later t)
      ("desktop-input" "Let an AI click and type in other apps with separate Accessibility permission and a human stop control" :later t)
+     ("session-isolation" "Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects.")
      ("point-release-025" "Finish v0.2.5: verify the remaining platform gates, deploy the matching client and policy, merge the release PR, then publish the source archive and checksums")
      ("work-preview-details" "Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup")
      ("ai-paragraph-selection" "AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text")
@@ -132,6 +174,7 @@
      ("screen-observation" "done" "t-screen-observation")
      ("desktop-input" "done" "t-desktop-input")
      ("terminal-tabs" "done" "t-terminal-tabs")
+     ("session-isolation" "done" "t-session-isolation")
      ("point-release-025" "done" "t-point-release-025")
      ("work-preview-details" "done" "t-work-preview-details")
      ("ai-paragraph-selection" "done" "t-ai-paragraph-selection")
@@ -172,7 +215,7 @@
      ("ui-rules-to-config" "The window's rules that are one person's setup move into the client config: today's fixed zones (sprint, then AIs, then terminals) become the default tab groups, in the default order dashboards, AIs, terminals (tab-groups)")
      ("server-config-json" "The server's key-value config and its drivers file become documented JSON in nexus-config, with a version, check, reload and history like accounts.json")
      ("config-remote-signin" "Pushing the config repository to a remote stays opt-in (built: `nexus-server config remote`); later, an in-app GitHub sign-in for the pushes, through the secret dialog, in place of the git credentials of the user nexus-server runs as" :later t)
-     ("sprint-tab-from-config" "The sprint tab shown only when a board is configured (AGENTS.md, Installing). Two requirements learned in a first try: nothing a person has vanishes on upgrade (a window that had the tab keeps it, and the step that keeps it runs in the real window, never only on a test board, and is marked done only once it has run); and any value discovered for the config, such as the board's address, is validated before it is written (an http:// or https:// address, one line, no control bytes), so nothing can add a line to the config" :later t)
+     ("sprint-tab-from-config" "Dashboard tabs from nexus-server's config: one per `dashboard <url> <name>` line, in its order and labelled with its name, none by default (AGENTS.md, Installing); every client shows the list the server sends (SessionsDiff.dashboards) and looks up no address itself. Each address is validated (an http:// or https:// address, one line, no control bytes) where it is read and again where it is shown. Left: the saved order and selection keyed by dashboard name, and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy)" :later t)
      ("ai-rename" "Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md)" :later t)
      ("config-history-pruning" "Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed" :later t)
      )
@@ -323,18 +366,19 @@
   (:id "t-input-policy-tuning" :type :task :title "Move application gesture thresholds and intent precedence into documented policy; test customized profiles through real client input" :state :todo)
   (:id "t-point-release-025" :type :task :title "Finish and publish Nexus v0.2.5" :state :doing
    :note "Release PR #149 merged after all platform checks passed, and the matching client and policy are installed. v0.2.4 was published independently before that merge; this batch ships as v0.2.5. The version bump, tag and publication remain to be completed. The source-only roadmap changes do not implement the deferred UI behavior.")
+  (:id "t-session-isolation" :type :task :title "Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects." :state :todo)
   (:id "t-work-preview-details" :type :task :title "Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup" :state :todo
-   :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Keep desktop previews left-aligned at two-thirds width and no chevron. Remove the ellipsis: cut each unwrapped preview at the last whole character that fits, with no truncation marker; clicking still opens the complete text. Preserve private-event filtering, scrolling and modal precedence. Qualify implementation traces and negative witnesses before delivery.")
+   :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Keep desktop previews left-aligned at two-thirds width and no chevron. The preview now ends at the last whole character that fits. The full-text popup and latest-three grouping remain open. Preserve private-event filtering, scrolling and modal precedence. Qualify implementation traces and negative witnesses before delivery.")
   (:id "t-ai-paragraph-selection" :type :task :title "AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text" :state :todo
-   :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Selecting AI text gives the output window keyboard focus, not the prompt. Enter inserts that selection into the prompt as a quote and moves focus there without sending. Escape clears the output selection and returns focus to the prompt without quoting or hiding Nexus. Clicking the prompt also clears the output selection and focuses the prompt. Preserve the existing draft. Keep selection stable across virtualized history and streaming. Copy faithful Markdown for paragraphs, lists, headings, quotes, code and tables. Exercise keyboard, pointer and clipboard paths together.")
+   :note "Mac client double-click and Shift-arrow selection are implemented and covered by window_input. Remaining work includes quote transfer, source-faithful copying and extended history coverage. Selecting AI text gives the output window keyboard focus, not the prompt. Enter inserts that selection into the prompt as a quote and moves focus there without sending. Escape clears the output selection and returns focus to the prompt without quoting or hiding Nexus. Clicking the prompt also clears the output selection and focuses the prompt. Preserve the existing draft. Keep selection stable across virtualized history and streaming. Copy faithful Markdown for paragraphs, lists, headings, quotes, code and tables. Exercise keyboard, pointer and clipboard paths together.")
   (:id "t-quoted-ai-paste" :type :task :title "Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble" :state :todo
    :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Retain literal double-quote delimiters in the submitted text, with Markdown-aware visual treatment. After transferring the quote, focus the prompt and place the caret after the two newlines, ready for a response. The transfer itself never sends the message. Preserve formatting, editing and the prompt-focused Enter-Enter and Command-Enter submission behavior.")
   (:id "t-scanner-afterglow" :type :task :title "Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering" :state :todo
    :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Compare different decay settings at the same timestamps; preserve reduced-motion handling and independence from the prompt cursor pulse.")
-  (:id "t-output-panel-outline" :type :task :title "Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color" :state :todo
-   :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Keep output border width and color configurable, and preserve the separate output and prompt fills.")
+  (:id "t-output-panel-outline" :type :task :title "Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color" :state :done
+   :evidence ("src/view.cpp: the fixed transcript viewport paints the configured rounded border" "tests/window/test_input.cpp: window_input checks the inset stroke, equal gaps for short history, and square upper corners at the divider on overflow"))
   (:id "t-native-markdown-tables" :type :task :title "Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links" :state :todo
-   :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Handle narrow displays and horizontal overflow; preserve selection and Markdown copying. Do not fork or patch Prax.")
+   :note "The Mac client renders native Prax tables with aligned columns, cell borders and alternating rows. window_input checks table geometry. Remaining qualification includes rich headers, narrow screens and Markdown copying. Handle narrow displays and horizontal overflow; preserve selection and Markdown copying. Do not fork or patch Prax.")
   (:id "t-compact-header" :type :task :title "Reduce the header height by six points while preserving notch avoidance, clock alignment and tab hit targets" :state :todo
    :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Verify the smaller header on desktop and laptop display layouts and at different text scales.")
   (:id "t-mobile-full-width-replies" :type :task :title "Use full-width conversation bubbles and warnings on both phones and tablets" :state :todo
@@ -350,7 +394,8 @@
   (:id "t-server-config-json" :type :task :title "Server key-value config and drivers file as documented JSON in nexus-config" :state :todo)
   (:id "t-config-remote-signin" :type :task :title "In-app GitHub sign-in for config pushes" :state :todo)
   (:id "t-config-history-pruning" :type :task :title "Config history pruning: whether and how" :state :todo)
-  (:id "t-sprint-tab-from-config" :type :task :title "The sprint tab only when a board is configured, with nothing lost on upgrade and every discovered value validated before it is written" :state :todo)
+  (:id "t-sprint-tab-from-config" :type :task :title "Dashboard tabs from nexus-server's config, none by default, every address validated, nothing lost on upgrade" :state :doing
+   :evidence ("tests/sync/sync_test.cpp: sessions_dashboards_appended" "tests/server/home_test.cpp: dashboard lines" "tests/window/test_frame_host.cpp: dashboards"))
   (:id "t-ai-rename" :type :task :title "Rename an AI as one change: sessions, tab, saved order and draft" :state :todo)
   (:id "t-tab-kinds-data" :type :task :title "Tab kinds as data, chosen per machine in the client config" :state :todo)
   (:id "t-tab-groups" :type :task :title "Tab groups (dashboards, AIs, terminals; later more) as client config, each with its own close, new-tab and drag rules" :state :todo)
@@ -438,7 +483,15 @@
   (:id "t-machines-from-server" :type :task :title "The fleet's machine list from the server, as the AIs are: the server sends the machines it knows in its state (nova-config an optional source on the server's side), and the window stops reading nova-config for the terminal tabs' machine labels (src/remote.cpp, the client config's nova-config key), its last outside tool" :state :todo)
   (:id "t-sprint" :type :task :title "Sprint: see and deal cards in the window" :state :todo)
   (:id "t-panels" :type :task :title "Panels: data rendered by nexus, never code loaded into it" :state :todo)
-  (:id "t-one-app" :type :task :title "One app: nexus-server starts at boot and runs every tool and AI as its child; permissions granted once" :state :todo)
+  (:id "t-nexus-ai-tools" :type :task :title "One Nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse" :state :todo)
+  (:id "t-nexus-ai-inbox" :type :task :title "Nexus owns each AI inbox and its designated receiving session" :state :todo)
+  (:id "t-nexus-reserve-slots" :type :task :title "Expose shared and exclusive host reservations via MCP" :state :done :evidence ("tools/reserve/main_test.go" "drivers/rpc/test_project_tools.py"))
+  (:id "t-nexus-cairn-notes" :type :task :title "Expose session-scoped Cairn storage and keyword search via MCP" :state :done :evidence ("tools/cairn/call_test.go" "drivers/rpc/test_project_tools.py"))
+  (:id "t-nexus-roadmap-tool" :type :task :title "Ship the roadmap renderer and drift checker over MCP" :state :done :evidence ("tools/roadmap/call_test.go" "drivers/rpc/test_project_tools.py" "drivers/claude/src/roadmap.ts"))
+  (:id "t-nexus-ai-work" :type :task :title "Expose shared memory, roadmaps, reservations, registry, fleet, sandboxed work and credential-backed operations through the catalog, scoped to the calling AI and workspace" :state :doing :evidence ("docs/nova-tools.md" "tools/toolkit/check_ports.py" "tests/driver/toolkit_package.py" "tests/driver/toolkit_package.mjs"))
+  (:id "t-nexus-ai-sprint" :type :task :title "Run the Sprint card lifecycle from Nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery" :state :todo)
+  (:id "t-nexus-ai-install" :type :task :title "Qualify the standalone Nexus installation and migrate existing data" :state :todo)
+  (:id "t-one-app" :type :task :title "Nexus is the sole required background executable per host" :state :todo)
   (:id "t-ios-client" :type :task :title "iOS client: one universal iPhone and iPad app, a second client of the server (docs/ios.md): the window over Prax's UIKit backend, the link with an in-app ssh, signed for a device by tools/ios-device-run" :state :doing
    :note "Built and tested in CI (.github/workflows/ios.yml): tests/ios (window_ios_state_shot_*, window_ios_status_no_tabs, ios_ssh_unit, ios_ssh_gate, ios_ssh_functional). Next: the iPhone's form (a menu of tabs), voice in and out, and the iPhone's side of the watch's relay (docs/watch.md).")
   (:id "t-install-through-ai" :type :task :title "Install through AI: README as the installer, one AI (the installing AI), proven by a cold run on a clean Mac" :state :todo)

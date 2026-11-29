@@ -542,6 +542,30 @@ void testSignIn() {
     }
 }
 
+// ---- holds work: what a draining server waits for (Drivers::busy; Handover.tla Work) ----
+
+// A driver starting, an open turn, and background agents after the turn has ended each hold the session's work; a
+// session with none of them, and a driver that has exited, hold none.
+void testHoldsWork() {
+    Supervisor s = make();
+    CHECK(!s.holdsWork());
+    s.prompt("x", kStart);
+    CHECK(s.phase() == Phase::Starting && s.holdsWork());
+    s.message(Hello{1, "h"}, kStart + 1);
+    CHECK(s.state().openTurn == 1 && s.holdsWork());
+    s.message(ChildAgents{1}, kStart + 2);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+    // The turn is done and the AI waits for the person, but a background agent still runs: the work is held.
+    CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0 && s.holdsWork());
+    s.message(ChildAgents{0}, kStart + 4);
+    CHECK(!s.holdsWork());
+    s.message(ChildAgents{2}, kStart + 5);
+    CHECK(s.holdsWork());
+    // The driver ends: its agents with it (the count resets), so nothing is held.
+    s.exited("exited with status 0", kStart + 6);
+    CHECK(s.phase() == Phase::None && !s.holdsWork());
+}
+
 // ---- activity: the window's state cursor ----
 
 // Busy from the prompt until the turn's done (the start, the turn, the stop); Idle with nothing running, waiting or to
@@ -613,15 +637,17 @@ void testActivity() {
 
 // The model and effort go to the driver as a settings line written just before the send that first runs with them
 // (the driver applies it from its next send): a change applies from the next turn written, never to a turn already
-// open, and writes and starts nothing when it is made. A new driver starts on the harness's defaults, so it is
-// told the session's again before its first send. A change that puts a field back to the harness's default, which a
+// open, and writes and starts nothing when it is made. A new driver starts on the session's setting as it is then
+// (--model, --effort), so a driver started again is told no model after its start, which Claude would show as the
+// person's /model (Supervisor.tla StartsOnSetting). A change that puts a field back to the harness's default, which a
 // settings line cannot say, ends the driver once no turn is open, quietly, and the next starts on the defaults.
 void testSettings() {
     Supervisor s = make();
     CHECK(s.setOptions("opus", "high", kStart).commands.empty());
-    s.prompt("one", kStart);
-    Output o = s.message(Hello{1, "h"}, kStart + 1);
-    CHECK((written(o) == std::vector<ServerMessage>{Settings{"opus", "high"}, Send{1, "one"}}));
+    Output o = s.prompt("one", kStart);
+    CHECK(hasArgs(o, {"--model", "opus", "--effort", "high"}));
+    o = s.message(Hello{1, "h"}, kStart + 1);
+    CHECK((written(o) == std::vector<ServerMessage>{Send{1, "one"}}));
 
     // Mid-turn: nothing happens, and the open turn keeps what it was written with.
     o = s.setOptions("sonnet", "high", kStart + 2);
@@ -638,15 +664,16 @@ void testSettings() {
     CHECK((written(o) == std::vector<ServerMessage>{Send{3, "three"}}));
 
     // Back to the harness's own effort: the idle driver is ended quietly, never a failed start, and the next one is
-    // told the model alone.
+    // started on the model alone.
     s.message(Done{3, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 7);
     o = s.setOptions("sonnet", "", kStart + 8);
     CHECK(ended(s, o) && o.effects.empty() && s.retiring());
     o = s.exited("exited with status 0", kStart + 9);
     CHECK(s.phase() == Phase::None && s.failedStarts() == 0 && o.effects.empty());
-    s.prompt("four", kStart + 10);
+    o = s.prompt("four", kStart + 10);
+    CHECK(hasArgs(o, {"--model", "sonnet"}) && !hasArgs(o, {"--effort"}));
     o = s.message(Hello{1, "h"}, kStart + 11);
-    CHECK((written(o) == std::vector<ServerMessage>{Settings{"sonnet", ""}, Send{4, "four"}}));
+    CHECK((written(o) == std::vector<ServerMessage>{Send{4, "four"}}));
 
     // Back to the defaults with a turn open: the turn runs to its end first.
     o = s.setOptions("", "", kStart + 12);
@@ -654,9 +681,20 @@ void testSettings() {
     o = s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 13);
     CHECK(ended(s, o) && s.retiring());
     s.exited("exited with status 0", kStart + 14);
-    s.prompt("five", kStart + 15);
+    o = s.prompt("five", kStart + 15);
+    CHECK(!hasArgs(o, {"--model"}) && !hasArgs(o, {"--effort"}));
     o = s.message(Hello{1, "h"}, kStart + 16);
     CHECK((written(o) == std::vector<ServerMessage>{Send{5, "five"}}));
+
+    // A drivers file line that gives a model or effort of its own: the session's replaces it, never doubles it.
+    Config lined = config();
+    lined.command = {"drv", "--model", "line-model", "--effort", "max"};
+    Output first;
+    Supervisor u(lined, {}, kStart, &first);
+    u.setOptions("opus", "", kStart);
+    o = u.prompt("p", kStart + 1);
+    CHECK((o.commands.size() == 1 && o.commands[0].argv ==
+           std::vector<std::string>{"drv", "--model", "opus", "--effort", "max", "--cwd", "/w"}));
 
     // A prompt that waits while the driver starts goes with the setting as it is when it is written, not when it was
     // sent.
@@ -1142,6 +1180,43 @@ void testStopHammered() {
     CHECK(whats(o).empty() && s.phase() == Phase::Idle && s.state().nextTurn == turn + 2);
 }
 
+// ---- native peer messaging: which bus-send is the live session's ----
+
+// The open turn's send is taken, and so is one from a turn the harness began itself once the Nexus turn is done (a
+// background agent's result, delivered with no Nexus turn open), naming the last turn. Refused: any other turn, a turn
+// of an earlier driver, while a stop is written, while the driver starts or is being ended, and with no driver.
+void testBusSend() {
+    Supervisor s = working("one");
+    CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0);
+    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the Nexus turn's done
+    CHECK(!s.takesBusSend(0) && !s.takesBusSend(2));
+    s.prompt("two", kStart + 3);
+    CHECK(s.phase() == Phase::Working && s.takesBusSend(2) && !s.takesBusSend(1));
+    s.stop(kStart + 4);
+    CHECK(s.phase() == Phase::Stopping && !s.takesBusSend(2) && !s.takesBusSend(1));
+    s.message(Done{2, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+    CHECK(s.phase() == Phase::Idle && s.takesBusSend(2));
+    // Being ended (a line it broke), then gone: nothing is taken.
+    s.refused("line 9: not JSON", kStart + 6);
+    CHECK(s.phase() == Phase::Ending && !s.takesBusSend(2));
+    s.exited("exited with status 3", kStart + 7);
+    CHECK(s.phase() == Phase::None && !s.takesBusSend(2));
+    // A driver starting is not yet the session's: it was sent no turn.
+    s.prompt("three", kStart + 8);
+    CHECK(s.phase() == Phase::Starting && !s.takesBusSend(2) && !s.takesBusSend(3));
+
+    // A driver started after a restart was sent turn 7 only: a send naming an earlier driver's turn is refused.
+    sync::DriverState later;
+    later.nextTurn = 7;
+    Supervisor r = make(later);
+    r.prompt("x", kStart);
+    r.message(Hello{1, "h"}, kStart + 1);
+    r.message(Done{7, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(r.phase() == Phase::Idle && r.takesBusSend(7) && !r.takesBusSend(6));
+}
+
 // ---- the AI taken out of ais.json, and added back ----
 
 // A removal with a turn open stops it as the person's stop does (a stop line, then the turn ends at its done) and ends
@@ -1605,8 +1680,10 @@ void testContinuation() {
     CHECK(o.commands.empty());
     restored.acceptModelChoice(selected);
     restored.setOptions("fallback", "", kStart);
-    CHECK(kinds(restored.setAccount("second", kStart)) == std::vector<Kind>{Kind::Start});
-    CHECK(written(restored.message(Hello{1, "h"}, kStart)).size() == 2);
+    // The fallback model goes with the start (--model), so the continuation's send comes with no settings line.
+    const Output started = restored.setAccount("second", kStart);
+    CHECK(kinds(started) == std::vector<Kind>{Kind::Start} && hasArgs(started, {"--model", "fallback"}));
+    CHECK(written(restored.message(Hello{1, "h"}, kStart)).size() == 1);
 }
 
 struct Group {
@@ -1839,6 +1916,7 @@ const Group kGroups[] = {
     {"credential", testCredentialAndErrors},
     {"stop", testStop},
     {"stop_hammered", testStopHammered},
+    {"bus_send", testBusSend},
     {"ai_removed", testAIRemoved},
     {"hub_ai_removed", testHubAIRemoved},
     {"queue", testQueue},
@@ -1850,6 +1928,7 @@ const Group kGroups[] = {
     {"place", testPlace},
     {"limit", testLimit},
     {"activity", testActivity},
+    {"holds_work", testHoldsWork},
     {"signin", testSignIn},
     {"steering", testSteering},
 };

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <numeric>
@@ -226,7 +227,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return secretAction(action, why, client);
     }
     if (action.kind == ActionKind::SignInClaim || action.kind == ActionKind::SignInOpened ||
-            action.kind == ActionKind::SignInCallback || action.kind == ActionKind::SignInCancel) {
+            action.kind == ActionKind::SignInCallback || action.kind == ActionKind::SignInCancel ||
+            action.kind == ActionKind::SignInCode) {
         return signInAction(action, why, client);
     }
     if (action.kind == ActionKind::SignOut) {
@@ -393,14 +395,94 @@ bool Hub::hasBusReceipt(const std::string& recipient, const std::string& id) con
 
 bool Hub::receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                      const std::string& displayBody, const std::string& promptBody, std::string* why) {
+    return deliverBus(recipient, busReceiptKey(recipient, id), sender, displayBody, promptBody, why);
+}
+
+std::string Hub::busStatus(SessionId from, const std::string& action) const {
+    const auto* source = store_.find(from);
+    if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
+    if (action == "show agents" || action == "show codex-agents")
+        return "Nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send. Set reply_to to the received message ID when replying.";
+    if (action == "who") {
+        std::string result;
+        for (const auto& ai : accounts_->ais) {
+            std::string state = "configured";
+            for (const auto& s : state_.sessions()) {
+                if (s->info.aiName != ai.name) continue;
+                if (s->activity == Activity::Working || s->activity == Activity::Busy) { state = "working"; break; }
+                if (s->activity == Activity::Idle) state = "idle";
+            }
+            result += (result.empty() ? "" : "\n") + ai.name + "\t" + state;
+        }
+        return result;
+    }
+    if (action != "pending" && action != "show codex-wake") return {};
+    std::size_t count = 0;
+    std::string items;
+    for (const auto& waiting : source->driver.waiting) {
+        const auto match = std::find_if(source->busPrompts.begin(), source->busPrompts.end(),
+            [&](const auto& item) { return item.second == waiting; });
+        if (match == source->busPrompts.end() || !waiting.starts_with("Nexus message from ")) continue;
+        const auto header = waiting.find('\n'), subject = waiting.find("\nSubject: ");
+        if (header == waiting.npos || subject == waiting.npos) continue;
+        auto end = waiting.find('\n', subject + 10);
+        ++count;
+        if (count <= 100) items += "\n" + waiting.substr(0, header) + "  " + waiting.substr(subject + 10, end - subject - 10);
+    }
+    std::string result = "Waiting " + std::to_string(count);
+    if (action == "show codex-wake") result = std::string(source->driver.openTurn ? "Active turn" : "Idle") + "\n" + result;
+    if (count > 100) items += "\nShowing the first 100.";
+    return result + items;
+}
+
+std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::string& to, const std::string& subject,
+                         const std::string& body, const std::string& replyTo, std::string& why) {
+    const auto* source = store_.find(from);
+    if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName) ||
+            nonce.size() != 32 || nonce.find_first_not_of("0123456789abcdef") != nonce.npos ||
+            !accounts::isName(to) || blankText(subject) || subject.size() > 4096 ||
+            subject.find_first_of("\r\n") != subject.npos || !codec::tableText(subject) || !codec::tableText(body)) {
+        why = "Use a configured AI, a single-line subject and UTF-8 message text.";
+        return {};
+    }
+    if (source->info.aiName == to) {
+        why = "Choose another Nexus AI as the recipient.";
+        return {};
+    }
+    SessionId target = 0;
+    if (!replyTo.empty()) {
+        const auto dash = replyTo.find('-', 3);
+        if (!replyTo.starts_with("nx-") || dash == replyTo.npos || dash > 23 || replyTo.size() != dash + 33 ||
+                !store_.applied("nexus:mail:" + std::to_string(from) + ":" + replyTo)) {
+            why = "Reply with the message ID received in this conversation.";
+            return {};
+        }
+        const auto parsed = std::from_chars(replyTo.data() + 3, replyTo.data() + dash, target);
+        const auto* original = store_.find(target);
+        if (parsed.ec != std::errc{} || parsed.ptr != replyTo.data() + dash || !original || original->info.aiName != to) {
+            why = "Address the reply to the AI that sent the message.";
+            return {};
+        }
+    }
+    const auto id = "nx-" + std::to_string(from) + "-" + nonce;
+    const auto sender = source->info.aiName;
+    std::string prompt = "Nexus message from " + sender + " (id " + id + ")";
+    if (!replyTo.empty()) prompt += "\nIn reply to: " + replyTo;
+    prompt += "\nSubject: " + subject + "\n\n" + body;
+    return deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, target, true) ? id : std::string{};
+}
+
+bool Hub::deliverBus(const std::string& recipient, const std::string& key, const std::string& sender,
+                     const std::string& displayBody, const std::string& promptBody, std::string* why,
+                     SessionId target, bool native) {
     if (why) why->clear();
     const auto refuse = [&](const std::string& problem) {
         if (why) *why = problem;
         return false;
     };
-    const auto receipt = busReceiptKey(recipient, id);
+    auto receipt = key;
     if (receipt.empty()) return refuse("The message bus recipient or message ID is invalid.");
-    if (store_.applied(receipt)) return true;
+    if (!native && store_.applied(receipt)) return true;
     if (!busPeerName(sender)) return refuse("The message bus sender is invalid.");
     if (displayBody.size() > limits_.text || sender.size() + 1 + displayBody.size() > limits_.text ||
             promptBody.size() > limits_.text)
@@ -410,8 +492,9 @@ bool Hub::receiveBus(const std::string& recipient, const std::string& id, const 
 
     const auto* fr = accounts_ ? accounts_->aiNamed(recipient) : nullptr;
     if (!fr || !responder_) return refuse("The recipient has no configured Nexus AI and driver.");
-    SessionId sessionId = 0;
+    SessionId sessionId = target;
     for (const auto& s : state_.sessions()) {
+        if (sessionId) break;
         if (s->info.aiName == recipient && onDefaultInstance(s->info.instance, fr)) {
             sessionId = s->id;
             break;
@@ -420,6 +503,10 @@ bool Hub::receiveBus(const std::string& recipient, const std::string& id, const 
     if (!sessionId) {
         sessionId = store_.nextId();
         if (!createSession(Action{0, ActionKind::Create, 0, recipient, {}, {}}, why, {}, true)) return false;
+    }
+    if (native) {
+        receipt = "nexus:mail:" + std::to_string(sessionId) + ":" + key;
+        if (store_.applied(receipt)) return true;
     }
     const auto& session = *store_.find(sessionId);
     const auto* account = accounts_->account(session.info.account);
@@ -434,7 +521,8 @@ bool Hub::receiveBus(const std::string& recipient, const std::string& id, const 
         responder_->sent(sessionId, false);
         return refuse(problem);
     }
-    changes.insert(changes.begin(), SessionChange{entry(EntryKind::Bus, sender + "\n" + displayBody), promptBody});
+    const auto label = native ? std::string(kNativeBusPrefix) + sender : sender;
+    changes.insert(changes.begin(), SessionChange{entry(EntryKind::Bus, label + "\n" + displayBody), promptBody});
     const bool accepted = store_.commit(sessionId, changes, receipt, 1, &problem);
     responder_->sent(sessionId, accepted);
     if (!accepted) return refuse(problem);
@@ -475,8 +563,33 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             state.loginState = signedIn_.contains(account->name) ? "signed in" :
                 (signsIn(account->name) ? "signed out" : "unconfirmed");
         }
+        const auto start = text->find_first_not_of(" \t\r\n");
+        const bool usageCommand = start != std::string::npos && text->compare(start, 6, "/usage") == 0 &&
+            (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
+        if (accounts_ && usageCommand) {
+            const auto now = goalClock_();
+            const auto* row = accounts_->account(session.info.account);
+            if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
+                state.creditsAvailable = creditsAvailable_.contains(row->name);
+                const auto sample = quota_.find(row->name);
+                if (sample == quota_.end() || sample->second.empty()) {
+                    state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
+                } else {
+                    for (const auto& [window, value] : sample->second)
+                        state.usage.push_back({row->provider, row->name, int(window.first), int(value.percent),
+                            (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, true});
+                }
+            }
+        }
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
-        if (!policy::messagePlan(application_, bundlePath_(), false, kind == ActionKind::Queue ? "queue" : "send", state, plan, refused)) {
+        const auto intent = kind == ActionKind::Queue ? "queue" : "send";
+        const auto path = bundlePath_();
+        bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
+        // Older applied policies forward every unknown slash command. Usage belongs to Nexus even on those hosts.
+        if (usageCommand && planned && !path.empty() &&
+                (plan.delivery != policy::Delivery::None || plan.notices.empty()))
+            planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
+        if (!planned) {
             refused = "Message application: " + refused;
         } else {
             for (const auto& notice : plan.notices)
@@ -691,6 +804,9 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         return counted(action, "Resolve the pending model-limit choice or stop the interrupted work before changing its account or model.", why, client);
     SessionInfo info = session->info;
     std::string account = action.text;
+    if (action.kind == ActionKind::SetAccount && !action.account.empty() &&
+            (session->info.account != action.account || (signsIn(account) && !signedIn_.contains(account))))
+        return counted(action, "The active account or saved login changed. Choose a signed-in account again.", why, client);
     const bool chooseAuto = action.kind == ActionKind::SetAccount && account == kAutoAccountTarget;
     if (refused.empty() && chooseAuto) {
         const auto pool = subscriptionsFor(info.aiName);
@@ -1158,6 +1274,13 @@ bool Hub::applyAccounts(const accounts::Registry& next, const std::string& messa
 
 // The registry becomes `next`; an account it no longer holds loses its sign-in, and one it did not hold before is
 // probed (probeSignInWith).
+// Two email addresses the same, as Claude compares them: ASCII letters in either case, nothing else folded.
+static bool sameAddress(const std::string& a, const std::string& b) {
+    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
+    return !a.empty() && a.size() == b.size() &&
+        std::equal(a.begin(), a.end(), b.begin(), [&](char x, char y) { return lower(x) == lower(y); });
+}
+
 static bool sameLogin(const accounts::Account* previous, const accounts::Account& current) {
     return previous && previous->provider == current.provider &&
         (current.provider != "claude" || previous->email == current.email);
@@ -1172,6 +1295,14 @@ void Hub::take(accounts::Registry next) {
         if (!account || account->provider != info.harness || account->billing != accounts::Billing::Subscription)
             clearPrimary();
     }
+    std::erase_if(creditsAvailable_, [&](const auto& name) {
+        const auto* current = accounts_->account(name);
+        return !current || !was || !sameLogin(was->account(name), *current);
+    });
+    std::erase_if(quota_, [&](const auto& item) {
+        const auto* current = accounts_->account(item.first);
+        return !current || !was || !sameLogin(was->account(item.first), *current);
+    });
     for (auto it = signedIn_.begin(); it != signedIn_.end();) {
         const auto* current = accounts_->account(*it);
         const auto* previous = was ? was->account(*it) : nullptr;
@@ -1207,6 +1338,27 @@ bool Hub::needsVerifiedLogin(const accounts::Account& account) {
     return true;
 }
 
+void Hub::setVerifiedQuota(const std::string& account, int weekly, int fable, int shortWindow, bool credits) {
+    if (credits) creditsAvailable_.insert(account);
+    else creditsAvailable_.erase(account);
+    auto window = [&](unsigned minutes, const std::string& model, int value) {
+        if (value >= 0 && value <= 100) reportQuota(account, minutes, static_cast<unsigned>(value), model);
+        else if (auto it = quota_.find(account); it != quota_.end()) it->second.erase({minutes, model});
+    };
+    window(10080, "", weekly);
+    window(10080, "Fable", fable);
+    window(300, "", shortWindow);
+}
+
+void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model) {
+    const auto* row = accounts_ ? accounts_->account(account) : nullptr;
+    if (!row || row->billing != accounts::Billing::Subscription || percent > INT32_MAX) return;
+    auto& windows = quota_[account];
+    const auto window = std::pair{minutes, model};
+    if (windows.size() < 16 || windows.contains(window))
+        windows[window] = {percent, goalClock_()};
+}
+
 void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     if (accounts_ && accounts_->account(account) == nullptr) {
         return;
@@ -1217,12 +1369,15 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     }
     if (signedIn) {
         if (signedIn_.insert(account).second && accounts_) stateAIs();
+        switchSignedIn(account);
         // Signed in otherwise (a paste, its driver): a flow for it ends, its process ended.
         if (signIns_.live(account)) {
             signInEffects(signIns_.signedIn(account));
         }
         return;
     }
+    creditsAvailable_.erase(account);
+    quota_.erase(account);
     if (signedIn_.erase(account) && accounts_) stateAIs();
     // An account whose provider signs in in the app: a flow, one browser sign-in, unless one is live or a login for it
     // is held already.
@@ -1250,6 +1405,8 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     if (accounts_ && accounts_->account(account) == nullptr) {
         return;
     }
+    creditsAvailable_.erase(account);
+    quota_.erase(account);
     if (signedIn_.erase(account) && accounts_) stateAIs();
     if (signsIn(account)) {
         needSignIn(account);
@@ -1363,6 +1520,10 @@ void Hub::signInUrl(const std::string& account, std::uint64_t id, const SecretVa
     signInEffects(signIns_.url(account, id, url));
 }
 
+void Hub::signInCodeWanted(const std::string& account, std::uint64_t id) {
+    signInEffects(signIns_.codeWanted(account, id));
+}
+
 void Hub::signInPrinted(const std::string& account, const SecretValue& token) {
     const accounts::Account* a = accounts_ ? accounts_->account(account) : nullptr;
     if (!a || a->provider != "claude" || a->requiresVerifiedEmail() || !secretKeeper_) {
@@ -1417,23 +1578,69 @@ void Hub::signInEnrolled(const std::string& account, const std::string& provider
     if (!flow || flow->first != id || !signInRunning(flow->second) || a == nullptr || a->provider != provider) {
         return;
     }
-    if (!probe_ || !probe_(*a)) {
+    // A Claude account with no email set learns it from the login: the identity Claude reported for it. One that is
+    // another Claude account's email is that account's login, never this one's: refused, and the login removed.
+    const bool learn = a->provider == "claude" && a->email.empty() && identity_;
+    std::string identity;
+    if (learn) {
+        identity = identity_(*a);
+        std::string refused;
+        if (identity.empty()) {
+            refused = "Claude did not report who signed in";
+        }
+        for (const accounts::Account& other : accounts_->accounts) {
+            if (refused.empty() && other.name != account && other.provider == "claude" &&
+                    sameAddress(other.email, identity)) {
+                refused = "this browser signed in as " + identity + ", which is " + other.name + "'s login. Sign out "
+                    "of " + identity + " in the browser, or choose another identity, and sign in to " + account +
+                    " again";
+            }
+        }
+        if (!refused.empty()) {
+            if (signOut_) signOut_(*a);
+            const std::string said = "Could not sign in to " + account + ": " + refused;
+            dropSwitches(account, said);
+            tellAccount(account, said + ".");
+            signInExited(account, id, refused);
+            return;
+        }
+    } else if (!probe_ || !probe_(*a)) {
         signInExited(account, id, "the provider did not confirm this account's enrollment");
         return;
     }
     SignInEffects effects;
     signIns_.printed(account, &effects);
     signInEffects(effects);
+    if (learn) {
+        accounts::Registry next = *accounts_;
+        for (accounts::Account& row : next.accounts) {
+            if (row.name == account) row.email = identity;
+        }
+        const std::string message = "the account " + account + " signed in as " + identity + " (its email, recorded)";
+        std::string failed;
+        if (keeper_ != nullptr && !keeper_->keep(next, message, &failed)) {
+            tellAccount(account, "Signed in to " + account + " as " + identity + ", but its email was not recorded (" +
+                        failed + "), so the login is not used. Sign in again.");
+            if (signOut_ && accounts_->account(account)) signOut_(*accounts_->account(account));
+            reportSignedIn(account, false);
+            return;
+        }
+        take(std::move(next));
+    }
     reportSignedIn(account, true);
     if (responder_ != nullptr) {
         responder_->signedIn(account);
+    }
+    if (const accounts::Account* now = accounts_->account(account); now && now->provider == "claude" &&
+            !now->email.empty() && signedIn_.contains(account)) {
+        noteAccount(account, "Signed in to " + account + " as " + now->email + ".");
     }
 }
 
 void Hub::signInExited(const std::string& account, std::uint64_t id, const std::string& why) {
     auto effects = signIns_.exited(account, id, why);
     const auto* a = accounts_ ? accounts_->account(account) : nullptr;
-    if (a && a->requiresVerifiedEmail() && !effects.notes.empty() && !why.empty()) {
+    if (a && (a->requiresVerifiedEmail() || (a->provider == "codex" && !a->email.empty())) && !effects.notes.empty() && !why.empty()) {
         effects.notes.front().text = "Could not sign in to " + a->email + ". " + why;
     }
     signInEffects(effects);
@@ -1472,14 +1679,7 @@ void Hub::dropSignIns() {
 }
 
 std::vector<SignInOffer> Hub::publicOffers() const {
-    std::vector<SignInOffer> offers = signIns_.offers();
-    for (SignInOffer& o : offers) {
-        o.url.clear();
-        if (!o.opener.empty()) {
-            o.opener = kSignInHeldBy;
-        }
-    }
-    return offers;
+    return signIns_.offersFor(std::string());
 }
 
 Sessions Hub::historyPage(SessionId id, std::uint64_t epoch, std::uint64_t first) const {
@@ -1507,19 +1707,10 @@ Sessions Hub::stateFor(const std::string& opener, const std::string& client) con
     Sessions s = state_;
     if (!client.empty()) s.setNextAction(store_.applied(client) + 1);
     s.setDashboards(dashboards_);
-    std::vector<SignInOffer> offers = signIns_.offers();
-    if (opener.empty() || offers.empty()) {
+    if (opener.empty() || signIns_.offers().empty()) {
         return s;
     }
-    for (SignInOffer& o : offers) {
-        if (o.opener != opener) {
-            o.url.clear();
-            if (!o.opener.empty()) {
-                o.opener = kSignInHeldBy;
-            }
-        }
-    }
-    s.setOffers(std::move(offers));
+    s.setOffers(signIns_.offersFor(opener));
     return s;
 }
 
@@ -1536,14 +1727,21 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     if (!account || session->info.account != name ||
             (!isPrimary(action.session) && !accounts_->linked(session->info.aiName, name))) {
         error = "The account selection changed. Select the account to sign out and try again.";
-    } else if ((!usesLocalSignInPage(account->provider) && account->provider != "claude") || !signOut_) {
+    } else if ((!enrollsByHelper(account->provider) && account->provider != "claude") || !signOut_) {
         error = "This server cannot sign out this provider.";
     } else if (desk_.busy(name) || (flow && flow->second != SignInState::Needed)) {
         error = "Finish or cancel the open sign-in for this account, then retry /logout.";
     } else {
-        error = signOut_(*account);
+        for (SessionId other : store_.ids()) {
+            if (other != action.session && store_.find(other)->info.account == name) {
+                error = "This login is in use by another conversation. Signing out would disconnect it.";
+                break;
+            }
+        }
+        if (error.empty()) error = signOut_(*account);
     }
     if (error.empty()) {
+        quota_.erase(name);
         signedIn_.erase(name);
         stateAIs();
     }
@@ -1575,7 +1773,27 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
                 // A card or Enter names the exact session/account the person chose. Recheck it
                 // after any pending account changes and before allocating or claiming a flow.
                 const auto* session = store_.find(action.session);
-                if (!isClaimToken(action.text) || !session || action.account.empty() ||
+                // A login switch: a session on one account signs in to another linked one. It stays where it is
+                // until that sign-in succeeds, then moves (switchSignedIn); one signed in already moves now.
+                if (!action.aiName.empty()) {
+                    const bool ownSlot = session && session->info.aiName == action.aiName && accounts_ &&
+                        (isPrimary(action.session) ? session->info.account == action.account :
+                            accounts_->linked(action.aiName, action.account));
+                    if (!ownSlot || !isClaimToken(action.text) || !signsIn(action.account) ||
+                            signedIn_.contains(action.account)) {
+                        if (why) *why = "The selected session or its sign-in changed. Choose the account again.";
+                        return false;
+                    }
+                    // Enrollment alone leaves every session on its selected account.
+                } else if (isClaimToken(action.text) && session && !action.account.empty() &&
+                        session->info.account != action.account && !isPrimary(action.session) && accounts_ &&
+                        accounts_->linked(session->info.aiName, action.account) && signsIn(action.account)) {
+                    if (signedIn_.contains(action.account)) {
+                        switchTo(action.session, action.account);
+                        break;
+                    }
+                    switchOnSignIn_[action.account].insert(action.session);
+                } else if (!isClaimToken(action.text) || !session || action.account.empty() ||
                     session->info.account != action.account || !signsIn(action.account) ||
                     (!isPrimary(action.session) && !accounts_->linked(session->info.aiName, action.account)) ||
                     signedIn_.contains(action.account)) {
@@ -1585,10 +1803,27 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
                 if (!id) needSignIn(action.account);
                 const auto flow = signIns_.flowOf(action.account);
                 if (!flow || (id && flow->first != id)) {
+                    if (const auto p = switchOnSignIn_.find(action.account); p != switchOnSignIn_.end()) {
+                        p->second.erase(action.session);
+                        if (p->second.empty()) switchOnSignIn_.erase(p);
+                    }
                     if (why) *why = "The sign-in offer changed or could not be created. Retry the current account.";
                     return false;
                 }
                 id = flow->first;
+            }
+            // A flow that ends in a pasted code goes only to a window that takes one (Action::pastesCode): a window
+            // from before is told so plainly, rather than holding the flow to its deadline with nowhere to paste.
+            if (const auto [account, provider] = signInFlowAccount(id); !action.pastesCode && signsInByPastedCode(provider)) {
+                const std::string refusal = account + " signs in with a code pasted into Nexus, which this window "
+                    "cannot take. Update this Nexus window, or press Sign in in an updated one.";
+                if (secretEvents_ != nullptr) {
+                    secretEvents_->signInLogged("sign-in " + std::to_string(id) + ": " + account +
+                                                ": a claim from a window that cannot take a pasted code, refused");
+                }
+                signInRefusal(action.session, account, refusal);
+                if (why) *why = refusal;
+                return false;
             }
             signInEffects(signIns_.claim(id, action.text, clock_ ? clock_() : 0));
             break;
@@ -1599,11 +1834,66 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
         case ActionKind::SignInOpened:
             signInEffects(signIns_.opened(action.request, action.text));
             break;
+        case ActionKind::SignInCode: {
+            // models/SignInPaste.tla CodeWith: the desk takes it from the flow's holder alone, once, while its process
+            // waits; any other is refused with a plain line in the tab it came from. The code is in no line.
+            std::string refusal;
+            // The account the code is for: its flow's, while there is one; once the flow is gone, the one the window's
+            // own action names (its word alone; the notice still goes only into a session on that account).
+            std::string account = signInFlowAccount(action.request).first;
+            if (account.empty()) {
+                account = action.account;
+            }
+            signInEffects(signIns_.code(action.request, action.text, action.secret, &refusal));
+            if (!refusal.empty()) {
+                signInRefusal(action.session, account, refusal);
+                if (why != nullptr) *why = refusal;
+                return false;
+            }
+            break;
+        }
         default:
             signInEffects(signIns_.callback(action.request, action.text, action.secret));
             break;
     }
     return true;
+}
+
+Hub::LinkAction Hub::fromLink(const Action& a, const std::string& link) {
+    LinkAction out{a, link, false};
+    if (a.kind == ActionKind::SignInClaim && isClaimToken(a.text) && a.text != link) {
+        out.token = a.text;
+        out.renamed = true;
+    }
+    if ((a.kind == ActionKind::SignInOpened || a.kind == ActionKind::SignInCallback ||
+            a.kind == ActionKind::SignInCode || a.kind == ActionKind::SignInCancel) && a.text != link) {
+        out.action.text = link;
+    }
+    return out;
+}
+
+void Hub::signInRefusal(SessionId session, const std::string& account, const std::string& text) {
+    const StoredSession* s = store_.find(session);
+    if (s == nullptr || account.empty() || s->info.account != account) {
+        if (secretEvents_ != nullptr) {
+            secretEvents_->signInLogged("sign-in: a refusal for session " + std::to_string(session) +
+                                        ", which is not on the account the sign-in is for: no notice written");
+        }
+        return;
+    }
+    std::string failed;
+    if (store_.commit(session, {SessionChange{entry(EntryKind::Notice, text), {}}}, {}, 0, &failed)) {
+        refresh(session);
+    }
+}
+
+std::pair<std::string, std::string> Hub::signInFlowAccount(std::uint64_t id) const {
+    for (const SignInOffer& o : signIns_.offers()) {
+        if (o.id == id) {
+            return {o.account, o.provider};
+        }
+    }
+    return {};
 }
 
 void Hub::noteAccount(const std::string& account, const std::string& text) {
@@ -1647,12 +1937,69 @@ void Hub::signInEffects(const SignInEffects& effects) {
                 signInHooks_->replay(r.id, r.account, r.target, r.query);
             }
         }
+        for (const SignInEffects::Code& c : effects.codes) {
+            if (signInHooks_->code) {
+                signInHooks_->code(c.id, c.account, c.code);
+            }
+        }
     }
     // A flow that ended unsigned leaves its account needing a fresh one, which a window claims at the person's next
     // show of the overlay: nothing starts without the person there.
     for (const std::string& account : effects.needAgain) {
+        dropSwitches(account, "The sign-in to " + account + " did not finish");
         if (signedIn_.count(account) == 0 && signsIn(account)) {
             needSignIn(account);
+        }
+    }
+}
+
+// The session moves to `account` as a person's account choice moves it (set): its driver ends once no turn is open,
+// and the next starts on `account`'s login alone. Only while the account is still one of its AI's and signed in.
+bool Hub::switchTo(SessionId id, const std::string& account) {
+    const StoredSession* s = store_.find(id);
+    if (s == nullptr || isPrimary(id) || !accounts_ || !accounts_->linked(s->info.aiName, account) ||
+            !signedIn_.contains(account)) {
+        return false;
+    }
+    Action a;
+    a.kind = ActionKind::SetAccount;
+    a.session = id;
+    a.text = account;
+    return set(a, nullptr, std::string());
+}
+
+// `account` is signed in: each session waiting on that sign-in to switch moves to it now.
+void Hub::switchSignedIn(const std::string& account) {
+    const auto it = switchOnSignIn_.find(account);
+    if (it == switchOnSignIn_.end()) {
+        return;
+    }
+    const std::set<SessionId> waiting = std::move(it->second);
+    switchOnSignIn_.erase(it);
+    for (SessionId id : waiting) {
+        switchTo(id, account);
+    }
+}
+
+// `account`'s sign-in ended without a login: every session waiting to switch to it stays on its own account, and is
+// told so.
+void Hub::dropSwitches(const std::string& account, const std::string& why) {
+    const auto it = switchOnSignIn_.find(account);
+    if (it == switchOnSignIn_.end()) {
+        return;
+    }
+    const std::set<SessionId> waiting = std::move(it->second);
+    switchOnSignIn_.erase(it);
+    for (SessionId id : waiting) {
+        const StoredSession* s = store_.find(id);
+        if (s == nullptr) {
+            continue;
+        }
+        const std::string text = why + "; this conversation stays on " +
+            (s->info.account.empty() ? std::string("no account") : s->info.account) + ".";
+        std::string failed;
+        if (store_.commit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
+            refresh(id);
         }
     }
 }
@@ -2139,10 +2486,9 @@ bool Hub::setBusSenders(const std::map<std::string, std::set<std::string>>& name
     for (auto& [id, history] : busHistory_) {
         const auto roster = names.find(store_.find(id)->info.aiName);
         std::vector<std::string> allowed;
-        if (roster != names.end()) {
-            for (const auto& sender : history.senders)
-                if (roster->second.contains(sender)) allowed.push_back(sender);
-        }
+        for (const auto& sender : history.senders)
+            if (sender.starts_with(kNativeBusPrefix) || (roster != names.end() && roster->second.contains(sender)))
+                allowed.push_back(sender);
         if (history.allowed != allowed) {
             history.allowed = std::move(allowed);
             refresh(id);
@@ -2176,7 +2522,7 @@ void Hub::refresh(SessionId id) {
         const auto newline = e.text.find('\n');
         if (newline == 0 || newline == std::string::npos) continue;
         auto [sender, first] = history.senders.insert(e.text.substr(0, newline));
-        if (first && roster != busSenders_.end() && roster->second.contains(*sender))
+        if (first && (sender->starts_with(kNativeBusPrefix) || (roster != busSenders_.end() && roster->second.contains(*sender))))
             history.allowed.insert(std::lower_bound(history.allowed.begin(), history.allowed.end(), *sender), *sender);
     }
     auto open = open_.find(id);

@@ -104,9 +104,9 @@ function(nexus_ios_targets)
         src/native_tabs.cpp src/font_prefetch.cpp)
     target_include_directories(nexus_ios_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_ios_view PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch
-        prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app
-        prax::core_cpp)
+    target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images
+        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout
+        prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The sprint tab's page (board.h): the desktop's, with the board's address from the server alone (no lookup here:
     # sprint.h findSprintBoard runs a process), over Prax's page stack as the desktop's nexus_board.

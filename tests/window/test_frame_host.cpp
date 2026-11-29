@@ -29,7 +29,7 @@ int failures = 0;
 using test::FakeLink;
 
 struct Window {
-    Model model{{}, true};
+    Model model{{}};
     View view;
     FakeLink link;
     FrameHost host;
@@ -41,7 +41,7 @@ struct Window {
         host.view = &view;
         host.strip = sync::AIStrip({}, savedAI, {});
         host.connect(&link, "studio");
-        view.selectedId = model.tab(model.active()).id;
+        if (model.tab_count() != 0) view.selectedId = model.tab(model.active()).id;
     }
 
     // What the view's round does after its strips (view.cpp): a selected tab other than the one at the round before
@@ -71,18 +71,20 @@ void removedTabIsNoChoice() {
     w.host.pollLink();
     w.round();
     CHECK(w.chosen == 0);
-    // The person chooses ada, then bo.
+    // The person chooses bo, then ada, then bo (ada shows first: the server lists no dashboard).
+    CHECK(w.model.select_tab(w.tabOf("bo")));
+    w.round();
     CHECK(w.model.select_tab(w.tabOf("ada")));
     w.round();
     CHECK(w.model.select_tab(w.tabOf("bo")));
     w.round();
-    CHECK(w.chosen == 2);
+    CHECK(w.chosen == 3);
     // bo goes from the server's AIs: ada shows again, by the strip, not by the person.
     w.link.ais({"ada"});
     w.host.pollLink();
     CHECK(w.model.tab(w.model.active()).name == "ada");
     w.round();
-    CHECK(w.chosen == 2);
+    CHECK(w.chosen == 3);
 }
 
 // The saved tab arrives and the strip selects it: not the person's choice either; a later choice is.
@@ -126,6 +128,81 @@ void loggableEscapesAndCuts() {
     CHECK(loggable(std::string(78, 'a') + "\xff" + "b") == std::string(78, 'a') + "...");
     CHECK(loggable(std::string(76, 'a') + "\xff" + "b") == std::string(76, 'a') + "\\xff...");
     CHECK(loggable("").empty());
+}
+
+// The names of the dashboard tabs, in strip order.
+std::vector<std::string> dashboardTabs(const Model& model) {
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < model.tab_count(); ++i)
+        if (model.tab(i).kind == TabKind::Dashboard) names.push_back(model.tab(i).name);
+    return names;
+}
+
+// The server's list of dashboards is the window's dashboard tabs: none, one, several, in its order, at the head of the
+// strip and labelled with each one's name; each tab's address is the one the server gave for it; a dashboard that
+// leaves the list loses its tab, and an address that changes is the new one.
+void dashboardsAreTheServersList() {
+    Window w("");
+    w.link.ais({"ada"});
+    w.host.pollLink();
+    CHECK(dashboardTabs(w.model).empty() && w.model.tab_count() == 1);
+    CHECK(w.host.dashboardUrl("Dashboard").empty());
+
+    w.link.dashboards({{"Dashboard", "http://100.64.0.10:8080/"}});
+    w.host.pollLink();
+    CHECK(dashboardTabs(w.model) == std::vector<std::string>{"Dashboard"});
+    CHECK(w.model.tab(0).kind == TabKind::Dashboard && w.model.tab(1).name == "ada");
+    CHECK(w.host.dashboardUrl("Dashboard") == "http://100.64.0.10:8080/");
+
+    w.link.dashboards({{"Dashboard", "http://100.64.0.10:8080/"}, {"Builds", "https://ci.test/"},
+        {"Costs", "http://costs.test:9000/"}});
+    w.host.pollLink();
+    CHECK((dashboardTabs(w.model) == std::vector<std::string>{"Dashboard", "Builds", "Costs"}));
+    CHECK(w.model.tab(3).name == "ada");
+    CHECK(w.host.dashboardUrl("Builds") == "https://ci.test/" && w.host.dashboardUrl("Costs") == "http://costs.test:9000/");
+
+    // The same names, one address moved: the same tabs, the new address.
+    w.link.dashboards({{"Dashboard", "http://100.64.0.10:8080/"}, {"Builds", "https://ci.test/next/"},
+        {"Costs", "http://costs.test:9000/"}});
+    w.host.pollLink();
+    CHECK((dashboardTabs(w.model) == std::vector<std::string>{"Dashboard", "Builds", "Costs"}));
+    CHECK(w.host.dashboardUrl("Builds") == "https://ci.test/next/");
+
+    w.link.dashboards({{"Dashboard", "http://100.64.0.10:8080/"}, {"Costs", "http://costs.test:9001/"}});
+    w.host.pollLink();
+    CHECK((dashboardTabs(w.model) == std::vector<std::string>{"Dashboard", "Costs"}));
+    CHECK(w.host.dashboardUrl("Builds").empty() && w.host.dashboardUrl("Costs") == "http://costs.test:9001/");
+
+    w.link.dashboards({});
+    w.host.pollLink();
+    CHECK(dashboardTabs(w.model).empty() && w.model.tab_count() == 1 && w.model.tab(0).name == "ada");
+    CHECK(w.host.dashboardUrl("Dashboard").empty());
+}
+
+// A dashboard the window cannot show (a bad address), a name given twice, and one past the most a window shows get no
+// tab; the rest of the list does.
+void aDashboardTheWindowCannotShowHasNoTab() {
+    Window w("");
+    std::vector<sync::Dashboard> list{{"Bad", "ftp://files.test/"}, {"Good", "http://good.test/"},
+        {"Good", "http://other.test/"}};
+    for (std::size_t i = 0; i < sync::kDashboardsMax; ++i) list.push_back({"D" + std::to_string(i), "http://d.test/"});
+    w.link.dashboards(list);
+    w.host.pollLink();
+    const std::vector<std::string> tabs = dashboardTabs(w.model);
+    CHECK(tabs.size() == sync::kDashboardsMax);
+    CHECK(!tabs.empty() && tabs.front() == "Good" && tabs.back() == "D" + std::to_string(sync::kDashboardsMax - 2));
+    CHECK(w.host.dashboardUrl("Bad").empty() && w.host.dashboardUrl("Good") == "http://good.test/");
+    CHECK(w.host.dashboardUrl("D" + std::to_string(sync::kDashboardsMax - 1)).empty());
+}
+
+// A window that starts with a dashboard tab (an older window's, or a model built with one) loses it when the first
+// state the server sends lists none.
+void theFirstStateWithNoDashboardsLeavesNoTab() {
+    Window w("");
+    CHECK(w.model.add_dashboard("Old"));
+    w.link.ais({"ada"});
+    w.host.pollLink();
+    CHECK(dashboardTabs(w.model).empty());
 }
 
 void extensionTargetsItsConfiguredConversation() {
@@ -202,7 +279,7 @@ void accountCommandsUseTheActiveConversation() {
     w.host.signIn.step();
     CHECK(pages == 1);
     const auto actions = w.link.sent.size();
-    w.view.accountAction("sign_in:home");
+    CHECK(w.view.activateSignIn());
     CHECK(pages == 2 && w.link.sent.size() == actions);
     w.host.signIn.step();
     CHECK(pages == 2);
@@ -286,7 +363,7 @@ void automaticAccountIsASelectionMode() {
 }
 
 void savedStateShowsTheSelectedEmailWithoutStartingSignIn() {
-    Model model({}, true);
+    Model model({}, {"sprint"});
     View view;
     view.model = &model;
     FrameHost host;
@@ -342,6 +419,90 @@ void logoutUsesTheConfirmedAccountAndReturnsToSignIn() {
     CHECK(!w.view.signOut() && w.link.sent.size() == 5);
 }
 
+void remoteSignInCardClaimsTheSelectedAccount() {
+    for (const std::string harness : {"codex", "antigravity"}) {
+        Window w("chat");
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 10;
+        session->info = {"chat", harness, "personal", "", ""};
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({session});
+        w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+        w.link.state.sessions.setNextAction(1);
+        w.link.changed = true;
+        w.host.pollLink();
+        w.host.signIn.forwardPage = [](const auto&, auto, bool, auto) -> std::unique_ptr<SignInForward> {
+            CHECK(false); // A claim has no page or port yet.
+            return {};
+        };
+        w.model.set_draft(w.model.active(), "keep my draft");
+        w.link.sent.clear();
+        w.view.accountAction("sign_in:personal");
+        CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().pastesCode && w.link.sent.back().account == "personal" && w.link.sent.back().session == 10);
+        CHECK(w.model.tab(w.model.active()).draft == "keep my draft");
+        // The server counted the claim without granting it. A second click must reach it.
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+        w.view.accountAction("sign_in:personal");
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    }
+}
+
+void signInFeedbackStaysInItsSession() {
+    Window w("emma");
+    auto emma = std::make_shared<sync::SessionView>();
+    emma->id = 10;
+    emma->info = {"emma", "antigravity", "personal", "", ""};
+    auto rowan = std::make_shared<sync::SessionView>();
+    rowan->id = 11;
+    rowan->info = {"rowan", "claude", "other", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.loopback = true;
+    w.link.state.sessions = sync::Sessions({emma, rowan});
+    w.link.state.sessions.setAIs({{"emma", {{"personal", "", true}}}, {"rowan", {{"other", "", false}}}});
+    w.link.changed = true;
+    w.host.pollLink();
+    w.view.accountAction("sign_in:personal");
+    w.view.accountAction("sign_in:personal");
+    const auto owner = w.model.tab(w.tabOf("emma")).id;
+    CHECK(w.view.signInFeedback(owner).find("Signing in") != std::string_view::npos);
+    CHECK(w.model.select_tab(w.tabOf("rowan")));
+    w.round();
+    CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).empty() && w.view.problem.empty());
+    CHECK(w.view.signInFeedback(owner).find("Signing in") != std::string_view::npos);
+
+    w.model.select_tab(w.tabOf("emma"));
+    auto& state = w.link.state.sessions;
+    const auto token = w.host.signIn.opener.token();
+    w.host.signIn.openUrl = [](const auto&) {};
+    state.setOffers({sync::SignInOffer{.id = 33, .account = "personal", .provider = "antigravity",
+        .opener = token, .host = "studio", .url = sync::SecretValue("https://accounts.google.com/o/oauth2/auth?test=1"),
+        .codeWanted = true}});
+    w.link.changed = true;
+    w.host.pollBackground();
+    CHECK(w.host.secrets.showing() != nullptr);
+    w.host.secrets.type("4/fixture-only");
+    w.host.secrets.submit();
+    w.host.pollBackground();
+    CHECK(w.view.signInFeedback(owner).find("Code submitted") != std::string_view::npos);
+    w.model.select_tab(w.tabOf("rowan"));
+    state.setOffers({sync::SignInOffer{.id = 34, .account = "personal", .provider = "antigravity"}});
+    w.link.changed = true;
+    w.host.pollBackground();
+    CHECK(w.view.signInFeedback(owner).find("fresh Google sign-in") != std::string_view::npos);
+    CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).empty());
+
+    // Recovery may finish on another link after the original claim has already ended.
+    state.setAIs({{"emma", {{"personal", "", false}}}, {"rowan", {{"other", "", false}}}});
+    state.setOffers({});
+    w.link.changed = true;
+    w.host.pollBackground();
+    CHECK(w.view.signInFeedback(owner).empty());
+
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -378,73 +539,48 @@ void enterDuringAccountSwitchWaitsForServerState() {
     CHECK(w.link.sent.size() == 4 && w.link.sent.back().kind == sync::ActionKind::Send);
 }
 
-void remoteLoginSwitchAndRetry(bool cancelSupported) {
+void remoteSlotEnrollment(bool cancelSupported) {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
     session->id = 37;
     session->info = {"chat", "claude", "first", "", ""};
     std::vector<sync::SignInOffer> offers;
-    bool firstUnsigned = true, secondUnsigned = true;
+    bool secondUnsigned = true;
     auto publish = [&] {
         w.link.state.phase = sync::LinkPhase::Connected;
         w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*session)});
-        w.link.state.sessions.setAIs({{"chat", {{"first", "First", firstUnsigned}, {"second", "Second", secondUnsigned}}}});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", secondUnsigned}}}});
         w.link.state.sessions.setOffers(offers);
         w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
         w.link.changed = true;
         w.host.pollBackground();
     };
-    sync::SignInOffer first;
-    first.cancelSupported = cancelSupported;
-    first.id = 1; first.account = "first"; first.provider = "claude"; first.host = "studio";
-    first.opener = w.host.signIn.opener.token();
-    first.url = sync::SecretValue("https://claude.com/cai/oauth/authorize?client_id=test"
-        "&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=fakeFirst%26%2B%25");
-    auto second = first;
-    second.id = 2; second.account = "second";
+    sync::SignInOffer second;
+    second.id = 2; second.account = "second"; second.provider = "claude"; second.host = "studio";
+    second.cancelSupported = cancelSupported;
+    second.opener = w.host.signIn.opener.token();
     second.url = sync::SecretValue("https://claude.com/cai/oauth/authorize?client_id=test"
         "&redirect_uri=http%3A%2F%2Flocalhost%3A54546%2Fcallback&state=fakeSecond");
-    offers = {first};
     w.host.signIn.local = "laptop";
     w.host.signIn.openGate = [](const sync::SignInTarget&) { return std::unique_ptr<SignInGate>(); };
     std::vector<std::string> pages;
     w.host.signIn.openUrl = [&](const std::string& url) { pages.push_back(url); };
     publish();
-    CHECK(pages.size() == 1 && w.host.signIn.opener.gate() == first.id);
     w.model.set_draft(w.model.active(), "keep my draft");
+    const auto beforeEnrollment = w.link.sent.size();
     w.view.loginAccount("second");
-    w.host.pollBackground();
-    CHECK(pages.size() == 1 && !w.host.signIn.opener.gate());
-    if (cancelSupported) {
-        CHECK(w.link.sent.back().kind == sync::ActionKind::SignInCancel);
-        CHECK(w.link.sent.back().request == first.id && w.link.sent.back().secret.empty());
-        const auto count = w.link.sent.size();
-        offers.front().url.clear();
-        publish(); // Cancellation was accepted, but its child still owns the account.
-        CHECK(w.link.sent.size() == count);
-        CHECK(pages.size() == 1);
-    } else {
-        CHECK(w.link.sent.back().kind == sync::ActionKind::SignInCallback);
-        CHECK(sync::queryValue(w.link.sent.back().secret.bytes(), "error") == "access_denied");
-        CHECK(sync::queryValue(w.link.sent.back().secret.bytes(), "state") == "fakeFirst&+%");
-    }
-    // The server finishes cancellation before it is asked to sign the old account out.
-    offers.clear(); publish();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut);
-    session->entries.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of first in Nexus."));
-    publish();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount && w.link.sent.back().text == "second");
-    session->info.account = "second"; publish();
-    CHECK(pages.size() == 2 && pages.back() == "https://claude.ai/");
-    w.view.browserLogoutConfirmed();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    CHECK(w.link.sent.size() == beforeEnrollment + 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    CHECK(w.link.sent.back().account == "second");
     offers = {second}; publish();
-    CHECK(pages.size() == 3 && pages.back() == second.url.bytes());
+    CHECK(pages.size() == 1 && pages.back() == second.url.bytes());
     CHECK(w.host.signIn.opener.gate() == second.id);
     // Server completion is processed while hidden, with no renderer or frame build.
     secondUnsigned = false; offers.clear(); publish();
     CHECK(w.view.signInAccount().name.empty() && w.view.problem.empty());
     CHECK(!w.host.signIn.opener.gate());
+    for (const auto& action : w.link.sent) {
+        CHECK(action.kind != sync::ActionKind::SignOut && action.kind != sync::ActionKind::SetAccount);
+    }
     CHECK(w.model.tab(w.model.active()).draft == "keep my draft");
 }
 
@@ -613,12 +749,17 @@ int main() {
     accountPickerRechecksTheServerRoster();
     goalCancellationWaitsForServer();
     explicitSignInKeepsTheDraft();
-    remoteLoginSwitchAndRetry(false);
-    remoteLoginSwitchAndRetry(true);
+    remoteSlotEnrollment(false);
+    remoteSlotEnrollment(true);
+    remoteSignInCardClaimsTheSelectedAccount();
+    signInFeedbackStaysInItsSession();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();
     extensionTargetsItsConfiguredConversation();
+    dashboardsAreTheServersList();
+    aDashboardTheWindowCannotShowHasNoTab();
+    theFirstStateWithNoDashboardsLeavesNoTab();
     removedTabIsNoChoice();
     savedTabArrivingIsNoChoice();
     waitOutlastsOtherAIs();

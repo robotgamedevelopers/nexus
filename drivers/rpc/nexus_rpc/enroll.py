@@ -10,9 +10,11 @@ import os
 import pty
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import struct
 import subprocess
@@ -26,6 +28,7 @@ from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from .account_runtime import (
+    EnrollmentRefused,
     PENDING,
     enrolled,
     home_for,
@@ -46,6 +49,13 @@ ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 URL = re.compile(r"https://[^\s<>\"'\x00-\x1f\x7f]+")
 DEVICE_CODE = re.compile(r"(?<![A-Za-z0-9-])[A-Z0-9]{4}-[A-Z0-9]{4}(?![A-Za-z0-9-])")
 MAX_FORM = 8192
+# These vendors end their browser sign-in on a page that shows a code to paste back into the application. Their
+# enrollment needs no page on the server: the window holding the flow opens the vendor's own URL wherever it runs, and
+# the code the person pastes there comes back over the server's link (src/sync/signin.h signsInByPastedCode,
+# models/SignInPaste.tla). The server writes it to this process's terminal, once, as one line.
+PASTE_CODE = {"antigravity"}
+MAX_CODE = 2048
+CODE_ASK = "?code"
 
 
 def notify_runner(url):
@@ -65,6 +75,8 @@ def link_from(text, provider):
         try:
             url = urlsplit(candidate)
         except ValueError:
+            continue
+        if provider == "codex" and url.path != "/oauth/authorize":
             continue
         if url.netloc in PROVIDERS[provider][1] and url.path.startswith("/"):
             return candidate
@@ -131,15 +143,21 @@ def _forget(home, encoded):
 class Pending(NamedTuple):
     provider: str
     prior: str | None
-    stamp: str
+    stamp: str | None
     stage: str | None
     stage_id: str | None
     phase: str
 
     def encode(self):
-        if self.provider not in PROVIDERS or self.phase not in ("approved", "checking"):
+        saving = self.phase == "saving" and self.provider == "antigravity" and self.stage is not None
+        if self.provider not in PROVIDERS or (not saving and self.phase not in ("approved", "checking")):
             raise ValueError("Invalid pending provider or phase")
-        for value in [self.stamp] if self.prior is None else [self.stamp, self.prior]:
+        if saving and self.stamp is not None:
+            raise ValueError("Unexpected stamp before qualification")
+        values = [] if saving else [self.stamp]
+        if self.prior is not None:
+            values.append(self.prior)
+        for value in values:
             if not isinstance(value, str) or not STAMP.fullmatch(value):
                 raise ValueError("Invalid provider grant stamp")
         if self.stage is None:
@@ -249,6 +267,15 @@ def recover(home, provider, module, binary, *, promote=None, expected_pending=No
         return False
 
     current = module.grant_stamp(home)
+    if record.phase == "saving":
+        if not staged or current != record.prior:
+            return abandon()
+        stamp = module.grant_stamp(stage)
+        if stamp is None:
+            raise ValueError("Antigravity finished but its private grant is not ready")
+        approved = record._replace(stamp=stamp, phase="approved")
+        _publish(home, approved.encode(), replaces=encoded)
+        record, encoded = approved, approved.encode()
     if record.phase == "checking":
         # Native Muse can obtain a browser grant before its subscription mint returns. A positive
         # mint rotates its private auth file. Resume that check only inside the *same* staging directory.
@@ -272,6 +299,9 @@ def recover(home, provider, module, binary, *, promote=None, expected_pending=No
                     recovered_promote()
             else:
                 promote()
+        except EnrollmentRefused:
+            abandon()
+            raise
         except (ValueError, FileNotFoundError):
             return abandon()
     if module.grant_stamp(home) != record.stamp:
@@ -409,13 +439,14 @@ class Login:
             if self.pending is None:
                 stage = self.login_home if self.login_home != self.home else None
                 checking = hasattr(self.module, "check_grant")
+                saving = self.provider == "antigravity" and stage is not None
                 self.pending = Pending(
                     self.provider,
                     self.prior,
-                    self.module.grant_stamp(self.login_home),
+                    None if saving else self.module.grant_stamp(self.login_home),
                     stage.name if stage else None,
                     _identity(stage) if stage else None,
-                    "checking" if checking else "approved",
+                    "saving" if saving else ("checking" if checking else "approved"),
                 ).encode()
             _publish(self.home, self.pending)
             self.published = True
@@ -443,6 +474,14 @@ class Login:
         self.drain()
         self.url = self.code = ""
         self.prompt = False
+        if self.provider == "antigravity":
+            # Only a fixed exit status leaves the helper. Vendor output can contain credentials.
+            if status == 0:
+                self.result = 23  # Vendor finished but Nexus could not commit its private grant.
+            elif b"invalid_grant" in self.tail:
+                self.result = 21  # Google rejected the authorization code.
+            else:
+                self.result = 22  # Vendor login failed.
         self.tail.clear()
         if status == 0 or (
             self.login_home != self.home and hasattr(self.module, "check_grant")
@@ -455,6 +494,8 @@ class Login:
                     self.retry_at = time.monotonic() + RETRY_DELAYS[self.retries]
                     self.retries += 1
                     return
+            except EnrollmentRefused as error:
+                self.result = error.code
             except (ValueError, RuntimeError):
                 pass
         self.finished = time.monotonic()
@@ -500,6 +541,16 @@ class Portal(HTTPServer):
         self.csrf = secrets.token_hex(32)
         self.csp_nonce = secrets.token_hex(16)
 
+    def server_bind(self):
+        # HTTPServer.server_bind names the server by socket.getfqdn(host), a reverse DNS lookup of 127.0.0.1 that
+        # takes the resolver's whole timeout on a machine whose DNS does not answer it (35 s on the macbook,
+        # 2026-11-25), and the page's URL reaches the runner only after it. The portal is loopback alone and its
+        # name is never used: bind without the lookup.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
     def get_request(self):
         sock, addr = super().get_request()
         sock.settimeout(2)
@@ -536,6 +587,10 @@ async function refresh() {{
   find('link').hidden = !s.url;
   if (s.url) {{
    find('link').href = s.url;
+   if ('{provider}' === 'Codex' && !offeredLink) {{
+    location.replace(s.url);
+    return;
+   }}
    if (!offeredLink && document.activeElement === document.body) find('link').focus();
    offeredLink = true;
   }}
@@ -663,6 +718,80 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(204 if app.login.input(fields["code"][0]) else 400)
 
 
+def quiet_input(fd):
+    """Echo and line editing off on the runner's terminal: a pasted code is never echoed, and any length is taken."""
+    if os.isatty(fd):
+        attrs = termios.tcgetattr(fd)
+        attrs[3] &= ~(termios.ECHO | termios.ICANON)
+        attrs[6][termios.VMIN] = 1
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    os.set_blocking(fd, False)
+
+
+def _wipe(buffer):
+    buffer[:] = b"\0" * len(buffer)
+    del buffer[:]
+
+
+def run_paste(login, stdin=0, *, notify=None, deadline_s=600, clock=time.monotonic, wait=None):
+    """Enroll a provider whose sign-in ends in a pasted code (PASTE_CODE), with no page on the server.
+
+    The vendor's URL goes to the runner as soon as its CLI prints it; once the CLI asks for the code, `?code` follows.
+    The one line the runner then writes to `stdin` is handed to the CLI, once. A second request for a code (the CLI
+    refused the first) ends the enrollment: the person starts again from the window. Nothing read here is logged.
+    """
+    notify = notify or notify_runner
+    wait = wait or (lambda: select.select([stdin], [], [], 0.1))
+    quiet_input(stdin)
+    login.start()
+    url_sent = asked = code_sent = False
+    line = bytearray()
+    deadline = clock() + deadline_s
+    try:
+        while clock() < deadline:
+            login.poll()
+            if login.finished is not None:
+                return login.result
+            if login.url and not url_sent:
+                notify(login.url)
+                url_sent = True
+            if login.prompt and code_sent:
+                return 24  # Vendor asked again after receiving the code.
+            if url_sent and login.prompt and not asked:
+                notify(CODE_ASK)
+                asked = True
+            try:
+                chunk = os.read(stdin, 4096)
+            except BlockingIOError:
+                chunk = None
+            if chunk == b"":
+                return 1
+            if chunk and asked and not code_sent:
+                line.extend(chunk)
+                end = line.find(b"\n")
+                if end < 0 and len(line) > MAX_CODE:
+                    return 1
+                if end >= 0:
+                    raw = bytes(line[:end]).rstrip(b"\r")
+                    _wipe(line)
+                    try:
+                        value = raw.decode("ascii")
+                    except UnicodeDecodeError:
+                        return 1
+                    if not login.input(value):
+                        return 1
+                    code_sent = True
+            elif chunk:
+                # Nothing is asked for: whatever came is dropped unread.
+                chunk = None
+            if chunk is None:
+                wait()
+        return 1
+    finally:
+        _wipe(line)
+
+
 def run(login):
     with Portal(login) as portal:
         notify_runner("http://" + portal.authority + portal.route)
@@ -731,7 +860,7 @@ def main():
                 prior=prior,
             )
             try:
-                result = run(login)
+                result = run_paste(login) if args.provider in PASTE_CODE else run(login)
                 if result == 0:
                     from .refresh_catalog import after_login
                     after_login(args.provider, args.binary, home)

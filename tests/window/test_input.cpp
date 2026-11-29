@@ -2,7 +2,9 @@
 // fed events as the window would feed them, with the model checked after each. Frames carry a
 // made-up clock (from 1000 s), never the real one. Text is set in the system's fonts, so these are functional tests.
 
+#include <algorithm>
 #include <cstdio>
+#include <sstream>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -13,11 +15,13 @@
 #include <string>
 #include <vector>
 
+#include "pr/compress_select.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
+#include "pr/png.h"
 #include "pr/text.h"
 #include "pr/ui.h"
 #include "pr/ui_text_edit.h"
@@ -201,6 +205,7 @@ struct Harness {
     PrVec2 extent{1000, 780};
     int hides = 0;      // hide requests reaching the host seam (View::hide), which the overlay connects to hideOverlay
     int stops = 0;      // stop requests (View::stop)
+    int quits = 0;      // /quit requests (View::quit), which main.cpp connects to stopping the app loop
     int saves = 0;      // tab order saves asked for after a move (View::moved)
     uint32_t rounds = 8; // the most rounds a frame runs
 
@@ -208,7 +213,7 @@ struct Harness {
 
     // With `overlay`, the window is drawn as the see-through overlay is.
     explicit Harness(const std::vector<AIInfo>& ais, bool overlay = false, bool sprint = false)
-            : model(ais, sprint) {
+            : model(ais, sprint ? std::vector<std::string>{"Dashboard"} : std::vector<std::string>{}) {
         prFontSetSetSystem(fonts, system);
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
@@ -224,6 +229,7 @@ struct Harness {
         view.extent = PrVec2{1000, 780};
         view.hide = [this] { ++hides; };
         view.stop = [this] { ++stops; };
+        view.quit = [this] { ++quits; };
         view.moved = [this] { ++saves; };
         frame();
         frame();
@@ -751,6 +757,46 @@ void textKeysWorkWithCapsLock() {
     CHECK(h.active().draft.empty());
 }
 
+void typedStopTargetsActiveTurn() {
+    Harness h;
+    h.type(" /stop ");
+    h.enter();
+    h.frame();
+    CHECK(h.stops == 1 && h.active().draft.empty());
+    h.type("/stop");
+    h.enter(style::kCommand);
+    h.frame();
+    CHECK(h.stops == 2 && h.active().queue.empty() && h.active().transcript.empty());
+    h.type("/stopping");
+    h.enter();
+    h.frame();
+    CHECK(h.stops == 2);
+}
+
+// /quit asks this window alone to quit (View::quit): no message is sent or held, the draft is cleared, and it is
+// listed by /help. Typed text that only starts with it is an ordinary message and does not quit.
+void quitCommandQuitsTheClientOnly() {
+    Harness h;
+    h.type("/quit");
+    h.enter();
+    h.frame();
+    CHECK(h.quits == 1);
+    CHECK(h.active().draft.empty() && h.active().transcript.empty() && h.active().queue.empty() && h.active().held.empty());
+    h.type("/quit");
+    h.enter(style::kCommand);
+    h.frame();
+    CHECK(h.quits == 2);
+    h.type("/quitter");
+    h.enter();
+    h.frame();
+    CHECK(h.quits == 2);
+    h.type("/help");
+    h.enter();
+    h.frame();
+    CHECK(h.view.helpText.find("/quit") != std::string::npos);
+    CHECK(h.quits == 2);
+}
+
 // Escape asks for the overlay to hide and does not stop; Command-Escape stops and does not hide. With Caps Lock on, both
 // still do. Neither types anything or changes a draft, what is held, the transcript, queue or the active tab.
 void escapeHidesAndCommandEscapeStops() {
@@ -925,7 +971,8 @@ void draftAndScrollStayWithTheirAI() {
     h.frame();
     const float scrolled = prLayoutUnitToPx(prLayoutNodeScroll(h.tree, h.view.transcript).y);
     CHECK(scrolled < -100 || scrolled > 100);
-    // In mid-history the content extends past both edges. The viewport clips just the two bottom corners.
+    // Overflow reaches the divider, including both upper corners. The bottom corners stay rounded.
+    CHECK(near(port.top, h.bounds(prLayoutNodeParent(h.tree, h.view.transcript)).top));
     auto hitsConversation = [&](float x, float y) {
         PrLayoutNode hits[64]{};
         auto count = prLayoutTreeHitTest(h.tree, {prLayoutUnitFromPx(x), prLayoutUnitFromPx(y)}, hits, 64);
@@ -1359,6 +1406,247 @@ void namedBusBubbles() {
     CHECK(h.bounds(h.findText(h.window(), "sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
 }
 
+void checkMarkdownQuote(Harness& h, bool marks) {
+    const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
+                              "The following line stays inside the same bubble.";
+    h.model.append(0, {EntryKind::AI, "> " + words + "\n>\n> Second paragraph\n\n│ Literal bar"});
+    h.frame();
+    h.frame();
+    const auto first = h.findText(h.window(), words);
+    const auto second = h.findText(h.window(), "Second paragraph");
+    const auto literal = h.findText(h.window(), "│ Literal bar");
+    CHECK(first && second && literal);
+    if (!first || !second || !literal) return;
+    auto container = [&](PrLayoutNode leaf) {
+        const auto span = prLayoutNodeParent(h.tree, leaf);
+        return prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, span));
+    };
+    const auto content = container(first);
+    const auto bubble = prLayoutNodeParent(h.tree, content);
+    CHECK(h.hasText(bubble, "“") == marks && h.hasText(bubble, "”") == marks);
+    const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, bubble));
+    const auto decoration = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+    CHECK(decoration.outlineStyle == PrDrawBorderStyle_Solid && near(prLayoutUnitToPx(decoration.outlineWidth), marks ? 1.f : 3.f));
+    CHECK(content == container(second) && content != container(literal));
+    CHECK(near(h.bounds(second).left, h.bounds(first).left));
+    PrLayoutRect narrow{}, wide{}, lines[16]{};
+    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 0, 1, PrLayoutCoordinates_Viewport, &narrow, 1) == 1);
+    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 1, 2, PrLayoutCoordinates_Viewport, &wide, 1) == 1);
+    CHECK(near(prLayoutUnitToPx(narrow.right - narrow.left), prLayoutUnitToPx(wide.right - wide.left)));
+    const auto count = prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
+                                                 PrLayoutCoordinates_Viewport, lines, 16);
+    CHECK(count >= 2 && count <= 16);
+    if (count < 2 || count > 16) return;
+    const auto nextLine = std::find_if(lines + 1, lines + count, [&](const auto& box) {
+        return prLayoutUnitToPx(box.top) > prLayoutUnitToPx(lines[0].top) + 1;
+    });
+    CHECK(nextLine != lines + count && near(prLayoutUnitToPx(lines[0].left), prLayoutUnitToPx(nextLine->left)));
+}
+
+void outputParagraphSelection() {
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "First **paragraph**.\n\nSecond reply."});
+    h.model.append(0, {EntryKind::Person, "Human text"});
+    h.model.append(0, {EntryKind::Tool, "Work in progress"});
+    h.model.append(0, {EntryKind::AI, "Last reply."});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    auto select = [&](const char* text) {
+        const auto leaf = h.findText(h.window(), text);
+        CHECK(leaf);
+        if (!leaf) return;
+        auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 2, (rect.top+rect.bottom)/2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    };
+    auto selected = [&] { return h.view.selection.aiText([&](size_t i){ return selectedReplyParts(h.view,i); }); };
+    select("Second reply.");
+    CHECK(selected() == "Second reply." && prUiFocus(h.ui) != h.view.prompt);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
+    CHECK(selected() == "Second reply.\n\nLast reply.");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
+    CHECK(selected() == "Second reply.");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
+    CHECK(selected() == "First paragraph.\n\nSecond reply.");
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt && h.hides == 0);
+}
+
+// A double-click in a list item selects the item's own text: never its marker (•, "1." or "10.") nor the space after
+// it, in the highlight or in the copy. A nested item selects only itself; a plain paragraph is the control. A drag
+// across items, and a selection extended over items with the keyboard, leave the markers out the same way.
+void listItemSelectionLeavesOutTheMarker() {
+    struct Case { std::string source, item, marker; };
+    const std::vector<Case> cases = {
+        {"* star item words\n* another star item", "star item words", "• "},
+        {"- dash item words\n- another dash item", "dash item words", "• "},
+        {"1. first numbered words\n2. second numbered", "first numbered words", "1. "},
+        {"10. tenth numbered words\n11. eleventh numbered", "tenth numbered words", "10. "},
+        {"- outer item words\n    - nested item words\n- last item", "nested item words", "• "},
+        {"- outer item words\n    - nested item words\n- last item", "outer item words", "• "},
+        {"A plain paragraph of words.\n\nAnother paragraph.", "A plain paragraph of words.", ""},
+    };
+    for (const auto& c : cases) {
+        Harness h;
+        h.model.append(0, {EntryKind::AI, c.source});
+        h.frame(); h.frame();
+        FrameHost host;
+        host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+        std::string copied;
+        h.view.copy = [&](const std::string& s) { copied = s; return true; };
+        const auto leaf = h.findText(h.window(), c.item);
+        CHECK(leaf);
+        if (!leaf) continue;
+        const auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+        CHECK(h.view.selection.hasAI());
+        CHECK(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0) == 1);
+        if (!c.marker.empty()) {
+            // The marker is drawn, and outside the selection.
+            const auto marker = h.findText(h.window(), c.marker);
+            CHECK(marker);
+            if (marker) CHECK(prLayoutNodeHighlights(h.tree, marker, nullptr, 0) == 0);
+        }
+        CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+        if (copied != c.item) std::fprintf(stderr, "double-click in \"%s\" copied \"%s\"\n", c.item.c_str(), copied.c_str());
+        CHECK(copied == c.item);
+    }
+
+    // Over several items: the keyboard extends the double-clicked item, and a drag runs from one item into the next.
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "1. first numbered words\n2. second numbered words"});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    std::string copied;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    const auto first = h.findText(h.window(), "first numbered words"), second = h.findText(h.window(), "second numbered words");
+    CHECK(first && second);
+    if (!first || !second) return;
+    const auto a = h.bounds(first), b = h.bounds(second);
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {a.left + 2, (a.top + a.bottom) / 2});
+    e.pointer.clicks = 2;
+    CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
+    h.frame();
+    CHECK(prLayoutNodeHighlights(h.tree, h.findText(h.window(), "2. "), nullptr, 0) == 0);
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    CHECK(copied == "first numbered words\n\nsecond numbered words");
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    h.frame();
+    copied.clear();
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, {a.left + 0.1f, (a.top + a.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerMove, {b.right - 0.1f, (b.top + b.bottom) / 2})));
+    CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, {b.right - 0.1f, (b.top + b.bottom) / 2})));
+    h.frame();
+    CHECK(prLayoutNodeHighlights(h.tree, h.findText(h.window(), "2. "), nullptr, 0) == 0);
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    if (copied != "first numbered words\n\nsecond numbered words") std::fprintf(stderr, "drag copied \"%s\"\n", copied.c_str());
+    CHECK(copied == "first numbered words\n\nsecond numbered words");
+}
+
+void markdownTablesKeepColumns() {
+    Harness h;
+    const std::string table = "Before\n\n| Name | State |\n| :--- | ---: |\n| Alpha | **Ready** |\n| Beta | `Waiting` |\n\nAfter";
+    ChatMarkdownCache cache;
+    const auto& blocks = cache.get(table);
+    CHECK(blocks.size() == 3 && blocks[1].tableRows.size() == 3);
+    if (blocks.size() != 3 || blocks[1].tableRows.size() != 3) return;
+    CHECK(blocks[1].tableRows[0][1].align == PrKitTextAlign_End);
+    CHECK(blocks[1].tableRows[2][1].runs.front().inlineCode);
+    h.model.append(0, {EntryKind::AI, table});
+    h.frame(); h.frame(); h.frame();
+    const auto alpha = h.findText(h.window(), "Alpha"), beta = h.findText(h.window(), "Beta");
+    const auto ready = h.findText(h.window(), "Ready"), waiting = h.findText(h.window(), "Waiting");
+    CHECK(alpha && beta && ready && waiting);
+    CHECK(h.hasText(h.window(), "Name") && h.hasText(h.window(), "State"));
+    CHECK(h.hasText(h.window(), "Before") && h.hasText(h.window(), "After"));
+    if (!alpha || !beta || !ready || !waiting) return;
+    CHECK(near(h.bounds(alpha).left, h.bounds(beta).left));
+    CHECK(h.bounds(beta).top > h.bounds(alpha).top);
+    CHECK(h.bounds(ready).left > h.bounds(alpha).right);
+    CHECK(near(h.bounds(ready).right, h.bounds(waiting).right));
+}
+
+void usageReportBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1500};
+    h.model.append(0, {EntryKind::Person, "/usage"});
+    const std::string cost = "Total cost:     $87.22\r\nTotal duration (API):  2h 25m\r\n"
+        "Total duration (wall): 5h 3m\r\nUsage by model:\r\n  model-a: 77.1k input ($0.0471)\r\n"
+        "  model-b: 538.9k output\r\nPrompt cache (main): 28 requests";
+    h.model.append(0, {EntryKind::AI, cost});
+    h.frame(); h.frame();
+    const auto& theme = h.look.transcriptStyle;
+    const auto bubble = checkTextPaint(h, "Session usage", theme.ink, theme.fill);
+    for (const auto* line : {"$87.22", "2h 25m", "5h 3m", "model-a", "  ·  $0.0471", "77.1k input",
+            "model-b", "538.9k output", "Prompt cache (main)", "28 requests"})
+        CHECK(checkTextPaint(h, line, theme.ink, theme.fill) == bubble);
+    auto top = [&](const char* text) { return h.bounds(h.findText(bubble, text)).top; };
+    CHECK(top("$87.22") < top("2h 25m") && top("2h 25m") < top("5h 3m"));
+    CHECK(top("model-a") < top("77.1k input") && top("77.1k input") < top("model-b"));
+    const auto parts = selectedReplyParts(h.view, 1);
+    CHECK(std::find(parts.begin(), parts.end(), "model-a  ·  $0.0471\n77.1k input") != parts.end());
+
+    h.model.append(0, {EntryKind::Person, "/usage"});
+    h.model.append(0, {EntryKind::AI, "Five-hour window\nWeekly window"});
+    h.model.append(0, {EntryKind::Person, "Hello"});
+    h.model.append(0, {EntryKind::AI, "Normal reply"});
+    h.frame(); h.frame();
+    checkTextPaint(h, "Five-hour window\nWeekly window", theme.ink, theme.fill);
+    checkTextPaint(h, "Normal reply", theme.ink, *theme.panelFill);
+}
+
+void markdownTableRowsMeetAndWrap() {
+    const std::string next = "Keep investigating the quality threshold and confirm the result before merging.";
+    const std::string md = "Before the table\n\n| Item | State | Next |\n| --- | --- | --- |\n"
+        "| Sparse top-K | Fixed, quality gate **red** again | " + next + " |\n"
+        "| Follow-up | | Verify |\n\nAfter the table";
+    for (float width : {680.f, 1200.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 1100};
+        h.model.append(0, {EntryKind::AI, md});
+        for (int i = 0; i < 3; ++i) {
+            h.view.windowApp.transcriptStyle.replyWidth = 60;
+            h.frame();
+        }
+        auto cell = [&](const std::string& content) {
+            const auto leaf = h.findText(h.window(), content);
+            auto node = leaf ? prLayoutNodeParent(h.tree, leaf) : kPrLayoutNodeNone;
+            while (node) {
+                const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+                if (prLayoutBoxStyleRecord(h.tree, style.groups[PrLayoutGroup_Box]).display == PrLayoutDisplay_TableCell)
+                    break;
+                node = prLayoutNodeParent(h.tree, node);
+            }
+            return node;
+        };
+        const auto item = cell("Item"), state = cell("State"), last = cell("Next");
+        const auto detail = cell(next), verify = cell("Verify");
+        CHECK(item && state && last && detail && verify);
+        if (!item || !state || !last || !detail || !verify) continue;
+        const auto a = h.bounds(item), b = h.bounds(state), c = h.bounds(last);
+        const auto d = h.bounds(detail), e = h.bounds(verify);
+        CHECK(near(a.right, b.left) && near(b.right, c.left));
+        CHECK(near(c.bottom, d.top) && near(d.bottom, e.top));
+        CHECK(near(c.left, d.left) && near(d.left, e.left) && near(c.right, e.right));
+        CHECK(c.right <= h.extent.x && c.right - a.left <= 0.60f * width);
+        CHECK(c.right - a.left > 0.50f * width);
+        CHECK(c.right - c.left >= (c.right - a.left) * 0.29f);
+        PrLayoutRect lines[32]{};
+        const auto leaf = h.findText(detail, next);
+        const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(next.size()),
+            PrLayoutCoordinates_Viewport, lines, 32);
+        CHECK(count >= 2 && count <= 32);
+        if (count && count <= 32) CHECK(prLayoutUnitToPx(lines[count - 1].bottom) <= d.bottom);
+        CHECK(h.bounds(h.findText(h.window(), "After the table")).top >= e.bottom);
+    }
+}
+
 void markdownListsAndLinks() {
     Harness h;
     const std::string words = "First line wraps onto the next when several more words fill the available width and force it to wrap across the column.";
@@ -1397,6 +1685,289 @@ void markdownListsAndLinks() {
     CHECK(pointer(PrAppEventKind_PointerUp, at));
     CHECK(opened.size() == 1);
     checkTextPaint(h, "web link", h.look.tabs.selectedFill, *h.look.transcriptStyle.panelFill);
+}
+
+// The prompt's text leaf and its highlights at the last layout.
+struct PromptPaint { std::string text; std::vector<PrLayoutHighlight> highlights; PrRect bounds; };
+PromptPaint promptPaint(const Harness& h) {
+    PromptPaint out{};
+    PrLayoutNode leaf = kPrLayoutNodeNone;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
+    CHECK(leaf != kPrLayoutNodeNone);
+    if (!leaf) return out;
+    const auto raw = prLayoutNodeText(h.tree, leaf);
+    out.text.assign(raw.data, raw.size);
+    out.highlights.resize(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0));
+    prLayoutNodeHighlights(h.tree, leaf, out.highlights.data(), uint32_t(out.highlights.size()));
+    out.bounds = h.bounds(leaf);
+    return out;
+}
+
+// The prompt's ranges shown in `ink` (glyph color only: no background, no underline), as "text" lines.
+std::vector<std::string> inkedRanges(const PromptPaint& p, unsigned ink) {
+    std::vector<std::string> out;
+    for (const auto& h : p.highlights) {
+        if (h.color.a == 0 || !colorMatches(prColorFromColor16(h.color), ink)) continue;
+        CHECK(h.background.a == 0 && h.underline.a == 0);
+        if (h.end <= p.text.size() && h.start <= h.end) out.push_back(p.text.substr(h.start, h.end - h.start));
+    }
+    return out;
+}
+
+// A URL in the prompt shows in the bubbles' link ink as it is typed or pasted, by the bubbles' rule, and only while it
+// is one; the text, the caret, the selection and the layout are the edit's as before.
+void promptShowsLinksAsTyped() {
+    Harness h;
+    h.frame();
+    h.frame();
+    // The shipped link ink (transcript_style.link_ink unset: the selected tab's fill), which the bubbles use.
+    CHECK(!h.look.transcriptStyle.linkInk);
+    const unsigned green = h.look.tabs.selectedFill;
+    CHECK(green != h.look.prompt.ink);
+    using List = std::vector<std::string>;
+    const std::string url = "https://github.com/google-antigravity/antigravity-cli/issues/1890";
+    // Typed, it is a link as soon as it is one, with no space after it yet.
+    h.type("see https:");
+    CHECK(inkedRanges(promptPaint(h), green).empty());
+    h.type("//example.com/a");
+    CHECK(h.active().draft == "see https://example.com/a");
+    CHECK(inkedRanges(promptPaint(h), green) == List{"https://example.com/a"});
+    // Trailing sentence punctuation is not the link's, as in the bubble.
+    h.type("?");
+    CHECK(inkedRanges(promptPaint(h), green) == List{"https://example.com/a"});
+    // Pasted alone (the host's paste, one event).
+    h.model.set_draft(0, "");
+    h.frame();
+    CHECK(promptPaint(h).highlights.empty());
+    PrAppEvent paste{};
+    paste.kind = PrAppEventKind_Paste;
+    paste.input.text = PrStringView{url.data(), url.size()};
+    h.push(paste);
+    h.frame();
+    h.frame();
+    CHECK(h.active().draft == url);
+    CHECK(inkedRanges(promptPaint(h), green) == List{url});
+    // Mid-sentence and two of them.
+    h.model.set_draft(0, "first " + url + " then www.example.org/b, done");
+    h.frame();
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green) == (List{url, "www.example.org/b"}));
+    // Broken by an edit (the scheme's colon deleted): no longer a link.
+    h.model.set_draft(0, "https//example.com/a");
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green).empty());
+    h.model.set_draft(0, "https://example.com/a");
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green) == List{"https://example.com/a"});
+    // A control: prose with no link.
+    h.model.set_draft(0, "Note: nothing here is a link.");
+    h.frame();
+    CHECK(promptPaint(h).highlights.empty());
+    // The same text lays out the same with and without the links' ink.
+    h.model.set_draft(0, "first " + url + " then more words");
+    h.frame();
+    h.frame();
+    const auto inked = promptPaint(h);
+    CHECK(inkedRanges(inked, green) == List{url});
+    for (int i = 0; i < 2; ++i) {
+        h.view.windowApp.transcriptStyle.markdown = false;
+        h.frame();
+    }
+    const auto plain = promptPaint(h);
+    CHECK(plain.highlights.empty() && plain.text == inked.text);
+    CHECK(near(plain.bounds.left, inked.bounds.left) && near(plain.bounds.right, inked.bounds.right) &&
+          near(plain.bounds.top, inked.bounds.top) && near(plain.bounds.bottom, inked.bounds.bottom));
+    h.view.windowApp.transcriptStyle.markdown = true;
+    h.frame();
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green) == List{url});
+    // Selecting all keeps the links' ink under the selection, and the selection goes when it collapses.
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.frame();
+    auto selected = promptPaint(h);
+    const auto backgrounds = [](const PromptPaint& p) {
+        return std::count_if(p.highlights.begin(), p.highlights.end(), [](const auto& x) { return x.background.a != 0; });
+    };
+    CHECK(backgrounds(selected) == 1 && inkedRanges(selected, green) == List{url});
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    h.frame();
+    h.frame();
+    selected = promptPaint(h);
+    CHECK(backgrounds(selected) == 0 && inkedRanges(selected, green) == List{url});
+    const auto caret = prUiTextEditSelection(h.ui, h.view.prompt);
+    CHECK(caret.anchor == caret.caret && caret.caret == h.active().draft.size());
+    // Typing goes on at the caret, and deleting takes it back, the links following the text.
+    h.type(" https://b.example");
+    CHECK(inkedRanges(promptPaint(h), green) == (List{url, "https://b.example"}));
+    for (int i = 0; i < 8; ++i) h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    CHECK(h.active().draft == "first " + url + " then more words https://b");
+    CHECK(inkedRanges(promptPaint(h), green) == (List{url, "https://b"}));
+    for (int i = 0; i < 10; ++i) h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    CHECK(h.active().draft == "first " + url + " then more words");
+    CHECK(inkedRanges(promptPaint(h), green) == List{url});
+    // A press on the link places the caret, opening nothing.
+    std::vector<std::string> opened;
+    h.view.openLink = [&](const std::string& link) { opened.push_back(link); };
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    PrLayoutNode leaf = kPrLayoutNodeNone;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
+    PrLayoutRect box{};
+    if (leaf && prLayoutNodeTextRangeBoxes(h.tree, leaf, 10, 11, PrLayoutCoordinates_Viewport, &box, 1) == 1) {
+        const auto r = prLayoutRectToPx(box);
+        const PrVec2 at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        // As the window routes it: to the host first, and to Prax if the host leaves it.
+        const PrAppEventKind kinds[] = {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp};
+        for (auto kind : kinds) {
+            const auto e = pointerEvent(kind, at);
+            if (!host.event(e)) h.push(e);
+            h.frame();
+        }
+        CHECK(opened.empty());
+        const auto placed = prUiTextEditSelection(h.ui, h.view.prompt);
+        CHECK(placed.anchor == placed.caret && placed.caret >= 10 && placed.caret <= 11);
+    } else {
+        CHECK(false);
+    }
+}
+
+// The prompt's ranges in the dimmed markup ink, and those on the code fill, as their text.
+std::vector<std::string> markupRanges(const Harness& h, const PromptPaint& p) {
+    std::vector<std::string> out;
+    auto want = style::rgb(h.look.prompt.ink);
+    want.a = float(h.look.ui.prompt_markup_opacity);
+    for (const auto& x : p.highlights) {
+        const auto c = prColorFromColor16(x.color);
+        if (x.color.a == 0 || std::abs(c.a - want.a) > 0.001f || std::abs(c.r - want.r) > 0.001f) continue;
+        CHECK(x.background.a == 0 && x.underline.a == 0);
+        out.push_back(p.text.substr(x.start, x.end - x.start));
+    }
+    return out;
+}
+std::vector<std::string> codeRanges(const Harness& h, const PromptPaint& p) {
+    std::vector<std::string> out;
+    for (const auto& x : p.highlights)
+        if (x.background.a != 0 && colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill))
+            out.push_back(p.text.substr(x.start, x.end - x.start));
+    return out;
+}
+
+// Markdown in the prompt reads as the bubble will read it: the markup the bubble does not show dimmed (never hidden,
+// so the text is the text sent), inline code on the code fill, and a marker that does not pair yet left as text.
+void promptShowsMarkdownAsTyped() {
+    Harness h;
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    CHECK(h.look.transcriptStyle.markdown && h.look.ui.prompt_markup_opacity > 0 && h.look.ui.prompt_markup_opacity < 1);
+    CHECK(h.look.transcriptStyle.codeBackground);
+    const auto paint = [&](const std::string& text) {
+        h.model.set_draft(0, text);
+        h.frame();
+        prUiTextEditSetSelection(h.ui, h.view.prompt, PrUiTextSelection{uint32_t(text.size()), uint32_t(text.size())});
+        h.frame();
+        CHECK(h.active().draft == text);
+        const auto p = promptPaint(h);
+        CHECK(p.text.starts_with(text));
+        return p;
+    };
+    // Each construct: emphasis both ways, strong, code, a heading, list markers, a quote, a fence.
+    CHECK(markupRanges(h, paint("an *italic* word")) == (List{"*", "*"}));
+    CHECK(markupRanges(h, paint("an _italic_ word")) == (List{"_", "_"}));
+    CHECK(markupRanges(h, paint("a **bold** word")) == (List{"**", "**"}));
+    auto code = paint("run `ls -la` now");
+    CHECK(markupRanges(h, code) == (List{"`", "`"}));
+    CHECK(codeRanges(h, code) == List{"ls -la"});
+    CHECK(markupRanges(h, paint("# Heading")) == List{"#"});
+    CHECK(markupRanges(h, paint("- one\n- two")) == (List{"-", "-"}));
+    CHECK(markupRanges(h, paint("1. one\n2. two")) == (List{"1.", "2."}));
+    CHECK(markupRanges(h, paint("> quoted\n> more")) == (List{">", ">"}));
+    auto fenced = paint("```\nlet a = *b*;\n```");
+    CHECK(markupRanges(h, fenced) == (List{"```", "```"}));
+    CHECK(codeRanges(h, fenced).empty());
+    // Strikethrough is not one of the bubble's extensions: the tildes stay text there and here.
+    CHECK(markupRanges(h, paint("~~strike~~")).empty());
+    // Bold and italic nested.
+    CHECK(markupRanges(h, paint("***both*** and **bold _in_ it**")) == (List{"***", "***", "**", "_", "_", "**"}));
+    // Unclosed while being typed: text, until it pairs.
+    CHECK(markupRanges(h, paint("a *half")).empty());
+    CHECK(markupRanges(h, paint("a `half")).empty());
+    CHECK(codeRanges(h, paint("a `half")).empty());
+    h.type("`");
+    CHECK(h.active().draft == "a `half`");
+    CHECK(markupRanges(h, promptPaint(h)) == (List{"`", "`"}));
+    CHECK(codeRanges(h, promptPaint(h)) == List{"half"});
+    // A code span holding `*`: code, not emphasis.
+    auto starred = paint("`a*b*c` and *d*");
+    CHECK(markupRanges(h, starred) == (List{"`", "`", "*", "*"}));
+    CHECK(codeRanges(h, starred) == List{"a*b*c"});
+    // An escape's backslash is markup; the character it escapes is text.
+    CHECK(markupRanges(h, paint("not \\*italic\\*")) == (List{"\\", "\\"}));
+    // A link with markup around it: both.
+    auto mixed = paint("**see** https://example.com/a");
+    CHECK(markupRanges(h, mixed) == (List{"**", "**"}));
+    CHECK(inkedRanges(mixed, h.look.tabs.selectedFill) == List{"https://example.com/a"});
+    // Prose: nothing.
+    CHECK(paint("Note: plain words, 2 * 3 = 6").highlights.empty());
+}
+
+// A tool line's URLs are links as a bubble's are: the bubbles' finder, the link ink, and a press opens the whole URL
+// through the same path (View::openLink), even when the line is cut to fit.
+void toolLinesShowLinks() {
+    Harness h;
+    h.extent = h.view.extent = {2525, 1400};
+    const unsigned green = 0x00ff00;
+    const std::string url = "https://github.com/google-antigravity/antigravity-cli/issues/1890";
+    const std::string longUrl = "https://example.com/" + std::string(600, 'x');
+    h.model.append(0, Entry{EntryKind::AI, "Let me look."});
+    h.model.append(0, Entry{EntryKind::Tool, "WebFetch: " + url});
+    h.model.append(0, Entry{EntryKind::Tool, "Bash: curl -s https://a.example/x | diff - https://b.example/y"});
+    h.model.append(0, Entry{EntryKind::Tool, "WebSearch: prax markdown autolinks"});
+    h.model.append(0, Entry{EntryKind::Tool, "WebFetch: " + longUrl});
+    h.model.append(0, Entry{EntryKind::AI, "Done."});
+    for (int i = 0; i < 2; ++i) {
+        h.view.windowApp.transcriptStyle.linkInk = green;
+        h.frame();
+    }
+    const TranscriptStyle& shipped = h.look.transcriptStyle;
+    const unsigned command = *shipped.commandInk;
+    const auto line = checkTextPaint(h, url, green, shipped.fill);
+    CHECK(line == checkTextPaint(h, "WebFetch: ", command, shipped.fill));
+    checkTextPaint(h, "https://a.example/x", green, shipped.fill);
+    checkTextPaint(h, "https://b.example/y", green, shipped.fill);
+    checkTextPaint(h, "$ curl -s ", command, shipped.fill);
+    checkTextPaint(h, " | diff - ", command, shipped.fill);
+    checkTextPaint(h, "WebSearch: prax markdown autolinks", command, shipped.fill);
+    CHECK(near(h.bounds(h.findText(h.window(), "WebFetch: ")).top, h.bounds(h.findText(h.window(), url)).top));
+    // The cut line: its link runs to the cut.
+    PrLayoutNode cut = kPrLayoutNodeNone;
+    textNodes(h.tree, h.window(), [&](PrLayoutNode node) {
+        const auto t = prLayoutNodeText(h.tree, node);
+        if (!cut && std::string_view(t.data, t.size).starts_with("https://example.com/xx")) cut = node;
+    });
+    CHECK(cut && !h.hasText(h.window(), "WebFetch: " + longUrl));
+    if (cut) CHECK(prLayoutNodeText(h.tree, cut).size < longUrl.size());
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    std::vector<std::string> opened;
+    h.view.openLink = [&](const std::string& link) { opened.push_back(link); };
+    const auto click = [&](PrLayoutNode leaf) {
+        const auto b = h.bounds(leaf);
+        const PrVec2 at{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+        CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, at)));
+        h.frame();
+        CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, at)));
+        h.frame();
+    };
+    click(h.findText(h.window(), url));
+    click(h.findText(h.window(), "https://b.example/y"));
+    if (cut) click(cut);
+    CHECK((opened == std::vector<std::string>{url, "https://b.example/y", longUrl}));
+    // Not a link: the line's other text opens nothing.
+    click(h.findText(h.window(), "WebSearch: prax markdown autolinks"));
+    CHECK(opened.size() == 3);
 }
 
 void longInlineCommandWrapsInTheReply() {
@@ -1465,7 +2036,7 @@ void personBubblesWrapFromTheRight() {
         const auto row = h.bounds(entries.front());
         const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries.front()));
         CHECK(near(bubble.right, row.right));
-        CHECK(std::abs((bubble.right - bubble.left) / (row.right - row.left) - 2.0f / 3.0f) < 0.01f);
+        CHECK(near(bubble.right - bubble.left, std::min(viewport / 2, (row.right - row.left) * 2 / 3)));
         CHECK(bubble.bottom - bubble.top > h.look.ui.line_pitch * 2);
         h.model.set_draft(0, text);
         h.model.hold_draft(0);
@@ -1473,7 +2044,7 @@ void personBubblesWrapFromTheRight() {
         const auto heldRow = h.bounds(h.entries().back());
         const auto held = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
         CHECK(near(held.right, heldRow.right));
-        CHECK(std::abs((held.right - held.left) / (heldRow.right - heldRow.left) - 2.0f / 3.0f) < 0.01f);
+        CHECK(near(held.right - held.left, std::min(viewport / 2, (heldRow.right - heldRow.left) * 2 / 3)));
     }
 }
 
@@ -1498,8 +2069,8 @@ void workLinesClipAtReplyWidth() {
         if (!leaf) continue;
         const auto raw = prLayoutNodeText(h.tree, leaf);
         const std::string preview(raw.data, raw.size);
-        CHECK(preview.ends_with("…"));
-        CHECK(("$ " + command).starts_with(preview.substr(0, preview.size() - 3)));
+        CHECK(!preview.empty() && !preview.ends_with("…"));
+        CHECK(("$ " + command).starts_with(preview));
         const auto text = h.bounds(leaf);
         const float padding = h.look.transcriptStyle.captionPaddingX * h.look.ui.scale(h.look.textSteps);
         CHECK(text.right <= bubble.right - padding + 1);
@@ -1528,9 +2099,30 @@ void warningsUseReplyWidthFromTheLeft() {
 
 void conversationBubblesAndSignInCard() {
     Harness h;
+    h.frame();
+    h.frame();
+    const auto viewport = h.bounds(h.view.transcript);
+    const auto panels = h.bounds(prLayoutNodeParent(h.tree, h.view.transcript));
+    CHECK(near(viewport.top - panels.top, h.bounds(h.view.promptBox).top - viewport.bottom));
+    const auto emptyPanel = h.bounds(h.view.conversation);
+    CHECK(emptyPanel.top < viewport.top + (viewport.bottom - viewport.top) * 0.1f);
+    CHECK(near(emptyPanel.bottom, viewport.bottom));
+    const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, h.view.transcript));
+    const auto frame = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+    CHECK(frame.outlineStyle == PrDrawBorderStyle_Solid);
+    CHECK(colorMatches(prColorFromColor16(frame.outlineColor), h.look.colors.output_border));
+    CHECK(frame.outlineWidth.raw == prLayoutUnitFromPx(h.look.ui.output_border_width).raw);
+    CHECK(frame.outlineOffset.raw == -frame.outlineWidth.raw);
+    h.model.append(0, Entry{EntryKind::Person, "Hello"});
+    h.frame();
+    h.frame();
+    CHECK(h.entries().size() == 1);
+    if (h.entries().size() == 1) {
+        const auto first = h.bounds(h.entries().front());
+        CHECK(first.bottom > viewport.bottom - (viewport.bottom - viewport.top) / 5);
+    }
     const std::string live = "Streaming reply";
     h.view.growing = [&](std::size_t) { return &live; };
-    h.model.append(0, Entry{EntryKind::Person, "Hello"});
     h.model.append(0, Entry{EntryKind::AI, "A reply."});
     h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});
     h.frame();
@@ -1538,9 +2130,10 @@ void conversationBubblesAndSignInCard() {
     const auto entries = h.entries();
     CHECK(entries.size() == 4);
     if (entries.size() != 4) return;
+    CHECK(near(emptyPanel.top, h.bounds(h.view.conversation).top));
     const auto bubble = [&](std::size_t i) { return prLayoutNodeFirstChild(h.tree, entries[i]); };
     CHECK(colorMatches(fillOf(h, bubble(0)), h.look.transcriptStyle.fill));
-    CHECK(colorMatches(fillOf(h, h.view.conversation), *h.look.transcriptStyle.panelFill));
+    CHECK(colorMatches(fillOf(h, h.view.transcript), *h.look.transcriptStyle.panelFill));
     CHECK(fillOf(h, bubble(1)).a == 0 && fillOf(h, bubble(3)).a == 0);
     CHECK(h.bounds(bubble(0)).left > h.bounds(bubble(1)).left);
     CHECK(near(h.bounds(bubble(1)).left, h.bounds(bubble(3)).left));
@@ -1576,6 +2169,7 @@ void signInCardInTheShippedMenu() {
         link.state.phase = sync::LinkPhase::Connected;
         link.state.loopback = true;
         link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});   // the harness's, from the server
         link.state.sessions.setAIs({{"f1", {{"work", "Work", signedOut, email}, {"home", "Home", false, "home@example.test"}}},
                                       {"f2"}});
         link.changed = true;
@@ -1587,7 +2181,7 @@ void signInCardInTheShippedMenu() {
     publish(true);
     h.commandDigit(2);
     h.frame();
-    CHECK(h.view.transcript == kPrLayoutNodeNone && !h.hasText(h.window(), "A reply."));
+    CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
     CHECK(h.hasText(h.view.accountMenu, "Please sign in to codex") && h.hasText(h.view.accountMenu, email));
@@ -1608,6 +2202,13 @@ void signInCardInTheShippedMenu() {
     CHECK(h.bounds(address).left >= narrow.left - 0.5f && h.bounds(address).right <= narrow.right + 0.5f);
     PrLayoutRect lines[8]{};
     CHECK(prLayoutNodeTextRangeBoxes(h.tree, address, 0, uint32_t(email.size()), PrLayoutCoordinates_Viewport, lines, 8) > 1);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    h.frame();
+    CHECK(h.view.accountPicker && h.view.accountPicker->options[h.view.accountPicker->highlighted].name == "home");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    h.frame();
+    CHECK(h.view.accountPicker && h.view.accountPicker->options[h.view.accountPicker->highlighted].name == "work");
+    CHECK(link.sent.empty());
     // Enter, on the account in use, starts its sign-in: the window claims it from the server.
     h.enter();
     h.frame();
@@ -1779,6 +2380,99 @@ void primaryChatUsesTheOrdinaryComposer() {
     CHECK(!h.hasText(h.window(), "Right") && link.sent.size() == 1);
 }
 
+// The server as `nexus-server reply-image` answers (server/reply_image.h): an image for some paths, a refusal with its
+// reason for others, bytes that are no image for one; each ask recorded, and answered when the test says.
+struct ImageLink final : test::FakeLink {
+    std::map<std::string, ImageFetch> answers;
+    std::vector<ImageRef> asked;
+    std::vector<ImageFetch> ready;
+    void requestImage(sync::SessionId session, const std::string& path) override {
+        asked.push_back({session, path});
+        auto found = answers.find(path);
+        ImageFetch fetch = found == answers.end() ? ImageFetch{{}, ImageAnswer::Refused, "no such answer"} : found->second;
+        fetch.ref = {session, path};
+        ready.push_back(std::move(fetch));
+    }
+    std::vector<ImageFetch> takeImages() override { return std::exchange(ready, {}); }
+};
+
+// The image nodes under `node`, at the last layout.
+void imageNodes(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>& out) {
+    if (node == kPrLayoutNodeNone) return;
+    if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Replaced &&
+            prLayoutNodeContent(h.tree, node).kind == PrLayoutContentKind_Image)
+        out.push_back(node);
+    for (PrLayoutNode n = prLayoutNodeFirstChild(h.tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+        imageNodes(h, n, out);
+}
+
+// An image an AI's reply names by its path shows in the transcript as the server sent it (docs/policy.md "Images in
+// replies"), through the frame host and the link, never read from this machine's disk; an image the server refuses,
+// or bytes that are no image, show the reason in its place; a person's own path stays words, and nothing is asked.
+void replyImagesShowThroughTheServer() {
+    Harness h(std::vector<AIInfo>{});
+    ImageLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    link.ais({});
+    host.pollLink();
+    // A real 64 x 32 PNG, encoded as the window encodes a pasted image (main.cpp).
+    std::vector<uint8_t> pixels(64 * 32 * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView view{pixels.data(), 64 * 4, {64, 32}};
+    std::string png(prPngEncode(view, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(view, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    link.answers["/ai/alex/v3.png"] = {{}, ImageAnswer::Bytes, png};
+    link.answers["/ai/alex/fake.png"] = {{}, ImageAnswer::Bytes, "#!/bin/sh\necho not a picture\n"};
+    link.answers["/Users/alex/.ssh/id.png"] = {{}, ImageAnswer::Refused,
+        "/Users/alex/.ssh/id.png is outside the AI's working directory (/ai/alex), where reply images come from"};
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 41;
+    session->info.aiName = kPrimaryChat;
+    session->info.harness = "claude";
+    session->entries = {
+        std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, "See ![mine](/ai/alex/v3.png)", true}),
+        std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI,
+            "The estimate:\n\n![v3 estimate](/ai/alex/v3.png)\n\n![broken](/ai/alex/fake.png)\n\n"
+            "![key](/Users/alex/.ssh/id.png)\n\nDone.", true})};
+    sync::Sessions state({session});
+    state.setAIs({});
+    host.showState(state, false);
+    h.frame();
+    h.frame();
+    CHECK(h.hasText(h.window(), "[Image v3 estimate (/ai/alex/v3.png): asking the server for it.]"));
+    CHECK(h.hasText(h.window(), "mine (/ai/alex/v3.png)"));
+    // Two asks at once, then the third once one has ended.
+    host.stepImages();
+    CHECK(link.asked.size() == 2);
+    host.stepImages();
+    host.stepImages();
+    h.frame();
+    h.frame();
+    CHECK(link.asked.size() == 3);
+    for (const auto& ref : link.asked) CHECK(ref.session == 41);
+    CHECK(h.hasText(h.window(), "[Image not shown: broken (/ai/alex/fake.png): what came is no image: its bytes are not "
+        "a PNG, JPEG, GIF or WebP image (whatever its name says).]"));
+    CHECK(h.hasText(h.window(), "[Image not shown: key (/Users/alex/.ssh/id.png): /Users/alex/.ssh/id.png is outside "
+        "the AI's working directory (/ai/alex), where reply images come from.]"));
+    CHECK(!h.hasText(h.window(), "[Image v3 estimate (/ai/alex/v3.png): asking the server for it.]"));
+    CHECK(h.hasText(h.window(), "Done."));
+    std::vector<PrLayoutNode> images;
+    imageNodes(h, h.window(), images);
+    CHECK(images.size() == 1);
+    if (images.size() == 1) {
+        const PrRect b = h.bounds(images.front());
+        CHECK(near(b.right - b.left, 64) && near(b.bottom - b.top, 32));
+    }
+    // Drawn again, nothing is asked again.
+    host.stepImages();
+    h.frame();
+    CHECK(link.asked.size() == 3);
+}
+
 // A long URL or token with no break opportunity wraps inside the column, the bubble and the prompt.
 void longUnbrokenTextWraps() {
     Harness h;
@@ -1827,7 +2521,7 @@ void toolLinesAreOneCompactLine() {
     if (readLeaf) {
         const auto raw = prLayoutNodeText(h.tree, readLeaf);
         const std::string preview(raw.data, raw.size);
-        CHECK(preview.ends_with("…"));
+        CHECK(!preview.empty() && !preview.ends_with("…"));
         checkTextPaint(h, preview, shipped.toolInks.at("Read"), shipped.fill);
     }
     checkTextPaint(h, "Let me look.", shipped.ink, *shipped.panelFill);
@@ -1966,6 +2660,22 @@ void stateCursorUnderTheLastText() {
     h.view.cursor = nullptr;
     h.frame();
     CHECK(h.entries().size() == 2 && !h.view.breathing);
+}
+
+void compactToolLabelsKeepTheirSourceEntries() {
+    for (const auto& [entry, label] : std::vector<std::pair<std::string, std::string>>{
+             {"Write: /Users/glenn/project/My Notes.md", "Write My Notes.md"},
+             {"ToolSearch: select:TaskStop", "Find tool TaskStop"},
+             {"TaskStop: {\"task_id\":\"b3462ejpk\"}", "Stop task"},
+             {"Monitor: tail -n 0 -F /Volumes/nova/rowan/bus-inbox/inbox.log | grep --line-buf", "Monitor inbox.log"},
+             {"Monitor: tail -F '/project/logs/build one.log' | grep done", "Monitor build one.log"},
+             {"Monitor: some-command --verbose", "Monitor"}}) {
+        Harness h;
+        h.model.append(0, {EntryKind::Tool, entry});
+        h.frame(); h.frame();
+        CHECK(h.hasText(h.window(), label));
+        CHECK(h.active().transcript.back().text == entry);
+    }
 }
 
 void nativeBusSendIsPrivateInHistory() {
@@ -2185,8 +2895,8 @@ void scrollPastTheEndCountsTheLastItemOnce() {
     }
     h.frame();
     h.frame();
-    PrLayoutNode column = prLayoutNodeFirstChild(h.tree, h.view.transcript);
-    const float whole = h.height(column);
+    // Measure the messages themselves. The outer column also holds the collapsible divider gap.
+    const float whole = h.height(h.view.conversation);
     CHECK(h.entries().size() == 8);        // every item declared, and measured
     h.commandDigit(2);
     h.frame();
@@ -2194,10 +2904,9 @@ void scrollPastTheEndCountsTheLastItemOnce() {
     h.rounds = 1;                           // the one round that declares from that scroll
     h.commandDigit(1);
     h.rounds = 8;
-    column = prLayoutNodeFirstChild(h.tree, h.view.transcript);
     std::vector<PrLayoutNode> e = h.entries();
     CHECK(e.size() == 2 && h.hasText(e.back(), "line 7"));     // the spacer, and the last item
-    const float shown = h.height(column);
+    const float shown = h.height(h.view.conversation);
     if (shown < whole - 0.5f || shown > whole + 0.5f) {
         std::fprintf(stderr, "  column %.1f px with every item, %.1f px from past the end\n", double(whole),
             double(shown));
@@ -2341,10 +3050,10 @@ void aPromptShownFirstIsBoldInItsFirstFrame() {
     h.model.select_tab(0);
     h.frame();
     h.frame();
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.model.select_tab(1);
     h.frame();
-    CHECK(h.active().kind != TabKind::Sprint && h.view.prompt != kPrLayoutNodeNone);
+    CHECK(h.active().kind != TabKind::Dashboard && h.view.prompt != kPrLayoutNodeNone);
     const auto value = prLayoutNodeFirstChild(h.tree, h.view.prompt);
     CHECK(value != kPrLayoutNodeNone);
     if (value == kPrLayoutNodeNone) return;
@@ -2373,6 +3082,7 @@ void accountPickerIsAnExplicitChoice() {
         link.state.phase = sync::LinkPhase::Connected;
         link.state.loopback = true;
         link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});   // the harness's, from the server
         link.state.sessions.setAIs({{"f1", {{"a", "Personal"}, {"b", "Work", workUnsigned}, {"c", "Archive", true}}, supportsAuto},
                                       {"f2"}});
         link.state.sessions.setNextAction(link.sent.size() + 1);
@@ -2392,91 +3102,36 @@ void accountPickerIsAnExplicitChoice() {
             static_cast<PrAppKeyCode>(next ? PrAppKeyCode_ArrowDown : PrAppKeyCode_ArrowUp), modifiers);
         h.frame();
     };
-    const auto preview = [&](const std::string& wanted, const std::string& current) {
-        if (!h.view.accountPicker) return false;
-        const auto& p = *h.view.accountPicker;
-        return p.tab == tabId && p.session == 17 && p.current == current && p.highlighted < p.options.size() &&
-               p.options[p.highlighted].name == wanted;
-    };
-    // An opening chord (Down) opens the menu on the account in use, centred over the window and anchored to no
-    // tab; it sends nothing and keeps the draft.
-    arrow(true, 0);
-    CHECK(preview("b", "b"));
-    CHECK(link.sent.empty() && signIns == 0 && h.active().id == tabId && h.active().draft == "keep my draft");
-    CHECK(h.view.accountAnchor == kPrLayoutNodeNone && h.view.accountMenu != kPrLayoutNodeNone);
-    if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    const PrRect menu = h.bounds(h.view.accountMenu);
-    CHECK(std::abs((menu.left + menu.right) / 2 - h.extent.x / 2) < 2);
-    CHECK(menu.top >= h.bounds(h.tabs()[h.model.active()]).bottom);
-    CHECK(h.view.accountRows.size() == 3);
-    for (const char* label : {"Personal", "Work", "Archive"}) CHECK(h.hasText(h.view.accountMenu, label));
-    // Open, the plain arrows move the highlight, and only that.
-    arrow(true, 0);
-    CHECK(preview("c", "b"));
-    arrow(false, 0);
-    CHECK(preview("b", "b"));
-    arrow(false, 0);
-    CHECK(preview("a", "b") && link.sent.empty());
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    // One paragraph spans several visual lines. Both arrows stay in the editor.
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    std::string paragraph;
+    for (int i = 0; i < 40; ++i) paragraph += "wrapped prompt ";
+    h.type(paragraph.c_str());
     h.frame();
-    CHECK(!h.view.accountPicker && h.view.accountMenu == kPrLayoutNodeNone && h.hides == 0);
-    CHECK(h.active().draft == "keep my draft" && link.sent.empty());
+    CHECK(h.view.promptRows > 1 && h.active().draft == paragraph);
+    const auto end = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    arrow(false, 0);
+    const auto above = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    CHECK(above > 0 && above < end && !h.view.accountPicker);
+    arrow(true, 0);
+    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == end && !h.view.accountPicker);
+    h.enter(PrAppModifierFlag_Shift);
+    h.type("next line");
+    CHECK(h.active().draft == paragraph + "\nnext line" && link.sent.empty());
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.type("keep my draft");
+    arrow(true, style::kCommand);
+    CHECK(!h.view.accountPicker && link.sent.empty() && h.active().draft == "keep my draft");
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    arrow(true, 0); // c is unsigned, wrap to the other enrolled slot.
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::SetAccount &&
+          link.sent.back().session == 17 && link.sent.back().text == "a" && link.sent.back().account == "b");
+    publish("a");
+    arrow(false, 0);
+    CHECK(link.sent.size() == 2 && link.sent.back().text == "b" && !h.view.accountPicker);
+    CHECK(signIns == 0 && h.active().id == tabId);
 
-    // Down alone opens it too (account_picker_shortcuts); Enter chooses the highlighted account, and only then is
-    // anything sent.
-    arrow(true, 0);
-    CHECK(preview("b", "b") && link.sent.empty());
-    arrow(true, 0);
-    CHECK(preview("c", "b") && link.sent.empty());
-    h.enter();
-    h.frame();
-    CHECK(!h.view.accountPicker && signIns == 0 && h.active().draft == "keep my draft" && h.active().held.empty());
-    CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignOut &&
-          link.sent[0].session == 17 && link.sent[0].account == "b");
-    workUnsigned = true;
-    notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of b in Nexus."));
-    publish("b");
-    CHECK(link.sent.size() == 2 && link.sent[1].kind == sync::ActionKind::SetAccount && link.sent[1].text == "c");
-    // Archive needs signing in, and the shipped profile signs in on select (sign_in_on_select): once the server has
-    // the session on it, the window claims its sign-in, and the menu stands open asking for it.
-    publish("c");
-    CHECK(link.sent.size() == 3 && link.sent[2].kind == sync::ActionKind::SignInClaim && link.sent[2].account == "c" &&
-          link.sent[2].session == 17);
-    CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountRows.size() == 3);
-    arrow(false, 0);
-    CHECK(preview("b", "c"));
-    h.commandDigit(3);
-    h.frame();
-    CHECK(h.active().name == "f2" && !h.view.accountPicker && h.view.accountMenu == kPrLayoutNodeNone);
-    CHECK(link.sent.size() == 3);
-    h.commandDigit(2);
-    CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.active().draft == "keep my draft");
-    arrow(true, 0);
-    CHECK(preview("a", "c"));
-    CHECK(h.view.accountRows.size() == 3);
-    if (h.view.accountRows.size() != 3) return;
-    // A click on a row chooses it.
-    const auto point = h.centre(h.view.accountRows[1]);
-    h.pointer(PrAppEventKind_PointerDown, point);
-    h.pointer(PrAppEventKind_PointerUp, point);
-    CHECK(!h.view.accountPicker && signIns == 0 && h.active().draft == "keep my draft");
-    CHECK(link.sent.size() == 4 && link.sent[3].kind == sync::ActionKind::SignOut && link.sent[3].account == "c");
-    notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of c in Nexus."));
-    publish("c");
-    CHECK(link.sent.size() == 5 && link.sent[4].kind == sync::ActionKind::SetAccount && link.sent[4].text == "b");
-    publish("b");
-    CHECK(link.sent.size() == 6 && link.sent[5].kind == sync::ActionKind::SignInClaim && link.sent[5].account == "b");
-    workUnsigned = false;
-    publish("b");
-    CHECK(h.view.accountMenu == kPrLayoutNodeNone && link.sent.size() == 6);
-    // The shipped menu lists the linked accounts only: automatic choice is the server's (auto_accounts), never a row.
-    publish("a", true, true);
-    arrow(false, 0);
-    CHECK(preview("a", "a") && h.view.accountRows.size() == 3);
-    for (const auto row : h.view.accountRows) CHECK(!h.hasText(row, "auto"));
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    h.frame();
-    CHECK(link.sent.size() == 6 && h.active().draft == "keep my draft");
 }
 
 void fableLimitOffersKeyboardAndMouseChoices() {
@@ -2496,6 +3151,7 @@ void fableLimitOffersKeyboardAndMouseChoices() {
         session->info.limitModel = std::move(model);
         link.state.phase = sync::LinkPhase::Connected;
         link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});   // the harness's, from the server
         link.state.sessions.setAIs({{"f1", {{"first"}, {"second"}}}, {"f2"}});
         link.changed = true;
         host.pollLink();
@@ -2564,9 +3220,7 @@ void arrowsFollowTheActiveTab() {
     right();
     CHECK(h.active().name == "f1");
     h.type("unsent draft");
-    // In the shipped profile Command-Up/Down are the account menu's (accountPickerIsAnExplicitChoice), bound only to
-    // an AI's tab with an account list from its server: with none here they reach no account command, and never
-    // move the tab or touch the draft.
+    // Command arrows scroll the transcript and preserve the active tab and draft.
     std::vector<std::string> accountActions;
     h.view.accountAction = [&](const std::string& action) { accountActions.push_back(action); };
     down();
@@ -2590,7 +3244,7 @@ void arrowsFollowTheActiveTab() {
     CHECK(h.model.active() == next - 1);
     h.commandDigit(1);
     left();
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.model.select_tab(count - 1);
     h.frame();
     right();
@@ -2919,6 +3573,85 @@ void aTerminalThatCannotStartLeavesNoTab() {
 
 // Terminals stand after the AIs: a drag across the zones changes nothing; a drag among terminals reorders them;
 // Command-digits follow positions.
+// /restart reaches the window's restart seam (main.cpp, client_restart.h) and is never sent; the command leaves no draft
+// behind, the other tabs keep theirs, and where the window cannot restart it says so.
+void slashRestartRestartsTheWindowOnly() {
+    Harness h;
+    int restarts = 0;
+    h.view.restartClient = [&] { ++restarts; };
+    h.model.set_draft(1, "emma's unsent words");
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(restarts == 1 && h.active().draft.empty() && h.active().transcript.empty() && h.active().queue.empty());
+    CHECK(h.model.tab(1).draft == "emma's unsent words");
+    h.type("  /restart  ");
+    h.enter(style::kCommand);
+    h.frame();
+    CHECK(restarts == 2 && h.active().draft.empty());
+    // Anything after it is refused with a line that says what /restart does, and the draft stays.
+    h.type("/restart now");
+    h.enter();
+    h.frame();
+    CHECK(restarts == 2 && h.active().draft == "/restart now" && h.active().transcript.empty());
+    CHECK(h.view.problem.find("never the server") != std::string::npos);
+    h.model.set_draft(h.model.active(), {});
+    // A window with no restart (iOS, Windows) says so cleanly.
+    h.view.restartClient = nullptr;
+    h.type("/restart");
+    h.enter();
+    h.frame();
+    CHECK(h.active().draft.empty() && h.active().transcript.empty());
+    CHECK(h.view.problem.find("not supported here") != std::string::npos);
+}
+
+// /help is Markdown in sections: an intro, then headings each over a two-column table, one row per key or command,
+// and no line a run-on of several. /restart is among the commands, saying it restarts the window only.
+void helpReadsAsSections() {
+    Harness h;
+    h.type("/help");
+    h.enter();
+    h.frame();
+    h.frame();
+    const std::string& help = h.view.helpText;
+    CHECK(help.starts_with("## Nexus help\n"));
+    std::vector<std::string> headings;
+    std::size_t rows = 0, longest = 0;
+    bool inTable = false;
+    std::istringstream lines(help);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.starts_with("### ")) {
+            headings.push_back(line.substr(4));
+            inTable = false;
+        } else if (line.starts_with("|")) {
+            CHECK(line.ends_with("|"));
+            if (!inTable) {
+                // Each table opens right below its heading: a header row, then the alignment row.
+                CHECK(!headings.empty());
+                inTable = true;
+            } else if (line != "|:--|:--|") {
+                ++rows;
+                longest = std::max(longest, line.size());
+            }
+        } else {
+            CHECK(!inTable || line.empty());
+            inTable = false;
+        }
+    }
+    CHECK((headings == std::vector<std::string>{"Slash commands", "Window and overlay", "Tabs",
+                                                "Prompt and transcript", "Editing the prompt"}));
+    CHECK(rows >= 40 && longest < 300);
+    CHECK(help.find("| `/restart` | ") != std::string::npos);
+    CHECK(help.find("never the server or any AI's session") != std::string::npos);
+    for (const char* word : {"/goal <text>", "/login", "Command+Escape", "Shift+Enter", "PageUp",
+                             "Command+Shift+ArrowLeft", "Scroll the transcript", "⌘+ / ⌘−", "Focus protection"})
+        CHECK(help.find(word) != std::string::npos);
+    // It renders as headings over tables: the heading text, and the command in a cell of its own.
+    CHECK(h.view.helpTab == h.active().id);
+    CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "Editing the prompt"));
+    CHECK(h.hasText(h.view.transcript, "/restart"));
+}
+
 void dragsStayInTheirZone() {
     Harness h;
     h.commandT();   // 2
@@ -2953,7 +3686,7 @@ void dragsStayInTheirZone() {
 void sprintTabIsFirstAndCommandOne() {
     Harness h = withSprint();
     CHECK((h.labels() == std::vector<std::string>{"Dashboard", "F1", "F2"}));
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     CHECK(h.board.shows > 0 && h.view.prompt == kPrLayoutNodeNone && h.view.promptBox == kPrLayoutNodeNone);
     CHECK(h.board.extent.x == 1000 && h.board.extent.y > 600 && h.board.extent.y < 780);
     h.commandDigit(2);
@@ -2966,7 +3699,7 @@ void sprintTabIsFirstAndCommandOne() {
     h.commandDigit(4);
     CHECK(h.active().kind == TabKind::Terminal);
     h.commandDigit(1);
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
 }
 
 // Choosing the sprint tab takes its page back to the board: Command-1 from another tab and on the sprint tab itself, and
@@ -2979,12 +3712,12 @@ void choosingTheSprintTabGoesHome() {
     h.commandDigit(2);
     CHECK(h.board.homes == 1);
     h.commandDigit(1);
-    CHECK(h.board.homes == 2 && h.active().kind == TabKind::Sprint);
+    CHECK(h.board.homes == 2 && h.active().kind == TabKind::Dashboard);
     PrVec2 at = h.centre(h.tabs()[0]);
     h.pointer(PrAppEventKind_PointerDown, at);
     h.pointer(PrAppEventKind_PointerUp, at);
     h.frame();
-    CHECK(h.board.homes == 3 && h.active().kind == TabKind::Sprint);
+    CHECK(h.board.homes == 3 && h.active().kind == TabKind::Dashboard);
     at = h.centre(h.tabs()[1]);
     h.pointer(PrAppEventKind_PointerDown, at);
     h.pointer(PrAppEventKind_PointerUp, at);
@@ -2994,7 +3727,7 @@ void choosingTheSprintTabGoesHome() {
     h.pointer(PrAppEventKind_PointerDown, at);
     h.pointer(PrAppEventKind_PointerUp, at);
     h.frame();
-    CHECK(h.board.homes == 4 && h.active().kind == TabKind::Sprint);
+    CHECK(h.board.homes == 4 && h.active().kind == TabKind::Dashboard);
     h.commandDigit(2);
     h.board.ready = false;
     h.commandDigit(1);
@@ -3009,7 +3742,7 @@ void choosingTheSprintTabGoesHome() {
     CHECK(h.active().name == "f2");
     h.board.ready = true;
     h.frame();
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
 }
 
 // Command-digit selects by strip position from the sprint tab and from an AI's, at launch and after coming back to
@@ -3034,18 +3767,18 @@ void commandDigitsWorkFromTheSprintTab() {
     h.commandDigit(2);
     CHECK(h.active().name == "f1");
     h.commandDigit(1);
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.commandDigit(2);
     CHECK(h.active().name == "f1");
     h.commandDigit(1);
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.commandDigit(3);
     CHECK(h.active().name == "f2");
     h.commandDigit(9);
     CHECK(h.active().name == "f2");
     h.commandDigit(1);
     h.commandDigit(9);
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.commandDigit(4);
     CHECK(h.active().name == "f3");
 }
@@ -3057,7 +3790,7 @@ void commandOneWithCapsLockSelectsTheSprintTab() {
     h.commandDigit(2, PrAppModifierFlag_CapsLock);
     CHECK(h.active().name == "f1");
     h.commandDigit(1, PrAppModifierFlag_CapsLock);
-    CHECK(h.model.active() == 0 && h.active().kind == TabKind::Sprint);
+    CHECK(h.model.active() == 0 && h.active().kind == TabKind::Dashboard);
 }
 
 // Exactly the active tab is drawn selected, in whichever strip it stands: the other strip shows none selected.
@@ -3082,6 +3815,12 @@ void onlyTheActiveTabShowsSelected() {
     h.commandDigit(2);
     h.frame();
     CHECK(inks() == "-x-");
+    CHECK(h.view.keyboardTabSelection);
+    for (const auto node : {h.tabs().front(), h.tabs().back()}) {
+        auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+        auto decoration = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+        CHECK(prColorFromColor16(decoration.background).a == 0);
+    }
     h.commandDigit(3);
     h.frame();
     CHECK(inks() == "--x");
@@ -3108,7 +3847,7 @@ void sprintTabNeverMoves() {
     h.dragTab(0, 2);
     CHECK(h.ids() == "3 0 1 2" && h.saves == 0);
     h.dragTab(2, 0);
-    CHECK(h.model.tab(0).kind == TabKind::Sprint && h.saves == 0);
+    CHECK(h.model.tab(0).kind == TabKind::Dashboard && h.saves == 0);
     h.dragTab(1, 3);
     CHECK(h.ids() == "3 1 2 0" && h.saves == 1);
     CHECK((h.labels() == std::vector<std::string>{"Dashboard", "F2", "F3", "F1"}));
@@ -3128,17 +3867,17 @@ void hideAndShowKeepTheSelectedTab() {
     h.pointer(PrAppEventKind_PointerMove, end);
     h.pointer(PrAppEventKind_PointerUp, end);
     CHECK((h.labels() == std::vector<std::string>{"Dashboard", "Emma", "F3", "Alex"}));
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);             // hide
     CHECK(h.hides == 1);
     h.frame();                                               // shown again
     h.frame();
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     CHECK(prUiFocus(h.ui) != h.tabs()[3]);                   // no ring on alex
     CHECK(prUiFocus(h.ui) == h.tabs()[0]);                   // the focus is on the sprint tab
     h.key(PrAppKey(' '), PrAppKeyCode_Space, 0, " ");
     h.enter();
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     // On an AI's tab the same: the AI stays selected, and the prompt has the focus.
     h.commandDigit(2);
     CHECK(h.active().name == "emma");
@@ -3154,9 +3893,9 @@ void launchWithAlexLastShowsTheSprintTab() {
     std::vector<AIInfo> loaded{{"alex", "m"}, {"emma", "m"}, {"rowan", "m"}};
     Harness h(applyTabOrder(loaded, {"rowan", "emma", "alex"}), true, true);
     CHECK((h.labels() == std::vector<std::string>{"Dashboard", "Rowan", "Emma", "Alex"}));
-    CHECK(h.active().kind == TabKind::Sprint);
+    CHECK(h.active().kind == TabKind::Dashboard);
     h.key(PrAppKey(' '), PrAppKeyCode_Space, 0, " ");
-    CHECK(h.active().kind == TabKind::Sprint && prUiFocus(h.ui) != h.tabs()[3]);
+    CHECK(h.active().kind == TabKind::Dashboard && prUiFocus(h.ui) != h.tabs()[3]);
 }
 
 // Each change of the selected tab, and only a change, asks for the selection to be saved: a drag keeps the selected tab
@@ -3181,7 +3920,7 @@ void selectionChangesAreSaved() {
 void sprintTabKeysCloseNothing() {
     Harness h = withSprint();
     h.commandW();
-    CHECK(h.model.tab_count() == 3 && h.active().kind == TabKind::Sprint);
+    CHECK(h.model.tab_count() == 3 && h.active().kind == TabKind::Dashboard);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     CHECK(h.hides == 1);
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand);
@@ -3388,7 +4127,7 @@ void cleanNoticePresentation() {
     checkTextPaint(h, "model-a", 0xffffff, h.look.transcriptStyle.codeFill);
     CHECK(h.bounds(infoBubble).left < h.bounds(personBubble).left);
     CHECK(h.bounds(infoBubble).right - h.bounds(infoBubble).left < h.extent.x / 2);
-    checkTextPaint(h, "Edit: /tmp/example.cpp", 0x86c5ff, h.look.transcriptStyle.fill);
+    checkTextPaint(h, "Edit example.cpp", 0x86c5ff, h.look.transcriptStyle.fill);
     checkTextPaint(h, "$ build", 0x86c5ff, h.look.transcriptStyle.fill);
     h.type("/help"); h.enter(); h.frame();
     CHECK(h.view.helpTab == h.active().id && h.view.helpText.find("/goal <text>") != std::string::npos);
@@ -3565,7 +4304,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     CHECK(h.look.colors.background == 0x102030 && h.look.transcriptStyle.panelFill == 0x304050);
     auto canvas = fillOf(h, h.window()); canvas.a = 1;
     CHECK(colorMatches(canvas, 0x102030));
-    CHECK(colorMatches(fillOf(h, h.view.conversation), 0x304050));
+    CHECK(colorMatches(fillOf(h, h.view.transcript), 0x304050));
     CHECK(near(fillOf(h, h.window()).a, 0.9f));
     CHECK(near(h.kit->theme.types[PrKitTextRole_Body].size, 30));
     CHECK(h.look.ui.bubble_padding_x == 12 && h.look.ui.entry_gap == 22);
@@ -3592,6 +4331,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--clean-notices") { cleanNoticePresentation(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--prompt-follow") { promptReturnsToLatest(); return failures ? 1 : 0; }
@@ -3613,6 +4353,7 @@ int main(int argc, char** argv) {
             link.state.phase = sync::LinkPhase::Connected;
             link.state.loopback = true;
             link.state.sessions = sync::Sessions({session});
+            link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});   // the harness's, from the server
             link.state.sessions.setAIs({{"f1", {{"a", "A", false, "a@example.test"},
                 {"b", "B", signedOut, "b@example.test"}, {"c", "C", true, "c@example.test"}}, true}, {"f2", {}, true}});
             link.state.sessions.setNextAction(ack);
@@ -3627,6 +4368,10 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.view.choiceKind == "model" && h.view.accountRows.size() == 2 && link.sent.size() == beforeChoices);
+        CHECK(near(fillOf(h, prLayoutNodeParent(h.tree, h.view.accountMenu)).a, 0.5f));
+        CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
+        CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
+        CHECK(h.active().draft.empty());
         h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
         h.frame();
         CHECK(h.view.choiceValue == "model-b");
@@ -3637,6 +4382,10 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 2);
+        CHECK(near(fillOf(h, prLayoutNodeParent(h.tree, h.view.accountMenu)).a, 0.5f));
+        CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
+        CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
+        CHECK(h.active().draft.empty());
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
         h.frame();
         CHECK(h.view.choiceKind.empty() && h.hides == 0 && prUiFocus(h.ui) == h.view.prompt);
@@ -3694,7 +4443,7 @@ int main(int argc, char** argv) {
             h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, mods);
             h.frame();
         };
-        down(0);
+        down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 1);
         CHECK(h.hasText(h.tabs()[h.model.active()], "F1") && h.view.accountAnchor == kPrLayoutNodeNone);
         CHECK(h.view.accountRows.size() == 3);
@@ -3705,7 +4454,7 @@ int main(int argc, char** argv) {
         CHECK(std::abs((menu.left + menu.right) / 2 - h.extent.x / 2) < 2);
         CHECK(std::abs((menu.top + menu.bottom - h.extent.y) / 2) < 2);
         CHECK(colorMatches(fillOf(h, h.view.accountMenu), h.look.messageCard.fill));
-        down(0);
+        down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 2 && link.sent.empty());
         CHECK(near(h.bounds(h.view.accountMenu).left, menu.left) && near(h.bounds(h.view.accountMenu).right, menu.right));
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -3716,15 +4465,12 @@ int main(int argc, char** argv) {
         down(style::kCommand);
         h.enter();
         h.frame();
-        CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignOut && link.sent[0].account == "b");
-        publish("b", link.sent.size() + 1, true);
-        CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::SetAccount && link.sent.back().text == "c");
+        CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignInClaim &&
+              link.sent[0].account == "c" && link.sent[0].session == 17);
         publish("c", link.sent.size() + 1, true);
-        CHECK(link.sent.size() == 3 && link.sent.back().kind == sync::ActionKind::SignInClaim &&
-              link.sent.back().account == "c" && link.sent.back().session == 17);
         CHECK(!h.view.accountPicker && h.view.accountRows.size() == 3);
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
-        CHECK(h.view.transcript == kPrLayoutNodeNone);
+        CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(h.hasText(h.view.accountMenu, "c@example.test"));
         h.view.askedTextSteps = 3;
         h.frame();
@@ -3769,7 +4515,7 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
-        CHECK(h.view.transcript == kPrLayoutNodeNone);
+        CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
         const std::string failure = "Could not sign in to c@example.test. The signed-in email differs.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
@@ -3778,8 +4524,10 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, failure));
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        CHECK(h.active().draft.empty() && h.view.accountMenu != kPrLayoutNodeNone);
+        CHECK(h.active().draft == "draft kept again" && h.view.accountMenu != kPrLayoutNodeNone);
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        h.frame();
+        h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
         h.type("/login");
         h.enter();
@@ -3799,10 +4547,10 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
-        CHECK(h.view.helpText.find("⌘↑ / ⌘↓") != std::string::npos);
+        CHECK(h.view.helpText.find("Scroll the transcript") != std::string::npos);
         CHECK(h.view.helpText.find("⌘+ / ⌘−") != std::string::npos);
         CHECK(h.view.helpText.find("/login") != std::string::npos);
-        CHECK(h.hasText(h.view.transcript, "Keyboard actions") && h.hasText(h.view.transcript, "/goal <text>"));
+        CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "/goal <text>"));
         h.model.append(h.model.active(), {EntryKind::Notice, "local history"});
         h.model.set_draft(h.model.active(), "/clear");
         h.frame();
@@ -3810,7 +4558,7 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(link.sent.size() == sent && h.active().draft.empty() && h.active().transcript.empty());
         CHECK(h.view.accountMenu == kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
-        down(0);
+        down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 2);
         if (argc == 4) {
             std::filesystem::copy_file(argv[3], argv[2], std::filesystem::copy_options::overwrite_existing);
@@ -3903,7 +4651,7 @@ int main(int argc, char** argv) {
         auto h = withSprint();
         h.view.application->watch(argv[2]);
         h.commandW();
-        CHECK(h.active().kind == TabKind::Sprint && h.model.tab_count() == 3);
+        CHECK(h.active().kind == TabKind::Dashboard && h.model.tab_count() == 3);
         h.commandDigit(2);
         h.commandW();
         CHECK(h.active().kind == TabKind::AI && h.model.tab_count() == 3);
@@ -3956,6 +4704,9 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.look.messageCard.fill == 0xedf2ea && h.look.messageCard.ink == 0x192218);
         CHECK(h.look.messageCard.radius == 24 && h.kit->theme.types[PrKitTextRole_Display].size == 38);
+        { Harness styled; styled.view.application->watch(argv[1]);
+          for (int i=0; i<100 && !styled.view.windowApp.types.count("editor"); ++i) { styled.frame(); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+          checkMarkdownQuote(styled, true); }
         CHECK(h.kit->theme.palette.bg0.a == 1);   // ordinary window
         h.look.overlay = true;
         prUiForget(h.ui, &h.look);
@@ -4092,6 +4843,8 @@ int main(int argc, char** argv) {
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
     escapeHidesAndCommandEscapeStops();
+    typedStopTargetsActiveTurn();
+    quitCommandQuitsTheClientOnly();
     escapeWindowedHidesNothing();
     escapeWhileComposingDoesNotHide();
     dragMovesATab();
@@ -4111,7 +4864,16 @@ int main(int argc, char** argv) {
     switchNoticeBubble();
     namedBusBubbles();
     copyMarkdownConversation();
+    { Harness h; checkMarkdownQuote(h, false); }
+    outputParagraphSelection();
+    listItemSelectionLeavesOutTheMarker();
+    markdownTablesKeepColumns();
+    markdownTableRowsMeetAndWrap();
+    usageReportBubble();
     markdownListsAndLinks();
+    promptShowsLinksAsTyped();
+    promptShowsMarkdownAsTyped();
+    toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
     workLinesClipAtReplyWidth();
@@ -4122,6 +4884,7 @@ int main(int argc, char** argv) {
     longUnbrokenTextWraps();
     noAIsShowsTheNotice();
     primaryChatUsesTheOrdinaryComposer();
+    replyImagesShowThroughTheServer();
     longTranscriptDeclaresWhatIsInSight();
     promptCutKeepsWholeCharacters();
     promptRoomCountsTheSelection();
@@ -4133,6 +4896,7 @@ int main(int argc, char** argv) {
     toolLinesAreOneCompactLine();
     growingTextShowsAfterTheTranscript();
     stateCursorUnderTheLastText();
+    compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();
     sendingKeepsBubbleOnScannerRow();
@@ -4149,6 +4913,8 @@ int main(int argc, char** argv) {
     aTerminalThatCannotStartLeavesNoTab();
     aTerminalWithNoShellShowsItsLine();
     dragsStayInTheirZone();
+    slashRestartRestartsTheWindowOnly();
+    helpReadsAsSections();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

@@ -4,7 +4,7 @@
 EXTENDS Overlay
 
 BrokenObserve ==
-    /\ UNCHANGED <<visible, active, armed>>
+    /\ UNCHANGED <<visible, active, armed, prior>>
     /\ keyed' = (visible /\ (active \/ keyed))
     /\ Did("observe", "None")
 

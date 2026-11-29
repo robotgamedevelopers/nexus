@@ -2,18 +2,26 @@
 // driver operation share the same durable commit and acknowledgement.
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace nexus::policy {
-enum class Delivery { None, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Clear, Compact, SetModel, SetEffort, Goal };
+enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop };
 struct MessagePlan {
     Delivery delivery = Delivery::None;
     std::optional<std::string> text;
     std::optional<std::string> effort;
     std::string service;
     std::vector<std::string> notices;
+};
+struct UsageRow {
+    std::string harness, account;
+    int minutes, percent;
+    std::uint64_t ageMinutes;
+    std::string model{};
+    bool active = false;
 };
 struct MessageState {
     const std::string& text;
@@ -24,5 +32,7 @@ struct MessageState {
     std::string effort{}, harness{}, catalog{};
     bool signedOut = false;
     std::string accountEmail{}, loginState{}, aiInfo{};
+    std::vector<UsageRow> usage{};
+    bool creditsAvailable = false;
 };
 } // namespace nexus::policy

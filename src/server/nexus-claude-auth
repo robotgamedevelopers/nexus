@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -193,7 +194,10 @@ def fresh_stage(stage):
 
 
 def verified_login(claude, stage, email):
-    login = run_cli(claude, ["auth", "login", "--claudeai", "--email", email], stage, enroll=True, timeout=600)
+    # With no email configured, the login is of whichever identity the person chooses in the browser, and that identity
+    # (what Claude reports for the login just completed) is stored with it for the server to read.
+    hint = ["--email", email] if email else []
+    login = run_cli(claude, ["auth", "login", "--claudeai", *hint], stage, enroll=True, timeout=600)
     if login.returncode:
         raise Refusal(13)
     status = run_cli(claude, ["auth", "status", "--json"], stage, capture=True)
@@ -203,7 +207,7 @@ def verified_login(claude, stage, email):
     if not isinstance(who, dict) or who.get("loggedIn") is not True or who.get("authMethod") != "claude.ai" or who.get("apiProvider") != "firstParty":
         raise Refusal(12)
     returned = who.get("email")
-    if address(returned) != address(email):
+    if address(returned) != (address(email) if email else address(returned)):
         raise Refusal(11)
     grant = validate(read_json(stage / "config" / ".credentials.json").get("claudeAiOauth"))
     if grant["expiresAt"] <= time.time() * 1000:
@@ -259,17 +263,58 @@ def refresh_and_save(claude, account, dfd, store):
     return updated
 
 
+def included_windows(data):
+    def percent(value):
+        if type(value) in (int, float) and 0 <= value <= 100:
+            return math.ceil(value)
+        return -1
+
+    def window(name):
+        return percent((data.get(name) or {}).get("utilization"))
+
+    weekly, fable = window("seven_day"), window("seven_day_fable")
+    for item in data.get("limits") or []:
+        used = percent(item.get("percent"))
+        if used < 0:
+            continue
+        if item.get("kind") == "weekly_all":
+            weekly = used
+        elif item.get("kind") == "weekly_scoped":
+            model = (item.get("scope") or {}).get("model") or {}
+            if str(model.get("display_name", "")).casefold() == "fable":
+                fable = used
+    return weekly, fable, window("five_hour")
+
+
+def subscription_usage(bearer):
+    conn = http.client.HTTPSConnection("api.anthropic.com", timeout=5)
+    try:
+        conn.request("GET", "/api/oauth/usage", headers={
+            "Authorization": "Bearer " + bearer, "anthropic-beta": "oauth-2025-04-20",
+            "Accept": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise Refusal(13)
+        body = response.read(BOUND + 1)
+        if len(body) > BOUND:
+            raise Refusal(13)
+        return included_windows(json.loads(body))
+    finally:
+        conn.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["enroll", "access"])
+    parser.add_argument("operation", choices=["enroll", "access", "usage"])
     parser.add_argument("--account-dir", required=True, type=Path)
-    parser.add_argument("--email", required=True)
+    parser.add_argument("--email", default=None)
     parser.add_argument("--claude", required=True, type=Path)
     args = parser.parse_args()
     account = args.account_dir
     if not args.claude.is_absolute():
         raise Refusal(13)
-    address(args.email)
+    if args.email is not None or args.operation == "access":
+        address(args.email)
     os.umask(0o077)
     with locked_account(account) as dfd:
         if args.operation == "enroll":
@@ -297,6 +342,10 @@ def main():
             grant = refresh_and_save(args.claude, account, dfd, store)
         if grant["expiresAt"] <= time.time() * 1000:
             raise Refusal(13)
+    # The network query happens after releasing the slot lock. Only percentages leave the helper.
+    if args.operation == "usage":
+        print(*subscription_usage(grant["accessToken"]))
+    else:
         sys.stdout.write(grant["accessToken"] + "\n")
 
 
@@ -305,6 +354,6 @@ if __name__ == "__main__":
         main()
     except Refusal as e:
         sys.exit(e.code)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, OverflowError, TypeError, RecursionError):
+    except (http.client.HTTPException, AttributeError, OSError, ValueError, KeyError, subprocess.SubprocessError, OverflowError, TypeError, RecursionError):
         # No exception text, provider output or credential content may escape a private operation.
         sys.exit(13)

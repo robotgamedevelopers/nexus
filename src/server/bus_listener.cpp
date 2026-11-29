@@ -29,6 +29,15 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr auto kRetry = 2s;
+// A refused delivery (a signed-out account, a busy queue) ends the hook by design: its helper exits nonzero so the
+// message stays on the bus. BusInbox already reported why, once. Restart after 1 s, doubling each time the same
+// inbox refuses again, up to 30 s; an admitted message resets it. A flat 2 s restart respawned nova-bus and logged
+// "hook exited" every 2 s for as long as an account stayed signed out (Studio, 2026-11-29).
+constexpr auto kRefusedRetryCap = 30s;
+Clock::duration refusedRetry(int refusals) {
+    const auto wait = std::chrono::seconds(1) * (1LL << std::min(refusals - 1, 5));
+    return std::min<Clock::duration>(wait, kRefusedRetryCap);
+}
 constexpr auto kDeliveryTimeout = 8s; // nova-bus's --exec deadline
 // Any byte can occupy two bytes after TSV escaping; allow four separators and a final newline.
 constexpr std::size_t kMaxFrame = 2 * (kBusAttachmentBytes + 2 * driver::kMaxLineBytes + 2 * 64) + 5;
@@ -170,6 +179,9 @@ struct BusListeners::Hook {
     int listenFd = -1, output = -1, connection = -1;
     pid_t pid = -1;
     bool complete = false, awaitingFlush = false, badFrameReported = false;
+    // refused: this hook's current helper was told Retry, so its exit is expected. refusals: in a row, for the backoff.
+    bool refused = false;
+    int refusals = 0;
     Clock::time_point retryAt{}, deadline{};
     std::string lastFailure, statusPrefix;
 
@@ -366,8 +378,8 @@ struct BusListeners::Hook {
         }
         if (!complete) return false;
         switch (accept(name, frame.msg)) {
-        case BusAccept::Admit: awaitingFlush = true; return true;
-        case BusAccept::Retry: disconnect(); return false;
+        case BusAccept::Admit: awaitingFlush = true; refused = false; refusals = 0; return true;
+        case BusAccept::Retry: refused = true; disconnect(); return false;
         case BusAccept::Wait: return false;
         }
         return false;
@@ -443,6 +455,12 @@ bool BusListeners::serve(const Accept& accept) {
         std::string failure;
         if (hook->pid > 0) {
             hook->drainStatus(name, report_);
+            if (!hook->started() && hook->refused) {
+                hook->stop();
+                hook->refused = false;
+                hook->retryAt = Clock::now() + refusedRetry(++hook->refusals);
+                continue;
+            }
             if (!hook->started()) failure = "hook exited; check the Redis endpoint, bus credentials and inbox ownership";
         } else if (Clock::now() >= hook->retryAt) {
             failure = hook->start(home_, self_, name, launcher_);

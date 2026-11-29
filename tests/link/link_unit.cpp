@@ -188,6 +188,8 @@ void server_command_words() {
         "--dir", "/m/server", "--client", "c1", "--next", "1"}));
 }
 
+// A link making its session again names its client and its first action, and asks only a running server: the variable
+// after the format's and Hello's, and the client after the command.
 void bootstrap_command_reconnect() {
     Bootstrap b;
     b.host = "studio";

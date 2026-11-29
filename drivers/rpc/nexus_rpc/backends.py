@@ -1,12 +1,15 @@
 """Vendor session protocols. Each invocation owns one provider process and one Nexus turn."""
 
+import base64
 import re
 import secrets
+import stat
 import time
 import uuid
 import logging
 
-from .catalog import acp_catalog, discover
+from .catalog import acp_catalog, acp_option, acp_values, discover
+from .codex_account import PERSONAL_PAID_PLANS
 from pathlib import Path
 
 
@@ -59,7 +62,7 @@ def turn_quota(provider, error):
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
 PAID_PLANS = {
-    "codex": {"go", "plus", "pro", "prolite", "team", "selfservebusinessprolite", "business",
+    "codex": PERSONAL_PAID_PLANS | {"team", "selfservebusinessprolite", "business",
               "enterprise", "edu", "eduplus", "edupro"},
     "antigravity": {"googleaipro", "googleaiultra"},
     "grok": {"supergrok", "supergrokheavy", "supergrokpro", "premium", "xpremium+"},
@@ -98,6 +101,137 @@ def text(value):
     return {"type": "text", "text": value}
 
 
+# Images the person pasted (docs/driver-protocol.md "Pasted images"), as drivers/claude/src/images.ts reads them: each
+# `incoming/<24 hex>/<name>` the prompt names, from the real --cwd alone, a regular file of one name that is a PNG,
+# JPEG, GIF or WebP by its bytes, within the caps; the path stays in the text.
+INCOMING = re.compile(r"(?:^|[^A-Za-z0-9_./-])incoming/([0-9a-f]{24})/")
+IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
+IMAGE_SIDE = 8000
+IMAGE_COUNT = 20
+
+
+def image_type(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def image_extent(data, kind):
+    if kind == "image/png":
+        return (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")) if data[12:16] == b"IHDR" else None
+    if kind == "image/gif":
+        return (int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")) if len(data) >= 10 else None
+    if kind == "image/webp":
+        chunk = data[12:16]
+        if len(data) < 30:
+            return None
+        if chunk == b"VP8X":
+            return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+        if chunk == b"VP8 ":
+            return int.from_bytes(data[26:28], "little") & 0x3FFF, int.from_bytes(data[28:30], "little") & 0x3FFF
+        if chunk == b"VP8L" and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        return None
+    at = 2
+    while at + 4 <= len(data):
+        if data[at] != 0xFF:
+            return None
+        marker = data[at + 1]
+        if marker == 0xFF:
+            at += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            at += 2
+            continue
+        if marker in (0xD9, 0xDA):
+            return None
+        length = int.from_bytes(data[at + 2 : at + 4], "big")
+        if length < 2:
+            return None
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return (int.from_bytes(data[at + 7 : at + 9], "big"), int.from_bytes(data[at + 5 : at + 7], "big")) \
+                if at + 9 <= len(data) else None
+        at += 2 + length
+    return None
+
+
+def pasted_images(prompt, cwd):
+    """[(relative path, media type, bytes)] of the images to give with `prompt`, and why each other pasted image is not."""
+    images, refused = [], []
+    try:
+        root = Path(cwd).resolve(strict=True)
+    except OSError:
+        return images, refused
+    starts = {}
+    for m in INCOMING.finditer(prompt):
+        starts.setdefault(m.group(1), []).append(m.start() + m.group(0).index("incoming/"))
+    named = []
+    for hex_name, at in starts.items():
+        folder = root / "incoming" / hex_name
+        try:
+            if folder.is_symlink() or not folder.is_dir() or folder.resolve(strict=True) != folder:
+                continue
+            names = sorted(p.name for p in folder.iterdir())
+        except OSError:
+            continue
+        for name in names:
+            relative = f"incoming/{hex_name}/{name}"
+            where = [s for s in at if prompt.startswith(relative, s)]
+            if not name.startswith(".") and where:
+                named.append((where[0], relative, folder / name))
+    for _, relative, path in sorted(named):
+        try:
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                continue
+            with open(path, "rb") as f:
+                data = f.read(IMAGE_BYTES + 1)
+        except OSError:
+            continue
+        kind = image_type(data)
+        if kind is None:
+            continue
+        if st.st_size > IMAGE_BYTES:
+            refused.append(f"{relative} is {st.st_size} bytes, past the {IMAGE_BYTES} an image may be")
+            continue
+        size = image_extent(data, kind)
+        if not size or not size[0] or not size[1]:
+            refused.append(f"{relative} is a damaged {kind[6:].upper()}: no size could be read")
+        elif max(size) > IMAGE_SIDE:
+            refused.append(f"{relative} is {size[0]} x {size[1]} pixels, past the {IMAGE_SIDE} a side an image may be")
+        elif len(images) >= IMAGE_COUNT:
+            refused.append(f"{relative} is past the {IMAGE_COUNT} images one prompt gives")
+        else:
+            images.append((relative, kind, data))
+    return images, refused
+
+
+def with_images(turn, takes_images):
+    """The prompt's text, with a line for each pasted image not given as one; and the images to give. Each one not
+    given is also told to the person, as a notice (an error line with no turn)."""
+    images, refused = pasted_images(turn.prompt, turn.args.cwd)
+    if images and not takes_images:
+        refused += [f"{relative}: this harness takes no images from nexus" for relative, _, _ in images]
+        images = []
+    for why in refused:
+        emit_notice(f"A pasted image was not given to {turn.harness} as an image: {why}.")
+    notes = "".join(
+        f"\n(nexus: {why}; it was not attached as an image. Open the file to see it.)" for why in refused)
+    return turn.prompt + ("\n" + notes if notes else ""), images
+
+
+def emit_notice(cause):
+    from .driver import emit
+    emit("error", code="other", cause=cause, fix="The AI was told the file's path; paste a smaller image to have it seen as one.")
+
+
 async def session(call, fresh, resume, session_id, notify):
     if session_id:
         try:
@@ -114,6 +248,58 @@ async def refresh_choices(rpc, provider):
         return await discover(rpc, provider)
     except (Failure, OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", provider)
+
+
+def codex_quota(turn, limits):
+    if isinstance(limits, dict) and limits.get("limitId") in (None, "codex"):
+        for key in ("primary", "secondary"):
+            window = limits.get(key)
+            if isinstance(window, dict):
+                turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
+
+
+class CodexAgents:
+    """The agents a Codex turn spawned that have work running (models/RpcChildAgents.tla).
+
+    Codex reports them on the spawning thread. Its multi-agent v2 (0.16x) writes a subAgentActivity item for each
+    spawn ("started"), each message or task given to an agent ("interacted"), and each agent's turn that ends
+    ("completed", "interrupted"); the older collaboration tools write a collabAgentToolCall item with each target's
+    status. A spawned agent's own thread may also report its turns. An agent counts from its start until one of
+    those says it ended; an end Codex never reports leaves it counted until the turn ends, when the driver reaps
+    the app server and every agent with it (Turn.run then reports zero). The agents of a spawned agent count too."""
+
+    RUNNING = {"pendingInit", "running"}
+
+    def __init__(self, root):
+        self.root = root
+        self.family = {root}
+        self.running = set()
+
+    def mark(self, child, running):
+        if isinstance(child, str) and child != self.root:
+            self.family.add(child)
+            (self.running.add if running else self.running.discard)(child)
+
+    def update(self, method, params):
+        """Takes one notification from the app server; returns the number of agents running."""
+        thread = params.get("threadId")
+        if not isinstance(thread, str) or thread not in self.family:
+            return len(self.running)
+        item = params.get("item") if method == "item/completed" else None
+        if isinstance(item, dict) and item.get("type") == "subAgentActivity":
+            kind = item.get("kind")
+            if kind in ("started", "interacted", "completed", "interrupted"):
+                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"))
+        elif isinstance(item, dict) and item.get("type") == "collabAgentToolCall":
+            states = item.get("agentsStates")
+            for child, state in (states.items() if isinstance(states, dict) else ()):
+                if isinstance(state, dict):
+                    self.mark(child, state.get("status") in self.RUNNING)
+        elif thread != self.root and method == "turn/started":
+            self.mark(thread, True)
+        elif thread != self.root and method in ("turn/completed", "thread/closed"):
+            self.mark(thread, False)
+        return len(self.running)
 
 
 async def codex(rpc, turn):
@@ -133,6 +319,10 @@ async def codex(rpc, turn):
     if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
         raise Failure("Sign in to the Personal workspace for the selected ChatGPT email.", "no-credential", revoked=True)
     turn.credential(subscription("codex", auth.get("planType")))
+    # Older app servers can decline the optional quota method. They can still serve the turn.
+    snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
+    if isinstance(snapshot, dict):
+        codex_quota(turn, snapshot.get("rateLimits"))
     cwd = str(Path(turn.cwd).resolve(strict=True))
     options = {
         "cwd": cwd,
@@ -159,40 +349,32 @@ async def codex(rpc, turn):
     ):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
-    opts = {"threadId": sid, "input": [text(turn.prompt)]}
+    prompt, images = with_images(turn, True)
+    opts = {"threadId": sid, "input": [text(prompt)] + [
+        {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
     if turn.effort:
         opts["effort"] = turn.effort
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
-    children = set()
+    agents = CodexAgents(sid)
     failure_notice = None
     while True:
         method, params = await rpc.event()
-        thread = params.get("threadId")
-        if thread != sid:
-            if thread in children and (method == "turn/completed" or method == "thread/closed"):
-                children.remove(thread)
-                turn.child_agents(len(children))
+        if method == "account/rateLimits/updated":
+            codex_quota(turn, params.get("rateLimits"))
+            continue
+        turn.child_agents(agents.update(method, params))
+        if params.get("threadId") != sid:
             continue
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
-            if item.get("type") == "collabAgentToolCall":
-                before = len(children)
-                for child, state in item.get("agentsStates", {}).items():
-                    if state.get("status") in ("running", "pendingInit"):
-                        children.add(child)
-                    else:
-                        children.discard(child)
-                if len(children) != before:
-                    turn.child_agents(len(children))
             if item.get("type") == "agentMessage":
                 turn.block(item["text"])
         if method == "error" and params.get("turnId") == tid and params.get("willRetry") is False:
             failure_notice = params.get("error")
         if method == "turn/completed" and params["turn"]["id"] == tid:
-            if children:
-                turn.child_agents(0)  # this turn owns the app-server process
+            # Turn.run reaps the app server, and its agents with it, then reports zero.
             completed = params["turn"]
             if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
                 raise usage_limit()
@@ -201,9 +383,39 @@ async def codex(rpc, turn):
             return
 
 
+async def acp_efforts(rpc, sid, configs):
+    """An ACP session lists the effort levels of its current model only, and Antigravity's differ by model (Gemini 4
+    Neon has xhigh, Carbon stops at high, an orchestrator has none). Select each other model in turn, read the levels
+    its reply lists, then select the session's own model again. Returns the levels by model, None when the session
+    has no model choice, and the configOptions as the session last reported them."""
+    model = acp_option(configs, "model")
+    original = (model or {}).get("currentValue")
+    if not isinstance((model or {}).get("id"), str) or not isinstance(original, str):
+        return None, configs
+    efforts = {original: list(acp_values((acp_option(configs, "effort") or {}).get("options", [])))}
+    last = configs
+    for value in list(acp_values(model.get("options", [])))[:32]:
+        if value in efforts or not isinstance(value, str):
+            continue
+        reply = await rpc.call("session/set_config_option", {"sessionId": sid, "configId": model["id"], "value": value})
+        last = reply.get("configOptions") if isinstance(reply, dict) else None
+        if not isinstance(last, list):
+            raise ValueError("The ACP session did not report its options after a model change.")
+        efforts[value] = list(acp_values((acp_option(last, "effort") or {}).get("options", [])))
+    if last is not configs:
+        reply = await rpc.call("session/set_config_option", {"sessionId": sid, "configId": model["id"], "value": original})
+        last = reply.get("configOptions") if isinstance(reply, dict) else None
+        if not isinstance(last, list):
+            raise ValueError("The ACP session did not report its options after a model change.")
+    return efforts, last
+
+
 async def acp(rpc, turn):
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
+    if getattr(turn, "project_socket", None):
+        options["mcpServers"] = [{"name": "nexus_project", "command": "/usr/bin/nc",
+                                  "args": ["-U", str(turn.project_socket)], "env": []}]
     caps = init["agentCapabilities"]
     if turn.harness == "antigravity":
         if not caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append"):
@@ -224,9 +436,11 @@ async def acp(rpc, turn):
         turn.resume,
         turn.missing,
     )
+    # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
-        first = acp_catalog(turn.harness, result)
-        turn.model = turn.model or first
+        if turn.harness != "antigravity":
+            first = acp_catalog(turn.harness, result)
+            turn.model = turn.model or first
     except (OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", turn.harness)
     # ACP load can replay old transcript updates before the response.
@@ -239,17 +453,44 @@ async def acp(rpc, turn):
         billing = await rpc.call("_x.ai/billing", {})
         turn.credential(subscription("grok", billing.get("subscription_tier")))
     sid = turn.session(result.get("sessionId") or turn.resume)
+    if getattr(turn, "project_socket", None):
+        from . import bus_tool, config_tool, vault_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
+        rpc.project_methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
+        if getattr(turn, "bus_status", False):
+            rpc.project_methods.add(bus_tool.STATUS)
+        if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
+            rpc.project_methods.add(bus_tool.TOOL)
+        if getattr(turn, "toolkit", None):
+            rpc.project_methods.add(toolkit.NAME)
+        if getattr(turn, "reserve", None):
+            rpc.project_methods.add(reserve_tool.NAME)
+        if getattr(turn, "fleet_config", None):
+            rpc.project_methods.add(config_tool.NAME)
+        if getattr(turn, "vault", None):
+            rpc.project_methods.add(vault_tool.NAME)
+        if getattr(turn, "cairn", None):
+            rpc.project_methods.add(cairn_tool.NAME)
+        if getattr(turn, "roadmap", None):
+            rpc.project_methods.add(roadmap_tool.NAME)
+        rpc.project_session = sid
+    configs = result.get("configOptions", [])
+    known = True
+    if turn.harness == "antigravity":
+        try:
+            efforts, configs = await acp_efforts(rpc, sid, configs)
+            # The first model listed is the catalog's default, as for the other harnesses.
+            first = acp_catalog(turn.harness, result, efforts)
+            turn.model = turn.model or first
+        except (Failure, OSError, ValueError, KeyError, TypeError):
+            # The catalog stays as last written. The session may be left on any model it was selecting, so the
+            # turn's model, or else the session's own, is selected again below.
+            logging.warning("antigravity did not report the effort levels of each model")
+            turn.model = turn.model or (acp_option(result.get("configOptions", []), "model") or {}).get("currentValue")
+            known = False
     if turn.model:
-        choice = next(
-            (
-                c
-                for c in result.get("configOptions", [])
-                if c.get("category") == "model" or c.get("id") == "model"
-            ),
-            None,
-        )
+        choice = acp_option(configs, "model")
         if choice:
-            current = choice.get("currentValue")
+            current = choice.get("currentValue") if known else None
             offered = {opt.get("value") for opt in choice.get("options", [])}
             uses_family_default = (
                 turn.model.isalpha()
@@ -258,27 +499,31 @@ async def acp(rpc, turn):
                 and current.startswith(turn.model + "-")
             )
             if current != turn.model and not uses_family_default:
-                await rpc.call(
+                reply = await rpc.call(
                     "session/set_config_option",
                     {"sessionId": sid, "configId": choice["id"], "value": turn.model},
                 )
+                # The effort levels a session lists are those of its model as it is now.
+                if isinstance(reply, dict) and isinstance(reply.get("configOptions"), list):
+                    configs = reply["configOptions"]
         else:
             await rpc.call("session/set_model", {"sessionId": sid, "modelId": turn.model})
     if turn.effort:
-        config = next(
-            (
-                c
-                for c in result.get("configOptions", [])
-                if c.get("category") == "thought_level" or c.get("id") in {"reasoning_effort", "effort"}
-            ),
-            None,
-        )
+        config = acp_option(configs, "effort")
+        name = "Antigravity" if turn.harness == "antigravity" else "This ACP session"
         if not config:
-            raise Failure("This ACP session does not expose reasoning effort.")
+            raise Failure(f"{name} has no effort levels for {turn.model or 'this model'}; it runs at the model's own.",
+                          "other")
+        levels = list(acp_values(config.get("options", [])))
+        if levels and turn.effort not in levels:
+            raise Failure(f"{name} offers {', '.join(levels)} effort for {turn.model or 'this model'}, not {turn.effort}.",
+                          "other")
         await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
-    parts = [text(turn.prompt)]
+    prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
+    parts = [text(prompt)] + [
+        {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
     if turn.harness == "grok":
         parts.insert(
             0,
@@ -315,6 +560,17 @@ async def acp(rpc, turn):
         raise Failure("The ACP harness ended the turn before completion.")
 
 
+def muse_quota(turn, usage):
+    if not isinstance(usage, dict):
+        return
+    window = usage.get("window")
+    if isinstance(window, dict):
+        turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
+    weekly = usage.get("weekly")
+    if isinstance(weekly, dict):
+        turn.quota(10080, weekly.get("usedPercent"))
+
+
 async def muse(rpc, turn):
     await rpc.call("initialize", {
         "clientInfo": {"name": "nexus", "version": "1"}, "capabilities": {"experimentalApi": True},
@@ -322,14 +578,19 @@ async def muse(rpc, turn):
     await rpc.notify("initialized", {})
     first = await refresh_choices(rpc, "muse")
     turn.model = turn.model or first
-    turn.credential(await turn.provider.subscription_tier(rpc))
+    turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
     opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": "denyUnmatched"}
+    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}
+    if getattr(turn, "project_socket", None):
+        config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
+                  "args": ["-U", str(turn.project_socket)], "framing": "lineDelimitedJson"}}}
+        opts["config"] = resume_opts["config"] = config
     if turn.model:
         opts["modelId"] = turn.model
     result = await session(
         rpc.call,
         ("session/start", opts),
-        ("session/resume", {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}),
+        ("session/resume", resume_opts),
         turn.resume,
         turn.missing,
     )
@@ -340,7 +601,7 @@ async def muse(rpc, turn):
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
-        "input": [text(turn.instructions + "\n\n"), text(turn.prompt)],
+        "input": [text(turn.instructions + "\n\n"), text(with_images(turn, False)[0])],
         "displayText": turn.prompt,
     }
     if turn.effort:
@@ -354,6 +615,9 @@ async def muse(rpc, turn):
     }
     while True:
         method, params = await rpc.event()
+        if method == "usage/changed":
+            muse_quota(turn, params.get("usage"))
+            continue
         if params.get("sessionId") != sid:
             continue
         if method == "item/completed":

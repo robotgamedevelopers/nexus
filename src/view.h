@@ -9,16 +9,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
+#include "pr/compress.h"
 #include "pr/font_set.h"
+#include "pr/image.h"
+#include "pr/texture.h"
 #include "pr/text_font.h"
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
+#include "pr/kit_collection.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_tree.h"
 #include "pr/ui.h"
@@ -27,6 +34,7 @@
 #include "account_picker.h"
 #include "chat_markdown.h"
 #include "chat_selection.h"
+#include "reply_images.h"
 #include "cursor.h"
 #include "hitch.h"
 #include "model.h"
@@ -102,12 +110,16 @@ struct Board {
 };
 
 // The request a secret dialog shows (docs/secrets.md): never a value.
+enum class VaultPage { None, Waiting, Names, Read, Write, Message };
+
 struct SecretAsk {
     std::uint64_t id = 0;       // the request's id: a new one opens the dialog afresh
     std::string account;
     std::string what;           // the file asked for, such as oauth-token
     std::string asker;          // who asks: an AI, or empty for nexus itself
     std::string why;            // the asker's one-line reason, shown as quoted text
+    VaultPage page = VaultPage::None;
+    std::vector<std::string> names{};
 };
 
 // The secret dialog's side of the window, with a server (frame_host.h LinkSecrets over sync/secrets.h SecretPrompt).
@@ -115,6 +127,7 @@ struct SecretAsk {
 // the view.
 struct Secrets {
     virtual ~Secrets() = default;
+    virtual bool openVault(std::string_view, std::string_view) { return false; }
     virtual const SecretAsk* showing() = 0;         // the request the dialog shows, or null for none
     virtual std::string_view typed() = 0;           // the field's text, drawn masked, valid for the round
     virtual void type(std::string_view text) = 0;   // the field's text changed
@@ -164,7 +177,7 @@ struct TranscriptItems {
 // docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
 // sees it; the menu draws below the tab's highlight and changes nothing about the tab.
 struct AccountMenuView {
-    enum class Dialog : std::uint8_t { None, Account, Login, Logout, BrowserLogout };
+    enum class Dialog : std::uint8_t { None, Account, Login, Select, SelectLogin, Logout };
     AccountMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it is open
     std::vector<AccountMenuRow> rows;           // the rows it opened with
@@ -176,6 +189,7 @@ struct AccountMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
     std::size_t loginHighlighted = 0;           // keyboard selection in the centered sign-in card
+    bool slotPicker() const { return dialog == Dialog::Login || dialog == Dialog::Select || dialog == Dialog::SelectLogin; }
     bool dialogShown = false;                   // a dialog showed last round
     std::size_t dialogTab = ~std::size_t(0);    // the Tab::id it was opened on
     std::vector<AccountMenuRow> dialogRows;     // its rows
@@ -197,12 +211,10 @@ struct View {
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
     // down, or a switch is on its way.
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
-    std::function<std::vector<AccountMenuRow>()> accountLoginRows;  // all linked accounts, including saved logins
+    std::function<std::vector<AccountMenuRow>(bool onlySignedOut)> accountLoginRows;
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
-    std::function<void(const std::string&)> loginAccount;           // sign out, select, then enroll this account
-    std::function<void()> browserLogoutConfirmed;
-    std::function<void()> cancelLoginPreparation;
-    std::function<void()> openBrowserLogout;
+    std::function<void(const std::string&)> loginAccount;
+    std::function<void(const std::string&)> selectAccount;
     // /logout: the active AI's current account, its email, and where the AI goes after (empty: the sign-in prompt).
     std::function<bool(std::string&, std::string&, std::string&)> logoutTarget;
     std::function<bool()> logout;                                   // signs out and moves the AI, as the dialog says
@@ -231,7 +243,31 @@ struct View {
     bool dialogVisible = false, savingPower = false;
     double lastInput = -100;
     std::function<void(bool)> setQuiet;
+    // /restart (client_restart.h): quits this window and starts it again; unset where that is not supported.
+    std::function<void()> restartClient;
+    std::function<void()> quit;  // /quit: ends this window only (the main loop stops); the server is not asked anything
     ChatMarkdownCache markdown;
+    // The images AI replies name by path (reply_images.h): asked of the server by the host (frame_host.cpp), drawn here.
+    ReplyImages images;
+    std::uint64_t imageFrame = 0;               // the host counts its frames for images.trim
+    // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
+    std::function<std::uint64_t(const Tab&)> sessionOf;
+    // Each shown image's picture, made when first drawn and let go with its slot (dropImage).
+    struct Picture { const PrTextureSource* source = nullptr; std::string error; };
+    std::map<ImageRef, Picture> pictures;
+    void dropImage(const ImageRef& ref);
+    ~View();
+    struct TableFrame {
+        std::vector<std::string> headings;
+        std::vector<PrKitTableColumn> columns;
+    };
+    std::deque<TableFrame> tableFrames; // column descriptors stay alive for the entire Prax round
+
+    // The prompt's Markdown placed in its text (chatSourceRuns), parsed again only when the text the prompt shows changes.
+    std::string promptMarkdownText;
+    std::vector<ChatSourceRun> promptRuns;
+    // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
+    std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
     ChatSelection selection;
@@ -257,6 +293,7 @@ struct View {
     PrTextShaper* windowShaper = nullptr; // borrowed from the window for measuring tab titles
     std::vector<TabWidth> tabWidths;
     std::vector<PrLayoutNode> tabNodes;
+    bool keyboardTabSelection = false; // suppress the stationary pointer highlight until it moves
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
     PrLayoutNode accountMenu = kPrLayoutNodeNone;
     std::vector<PrLayoutNode> accountRows;
@@ -309,6 +346,7 @@ struct View {
     bool energyAnimating = false;
     unsigned pendingDashStep = 0;
     bool breathing = false;                     // the last round drew a busy cursor: frames go on while it shows
+    std::function<std::string_view(std::size_t)> signInFeedback;
     std::optional<std::size_t> helpTab;
     std::string helpText;
     std::string problem;                        // why the last prompt was not sent, until one is: a dim line at the
@@ -321,6 +359,9 @@ struct View {
     std::function<LimitOffer()> limitOffer;
     std::function<void(const LimitOffer&, const std::string&)> resolveLimit;
     LimitOffer displayedLimit;
+    bool selectorVisible() const {
+        return windowApp.surface.items && !windowApp.surface.items->empty();
+    }
     std::optional<AccountPicker> accountPicker;
     std::optional<std::pair<std::size_t, std::string>> dismissedSignIn;
     std::function<std::optional<AccountPicker>(int)> previewAccounts;
@@ -362,6 +403,7 @@ struct View {
     ServerChoice* serverChoice = nullptr;       // the server dialog (iOS); unset, it never shows
     bool serverShown = false;                   // the server dialog showed last round
     std::uint64_t secretShown = 0;              // the request the dialog showed last round (0: none)
+    std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
     // Each AI's transcript scroll from the top in px, by Tab::id, kept while another shows; kAtEnd while it showed
     // its newest entry, where it follows what arrives.
@@ -371,6 +413,7 @@ struct View {
     std::vector<TranscriptItems> items;         // each AI's transcript as laid out, by Tab::id
     std::size_t shown = ~std::size_t(0);        // the AI (Tab::id) the transcript showed last round
     std::size_t prompted = ~std::size_t(0);     // the AI (Tab::id) whose draft the prompt edited last round
+    std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the plus and the text area
@@ -425,8 +468,9 @@ bool windowWantsFrame(const View& view);
 // first in a strip of its own, which nothing is dragged into or out of, and shows its page (or the line that says why
 // there is none) with no prompt. A terminal tab shows its terminal in place of the transcript and the prompt; terminals
 // that do not show are serviced, and one whose shell ended closes.
+std::vector<std::string> selectedReplyParts(View& view, size_t entry);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
-// The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A press on the
+// The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A double tap held on the
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
 // at the origin and the movement; a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);

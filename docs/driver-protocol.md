@@ -15,12 +15,50 @@ The server starts the driver with these arguments:
 | `--cwd <dir>` | the directory the harness works in; always given |
 | `--resume <session id>` | resume this harness session (an id the driver reported in a `session` message); absent for a new session |
 | `--limit cwd` | the AI is limited to its directory (`docs/accounts.md`, "limit"): the AI reads and writes only in `--cwd` (and what its harness needs to run); absent for an AI not limited. A driver that supports it lists `"limit"` in its hello's `features`; the server never relies on an unknown argument being refused, and ends a driver that does not list it. A driver that lists it but cannot enforce it here refuses to start with an `error` (code `other`), never runs unlimited |
+| `--model <model>` | the session's model, given when it has one (absent: the harness's default). The harness starts on it, so a driver started again (a handover, a resume) changes no model after its start, which a harness may show in the conversation as the person's own switch. A later change comes as a `settings` line. A value the drivers file's line gives is replaced |
+| `--effort <level>` | the session's effort, given when it has one, as `--model` |
 | `--keep-out <dir>` | with `--limit cwd` only, once per directory of ais.json's `"limit_keeps_out"` (`docs/accounts.md`, "limit"): one more absolute directory the limited AI is kept out of, on top of the ones the driver always keeps out. It only adds. A driver refuses it without `--limit cwd`, and refuses a directory that is not absolute or is `/`; an older driver refuses the argument it does not know, so it never runs weaker |
 
 When started through the [AI launcher](policy.md#ai-identity-at-startup), the driver also receives
 `--startup-context-fd N`. It reads the UTF-8 standing instructions from this inherited descriptor, closes it,
 and supplies them to every harness creation, including resume and recovery from a missing session ID.
 A driver that cannot apply the context must refuse startup. The person's protocol messages retain their original text.
+
+The optional `roadmap` field on the server's feature message names the absolute path to its packaged
+`nexus-roadmap` helper. The Claude and RPC drivers expose `nexus_roadmap` to new and resumed
+sessions when this field is present. Its `example` action returns starter S-expression data.
+For `render` or `check`, pass the source text in `data`, the existing Markdown in `page`,
+and any evidence files as a map of filenames to contents in `evidence`. The optional `source`
+is the relative link from the page to the data. Omit `page` on the first render to get a starter
+page. Check reports the changed areas on drift. The MCP call operates on supplied text. The AI
+uses its existing project tools and permissions to read and save files.
+
+The optional `cairn` and `cairnStore` fields supply the packaged helper and the private directory
+for this Nexus session. Drivers use this pair when exposing `nexus_cairn` over MCP. Use
+`append` with a stable `entry` ID and `text`, `receipt` with the ID to recover the exact
+text, `index` for recent IDs, and `search` with a keyword `query`. An identical append
+can be retried. Different text under the same ID returns a conflict. Search and index take
+an optional `limit` (1–100, default 20). Resuming a Nexus session reopens its store.
+The server chooses the directory from the numeric Nexus session ID for every driver launch.
+
+The server advertises its bundled toolkit and sandbox using absolute `toolkit` and `sandbox` paths. Both drivers publish `nexus_tools`. Its catalog compares each upstream verb with its Nexus entry point. Its help, schema and fleet show actions read bundled data. Its sandbox diagnostics run the installed sandbox with a fixed operation. See [the verb matrix](nova-tools.md).
+
+The optional `toolPrincipal` is the AI name resolved by the server for this session. The reserve helper checks the operator's `<server-dir>/tool-grants` on each `set`. Put one exact `<ai> reserve.set` pair on a line in this owner-only regular file (mode 0600). A new install grants nobody this capability. Removing a line revokes it for running sessions. Catalog discovery grants no authority.
+
+The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
+server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
+before starting work through the usual project tools. A `held` result includes the lease
+token and expiry time. A `busy` result means retry later. Pass `exclusive: true` for a
+benchmark that needs the whole pool. Repeating an acquire returns the current hold.
+Use `renew` or `release` with the token from `your_lease`. A lease defaults to 15 minutes
+and accepts 1–120 minutes per grant or renewal. An expired lease stops counting automatically,
+even after a server restart. Jobs that outlive a lease must renew it while running.
+
+`status` shows capacity, available slots and the caller's own lease. The server chooses
+the owner. All sessions share one pool per Nexus server directory. It starts with one slot.
+An operator can set a different capacity by writing an integer (1–1024) to
+`<server-dir>/reserve/capacity`. Lowering capacity preserves current reservations and
+limits new grants. Only work that participates in the pool is coordinated.
 
 The account the harness uses is chosen by the environment the server starts the driver with, never by the protocol.
 The driver's standard error is free text for logs; the server shows none of it as conversation.
@@ -52,6 +90,33 @@ standard input first, and ends a driver that does not exit.
   `1.5` is refused. A **turn** is a whole number from 1 to 2^53 - 1, the largest a double holds exactly; so is a token
   count, from 0.
 - Strings hold whole Unicode characters. A `text` delta never splits a character between two messages.
+
+## Native peer messaging
+
+A driver advertises `native-bus` in its hello and enables delivery when the server echoes that feature.
+The `nexus_bus_send` MCP tool accepts `to`, a one-line `subject`, a `body` and an optional `reply_to`.
+The driver writes `bus-send` with those fields, the last `turn` the server sent it and a random
+32-character lowercase hex `nonce`. That turn may be done: a harness can begin a turn of its own with
+no Nexus turn open (Claude does, to deliver a background agent's result), and its sends are the
+session's. The server takes a `bus-send` naming its open turn, or, with the driver idle, the last
+turn it sent; it refuses one while a stop is written, while the driver starts or is being ended, and
+for any other turn. The driver refuses locally after it ends, from a harness it has replaced, before
+any turn, and while the open turn is being stopped. The server derives the sender from the driver
+session. It answers with `bus-result` carrying the same nonce, a `receipt` on success or an `error` on
+refusal. Retrying the same delivery with the original nonce returns the same receipt. A reply must
+name a receipt held by the replying conversation and address the original sender. Nexus delivers it to that sender’s original conversation. The server records the message and receipt together before it confirms delivery. The native path uses the existing driver connection and the Nexus store. It requires no Redis instance, listener registration or separately installed hook.
+
+## Pasted images
+
+A prompt can name images the person pasted: the window uploads each before it sends the prompt, and the prompt holds
+its path relative to `--cwd`, `incoming/<24 lowercase hex digits>/<name>` (docs/policy.md). The protocol carries the
+path alone, never the bytes. A driver whose harness takes images reads each such path the prompt names, from inside
+the real `--cwd` only (not through a symlink, a regular file of one name), and gives each that is a PNG, JPEG, GIF or
+WebP by its magic bytes to the harness as an image with the prompt, keeping the path in the prompt's text. One it
+does not give (past its harness's size, side or count, damaged, or a harness that takes none) it names in the prompt's
+text with the reason, and tells the person with an `error` without a `turn` (code `other`), which the server shows as
+a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/nexus_rpc/backends.py`) take at most
+20 images of at most 3.75 MiB and 8000 pixels a side. Nothing in the protocol changes, and the version stays 1.
 
 ## Server to driver
 
@@ -293,4 +358,22 @@ the server sends it as the next turn's prompt:
 > {"kind":"send","turn":5,"prompt":"And commit."}
 ```
 
-A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit.
+A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit. The rpc driver counts Codex's spawned agents (Codex's `subAgentActivity` and `collabAgentToolCall` items, and each agent's own turns) and writes zero when a turn ends, however it ends, before its `done`: the harness process, and every agent in it, ends with the turn (`models/RpcChildAgents.tla`). Its Antigravity, Grok and Muse profiles give the model no tool that starts an agent, so it reports none for them.
+
+A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
+included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates
+the sample with the account assigned to that driver. Older servers skip this event. It never triggers rotation.
+
+## Packaged vault and fleet records
+
+The optional `vault` and `vaultContext` server fields bind the vault helper to this AI and selected account. The `fleetConfig` and `fleetStore` fields bind the config helper to the server's shared fleet inventory. The server supplies `toolPrincipal`. Neither MCP schema accepts a filesystem path or actor override.
+
+`nexus_tools` with `tool=fleet` supports `check` for the bundled controller and `plan` for its named plays. Planning lists the actual Ansible tasks against the packaged synthetic inventory. It does not contact fleet machines. `nexus_config` with action `fleet rented` reports known costs, missing prices and overdue rentals from the shared inventory. Action `fleet commit-guard` checks a commit or range in the caller's bound project against the operator's `fleet-config/commit-guard` rules.
+
+Project jobs use `nexus_reserve` with action `run` to take a slot or `sandbox` to work without one. Each requires an explicit `sandbox.run` grant, and takes an `argv` array. The server supplies the session and project. The packaged wall permits the assigned project and fresh scratch space, closes networking, and starts the command with a minimal environment. A reserved job supports an expected `slots` count, exclusive access, a bounded wait and a runtime deadline. It renews its own lease and returns the child's exit status with bounded text output.
+
+For fleet execution the operator installs `fleet-config/profiles/PROFILE/profile.json`, `inventory.yml` and optional `vars.json`, all owned by the server user. The profile fixes the play and its bounded duration, for example `{"play":"prompt","minutes":5}`. `fleet apply`, `fleet status` and `fleet cancel` take a profile name and caller-chosen `runId`. Starting requires the exact `fleet.PLAY.PROFILE` grant. For a fresh target, `{"play":"up","minutes":15,"releaseSHA256":"<digest>"}` enrolls Nexus itself. Supply the target platform’s tested release as `release.tar.gz` (the staging tree at the archive root) and its original `release.evidence` beside the profile. The enrolled login needs SSH, a Python interpreter supporting safe tar extraction, and its OS login service manager. The installer checks the archive SHA-256, passes the evidence through native build placement, installs the per-login Nexus service and checks that the approved build is serving. Subsequent runs use Nexus handover for an update. A profile with `"play":"up"` and a `steps` array runs the operator's ordered plays and requires the grant for each step as well. Nexus serializes fleet jobs, deduplicates a retried ID per AI, session, account and profile, and stops the process group on cancellation, timeout or revocation. Receipts contain only state and exit status. An operator may replace `inventory.yml` with `approvedHosts` in the profile. Set each approved hostname to its digest from `fleet targets`. The job freezes those hosts and their groups from the built-in catalog. If the catalog changes their effective inventory, Nexus returns `inventory_changed` before contacting any host. Operator inventories supply target connection settings. Credential-bearing inventory data and play output never enter the transcript.
+
+`nexus_config` manages machine, service, friend, harness, rented, provider and model records. Each kind supports list, show, add, set and remove. A write requires the exact operator capability (for example, `rowan config.machine.set`). Supply `fields` as a map of string values and optionally `dryRun` or `reason`. History and inventory read a consistent snapshot. `friend watch` returns the friend directory and its revision. Pass that revision as `after` and optionally `waitSeconds` (0–8) for changes. The data and write history live together in `fleet-config/state.json` under the server directory and survive a restart. This fleet catalog starts empty. Live Nexus sign-in slots and conversation assignments remain in the server's account registry.
+
+The `bus-status` feature enables a read-only `bus-query` from an active native-bus turn. Its nonce correlates the answer via `bus-result`. MCP callers use `nexus_bus_status`. The `who` action lists configured peers and their current activity. The delivery queries apply to the calling conversation and return metadata for waiting peer messages. Both standing-instruction queries explain the built-in MCP delivery path. A query never creates a conversation turn.

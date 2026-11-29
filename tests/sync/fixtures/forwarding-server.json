@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "side": "server",
+  "sources": {
+    "server.star": "def handle(event, state, config):\n    return [{\"op\": state[\"intent\"]}] if event == \"message\" else []\n"
+  },
+  "config": {}
+}

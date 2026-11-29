@@ -19,6 +19,7 @@
 
 import type { VerifiedLogin } from './verified.js';
 import { randomUUID } from 'node:crypto';
+import { promptImages, promptText, type ImageBlock, type ImageFiles } from './images.js';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
@@ -35,7 +36,14 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { busSendTool } from './bus-sender.js';
+import { cairnTool } from './cairn.js';
+import { vaultTool } from './vault.js';
+import { configTool, type ConfigContext } from './config.js';
+import { reserveTool, type ReserveContext } from './reserve.js';
+import type { SessionToolContext } from './tool-helper.js';
+import { toolkitTool } from './toolkit.js';
+import { roadmapTool } from './roadmap.js';
+import { nativeBusStatus, type BusStatus, busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
 import {
@@ -58,7 +66,7 @@ import {
 
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
-    AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
+    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
 
 /** How a harness is started: a new session (`sessionId`) or a resumed one (`resume`). */
 export interface HarnessStart {
@@ -79,6 +87,15 @@ export interface HarnessStart {
     busSender?: string;
     noSandbox?: boolean;
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
+    cairn?: () => SessionToolContext | undefined;
+    vault?: () => SessionToolContext | undefined;
+    fleetConfig?: () => ReserveContext | undefined;
+    reserve?: () => ReserveContext | undefined;
+    toolkit?: () => string | undefined;
+    roadmap?: () => string | undefined;
+    sendMail?: NativeSend;
+    queryBus?: BusStatus;
+    supportsNativeMail?: () => boolean;
     askSecret: (account: string, what: string, why: string) => Promise<string>;
 }
 
@@ -105,6 +122,7 @@ export interface DriverState {
     secrets: boolean;                   // the server offered "secrets" before the first send
     asking: number;                     // the open ask-secret number, 0 for none
     asks: number;                       // the last ask-secret number minted
+    bus: boolean;                       // the server echoed "native-bus" before the first send
 }
 
 /** What a recorded step was given: a turn, an ask, settings, or what kind of result or failure. */
@@ -125,6 +143,8 @@ export interface Host {
     startHarness(start: HarnessStart): Harness;
     newSessionId(): string;
     refreshCredential?(): Promise<'same' | 'changed' | 'sign-in' | 'unavailable'>;
+    /** Where a prompt's pasted images are read from (images.ts); absent: the real files. */
+    files?: ImageFiles;
     /** A step of the turn's state machine and the state after it (models/ClaudeDriver.tla); only tests listen. */
     step?(op: string, args: StepArgs, state: DriverState): void;
 }
@@ -281,8 +301,9 @@ class Prompts implements AsyncIterable<SDKUserMessage> {
     }
 
     /** Queues a prompt for the query; the message returned is the handle withdraw() takes. */
-    push(text: string): SDKUserMessage {
-        const m: SDKUserMessage = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null };
+    push(text: string, images: readonly ImageBlock[] = []): SDKUserMessage {
+        const content = images.length === 0 ? text : [{ type: 'text' as const, text }, ...images];
+        const m: SDKUserMessage = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null };
         this.pending.push(m);
         this.wake?.();
         return m;
@@ -388,14 +409,21 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => SessionToolContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
         timeout: kSecretToolTimeoutMs,
         tools: [
-            ...(busSender ? [busSendTool(busSender)] : []),
+            ...(toolkit ? [toolkitTool(toolkit)] : []),
+            ...(reserve ? [reserveTool(reserve)] : []),
+            ...(cairn ? [cairnTool(cairn)] : []),
+            ...(queryBus ? [nativeBusStatus(queryBus)] : []),
+            ...(fleetConfig ? [configTool(fleetConfig)] : []),
+            ...(vault ? [vaultTool(vault)] : []),
+            ...(roadmap ? [roadmapTool(roadmap)] : []),
+            ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(
                 kSecretToolName,
                 'Ask the person, in the nexus window\'s secret dialog, to paste a secret for an account this AI is '
@@ -437,6 +465,15 @@ export class Driver {
     private session = '';
     private cost: number | undefined;
     private plan = '';
+    private nativeBus = false;
+    private busStatus = false;
+    private reserve: ReserveContext | undefined;
+    private cairn: SessionToolContext | undefined;
+    private vault: SessionToolContext | undefined;
+    private fleetConfig: ConfigContext | undefined;
+    private toolkit: string | undefined;
+    private roadmap: string | undefined;
+    private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
     private sawServer = false;                   // a server line arrived
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
@@ -451,7 +488,7 @@ export class Driver {
 
     /** Writes the hello and starts the harness; nothing reaches it before the credential check passes. */
     start(): void {
-        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit'] });
+        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'native-bus'] });
         if (this.args.verified) {
             this.starting = this.refreshCredential().then(() => {
                 if (!this.ended) this.launch(this.args.resume);
@@ -517,15 +554,66 @@ export class Driver {
             secrets: this.secrets,
             asking: this.asking?.ask ?? 0,
             asks: this.asks,
+            bus: this.nativeBus,
         };
     }
 
     private quit(code: number): void {
         this.ended = true;
         this.cancelAsk();
+        this.cancelMail('The Nexus driver ended.');
         this.prompts.close();
         this.harness?.close();
         this.host.exit(code);
+    }
+
+    /**
+     * The AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"). It names the last turn the server
+     * sent, open or not: a turn the harness began itself (to deliver a background agent's result) runs with no Nexus
+     * turn open and sends as the session after that turn. Refused from a harness replaced since (`generation`), once
+     * the driver has ended, before the credential check, before any turn, while the open turn is being stopped, and on
+     * a server that did not echo native-bus. A bus status query (`action`) still needs the open Nexus turn, which the
+     * server checks too.
+     */
+    private async sendMail(generation: number, args: PeerMessage | {action: string}) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Send from a live Nexus session; this one has ended.'};
+        const nonce = randomUUID().replaceAll('-', '');
+        let msg: {kind: 'bus-query'; turn: number; nonce: string; action: string} | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage);
+        if ('action' in args) {
+            const t = this.current();
+            if (!this.nativeBus || !t || t.stopping)
+                return {receipt: '', error: 'Send from an active turn on a Nexus server with native messaging.'};
+            if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
+            msg = {kind: 'bus-query' as const, turn: t.turn, nonce, action: args.action};
+        } else {
+            if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
+                this.record('bus-refused');
+                return {receipt: '', error: 'Send from a live Nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
+            }
+            msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
+        }
+        if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
+            return {receipt: '', error: 'This message exceeds the Nexus driver line limit.'};
+        return new Promise<{receipt: string; error: string}>(resolve => {
+            const timer = setTimeout(() => {
+                finish({receipt: '', error: 'Nexus did not confirm delivery in time.'});
+            }, 30000);
+            const finish = (result: {receipt: string; error: string}) => {
+                clearTimeout(timer);
+                this.mail.delete(nonce);
+                resolve(result);
+            };
+            this.mail.set(nonce, finish);
+            this.write(msg);
+            this.record('bus-send', {turn: msg.turn});
+        });
+    }
+
+    /** Sends still waiting for their bus-result are answered `why`: the driver ended, or the harness was replaced. A
+     * turn's end leaves them waiting, as the server answers every bus-send it reads. */
+    private cancelMail(why: string): void {
+        for (const finish of [...this.mail.values()]) finish({receipt: '', error: why});
     }
 
     private cancelAsk(): void {
@@ -577,6 +665,7 @@ export class Driver {
             this.children.clear();
             this.write({kind: 'child-agents', count: 0});
         }
+        this.cancelMail('The Claude harness was started again; nothing waits for this send.');
         const generation = ++this.generation;
         this.ready = false;
         this.prompts = new Prompts((m) => { this.took(m); });
@@ -584,6 +673,15 @@ export class Driver {
         const start: HarnessStart = { prompts: this.prompts, cwd: this.args.cwd, settingSources: this.args.settingSources,
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
             askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
+        start.queryBus = action => this.sendMail(generation, {action});
+        start.sendMail = args => this.sendMail(generation, args);
+        start.reserve = () => this.reserve;
+        start.cairn = () => this.cairn;
+        start.vault = () => this.vault;
+        start.fleetConfig = () => this.fleetConfig;
+        start.toolkit = () => this.toolkit;
+        start.roadmap = () => this.roadmap;
+        start.supportsNativeMail = () => this.nativeBus;
         if (this.args.noSandbox) start.noSandbox = true;
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
@@ -678,6 +776,20 @@ export class Driver {
             this.record('refused');
             return;
         }
+        void harness.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({skipBehaviors: true}).then(usage => {
+            if (generation !== this.generation || this.ended) return;
+            for (const [minutes, percent] of [[300, usage.rate_limits?.five_hour?.utilization],
+                [10080, usage.rate_limits?.seven_day?.utilization]] as const) {
+                if (typeof percent === 'number' && percent >= 0 && percent <= 100)
+                    this.write({kind: 'quota', minutes, used_percent: Math.round(percent)});
+            }
+            for (const bucket of usage.rate_limits?.model_scoped ?? []) {
+                const percent = bucket.utilization;
+                if (bucket.display_name.trim().toLowerCase().startsWith('fable') &&
+                    typeof percent === 'number' && percent >= 0 && percent <= 100)
+                    this.write({kind: 'quota', minutes: 10080, model: 'Fable', used_percent: Math.round(percent)});
+            }
+        }).catch(() => process.stderr.write('Claude subscription usage is unavailable.\n'));
         this.ready = true;
         this.reportSession(sessionId);
         this.record('checked');
@@ -832,11 +944,22 @@ export class Driver {
                     this.refuse(`a server message arrived after turn ${this.lastTurn}'s send; it comes before any send`);
                 } else {
                     this.sawServer = true;
-                    if (m.features.includes('secrets')) {
-                        this.secrets = true;
+                    this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext, ...(m.toolPrincipal ? {principal: m.toolPrincipal, project:this.args.cwd} : {})} : undefined;
+                    this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
+                    this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
+                    this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext} : undefined;
+                    this.toolkit = m.toolkit;
+                    this.roadmap = m.roadmap;
+                    this.nativeBus = m.features.includes('native-bus');
+                    this.busStatus = m.features.includes('bus-status');
+                    this.secrets = m.features.includes('secrets');
+                    if (this.secrets || this.nativeBus) {
                         this.record('server');
                     }
                 }
+                break;
+            case 'bus-result':
+                this.mail.get(m.nonce)?.(m);
                 break;
             case 'secret':
                 this.secret(m);
@@ -914,7 +1037,12 @@ export class Driver {
                 continue;
             }
             t.applying = false;
-            t.message = this.prompts.push(t.prompt);
+            // The images the person pasted go with the prompt as images; one Claude cannot take is said in the text
+            // to the AI, and to the person as a notice (images.ts).
+            const images = promptImages(t.prompt, this.args.cwd, this.host.files);
+            for (const why of images.refused)
+                this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path; paste a smaller image to have it seen as one', 'other');
+            t.message = this.prompts.push(promptText(t.prompt, images), images.blocks);
             t.pushed = true;
             this.record('push');
             return;
@@ -1071,6 +1199,10 @@ export class Driver {
             }
             case 'rate_limit_event': {
                 const info = m.rate_limit_info;
+                const fable = String(info.rateLimitType) === 'seven_day_fable';
+                const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' || fable ? 10080 : 0;
+                if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1)
+                    this.write({kind: 'quota', minutes, ...(fable ? {model: 'Fable'} : {}), used_percent: Math.round(info.utilization * 100)});
                 const turn = this.current();
                 if (turn && info.status === 'rejected') {
                     // Only turn failures consume this observation. Service throttling and quota warnings do not move accounts.

@@ -1,0 +1,858 @@
+[
+  {
+    "tool": "bus",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "bus",
+    "verb": "hook",
+    "status": "adapted",
+    "nexus": "Nexus delivers messages to the receiving session",
+    "scope": "Addressed AI and receiving session",
+    "evidence": "drivers/claude/test/unit/driver.test.ts"
+  },
+  {
+    "tool": "bus",
+    "verb": "pending",
+    "status": "adapted",
+    "nexus": "nexus_bus_status pending",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
+  },
+  {
+    "tool": "bus",
+    "verb": "send",
+    "status": "adapted",
+    "nexus": "nexus_bus_send; caller identity and recipient session are server-bound",
+    "scope": "Addressed AI and receiving session",
+    "evidence": "drivers/claude/test/unit/driver.test.ts"
+  },
+  {
+    "tool": "bus",
+    "verb": "show agents",
+    "status": "adapted",
+    "nexus": "nexus_bus_status show agents",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
+  },
+  {
+    "tool": "bus",
+    "verb": "show codex-agents",
+    "status": "adapted",
+    "nexus": "nexus_bus_status show codex-agents",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
+  },
+  {
+    "tool": "bus",
+    "verb": "show codex-wake",
+    "status": "adapted",
+    "nexus": "nexus_bus_status show codex-wake",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
+  },
+  {
+    "tool": "bus",
+    "verb": "who",
+    "status": "adapted",
+    "nexus": "nexus_bus_status who",
+    "scope": "Configured Nexus AI roster",
+    "evidence": "tests/store/durable_test.cpp"
+  },
+  {
+    "tool": "cairn",
+    "verb": "append",
+    "status": "adapted",
+    "nexus": "nexus_cairn append (session store)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "cairn",
+    "verb": "index",
+    "status": "adapted",
+    "nexus": "nexus_cairn index (session store)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory check",
+    "status": "adapted",
+    "nexus": "nexus_cairn check",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory search",
+    "status": "adapted",
+    "nexus": "nexus_cairn search (session) or document-search (supplied corpus)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory stats",
+    "status": "adapted",
+    "nexus": "nexus_cairn stats",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "memory verify",
+    "status": "adapted",
+    "nexus": "nexus_cairn verify",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "open",
+    "status": "adapted",
+    "nexus": "nexus_cairn open",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "receipt",
+    "status": "adapted",
+    "nexus": "nexus_cairn receipt (session store)",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "self-talk",
+    "status": "adapted",
+    "nexus": "nexus_cairn self-talk",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "cairn",
+    "verb": "version",
+    "status": "available",
+    "nexus": "nexus_cairn version",
+    "scope": "Session corpus or supplied text",
+    "evidence": "tools/cairn/call_test.go"
+  },
+  {
+    "tool": "config",
+    "verb": "friend add",
+    "status": "available",
+    "nexus": "nexus_config friend add",
+    "scope": "Nexus fleet records; explicit config.friend.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "friend list",
+    "status": "available",
+    "nexus": "nexus_config friend list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "friend remove",
+    "status": "available",
+    "nexus": "nexus_config friend remove",
+    "scope": "Nexus fleet records; explicit config.friend.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "friend set",
+    "status": "available",
+    "nexus": "nexus_config friend set",
+    "scope": "Nexus fleet records; explicit config.friend.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "friend show",
+    "status": "available",
+    "nexus": "nexus_config friend show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "friend watch",
+    "status": "adapted",
+    "nexus": "nexus_config friend watch with a resumable revision cursor",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "harness add",
+    "status": "available",
+    "nexus": "nexus_config harness add",
+    "scope": "Nexus fleet records; explicit config.harness.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "harness list",
+    "status": "available",
+    "nexus": "nexus_config harness list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "harness remove",
+    "status": "available",
+    "nexus": "nexus_config harness remove",
+    "scope": "Nexus fleet records; explicit config.harness.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "harness set",
+    "status": "available",
+    "nexus": "nexus_config harness set",
+    "scope": "Nexus fleet records; explicit config.harness.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "harness show",
+    "status": "available",
+    "nexus": "nexus_config harness show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "config",
+    "verb": "history",
+    "status": "available",
+    "nexus": "nexus_config history",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "inventory",
+    "status": "available",
+    "nexus": "nexus_config inventory",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "machine add",
+    "status": "available",
+    "nexus": "nexus_config machine add",
+    "scope": "Nexus fleet records; explicit config.machine.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "machine list",
+    "status": "available",
+    "nexus": "nexus_config machine list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "machine remove",
+    "status": "available",
+    "nexus": "nexus_config machine remove",
+    "scope": "Nexus fleet records; explicit config.machine.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "machine set",
+    "status": "available",
+    "nexus": "nexus_config machine set",
+    "scope": "Nexus fleet records; explicit config.machine.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "machine show",
+    "status": "available",
+    "nexus": "nexus_config machine show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "model add",
+    "status": "available",
+    "nexus": "nexus_config model add",
+    "scope": "Nexus fleet records; explicit config.model.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "model list",
+    "status": "available",
+    "nexus": "nexus_config model list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "model remove",
+    "status": "available",
+    "nexus": "nexus_config model remove",
+    "scope": "Nexus fleet records; explicit config.model.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "model set",
+    "status": "available",
+    "nexus": "nexus_config model set",
+    "scope": "Nexus fleet records; explicit config.model.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "model show",
+    "status": "available",
+    "nexus": "nexus_config model show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "provider add",
+    "status": "available",
+    "nexus": "nexus_config provider add",
+    "scope": "Nexus fleet records; explicit config.provider.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "provider list",
+    "status": "available",
+    "nexus": "nexus_config provider list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "provider remove",
+    "status": "available",
+    "nexus": "nexus_config provider remove",
+    "scope": "Nexus fleet records; explicit config.provider.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "provider set",
+    "status": "available",
+    "nexus": "nexus_config provider set",
+    "scope": "Nexus fleet records; explicit config.provider.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "provider show",
+    "status": "available",
+    "nexus": "nexus_config provider show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "rented add",
+    "status": "available",
+    "nexus": "nexus_config rented add",
+    "scope": "Nexus fleet records; explicit config.rented.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "rented list",
+    "status": "available",
+    "nexus": "nexus_config rented list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "rented remove",
+    "status": "available",
+    "nexus": "nexus_config rented remove",
+    "scope": "Nexus fleet records; explicit config.rented.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "rented set",
+    "status": "available",
+    "nexus": "nexus_config rented set",
+    "scope": "Nexus fleet records; explicit config.rented.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "rented show",
+    "status": "available",
+    "nexus": "nexus_config rented show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "schema",
+    "status": "available",
+    "nexus": "nexus_tools schema (upstream reference SQL)",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "config",
+    "verb": "service add",
+    "status": "available",
+    "nexus": "nexus_config service add",
+    "scope": "Nexus fleet records; explicit config.service.add capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "service list",
+    "status": "available",
+    "nexus": "nexus_config service list",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "service remove",
+    "status": "available",
+    "nexus": "nexus_config service remove",
+    "scope": "Nexus fleet records; explicit config.service.remove capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "service set",
+    "status": "available",
+    "nexus": "nexus_config service set",
+    "scope": "Nexus fleet records; explicit config.service.set capability",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "config",
+    "verb": "service show",
+    "status": "available",
+    "nexus": "nexus_config service show",
+    "scope": "Nexus fleet records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "audit",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers missing host prerequisites",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "check",
+    "status": "adapted",
+    "nexus": "nexus_tools check fleet",
+    "scope": "Checks the packaged controller; no connection to hosts",
+    "evidence": "tests/driver/fleet_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "ci-rules",
+    "status": "adapted",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile installed hooks and allowed push branches on a disposable runner",
+    "evidence": "tests/driver/fleet_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "commit-guard",
+    "status": "adapted",
+    "nexus": "nexus_config fleet commit-guard",
+    "scope": "Current project, one commit or explicit range, operator rules",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "github-runners",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers missing runner scopes",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "health",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers disk cleanup quarantine and live process protection",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "install",
+    "status": "adapted",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Explicit profile; checked local release applied to a disposable runner, corrupted asset refused",
+    "evidence": "tests/driver/fleet_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "join",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers existing seat detection",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "netwatch",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers recovery, backoff and reboot behavior",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "plays",
+    "status": "available",
+    "nexus": "nexus_tools plays",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "postgres",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers atomic password-file creation",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "prompt",
+    "status": "adapted",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Explicit fleet.prompt.PROFILE grant; disposable-login apply verified",
+    "evidence": "tests/driver/fleet_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "push-guard",
+    "status": "adapted",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Explicit profile; installed Nexus guard checks a real push and chains the repository hook",
+    "evidence": "tests/driver/fleet_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "redis",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers empty password rejection",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "rented",
+    "status": "available",
+    "nexus": "nexus_config fleet rented",
+    "scope": "Read-only shared rental records",
+    "evidence": "tests/driver/config_package.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "runner-packages",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers VM kernel hook",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "sdk-toolchain",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers held SDK path migration",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "seat",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers invalid age key rejection",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "secrets-refresh",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers store-root symlink handling",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "services",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Native records started a real systemd unit in an offline VM; seat-backed units still use the legacy target helper",
+    "evidence": "tests/driver/fleet_guest_services.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "show",
+    "status": "available",
+    "nexus": "nexus_tools show",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "ssh-names",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers host-key mismatch handling",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "tailscale",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers SSH access preservation",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "up",
+    "status": "adapted",
+    "nexus": "nexus_config fleet apply (Nexus enrollment or explicit play sequence)",
+    "scope": "Install a pinned, tested Nexus release for the target login; explicit up grant, with per-step grants for custom sequences",
+    "evidence": "tests/driver/fleet_guest_bootstrap.py"
+  },
+  {
+    "tool": "fleet",
+    "verb": "windows-runners",
+    "status": "partial",
+    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
+    "scope": "Fixed profile; isolated upstream fixture covers runner install arguments",
+    "evidence": "tests/driver/fleet_roles.py"
+  },
+  {
+    "tool": "reserve",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "reserve",
+    "verb": "run",
+    "status": "adapted",
+    "nexus": "nexus_reserve run",
+    "scope": "Granted AI, bound project, network denied; bounded wait and expiring job-owned slot",
+    "evidence": "tests/driver/reserve_run_package.py"
+  },
+  {
+    "tool": "reserve",
+    "verb": "set",
+    "status": "adapted",
+    "nexus": "nexus_reserve set; explicit reserve.set grant; live leases survive a capacity decrease",
+    "scope": "Explicit reserve.set grant for the calling AI",
+    "evidence": "tools/reserve/main_test.go"
+  },
+  {
+    "tool": "reserve",
+    "verb": "status",
+    "status": "adapted",
+    "nexus": "nexus_reserve status; capacity and caller-owned lease",
+    "scope": "Calling session and host pool",
+    "evidence": "tools/reserve/main_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "check",
+    "status": "available",
+    "nexus": "nexus_roadmap check",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "example",
+    "status": "available",
+    "nexus": "nexus_roadmap example",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_roadmap help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "render",
+    "status": "available",
+    "nexus": "nexus_roadmap render",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "roadmap",
+    "verb": "version",
+    "status": "available",
+    "nexus": "nexus_roadmap version",
+    "scope": "Supplied text only",
+    "evidence": "tools/roadmap/call_test.go"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "check",
+    "status": "available",
+    "nexus": "nexus_tools check",
+    "scope": "Host diagnostics",
+    "evidence": "tools/sandbox"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "probe",
+    "status": "available",
+    "nexus": "nexus_tools probe",
+    "scope": "Host diagnostics",
+    "evidence": "tools/sandbox"
+  },
+  {
+    "tool": "sandbox",
+    "verb": "run",
+    "status": "adapted",
+    "nexus": "nexus_reserve sandbox",
+    "scope": "Granted AI, bound project, network denied; isolated scratch and bounded runtime",
+    "evidence": "tests/driver/reserve_run_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "exec",
+    "status": "adapted",
+    "nexus": "nexus_secrets exec",
+    "scope": "Selected AI and account; operator-installed job and explicit secrets.exec.JOB capability",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "grant",
+    "status": "available",
+    "nexus": "nexus_secrets grant",
+    "scope": "Selected AI and account; explicit secrets.grant capability",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "help",
+    "status": "available",
+    "nexus": "nexus_tools help",
+    "scope": "Read-only bundled data",
+    "evidence": "tools/toolkit/check_ports.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "init",
+    "status": "adapted",
+    "nexus": "nexus_secrets init",
+    "scope": "Selected AI and account; explicit secrets.init capability",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "names",
+    "status": "available",
+    "nexus": "nexus_secrets names",
+    "scope": "Selected AI and account",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "seat add",
+    "status": "available",
+    "nexus": "nexus_secrets seat add",
+    "scope": "Selected AI and account; explicit secrets.seat.add capability",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "seat list",
+    "status": "available",
+    "nexus": "nexus_secrets seat list",
+    "scope": "Selected AI and account",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "seat remove",
+    "status": "available",
+    "nexus": "nexus_secrets seat remove",
+    "scope": "Selected AI and account; explicit secrets.seat.remove capability",
+    "evidence": "tests/driver/vault_package.py"
+  },
+  {
+    "tool": "secrets",
+    "verb": "set",
+    "status": "adapted",
+    "nexus": "nexus_secrets set directs the owner to the masked /secrets set NAME popup",
+    "scope": "Selected AI and account",
+    "evidence": "tests/driver/vault_package.py"
+  }
+]

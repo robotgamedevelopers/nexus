@@ -49,6 +49,8 @@ _COMMAND_HELP = {
     "/help": "Show all commands and keyboard actions.",
     "/model": "Open the model selector. Use /model <model> [effort] to switch directly.",
     "/effort": "Open the effort selector. Use /effort <level> to switch directly.",
+    "/secrets": "View this account’s vault. Use /secrets set NAME to store a value.",
+    "/usage": "Show subscription usage for this conversation’s selected account.",
     "/info": "Show the AI, account, model, effort, repository and working directories.",
     "/clear": "Clear the conversation and its context. When signed out, clear the local conversation.",
     "/goal": "Show the active goal for this session.",
@@ -57,12 +59,106 @@ _COMMAND_HELP = {
     "/goal off": "Stop future goal repetitions and remove its orange bubble. Command–Delete does this too.",
     "/compact": "Compact the current conversation context.",
     "/account": "Choose this AI's account: its signed-in accounts, and signing in to another.",
-    "/login": "Sign out the current account before signing in to the selected account. A failed login does not restore the old account.",
+    "/select [email]": "Select an account for this conversation. Omit the email to choose from this AI’s slots.",
+    "/login": "Choose a configured account slot to sign in. Other saved logins stay available.",
     "/logout": "Sign out of this AI's account and delete its saved login, after a confirm that names the email.",
-    "/quiet": "Mute nexus sounds.",
-    "/quiet off": "Turn sounds back on.",
+    "/quiet": "Mute sounds for this conversation and selected account.",
+    "/quiet off": "Restore sounds for this conversation and selected account.",
     "/loud": "Turn sounds back on (same as /quiet off).",
+    "/restart": "Quit and relaunch this Nexus window, keeping its tabs, drafts and overlay. Restarts the client only: never the server or any AI's session.",
+    "/stop": "Stop the current AI turn (same as Command–Escape).",
+    "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
 }
+
+def _cell(text):
+    # A table cell holds one line: a literal bar would split it, and a line feed would end the table.
+    return text.replace("|", "\\|").replace("\n", " ")
+
+def _key(text):
+    # Each chord in code. " / " separates alternatives and "   " a key from its description in older rows.
+    return " / ".join(["`" + part.strip() + "`" for part in text.split(" / ") if part.strip()])
+
+def _section(title, header, rows):
+    # A heading, then a two-column table: one row per key or command, the description short and plain. The first
+    # line opens with a blank line so that the notices, joined by line feeds, read as separate Markdown blocks.
+    lines = [{"op": "notice", "text": "\n### " + title},
+             {"op": "notice", "text": "| " + header[0] + " | " + header[1] + " |"},
+             {"op": "notice", "text": "|:--|:--|"}]
+    for key, description in rows:
+        lines.append({"op": "notice", "text": "| " + _cell(key) + " | " + _cell(description) + " |"})
+    return lines
+
+def _help(config):
+    ui_keys = config.get("ui_keys", {})
+    submit = ui_keys.get("submit", "Enter") or "(disabled)"
+    queue = ui_keys.get("queue", "Command+Enter") or "(disabled)"
+    commands = dict(_COMMAND_HELP)
+    commands.update(config.get("command_help", {}))
+    hotkey = config.get("overlay_hotkey", {})
+    overlay = hotkey.get("modifiers", "Command") + "+" + hotkey.get("code", "Backquote")
+    window = [
+        (_key(overlay), "Show or hide the overlay (the ~ key by default); brings it forward when another app has focus."),
+        ("`⌘Q` (macOS overlay)", "Hide Nexus and keep its connection running."),
+        ("`Escape`", "Close the current picker or dialog first; otherwise hide the overlay. Terminals receive Escape."),
+        (_key("Command+= / Command+Shift++ / Command+-"), "Increase / decrease text size (⌘+ / ⌘−)."),
+        ("Focus protection", "While open, Nexus rejects unsolicited desktop focus changes where supported; explicit app switching and browser sign-in handoffs yield."),
+    ]
+    tabs = [
+        ("`Command+1` … `Command+9`, `Command+0`", "Select tabs 1–10."),
+        (_key("Command+T / Command+W"), "Open a terminal / close a closable tab."),
+        ("Terminal tabs", "Ordinary typing and terminal control keys go to the terminal; Nexus shortcuts remain available."),
+    ]
+    prompt = []
+    if config.get("hold_on_enter", False):
+        prompt += [(_key(submit), "Hold the current message. The same key on an empty prompt sends held messages."),
+                   (_key(queue), "Send held messages and the current draft immediately.")]
+    else:
+        prompt += [(_key(submit), "Send the current prompt."), (_key(queue), "Queue the current prompt.")]
+    prompt += [
+        (_key(submit + " / " + queue), "Return to the newest messages when holding or sending from history."),
+        ("`Shift+Enter`", "Insert a newline in the prompt."),
+        ("`Command+Escape`", "Stop the current AI turn. Use `/goal off` to stop future goal reminders."),
+        ("`Tab`", "Complete `/model` and `/effort` choices in the prompt."),
+        (_key("ArrowUp / ArrowDown") + ", `Enter`", "Move through model and effort choices, then confirm. Escape cancels."),
+    ]
+    editing = [
+        ("`⌘/Control+A` / `C` / `X` / `V`", "Select all / copy / cut / paste in the prompt. Nexus also accepts its Command+V paste shortcut."),
+        (_key("ArrowUp / ArrowDown"), "Move the prompt cursor by a displayed line, wrapped lines included. Shift extends the selection."),
+        (_key("Backspace / Delete"), "Delete text at the editing cursor."),
+        (_key("Option/Control+Left / Right"), "Move by words where no Nexus tab shortcut claims the key; Shift selects."),
+        (_key("Option/Control+Backspace / Delete"), "Delete the previous / next word."),
+        (_key("⌘/Control+Home / End"), "Move to the start / end of the prompt; Shift selects."),
+    ]
+    references = [
+        ("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}, "Select previous / next tab.", tabs),
+        ("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, "Move the current tab left / right.", tabs),
+        ("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}, "Select from the prompt cursor to the start / end of the whole prompt.", editing),
+        ("clear_draft_keys", ["Command+Backspace", "Command+Delete"], "Clear the draft and held message, and stop the active goal.", editing),
+        ("transcript_scroll_keys", {"Command+ArrowUp": "top", "Command+ArrowDown": "bottom", "Control+ArrowUp": "top", "Control+ArrowDown": "bottom", "PageUp": "page_up", "PageDown": "page_down"}, "Scroll the transcript.", prompt),
+        ("account_picker_shortcuts", {}, "Open the account picker.", prompt),
+        ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker.", prompt),
+        ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown.", prompt),
+    ]
+    for name, defaults, description, rows in references:
+        value = config.get(name, defaults)
+        keys = list(value.values()) if name == "limit_choice_keys" else list(value)
+        if keys:
+            rows.append((" / ".join(["`" + k + "`" for k in keys]), description))
+    for chord, command in config.get("account_shortcuts", {}).items():
+        prompt.append(("`" + chord + "`", "Account command: " + command + "."))
+    for plugin in config.get("tab_types", []):
+        for key, description in [("open", "Open"), ("close", "Close"), ("invoke", "Invoke service for")]:
+            if plugin.get(key):
+                tabs.append(("`" + plugin[key] + "`", description + " " + plugin.get("title", plugin["id"]) + "."))
+    rows = [("`" + cmd + "`", description) for cmd, description in commands.items()]
+    out = [{"op": "draft", "text": ""},
+           {"op": "notice", "text": "## Nexus help\n\nKeys and commands for this window. Command means ⌘ on macOS and iPad, Alt on Windows and Linux. Slash commands run directly, without holding."}]
+    out += _section("Slash commands", ["Command", "What it does"], rows)
+    out += _section("Window and overlay", ["Key", "Action"], window)
+    out += _section("Tabs", ["Key", "Action"], tabs)
+    out += _section("Prompt and transcript", ["Key", "Action"], prompt)
+    out += _section("Editing the prompt", ["Key", "Action"], editing)
+    return out
 
 def _shortcuts():
     keys = [["Command+" + digit, "select_tab", pos] for pos, digit in enumerate("1234567890".elems())]
@@ -81,7 +177,7 @@ def _bind(shortcuts, chord, command):
 
 # A fork orders groups, assigns tab types and grants each group's operations.
 _BUILTINS = [
-    {"id": "dashboards", "types": ["sprint"], "closable": False},
+    {"id": "dashboards", "types": ["dashboard"], "closable": False},
     {"id": "ais", "types": ["ai"], "closable": False},
     {"id": "terminals", "types": ["terminal"], "closable": True},
 ]
@@ -118,7 +214,7 @@ def _tab_groups(config, plugins):
 def _panels(state):
     if state["tab"] == "terminal":
         return ["terminal"]
-    if state["tab"] == "sprint":
+    if state["tab"] == "dashboard":
         return ["board"]
     if state["tab"] == "ai" and state["prompt_open"] and state.get("needs_sign_in", False):
         return ["account", "prompt"]
@@ -134,6 +230,10 @@ def _panels(state):
     return panels
 
 def handle(event, state, config):
+    if event == "quote_width":
+        return config.get("quote_style", {}).get("outline_width", 3)
+    if event == "quote_marks":
+        return config.get("quote_style", {}).get("show_marks", False)
     if event == "overlay":
         return config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     if event == "lock":
@@ -153,8 +253,7 @@ def handle(event, state, config):
                 shortcuts = _bind(shortcuts, chord, ["select_prompt", edge])
             for chord, command in config.get("account_shortcuts", {}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_command", command])
-            default_picker = {} if "account_shortcuts" in config else {"ArrowUp": "previous", "ArrowDown": "next"}
-            for chord, command in config.get("account_picker_shortcuts", default_picker).items():
+            for chord, command in config.get("account_picker_shortcuts", {}).items():
                 if config.get("centered_account_menu", False) and not state.get("account_picker_open") and not state.get("needs_sign_in") and command in ["previous", "next"]:
                     command = "open"
                 shortcuts = _bind(shortcuts, chord, ["account_picker", command])
@@ -292,7 +391,7 @@ def handle(event, state, config):
             efforts = models.get(model, [])
             kind = ui.get("choice_kind", "")
             lists = {"model": order, "effort": efforts}
-            if not kind and len(words) == 1 and words[0] in ["/model", "/effort"] and not state.get("account_picker_open"):
+            if not kind and len(words) == 1 and words[0] in ["/model", "/effort"] and not window.get("account_items") and not state.get("account_picker_open"):
                 window["shortcuts"] = _bind(window["shortcuts"], "Enter", ["account_action", "picker:" + words[0][1:]])
             if kind in lists:
                 values = lists[kind]
@@ -309,6 +408,7 @@ def handle(event, state, config):
                                   "action": "choose:" + value, "selected": i == index})
                 window["account_items"] = items
                 window["panels"] = ["transcript", "account", "prompt"]
+                window["shortcuts"] = [b for b in window["shortcuts"] if b[1] == "select_tab"]
                 keys = {"Escape": "picker:close"}
                 if values:
                     keys.update({"ArrowUp": "point:" + values[(index-1) % len(values)],
@@ -334,10 +434,26 @@ def handle(event, state, config):
                     "Command+ArrowUp": "top", "Command+ArrowDown": "bottom",
                     "Control+ArrowUp": "top", "Control+ArrowDown": "bottom",
                     "PageUp": "page_up", "PageDown": "page_down"}).items():
-                window["shortcuts"] = _bind(window["shortcuts"], chord, ["scroll_transcript", direction])
-        if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
-            command = state.get("ui", {}).get("draft", "").strip()
-            if command in ["/account", "/login"]:
+                if not any([b[0] == chord and b[1] in ["account_picker", "account_action", "account_command"] for b in window["shortcuts"]]):
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["scroll_transcript", direction])
+        if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
+            ui = state.get("ui", {})
+            saved = ui.get("signed_in_accounts", [])
+            current = ui.get("current", "")
+            if saved and (not ui.get("draft") or ui.get("output_focused")):
+                for chord, step in config.get("account_switch_keys", {"ArrowUp": -1, "ArrowDown": 1}).items():
+                    if step in [-1, 1]:
+                        index = (saved.index(current) + step) % len(saved) if current in saved else (0 if step > 0 else -1)
+                        if saved[index] != current:
+                            window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
+            if ui.get("ai_selection"):
+                for chord, op in config.get("output_selection_keys", {"Shift+ArrowUp":"previous", "Shift+ArrowDown":"next", "Escape":"dismiss"}).items():
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["output_selection", op])
+            command = ui.get("draft", "").strip()
+            if command.split()[:1] == ["/select"]:
+                for chord in ["Enter", "Command+Enter"]:
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
+            elif command in ["/account", "/login"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", command[1:]])
             for chord in config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]):
@@ -346,71 +462,23 @@ def handle(event, state, config):
             if state.get("ui", {}).get("help_visible") and state.get("ui", {}).get("dismissed") and not state.get("account_picker_open"):
                 window["panels"] = ["transcript", "prompt"]
                 window["account_items"] = []
-            else:
-                window["panels"] = ["spacer" if p == "transcript" else p for p in window["panels"]]
         if state["tab"] == "ai" and state.get("ui", {}).get("goal_active"):
             for chord in config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["clear_composer"])
         return window
     if event == "prompt_key":
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/help":
-            ui_keys = config.get("ui_keys", {})
-            submit = ui_keys.get("submit", "Enter") or "(disabled)"
-            queue = ui_keys.get("queue", "Command+Enter") or "(disabled)"
-            commands = dict(_COMMAND_HELP)
-            commands.update(config.get("command_help", {}))
-            shortcuts = [
-                "**Keyboard actions** (Command means ⌘ on macOS/iPad, Alt on Windows/Linux)",
-                config.get("overlay_hotkey", {"modifiers": "Command"}).get("modifiers", "Command") + "+" + config.get("overlay_hotkey", {"code": "Backquote"}).get("code", "Backquote") + " (~ key by default)   Show or hide the overlay; bring it forward when another app has focus.",
-                "Command+1 … Command+9, Command+0   Select tabs 1–10.",
-                "Command+T / Command+W   Open a terminal / close a closable tab.",
-                "⌘Q (macOS overlay)   Hide Nexus and keep its connection running.",
-                "Focus protection   Reject unsolicited desktop focus changes while open where supported; explicit app switching and browser sign-in handoffs yield.",
-                "Command+= / Command+Shift++ / Command+- (⌘+ / ⌘−)   Increase / decrease text size.",
-                "Command+Escape   Stop the current AI turn. Use /goal off to stop future goal reminders.",
-                "Escape   Close the current picker/dialog first; otherwise hide the overlay. Terminals receive Escape.",
-                "Shift+Enter   Insert a newline in the prompt.",
-                submit + " / " + queue + "   Return to the newest messages when holding or sending from history.",
-                "ArrowUp / ArrowDown, Enter   Move through a picker, then confirm; Escape cancels.",
-                "Tab   Complete /model and /effort choices in the prompt.",
-                "⌘/Control+A / C / X / V   Select all / copy / cut / paste in the prompt. Nexus also accepts its Command+V paste shortcut.",
-                "Arrow keys, Home / End, Shift+arrows   Move the editing cursor / extend its selection.",
-                "Backspace / Delete   Delete text at the editing cursor.",
-                "Option/Control+Left / Right   Move by words where not claimed by a Nexus tab shortcut; add Shift to select.",
-                "Option/Control+Backspace / Delete   Delete the previous / next word.",
-                "⌘/Control+Home / End   Move to the start / end of the prompt; add Shift to select.",
-                "Terminal tabs   Ordinary typing and terminal control keys go to the terminal; Nexus shortcuts remain available.",
-            ]
-            if config.get("hold_on_enter", False):
-                shortcuts += [submit + "   Hold the current message. The same key on an empty prompt sends held messages.",
-                              queue + "   Send held messages and the current draft immediately."]
-            else:
-                shortcuts += [submit + "   Send the current prompt.", queue + "   Queue the current prompt."]
-            references = [
-                ("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}, "Select previous / next tab"),
-                ("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}, "Select from the prompt cursor to the start / end of the whole prompt"),
-                ("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, "Move the current tab left / right"),
-                ("account_picker_shortcuts", {"ArrowUp": "previous", "ArrowDown": "next"}, "Open / navigate the account picker (plain ↑ / ↓)"),
-                ("transcript_scroll_keys", {"Command+ArrowUp": "top", "Command+ArrowDown": "bottom", "Control+ArrowUp": "top", "Control+ArrowDown": "bottom", "PageUp": "page_up", "PageDown": "page_down"}, "Scroll the transcript"),
-                ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker"),
-                ("clear_draft_keys", ["Command+Backspace", "Command+Delete"], "Clear the draft and held message, and stop the active goal"),
-                ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown"),
-            ]
-            for name, defaults, description in references:
-                value = config.get(name, defaults)
-                keys = value.values() if name == "limit_choice_keys" else value
-                shortcuts += [" / ".join(keys) + "   " + description + "."]
-            for chord, command in config.get("account_shortcuts", {}).items():
-                shortcuts += [chord + "   Account command: " + command]
-            for plugin in config.get("tab_types", []):
-                for key, description in [("open", "Open"), ("close", "Close"), ("invoke", "Invoke service for")]:
-                    if plugin.get(key):
-                        shortcuts += [plugin[key] + "   " + description + " " + plugin.get("title", plugin["id"]) + "."]
-            return [{"op": "draft", "text": ""}] + [{"op": "notice", "text": line} for line in shortcuts] + [
-                {"op": "notice", "text": "**Slash commands** (run directly, without holding)"}
-            ] + [{"op": "notice", "text": "`" + cmd + "`  " + description} for cmd, description in commands.items()]
+            return _help(config)
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/restart":
+            return [{"op": "restart"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/restart"]:
+            return [{"op": "notice", "text": "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() in ["/quiet", "/quiet off", "/loud"]:
             return [{"op": "quiet" if state["text"].strip() == "/quiet" else "loud"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/stop":
+            return [{"op": "stop"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
+            return [{"op": "quit"}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
             return [{"op": "clear_local"}]
         if state["text"] == "/logout":

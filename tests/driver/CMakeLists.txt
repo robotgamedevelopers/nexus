@@ -73,7 +73,7 @@ endif()
 # The Claude driver's turns (models/ClaudeDriver.tla), label model: the spec on its two per-commit instances, each in
 # a CI shard of its own (SHARD: capped at 80 s, with no Node build); a reversed witness per property, each a bug TLC
 # must reject; and the driver's traces, each a behaviour of the spec: its unit tests' and its walk's
-# (drivers/claude/test/walk.ts) over several seeds, with four faulty walks rejected, in claude-rest (node: true).
+# (drivers/claude/test/walk.ts) over several seeds, with five faulty walks rejected, in claude-rest (node: true).
 tlc_test(tlc_claude_driver ClaudeDriver MCClaudeDriver.cfg pass WORKERS 4 SHARD)
 tlc_test(tlc_claude_driver_secrets ClaudeDriver MCClaudeDriverSecrets.cfg pass WORKERS 4 SHARD)
 # Nightly: both settings (model and effort), two turns: 127,240 states, 16 s on four workers in CI; and three turns
@@ -99,14 +99,21 @@ tlc_test(tlc_claude_driver_witness_early_stop_ignored WDrvEarlyStopIgnored WDrvE
          PROPERTY StopEndsWhatRuns)
 tlc_test(tlc_claude_driver_witness_stop_latched WDrvStopLatched WDrvStopLatched.cfg action PROPERTY NoLatchedStop)
 tlc_test(tlc_claude_driver_witness_stopped_lost_hangs WDrvStoppedLostHangs WDrvStoppedLostHangs.cfg liveness)
+tlc_test(tlc_claude_driver_witness_bus_while_stopping WDrvBusWhileStopping WDrvBusWhileStopping.cfg action
+         PROPERTY BusGate)
+tlc_test(tlc_claude_driver_witness_bus_after_end WDrvBusAfterEnd WDrvBusAfterEnd.cfg action PROPERTY BusGate)
+# The other way round: the spec sends from a turn the harness began itself, which the driver before it refused.
+tlc_test(tlc_claude_driver_witness_bus_only_in_turn WDrvBusOnlyInTurn WDrvBusOnlyInTurn.cfg invariant
+         PROPERTY OnlyInTurn)
 tlc_test(tlc_claude_driver_trace_unit ClaudeDriverTrace ClaudeDriverTrace.cfg pass DRIVERTESTS)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_claude_driver_trace_seed_${seed} ClaudeDriverTrace ClaudeDriverTrace.cfg pass DRIVERWALK
              SEED ${seed} STEPS 600)
 endforeach()
 # The binding can fail: a driver that drops a stopped turn's settings (seed 1 stops a turn that carries settings), one
-# whose refusal leaves a text block open (seed 3 refuses mid-block), one that keeps a stop for a later turn, and one
-# that writes ask-secret without a server line naming secrets.
+# whose refusal leaves a text block open (seed 3 refuses mid-block), one that keeps a stop for a later turn, one
+# that writes ask-secret without a server line naming secrets, and one that writes bus-send while its turn is stopped
+# (seed 2 sends while stopping).
 tlc_test(tlc_claude_driver_trace_faulty_settings_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
          PROPERTY TraceMatches DRIVERWALK SEED 1 STEPS 600 FAULTY settings)
 tlc_test(tlc_claude_driver_trace_faulty_refusal_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
@@ -115,6 +122,8 @@ tlc_test(tlc_claude_driver_trace_faulty_latch_rejected ClaudeDriverTrace ClaudeD
          PROPERTY TraceMatches DRIVERWALK SEED 1 STEPS 600 FAULTY latch)
 tlc_test(tlc_claude_driver_trace_faulty_secret_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
          PROPERTY TraceMatches DRIVERWALK SEED 1 STEPS 600 FAULTY secret)
+tlc_test(tlc_claude_driver_trace_faulty_bus_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
+         PROPERTY TraceMatches DRIVERWALK SEED 2 STEPS 600 FAULTY bus)
 
 # Steering a turn (models/Steering.tla, docs/driver-protocol.md "Steering a turn"). All label model, which CI runs
 # nightly only (the model shard supervisor-rest takes tlc_supervisor_*; tests/server builds steering_walk with
@@ -180,6 +189,15 @@ steering_trace_test(tlc_supervisor_steering_trace_faulty_early_follow_rejected 4
 # A server that writes into a turn after reading its settled (Supervisor::into without its settled check).
 steering_trace_test(tlc_supervisor_steering_trace_faulty_write_settled_rejected 1 2000 write-settled invariant
                     TraceMatches)
+# The child agents an rpc driver counts for Codex (models/RpcChildAgents.tla, backends.CodexAgents): the spec per
+# commit, its wider instance nightly, and a reversed witness each for the driver before it, which wrote zero only when
+# the parent's turn completed, and which never saw Codex 0.16x's subAgentActivity starts. drivers/rpc/test_driver.py
+# (CodexAgentCount, test_codex_reports_*) holds the driver to the same behaviours.
+tlc_test(tlc_rpc_child_agents RpcChildAgents RpcChildAgents.cfg pass)
+tlc_test(tlc_rpc_child_agents_wide RpcChildAgents RpcChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
+         PROPERTY ZeroWhenIdle)
+tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PROPERTY NeverUnder)
 
 # The unit test runs under the sanitizers with the model's programs (cmake --build <dir> --target model_checks).
 add_dependencies(model_checks driver_protocol_test)
@@ -207,4 +225,36 @@ if(NEXUS_WINDOW_LOGIC AND NOT WIN32)
             WORKING_DIRECTORY "${functional_dir}")
         set_tests_properties(driver_fake_${case} PROPERTIES LABELS functional TIMEOUT 60)
     endforeach()
+endif()
+
+if(TARGET nexus_roadmap_tool)
+    add_test(NAME driver_roadmap COMMAND ${NEXUS_GO} test ./...)
+    set_tests_properties(driver_roadmap PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/roadmap
+        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+endif()
+
+if(TARGET nexus_cairn_tool)
+    add_test(NAME driver_cairn COMMAND ${NEXUS_GO} test ./...)
+    set_tests_properties(driver_cairn PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/cairn
+        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+endif()
+
+if(TARGET nexus_reserve_tool)
+    add_test(NAME driver_reserve COMMAND ${NEXUS_GO} test ./...)
+    set_tests_properties(driver_reserve PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/reserve
+        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+endif()
+
+if(TARGET nexus_tools_tool)
+    add_test(NAME driver_config_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/config_package.py ${CMAKE_BINARY_DIR}/nexus-config)
+    set_tests_properties(driver_config_package PROPERTIES LABELS functional TIMEOUT 120)
+    add_test(NAME driver_vault_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/vault_package.py ${CMAKE_BINARY_DIR})
+    set_tests_properties(driver_vault_package PROPERTIES LABELS functional TIMEOUT 120)
+    foreach(helper IN ITEMS toolkit sandbox secrets)
+        add_test(NAME driver_${helper} COMMAND ${NEXUS_GO} test ./...)
+        set_tests_properties(driver_${helper} PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/${helper}
+            LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+    endforeach()
+    add_test(NAME driver_port_matrix COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/toolkit/check_ports.py)
+    set_tests_properties(driver_port_matrix PROPERTIES LABELS unit TIMEOUT 30)
 endif()

@@ -1,6 +1,6 @@
 # ![nexus](docs/nexus-banner.png)
 
-**Talk to your AIs in one keyboard-driven window.** On macOS, press ⌘ and the backtick key from any app. Your AIs are right there. Type `/help` in any AI’s prompt for keyboard shortcuts and slash commands.
+**Talk to your AIs in one keyboard-driven window.** On macOS, press ⌘ and the backtick key from any app. Your AIs are right there. Type `/help` in any AI’s prompt for keyboard shortcuts and slash commands (`/quit` closes this window only).
 
 ## What you get
 

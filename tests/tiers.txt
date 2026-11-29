@@ -16,10 +16,12 @@ ais_functional_fable_switch_account         pr       NEXUS_SERVER_PARTS  # switc
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
 window_ios_state_shot_iphone                pr       NEXUS_IOS           # iOS: the window drawn from a state, on a simulator
+reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an image a reply names: only from its AI's directory
 
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison
 policy_unit_stale_bundle_applied            pr       NEXUS_POLICY_TOOL_TESTS            # what apply writes from this commit is not stale
+policy_unit_quit                            pr       NEXUS_POLICY_TOOL_TESTS            # /quit quits the client only, through the shipped policy
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator
 

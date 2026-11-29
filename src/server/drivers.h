@@ -39,6 +39,7 @@
 
 #include "driver/protocol.h"
 #include "server/driver_table.h"
+#include "server/reply_image.h"
 #include "server/supervisor.h"
 #include "sync/hub.h"
 
@@ -101,6 +102,17 @@ public:
         bool quiet = false;
         std::string verifiedHelper{};
         std::string authClaude{};
+        std::string roadmap{};
+        std::string cairn{};
+        std::string cairnRoot{};
+        std::string reserve{};
+        std::string reserveRoot{};
+        std::string toolkit{};
+        std::string sandbox{};
+        std::string vault{};
+        std::string vaultRoot{};
+        std::string fleetConfig{};
+        std::string fleetStore{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -151,9 +163,9 @@ public:
     // The server is stopping: every driver is ended. Serve on until alive() is false.
     bool shutdown(Millis now);
     bool alive() const;     // any driver process not yet collected
-    // Any session at work: a turn open, or a driver starting for one. A server draining for a handover
-    // (server/drain.h) stops once this is false; a prompt that only waits is kept in the store, and the next server
-    // sends it.
+    // Any session at work (Supervisor::holdsWork): a turn open, a driver starting for one, or a background agent its
+    // driver reports. A server draining for a handover (server/drain.h) stops once this is false, and withdraws the
+    // drain rather than cut what runs; a prompt that only waits is kept in the store, and the next server sends it.
     bool busy() const;
 
     // The loop: the descriptors to poll and how long the poll may wait; after it, serve() writes and reads what it can,
@@ -175,6 +187,12 @@ public:
     void release(Millis now);
     bool holding() const { return holding_; }
 
+    // Where session `id`'s reply images may come from (server/reply_image.h, docs/policy.md "Images in replies"): its
+    // working directory on this machine, without the home's credential folders (homeDenied), ais.json's
+    // "limit_keeps_out" and every other AI instance's directory inside it. False, with why, for a session this server
+    // does not hold or whose directory is not here.
+    bool imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const;
+
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs
     std::size_t unwritten(sync::SessionId id) const;          // bytes for its driver not yet written: for the tests
@@ -182,6 +200,7 @@ public:
 private:
     struct Process {
         pid_t pid = -1;
+        bool nativeBus = false;
         int in = -1;                    // its standard input, our end
         int out = -1;                   // its standard output, our end
         std::string pending;            // bytes not yet written to it
@@ -252,6 +271,12 @@ private:
         driver::AskSecret ask;
     };
     std::vector<Ask> asks_;
+    struct SendMail {
+        sync::SessionId session;
+        pid_t pid;
+        driver::BusSend message;
+    };
+    std::vector<SendMail> mail_;
 };
 
 } // namespace nexus::server

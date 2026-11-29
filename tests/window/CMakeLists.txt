@@ -17,6 +17,21 @@ if(NEXUS_WINDOW_LOGIC)
         target_link_libraries(nexus_stock_window_tests PRIVATE nexus_view)
         add_test(NAME stock_window_unit COMMAND nexus_stock_window_tests)
         set_tests_properties(stock_window_unit PROPERTIES LABELS unit)
+
+        # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
+        # account switching on the arrows, output selection on Shift+arrows, /select. Pure logic.
+        add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
+        target_compile_options(nexus_travel_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_travel_keys_tests PRIVATE nexus_view)
+        add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests)
+        set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
+
+        # The links the prompt and the tool lines show, found as the bubbles find them (chat_markdown.h chatLinks).
+        add_executable(nexus_chat_links_tests test_chat_links.cpp)
+        target_compile_options(nexus_chat_links_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_chat_links_tests PRIVATE nexus_view)
+        add_test(NAME chat_links_unit COMMAND nexus_chat_links_tests)
+        set_tests_properties(chat_links_unit PROPERTIES LABELS unit)
     endif()
 
     # The server a window asks for where nothing names one (src/server_choice.h): the address's checks, server.txt and
@@ -49,6 +64,14 @@ if(NEXUS_WINDOW_LOGIC)
     target_link_libraries(nexus_client_home_tests PRIVATE nexus_window_logic)
     add_test(NAME client_home_unit COMMAND nexus_client_home_tests)
     set_tests_properties(client_home_unit PROPERTIES LABELS unit)
+
+    # /restart's rules (src/client_restart.h): restart.txt, the drafts carried, the arguments, and the handshake over
+    # fake ports. Pure logic.
+    add_executable(nexus_client_restart_tests test_client_restart.cpp)
+    target_compile_options(nexus_client_restart_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_client_restart_tests PRIVATE nexus_window_logic)
+    add_test(NAME client_restart_unit COMMAND nexus_client_restart_tests)
+    set_tests_properties(client_restart_unit PROPERTIES LABELS unit)
 
     # Running a command (src/command.h runCommand): real child processes and a real clock.
     add_executable(nexus_command_tests test_command.cpp)
@@ -116,6 +139,13 @@ target_link_libraries(nexus_hitch_tests PRIVATE nexus_hitch)
 add_test(NAME hitch_unit COMMAND nexus_hitch_tests)
 set_tests_properties(hitch_unit PROPERTIES LABELS unit)
 
+# The UI voice's session (src/ui_audio_session.h): a refused output, a lost one, quiet, on a fake clock. Pure logic.
+add_executable(nexus_ui_audio_session_tests test_ui_audio_session.cpp)
+target_compile_options(nexus_ui_audio_session_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_ui_audio_session_tests PRIVATE nexus_ui_audio_session)
+add_test(NAME ui_audio_session_unit COMMAND nexus_ui_audio_session_tests)
+set_tests_properties(ui_audio_session_unit PROPERTIES LABELS unit)
+
 # The settings files' parsing (src/config.h), the window's and nexus-server's. Pure logic.
 add_executable(nexus_config_tests test_config.cpp)
 target_compile_options(nexus_config_tests PRIVATE ${NEXUS_WARNINGS})
@@ -147,7 +177,7 @@ if(NEXUS_WINDOW)
     # made up, but text is set in the system's fonts, an outside service: so a functional test, not a unit test.
     add_executable(nexus_input_tests test_input.cpp)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_input_tests PRIVATE nexus_frame)
+    target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png)
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/window.cmake")
@@ -293,6 +323,19 @@ if(NEXUS_WINDOW)
         set_tests_properties(window_state_screenshot PROPERTIES LABELS functional TIMEOUT 60)
     endif()
 
+    # /restart's handshake with the real, built window, in a home of its own under the build directory
+    # (restart_functional.cpp): it waits for the lock, reads restart.txt, opens and says it is up. Skipped (77) where no
+    # window can open.
+    if(APPLE AND TARGET nexus)
+        add_executable(nexus_restart_functional restart_functional.cpp)
+        target_compile_options(nexus_restart_functional PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_restart_functional PRIVATE nexus_window_logic)
+        add_dependencies(nexus_restart_functional nexus)
+        add_test(NAME window_functional_restart COMMAND nexus_restart_functional $<TARGET_FILE:nexus>
+            ${CMAKE_CURRENT_BINARY_DIR}/restart_functional)
+        set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60 SKIP_RETURN_CODE 77)
+    endif()
+
     # On Windows the window's link through WSL2 does not pass a server command on (docs/mock.md), so --server-command
     # is refused there before any window opens, never accepted and dropped. Without the refusal the window starts the
     # relay instead and the test times out.
@@ -319,4 +362,18 @@ if(NEXUS_WINDOW_LOGIC)
     set_tests_properties(frame_trace_unit PROPERTIES LABELS unit)
     add_test(NAME frame_trace_rotation COMMAND nexus_frame_trace_tests "${CMAKE_CURRENT_BINARY_DIR}/trace-fixture.jsonl")
     set_tests_properties(frame_trace_rotation PROPERTIES LABELS functional TIMEOUT 15)
+endif()
+
+# Opt-in GUI update fixtures. Only the smoke test packages them into temporary app copies.
+if(TARGET nexus_client_module)
+    foreach(step 1 2)
+        set(fixture nexus_reload_fixture_${step})
+        add_library(${fixture} MODULE EXCLUDE_FROM_ALL client_reload_fixture.cpp)
+        target_link_libraries(${fixture} PRIVATE $<COMPILE_ONLY:nexus_frame>)
+        target_include_directories(${fixture} PRIVATE "${PROJECT_BINARY_DIR}/generated/$<CONFIG>")
+        target_compile_definitions(${fixture} PRIVATE FIXTURE_STEP=${step})
+        target_compile_options(${fixture} PRIVATE ${NEXUS_WARNINGS})
+        target_link_options(${fixture} PRIVATE "LINKER:-undefined,dynamic_lookup")
+        set_target_properties(${fixture} PROPERTIES PREFIX "" SUFFIX ".bundle")
+    endforeach()
 endif()

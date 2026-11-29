@@ -4,6 +4,7 @@ file(COPY "${RULES}/client" DESTINATION "${ROOT}/rules")
 file(READ "${CMAKE_CURRENT_LIST_DIR}/fixtures/plugins/config.json" config)
 string(JSON config SET "${config}" account_auto_label [["rotate"]])
 string(JSON config SET "${config}" overlay_opacity 0.35)
+string(JSON config SET "${config}" quote_style [[{"show_marks":true,"outline_width":1}]])
 string(JSON config SET "${config}" message_card [[{"fill":"#edf2ea","ink":"#192218","email_ink":"#557799","text_size":38,"radius":24}]])
 string(JSON config SET "${config}" transcript_style [[{"fill":"#102030","ink":"#f0e0d0","person_ink":"#9a9a9a","notice_ink":"#ffa0a0","status_ink":"#cfdfa0","radius":12,"show_notices":false,"show_tools":false}]])
 string(JSON config SET "${config}" account_shortcuts [[{"Command+ArrowUp":"custom"}]])
@@ -11,6 +12,7 @@ file(WRITE "${ROOT}/rules/config.json" "${config}")
 file(WRITE "${ROOT}/rules/client.star" [=[
 load("client/window.star", stock = "handle")
 def handle(event, state, config):
+    if event in ["quote_marks", "quote_width"]: return stock(event, state, config)
     if event == "prompt_key":
         return [{"op": "queue", "text": "edited " + state["text"]}]
     window = stock(event, state, config)

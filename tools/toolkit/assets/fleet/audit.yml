@@ -1,0 +1,463 @@
+# purpose: checks every Linux bench and runner against runner-requirements.tsv, memlock parity and a CI job's first steps; fails by name on a gap
+#
+# audit.yml: each requirement of runner-requirements.tsv (cmd/nova-fleet/README.md, "audit") checked on each Linux
+# machine of the bench and runner groups, as the login CI jobs run as: github_runner_user where that login exists
+# (ghrunner), else the fleet login, with the PATH a runner's jobs start with and that login's HOME. It changes nothing a
+# play owns, under --check or not: its only writes are its probes' temporary directories, removed after, and what a
+# job's first steps put in that login's caches. Per machine, one line per requirement missing:
+#   FLEET-AUDIT MISSING host=<machine> item=<name> install=<play> check=<command>
+# one per requirement declared for another architecture (FLEET-AUDIT NOT-APPLICABLE), one where the locked-memory limit
+# of the fleet login's ssh session, of a nova-reserve command and of the runners differ or are below nova_login_memlock
+#   FLEET-AUDIT MISSING host=<machine> item=memlock ssh=<v> reserve=<v> runner=<v> need=<v> install=<plays>
+# one per first step of a CI job (rustup, go, cmake, cache-dirs, run) that fails as each runner unit's login, with
+# its environment (a machine with no runner unit: FLEET-AUDIT NOT-APPLICABLE item=job)
+#   FLEET-AUDIT MISSING host=<machine> item=job-<step> unit:<unit> login:<login> install=<plays> error=<its last lines>
+# then
+#   FLEET-AUDIT host=<machine> login=<login> arch=<arch> ok=<n> missing=<n> not-applicable=<n>
+# and a machine with anything missing fails: FLEET-AUDIT FAILED host=<machine> missing=<names>. A machine that is not
+# Linux prints FLEET-AUDIT SKIPPED and is not failed (the file covers Linux).
+#
+#   nova-fleet audit -- -l <machine>
+- name: the fleet's runner requirements, checked as the runner login
+  hosts: "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}"   # join: the machine joining, when it is a bench or runner
+  gather_facts: true
+  gather_subset: [min]
+  vars:
+    # the requirements file: the one beside this play, unless -e nova_audit_requirements=<file> names another
+    nova_audit_requirements: "{{ playbook_dir }}/runner-requirements.tsv"
+    audit_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(ansible_facts['architecture'], ansible_facts['architecture']) }}"
+    audit_wsl: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"
+    audit_lines: "{{ lookup('ansible.builtin.file', nova_audit_requirements).splitlines() | reject('match', '^(#|\\s*$)') | list }}"
+  tasks:
+    # a fresh connection, so groups a play just gave the login (kvm) count, as they do for a runner started after it
+    - name: a fresh connection to the machine
+      ansible.builtin.meta: reset_connection
+
+    - name: a machine that is not Linux
+      ansible.builtin.debug:
+        msg: "FLEET-AUDIT SKIPPED host={{ inventory_hostname }} os={{ ansible_facts['system'] }} (runner-requirements.tsv covers Linux)"
+      when: ansible_facts['system'] != 'Linux'
+
+    - name: only Linux is audited
+      ansible.builtin.meta: end_host
+      when: ansible_facts['system'] != 'Linux'
+
+    - name: every requirement has its four fields, and an arch of any, amd64 or arm64 (with not-wsl, vm-tier)
+      ansible.builtin.assert:
+        that:
+          - (item.split('\t') | length) == 4 and (item.split('\t') | map('trim') | select | list | length) == 4
+          - item.split('\t')[1].split(',') | difference(['any', 'amd64', 'arm64', 'not-wsl', 'vm-tier']) | length == 0
+          - item.split('\t')[1].split(',') | intersect(['any', 'amd64', 'arm64']) | length > 0
+        fail_msg: >-
+          FLEET-AUDIT BAD-LINE {{ item }}: runner-requirements.tsv takes name, arch, install and check, tab-separated, the arch
+          any, amd64 or arm64 or a comma list of them, with not-wsl and vm-tier
+        quiet: true
+      loop: "{{ audit_lines }}"
+      run_once: true
+
+    - name: the requirements
+      ansible.builtin.set_fact:
+        audit_items: >-
+          {%- set out = [] -%}
+          {%- for l in audit_lines -%}
+          {%- set f = l.split('\t') -%}
+          {%- set a = f[1].split(',') -%}
+          {%- set applies = ('any' in a or audit_arch in a) and not ('not-wsl' in a and audit_wsl)
+                      and not ('vm-tier' in a and not (nova_runner_vm_kernel | bool)) -%}
+          {%- set _ = out.append({'name': f[0], 'arch': a, 'install': f[2], 'check': f[3], 'applies': applies}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: the login CI jobs run as
+      ansible.builtin.getent: { database: passwd, key: "{{ github_runner_user }}", fail_key: false }
+      check_mode: false
+
+    - name: the login, and its home
+      ansible.builtin.set_fact:
+        audit_login: "{{ github_runner_user if ansible_facts['getent_passwd'][github_runner_user] else ansible_facts['user_id'] }}"
+        audit_home: "{{ ansible_facts['getent_passwd'][github_runner_user][4] if ansible_facts['getent_passwd'][github_runner_user] else ansible_facts['user_dir'] }}"
+
+    # the PATH a runner unit starts its jobs with (roles/github-runner): the machine record's own, or the bin directory
+    # of that login's tools (the fleet login's, or root's shared copies for a login of its own) before the system's
+    - name: the runner's PATH
+      ansible.builtin.set_fact:
+        audit_path: >-
+          {{ (nova_runner_env | default({})).get('PATH')
+             or ((nova_bin_dir if audit_login == ansible_facts['user_id'] else nova_shared_dir ~ '/bin')
+                 ~ ':/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin') }}
+
+    - name: the requirements that apply here, and those declared for elsewhere
+      ansible.builtin.set_fact:
+        audit_here: "{{ audit_items | selectattr('applies') | list }}"
+        audit_elsewhere: "{{ audit_items | rejectattr('applies') | list }}"
+
+    # each check in its own bash, with no input, bounded; the lines name the requirement by its place in audit_here
+    - name: every requirement for this architecture, checked as the login
+      ansible.builtin.command:
+        argv: >-
+          {{ ([] if audit_login == ansible_facts['user_id'] else ['sudo', '-n', '-u', audit_login])
+             + ['/usr/bin/env', '-i', 'PATH=' ~ audit_path, 'HOME=' ~ audit_home, 'USER=' ~ audit_login, 'LANG=C.UTF-8', 'bash', '-s'] }}
+        stdin: |
+          cd "$HOME" || cd /
+          {% for r in audit_here %}
+          if timeout 120 bash -c {{ r.check | quote }} >/dev/null 2>&1 </dev/null; then echo "OK {{ loop.index0 }}"; else echo "MISSING {{ loop.index0 }}"; fi
+          {% endfor %}
+      register: audit_run
+      changed_when: false
+      failed_when: false   # a run that could not start (sudo refused) is named by the answer count below
+      check_mode: false
+
+    - name: what is missing
+      ansible.builtin.set_fact:
+        audit_missing: >-
+          {{ audit_run.stdout_lines | select('match', '^MISSING [0-9]+$') | map('regex_replace', '^MISSING ', '') | map('int')
+             | map('extract', audit_here) | list }}
+        audit_ok: "{{ audit_run.stdout_lines | select('match', '^OK [0-9]+$') | list | length }}"
+
+    - name: every requirement has an answer
+      ansible.builtin.assert:
+        that: (audit_ok | int) + (audit_missing | length) == (audit_here | length)
+        fail_msg: "FLEET-AUDIT FAILED host={{ inventory_hostname }}: {{ audit_here | length }} checks, {{ (audit_ok | int) + (audit_missing | length) }} answered (rc={{ audit_run.rc }}: {{ audit_run.stderr | default('') | trim }})"
+        quiet: true
+
+    - name: each requirement missing
+      ansible.builtin.debug:
+        msg: "FLEET-AUDIT MISSING host={{ inventory_hostname }} item={{ item.name }} install={{ item.install }} check={{ item.check }}"
+      loop: "{{ audit_missing }}"
+      loop_control: { label: "{{ item.name }}" }
+
+    - name: each requirement declared for another architecture
+      ansible.builtin.debug:
+        msg: "FLEET-AUDIT NOT-APPLICABLE host={{ inventory_hostname }} item={{ item.name }} arch={{ audit_arch }}{{ ',wsl' if audit_wsl else '' }} declared={{ item.arch | join(',') }}"
+      loop: "{{ audit_elsewhere }}"
+      loop_control: { label: "{{ item.name }}" }
+
+    # ---- memlock: an io_uring step locks the same in CI, on a bench over ssh and under nova-reserve ----
+    # Read as the fleet login over this play's own ssh session (sshd's PAM session gives it pam_limits' lines, as any
+    # ssh login): the session's limit, that of a command nova-reserve starts (in a directory of its own, so it takes
+    # none of the machine's slots and waits for none), and the runners': each github-runner unit's LimitMEMLOCK and each
+    # running Runner.Listener's /proc/<pid>/limits. Read only; soft/hard in bytes, or unlimited.
+    - name: the locked-memory limits of ssh, nova-reserve and the runners
+      ansible.builtin.command:
+        argv: [bash, -s]
+        stdin: |
+          norm() { case "$1" in unlimited|infinity) echo unlimited ;; ''|*[!0-9]*) echo "unreadable" ;; *) echo $(( $1 * ${2:-1} )) ;; esac; }
+          echo "SSH $(norm "$(ulimit -Sl)" 1024)/$(norm "$(ulimit -Hl)" 1024)"
+          r={{ nova_bin_dir | quote }}/nova-reserve
+          if [ -x "$r" ]; then
+            d=$(mktemp -d)
+            out=$("$r" run --dir "$d" --wait 60s --why fleet-audit-memlock -- sh -c 'echo "$(ulimit -Sl) $(ulimit -Hl)"' 2>/dev/null </dev/null) || out=
+            rm -rf "$d"
+            set -- $out
+            if [ $# -eq 2 ]; then echo "RESERVE $(norm "$1" 1024)/$(norm "$2" 1024)"; else echo "RESERVE failed"; fi
+          else
+            echo "RESERVE absent"
+          fi
+          for u in $(systemctl list-units --type=service --all --plain --no-legend 'github-runner-*' 2>/dev/null | awk '$2 == "loaded" {print $1}'); do
+            echo "RUNNER $(norm "$(systemctl show -p LimitMEMLOCKSoft --value "$u")")/$(norm "$(systemctl show -p LimitMEMLOCK --value "$u")") unit=$u"
+          done
+          for p in $(pgrep -f '/bin/Runner\.Listener( |$)'); do
+            l=$(awk '/^Max locked memory/ {print $4, $5}' "/proc/$p/limits" 2>/dev/null)
+            set -- $l
+            [ $# -eq 2 ] && echo "RUNNER $(norm "$1")/$(norm "$2") pid=$p"
+          done
+          true
+      register: audit_memlock_run
+      changed_when: false
+      check_mode: false
+      when: nova_audit_memlock | default(nova_join_host is not defined) | bool   # join: health and tools come after it (up)
+
+    - name: the limits, against nova_login_memlock
+      ansible.builtin.set_fact:
+        audit_memlock: >-
+          {%- set need = 'unlimited' if (nova_login_memlock | string) in ['unlimited', 'infinity'] else (nova_login_memlock | human_to_bytes | string) -%}
+          {%- set lines = audit_memlock_run.stdout_lines -%}
+          {%- set ssh = lines | select('match', '^SSH ') | map('regex_replace', '^SSH ', '') | first | default('unreadable') -%}
+          {%- set reserve = lines | select('match', '^RESERVE ') | map('regex_replace', '^RESERVE ', '') | first | default('failed') -%}
+          {%- set runner = lines | select('match', '^RUNNER ') | map('regex_replace', '^RUNNER (\\S+).*$', '\\1') | unique | list -%}
+          {%- set ns = namespace(pairs=[['ssh', ssh], ['reserve', reserve]], low=[]) -%}
+          {%- for v in runner -%}{%- set ns.pairs = ns.pairs + [['runner', v]] -%}{%- endfor -%}
+          {%- for p in ns.pairs -%}
+          {%- for half in (p[1].split('/') if '/' in p[1] else [p[1], p[1]]) -%}
+          {%- if half != 'unlimited' and (need == 'unlimited' or not (half is match('^[0-9]+$')) or (half | int) < (need | int)) -%}
+          {%- set ns.low = ns.low + [p[0]] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- set values = ([ssh, reserve] + runner) | unique | list -%}
+          {{ {'need': need ~ '/' ~ need, 'ssh': ssh, 'reserve': reserve, 'runner': (runner | join(',')) or 'none',
+              'low': ns.low | unique | list, 'differ': values | length > 1,
+              'gap': (ns.low | length > 0) or (values | length > 1)} }}
+      when: nova_audit_memlock | default(nova_join_host is not defined) | bool   # join: health and tools come after it (up)
+
+    - name: memlock missing
+      ansible.builtin.debug:
+        msg: >-
+          FLEET-AUDIT MISSING host={{ inventory_hostname }} item=memlock ssh={{ audit_memlock.ssh }}
+          reserve={{ audit_memlock.reserve }} runner={{ audit_memlock.runner }} need={{ audit_memlock.need }}
+          install={{ ((['tools'] if audit_memlock.reserve in ['absent', 'failed'] else [])
+                     + (['health'] if ('ssh' in audit_memlock.low or audit_memlock.differ) else [])
+                     + (['github-runners'] if 'runner' in audit_memlock.low else [])) | join(',') }}
+      when: audit_memlock is defined and audit_memlock.gap
+
+    # ---- the first steps of a CI job, as the runner login with a runner's own environment ----
+    # Once for each login an active github-runner unit runs as, with the environment a job of that runner starts from:
+    # its main process's (/proc/<MainPID>/environ, read as that login, the PATH and TMPDIR its jobs inherit) with the
+    # runner's .env from its working directory on top, as the runner gives every job. A unit with no User= (its jobs would run as root) and an
+    # environment that cannot be read are gaps (job-run); a machine with no active runner unit runs no CI job and
+    # prints NOT-APPLICABLE for it. In a throwaway directory under its TMPDIR, removed after, the probe does what the
+    # fleet's workflows do first: dtolnay/rust-toolchain's rustup toolchain install (as the write it needs in rustup's
+    # home: a temporary file in <home>/tmp, the directories it writes writable), go build of an empty module, a CMake
+    # configure and build through ccache where ccache is on PATH, and every cache directory the environment names
+    # (and cargo's home) writable. Each step is bounded to 180 seconds; a failure prints its last lines.
+    - name: the first steps of a CI job, as each runner login with its environment
+      ansible.builtin.command:
+        argv: [bash, -s]
+        stdin: |
+          set -u
+          seen=" "
+          any=
+          while read -r u; do
+            [ "$(systemctl show -p ActiveState --value "$u")" = active ] || continue
+            any=1
+            login=$(systemctl show -p User --value "$u")
+            if [ -z "$login" ]; then echo "MISSING run unit:$u login:- the unit has no User=, so its jobs run as root"; continue; fi
+            case "$seen" in *" $login "*) continue ;; esac
+            seen="$seen$login "
+            pid=$(systemctl show -p MainPID --value "$u")
+            wd=$(systemctl show -p WorkingDirectory --value "$u")
+            home=$(getent passwd "$login" | cut -d: -f6)
+            if [ "$login" = "$(id -un)" ]; then run=(); else run=(sudo -n -u "$login"); fi
+            kv=()
+            mapfile -d '' -t kv < <("${run[@]}" cat "/proc/$pid/environ" 2>/dev/null)
+            if [ -z "${kv[*]:-}" ]; then
+              echo "MISSING run unit:$u login:$login cannot read the environment of its main process $pid as $login"; continue
+            fi
+            if [ -n "$wd" ]; then
+              while IFS= read -r l; do case "$l" in [A-Za-z_]*=*) kv+=("$l") ;; esac; done < <("${run[@]}" cat "$wd/.env" 2>/dev/null)
+            fi
+            out=$("${run[@]}" /usr/bin/env -i "${kv[@]}" HOME="$home" USER="$login" LANG=C.UTF-8 bash -c {{ audit_job_probe | quote }} </dev/null 2>&1)
+            # a probe that never answered (sudo refused, bash missing) is a gap of its own, never a pass
+            if ! printf '%s\n' "$out" | grep -qE '^(OK|MISSING) '; then
+              out="MISSING run $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-300)"
+            fi
+            printf '%s\n' "$out" | grep -E '^(OK|MISSING) ' | sed "s,^\(OK\|MISSING\) \([^ ]*\),\1 \2 unit:$u login:$login,"
+          done < <(systemctl list-units --type=service --all --plain --no-legend 'github-runner-*' 2>/dev/null | awk '$2 == "loaded" {print $1}')
+          [ -n "$any" ] || echo "ENV none"
+          true
+      register: audit_job_run
+      changed_when: false
+      check_mode: false
+      when: nova_audit_job | default(true) | bool
+      vars:
+        audit_job_probe: |
+          set -u
+          w=$(mktemp -d "${TMPDIR:-/tmp}/fleet-audit-job.XXXXXX" 2>&1) || { echo "MISSING tmpdir mktemp in ${TMPDIR:-/tmp}: $w"; exit 0; }
+          trap 'chmod -R u+w "$w" 2>/dev/null; rm -rf "$w"' EXIT
+          cd "$w" || exit 0
+          step() {
+            n=$1; shift
+            if out=$(timeout 180 bash -c "$1" 2>&1 </dev/null); then echo "OK $n"
+            else echo "MISSING $n $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 2 | tr '\n' ' ' | cut -c1-300)"; fi
+          }
+          step rustup '
+            command -v rustup >/dev/null || { echo "rustup is not on PATH ($PATH)"; exit 1; }
+            h=$(rustup show home) || exit 1
+            mkdir -p "$h/tmp" && f=$(mktemp "$h/tmp/fleet-audit.XXXXXX") && rm -f "$f" || exit 1
+            for d in "$h" "$h/toolchains" "$h/downloads" "$h/update-hashes"; do
+              [ ! -e "$d" ] || [ -w "$d" ] || { echo "$d is not writable by $(id -un) (RUSTUP_HOME=$h)"; exit 1; }
+            done
+            rustup toolchain list >/dev/null'
+          step go '
+            mkdir g && cd g && printf "module probe\n\ngo 1.21\n" > go.mod && printf "package main\n\nfunc main() {}\n" > main.go &&
+            go build -o probe .'
+          step cmake '
+            mkdir m && cd m && printf "int main() { return 0; }\n" > m.cpp &&
+            printf "cmake_minimum_required(VERSION 3.16)\nproject(probe C CXX)\nadd_executable(probe m.cpp)\n" > CMakeLists.txt &&
+            l=; if command -v ccache >/dev/null; then l="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"; fi &&
+            cmake -S . -B build $l >/dev/null && cmake --build build >/dev/null'
+          step cache-dirs '
+            for v in TMPDIR CCACHE_DIR CARGO_HOME GOCACHE GOPATH GOMODCACHE DOTNET_CLI_HOME NUGET_PACKAGES NUGET_HTTP_CACHE_PATH \
+                     NUGET_PLUGINS_CACHE_PATH HEX_HOME MIX_HOME OPAMROOT XDG_CACHE_HOME; do
+              d=${!v:-}; [ "$v" != CARGO_HOME ] || d=${d:-$HOME/.cargo}; [ -n "$d" ] || continue
+              mkdir -p "$d" 2>/dev/null && f=$(mktemp "$d/.fleet-audit.XXXXXX" 2>/dev/null) && rm -f "$f" ||
+                { echo "$v=$d is not writable by $(id -un)"; exit 1; }
+            done'
+
+    - name: the environment the job ran with
+      ansible.builtin.set_fact:
+        audit_job_env: "{{ audit_job_run.stdout_lines | select('match', '^ENV ') | map('regex_replace', '^ENV ', '') | first | default('unknown') }}"
+      when: audit_job_run is not skipped
+
+    - name: the job steps that failed
+      ansible.builtin.set_fact:
+        # each line: <step> unit:<unit> login:<login> <error>; a probe script that did not run at all is a gap too
+        audit_job_missing: >-
+          {{ (audit_job_run.stdout_lines | select('match', '^MISSING ') | map('regex_replace', '^MISSING ', '') | list)
+             if (audit_job_run.stdout_lines | select('match', '^(OK|MISSING) ') | list | length > 0)
+             else ['run unit:- login:- ' ~ ((audit_job_run.stderr | default('') | trim).splitlines() | last | default('no answer (rc=' ~ audit_job_run.rc ~ ')'))] }}
+        audit_job_ok: "{{ audit_job_run.stdout_lines | select('match', '^OK ') | list | length }}"
+      when: audit_job_run is not skipped and audit_job_env != 'none'
+
+    - name: a machine with no runner runs no job
+      ansible.builtin.debug:
+        msg: "FLEET-AUDIT NOT-APPLICABLE host={{ inventory_hostname }} item=job reason=no active github-runner unit"
+      when: audit_job_run is not skipped and audit_job_env == 'none'
+
+    - name: each job step missing
+      ansible.builtin.debug:
+        msg: >-
+          FLEET-AUDIT MISSING host={{ inventory_hostname }} item=job-{{ item.split(' ')[0] }} {{ item.split(' ')[1] | default('') }}
+          {{ item.split(' ')[2] | default('') }} install={{ audit_job_install.get(item.split(' ')[0], 'github-runners') }}
+          error={{ item.split(' ', 3)[3] | default('') }}
+      loop: "{{ audit_job_missing | default([]) }}"
+      loop_control: { label: "job-{{ item.split(' ')[0] }}" }
+      vars:
+        # the play that puts each step's tools and directories in place
+        audit_job_install: { rustup: "sdk-toolchain,github-runners", go: sdk-toolchain, cmake: runner-packages }
+
+    # ---- WSL2 / Windows unattended reliability (WSL machines only; windows-runners fixes any gap) ----
+    - name: the Windows side's unattended reliability (keepalive, SYSTEM watchdog, sleep/crash, Tailscale unattended, Windows OpenSSH)
+      ansible.builtin.command:
+        argv:
+          - bash
+          - -c
+          - |
+            set -u
+            [ -e {{ audit_wsl_interop | quote }} ] || { echo "WSL none"; exit 0; }
+            [ -x {{ audit_wsl_powershell | quote }} ] || { echo "MISSING wsl-interop powershell.exe not reachable at {{ audit_wsl_powershell }}"; exit 0; }
+            mid=$(tr -d ' \r\n' < {{ audit_wsl_machine_id_file | quote }} 2>/dev/null || true)
+            out=$(WSLENV=NOVA_AUDIT_MID NOVA_AUDIT_MID="$mid" timeout 60 {{ audit_wsl_powershell | quote }} -NoProfile -NonInteractive -NoLogo -EncodedCommand {{ audit_wsl_ps_encoded | quote }} </dev/null 2>&1 | tr -d '\r')
+            if ! printf '%s\n' "$out" | grep -qE '^(OK|MISSING) wsl-'; then
+              echo "MISSING wsl-probe $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-240)"
+              exit 0
+            fi
+            printf '%s\n' "$out" | grep -E '^(OK|MISSING) wsl-'
+      register: audit_wsl_run
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: audit_wsl and (nova_audit_wsl | default(nova_join_host is not defined) | bool)
+      vars:
+        audit_wsl_interop: "{{ github_runner_wsl_interop | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}"
+        audit_wsl_powershell: "{{ github_runner_wsl_powershell | default('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe') }}"
+        audit_wsl_machine_id_file: "{{ github_runner_wsl_machine_id_file | default('/etc/machine-id') }}"
+        audit_wsl_watchdog_dir: "{{ github_runner_wsl_watchdog_dir | default('C:\\nova-watchdog') }}"
+        audit_win_sshd_port: "{{ github_runner_win_sshd_port | default(2222) }}"
+        audit_wsl_ps_encoded: "{{ audit_wsl_ps_body | b64encode(encoding='utf-16-le') }}"
+        audit_wsl_ps_body: |
+          $ErrorActionPreference = 'Stop'
+          $WatchdogDir = '{{ audit_wsl_watchdog_dir }}'
+          $WinPort = {{ audit_win_sshd_port | int }}
+          $MachineId = "$env:NOVA_AUDIT_MID".Trim()
+          $wslExe = if (Test-Path -LiteralPath 'C:\Program Files\WSL\wsl.exe' -PathType Leaf) { 'C:\Program Files\WSL\wsl.exe' } else { 'C:\Windows\System32\wsl.exe' }
+          $psi = New-Object Diagnostics.ProcessStartInfo($wslExe, '--list --running --quiet')
+          $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.Encoding]::Unicode
+          $pr = [Diagnostics.Process]::Start($psi)
+          $outTask = $pr.StandardOutput.ReadToEndAsync()
+          if (-not $pr.WaitForExit(15000)) { try { $pr.Kill() } catch { }; 'MISSING wsl-keepalive wsl.exe --list timed out'; exit 0 }
+          $pr.WaitForExit()
+          $raw = $outTask.GetAwaiter().GetResult()
+          $distros = @($raw -split '\r?\n' | ForEach-Object { ("$_" -replace '\0', '').Trim() } | Where-Object { $_ })
+          $cfgPath = Join-Path $WatchdogDir 'config.json'
+          $distro = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { try { "$((Get-Content -Raw -LiteralPath $cfgPath | ConvertFrom-Json).distro)" } catch { '' } } else { '' }
+          if (-not $distro -and $MachineId) {
+            $distro = $distros | Where-Object { try { (Get-Content -LiteralPath "\\wsl.localhost\$_\etc\machine-id" -TotalCount 1 -ErrorAction Stop).Trim() -eq $MachineId } catch { $false } } | Select-Object -First 1
+          }
+          if (-not $distro -and $distros.Count -gt 0) { $distro = $distros[0] }
+          $kaName = if ($distro) { "WSL2 keepalive ($distro)" } else { '' }
+          $ka = if ($kaName) { Get-ScheduledTask -TaskPath '\' -TaskName $kaName -ErrorAction SilentlyContinue } else { $null }
+          if (-not $ka -or -not $ka.Settings.Enabled) { "MISSING wsl-keepalive task '$kaName' missing or disabled" }
+          else {
+            $kx = [xml](Export-ScheduledTask -TaskPath '\' -TaskName $kaName)
+            $ki = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $kaName -ErrorAction SilentlyContinue
+            $cmdText = "$($kx.Task.Actions.Exec.Command) $($kx.Task.Actions.Exec.Arguments)"
+            if ($ki -and $ki.LastTaskResult -eq 2147943785) {
+              'MISSING wsl-keepalive LastTaskResult=0x80070569 (SeBatchLogonRight missing for S4U)'
+            } elseif ("$($kx.Task.Principals.Principal.RunLevel)" -ne 'HighestAvailable') {
+              "MISSING wsl-keepalive RunLevel is $($kx.Task.Principals.Principal.RunLevel), want HighestAvailable"
+            } elseif ((Test-Path -LiteralPath 'C:\Program Files\WSL\wsl.exe' -PathType Leaf) -and $cmdText -notlike '*Program Files\WSL\wsl.exe*') {
+              'MISSING wsl-keepalive keepalive uses System32 stub instead of C:\Program Files\WSL\wsl.exe'
+            } else { 'OK wsl-keepalive' }
+          }
+          $wdName = if ($distro) { "WSL2 watchdog ($distro)" } else { '' }
+          $wd = if ($wdName) { Get-ScheduledTask -TaskPath '\' -TaskName $wdName -ErrorAction SilentlyContinue } else { $null }
+          $alertFile = Join-Path $WatchdogDir 'ALERT'
+          if (-not $wd -or -not $wd.Settings.Enabled) { "MISSING wsl-watchdog task '$wdName' missing or disabled" }
+          elseif ("$($wd.Principal.UserId)" -notin @('S-1-5-18', 'SYSTEM', 'NT AUTHORITY\SYSTEM')) { "MISSING wsl-watchdog principal is $($wd.Principal.UserId), want SYSTEM" }
+          elseif ("$($wd.Settings.ExecutionTimeLimit)" -in @('', 'PT0S')) { "MISSING wsl-watchdog ExecutionTimeLimit is $($wd.Settings.ExecutionTimeLimit) (unbounded)" }
+          elseif (Test-Path -LiteralPath $alertFile -PathType Leaf) { "MISSING wsl-watchdog ALERT active: $((Get-Content -LiteralPath $alertFile -TotalCount 1).Trim())" }
+          else { 'OK wsl-watchdog' }
+          $p1 = (& powercfg.exe /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 2>$null) -join "`n"
+          $p2 = (& powercfg.exe /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 2>$null) -join "`n"
+          if (($p1 -and $p1 -notmatch 'Current AC Power Setting Index:\s*0x00000000') -or ($p2 -and $p2 -notmatch 'Current AC Power Setting Index:\s*0x00000000')) {
+            'MISSING wsl-sleep AC standby or hibernate timeout is non-zero'
+          } else { 'OK wsl-sleep' }
+          $ar = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name AutoReboot -ErrorAction SilentlyContinue).AutoReboot
+          $wer = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' -Name DontShowUI -ErrorAction SilentlyContinue).DontShowUI
+          if ($ar -ne 1 -or $wer -ne 1) { "MISSING wsl-crash AutoReboot=$ar DontShowUI=$wer (want 1 and 1)" }
+          else { 'OK wsl-crash' }
+          $tsExe = 'C:\Program Files\Tailscale\tailscale.exe'
+          if (Test-Path -LiteralPath $tsExe -PathType Leaf) {
+            $dp = (& $tsExe debug prefs 2>$null) -join "`n"
+            $fd = try { [bool](($dp | ConvertFrom-Json).ForceDaemon) } catch { $false }
+            if (-not $fd) { 'MISSING wsl-tailscale-unattended Tailscale ForceDaemon is false (tailscale set --unattended)' }
+            else { 'OK wsl-tailscale-unattended' }
+          } else { 'OK wsl-tailscale-unattended' }
+          $sshd = Get-CimInstance Win32_Service -Filter "Name = 'sshd'" -OperationTimeoutSec 10
+          $cfgSsh = if (Test-Path -LiteralPath 'C:\ProgramData\ssh\sshd_config' -PathType Leaf) { [IO.File]::ReadAllText('C:\ProgramData\ssh\sshd_config') } else { '' }
+          $ak = 'C:\ProgramData\ssh\administrators_authorized_keys'
+          $fw = Get-NetFirewallRule -Name 'nova-fleet-winssh-tailscale' -ErrorAction SilentlyContinue
+          if (-not $sshd -or $sshd.StartMode -ne 'Auto' -or $sshd.State -ne 'Running') { 'MISSING wsl-winssh sshd service not Auto/Running' }
+          elseif ($cfgSsh -notmatch "(?m)^Port\s+$WinPort\s*$" -or $cfgSsh -notmatch '(?m)^PasswordAuthentication\s+no\s*$') { "MISSING wsl-winssh sshd_config lacks Port $WinPort or PasswordAuthentication no" }
+          elseif (-not (Test-Path -LiteralPath $ak -PathType Leaf) -or (Get-Item -LiteralPath $ak).Length -eq 0) { 'MISSING wsl-winssh administrators_authorized_keys missing or empty' }
+          elseif (-not (Get-Acl -LiteralPath $ak).AreAccessRulesProtected -or @((Get-Acl -LiteralPath $ak).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_.IdentityReference.Value }).Count -gt 0) { 'MISSING wsl-winssh administrators_authorized_keys ACL is not sealed to SYSTEM and Administrators' }
+          elseif (-not $fw -or $fw.Enabled -ne 'True') { 'MISSING wsl-winssh firewall rule nova-fleet-winssh-tailscale missing or disabled' }
+          else { 'OK wsl-winssh' }
+
+    - name: the Windows side's reliability gaps
+      ansible.builtin.set_fact:
+        audit_wsl_missing: >-
+          {{ audit_wsl_run.stdout_lines | default([]) | select('match', '^MISSING ')
+             | map('regex_replace', '^MISSING ', '') | list }}
+        audit_wsl_ok: "{{ audit_wsl_run.stdout_lines | default([]) | select('match', '^OK ') | list | length }}"
+      when: audit_wsl_run is not skipped
+
+    - name: each Windows reliability item missing
+      ansible.builtin.debug:
+        msg: >-
+          FLEET-AUDIT MISSING host={{ inventory_hostname }} item={{ item.split(' ')[0] }}
+          install=windows-runners fix="nova-fleet windows-runners -- -l {{ inventory_hostname }}"
+          error={{ item.split(' ', 1)[1] | default('') }}
+      loop: "{{ audit_wsl_missing | default([]) }}"
+      loop_control: { label: "{{ item.split(' ')[0] }}" }
+      when: audit_wsl_run is not skipped
+
+    - name: every gap, by name
+      ansible.builtin.set_fact:
+        audit_gaps: >-
+          {{ audit_missing | map(attribute='name') | list + (['memlock'] if (audit_memlock is defined and audit_memlock.gap) else [])
+             + (audit_job_missing | default([]) | map('regex_replace', '^(\S+).*$', 'job-\1') | unique | list)
+             + (audit_wsl_missing | default([]) | map('regex_replace', '^(\S+).*$', '\1') | unique | list) }}
+        audit_ok_all: >-
+          {{ (audit_ok | int) + (1 if (audit_memlock is defined and not audit_memlock.gap) else 0)
+             + (audit_job_ok | default(0) | int) + (audit_wsl_ok | default(0) | int) }}
+
+    - name: the machine's line
+      ansible.builtin.debug:
+        msg: >-
+          FLEET-AUDIT host={{ inventory_hostname }} login={{ audit_login }} arch={{ audit_arch }} ok={{ audit_ok_all }}
+          missing={{ audit_gaps | length }} not-applicable={{ audit_elsewhere | length + (1 if (audit_job_run is not skipped and audit_job_env == 'none') else 0) }}
+
+    # join --check installs nothing before the audit, so there a gap is what the real join would have to install
+    - name: a gap a join under --check would install first
+      ansible.builtin.debug:
+        msg: "FLEET-AUDIT WOULD-FAIL host={{ inventory_hostname }} missing={{ audit_gaps | join(',') }} (join --check installed nothing)"
+      when: audit_gaps | length > 0 and ansible_check_mode and nova_join_host is defined
+
+    - name: a machine with a gap fails by name
+      ansible.builtin.fail:
+        msg: >-
+          FLEET-AUDIT FAILED host={{ inventory_hostname }} missing={{ audit_gaps | join(',') }}
+          {{- '; run: nova-fleet windows-runners -- -l ' ~ inventory_hostname if (audit_wsl_missing | default([]) | length > 0) else '' }}
+      when: audit_gaps | length > 0 and not (ansible_check_mode and nova_join_host is defined)

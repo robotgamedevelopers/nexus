@@ -7,24 +7,38 @@ the code). Layer 1 (`models/store/StoreLock.tla`) keeps at most one writer on th
 sits on top of both: one handover runs at a time under `handover/`'s exclusive `flock`, writes durable synced stage
 records (`handover/state`) before acting, drains the running server's open turns up to its deadline, rolls back to
 `previous` when a target build fails to reach `SERVING`, and resumes deterministically from what is on disk after any
-cut.
+cut. An upgrade never interrupts a working AI (`docs/roadmap.sexp`, `t-takeover-no-interrupt`): a draining server
+exits only at a quiet point (no open turn, no starting driver, no background agent), withdraws the drain when work
+outlasts its deadline, and the handover is then deferred, never cutting the work, unless the operator passed
+`--interrupt`.
 
 ## What is modelled
 
 `<server dir>/handover` (`hf`, `hfd`, `hdir`, `hdirD`, `hpend`, `lock`), `builds/active`'s `(cur, prev)` pair, and the
-running server `srv` (`[b, draining, turn, late]`, where `LegacyBuild = 9` stands for a server from before `drain`).
+running server `srv` (`[b, draining, turn, agents, late]`, where `LegacyBuild = 9` stands for a server from before
+`drain`).
 
 Variables:
 
 | variable | what it is |
 |---|---|
-| `pc`, `verb`, `tgt`, `rtgt`, `rprev`, `didOwn`, `wf` | each actor's next step (matching `Options::hook` in C++) and its command's locals |
+| `pc`, `verb`, `tgt`, `rtgt`, `rprev`, `didOwn`, `wf` | each actor's next step (matching `Options::hook` in C++) and its command's locals; `verb` is `to`, `to!` (`--interrupt`) or `resume` |
 | `lock` | holder of `handover/`'s exclusive `flock`, or `None` |
 | `cur`, `prev` | `builds/active` current and previous build |
 | `hf`, `hfd` | files in `handover/`, now and as last `fsync`'d |
 | `hdir`, `hdirD`, `hpend` | directory entries in `handover/`, now, as last `fsync`'d, and pending changes since |
-| `srv` | running server: `b` (`0` down, `1..3`, or `LegacyBuild`), `draining`, `turn` (open turn), `late` (drain deadline passed) |
+| `srv` | running server: `b` (`0` down, `1..3`, or `LegacyBuild`), `draining`, `turn` (open turn or starting driver), `agents` (a background agent runs), `late` (drain deadline passed; stays set after a withdrawal until the next `drain`) |
+| `failed` | each command's outcome: `TRUE` once it ended with neither its target nor its previous build serving |
 | `ops`, `crashes`, `deaths`, `turns` | bounds |
+
+With `Agent = TRUE` a launchd agent whose job is `nexus-server supervise` runs the server (`src/server/launch_agent.h`),
+and a third process, `Sup` (`"sup"`), is its supervisor: whenever the handover lock is free and `handover/state` is
+left or no server runs (`SupStart`, `supervision.cpp` Check), it runs the steps of `handover resume`, forking the server
+itself as the agent's own job. The commands (`Actors`) never fork then (`Forks`): a start is `launchctl kickstart`, so
+`StartStep` and `StartRollback` release the lock to the supervisor and go to `"await"`, and `Await` waits, taking no
+step, until `handover/state` is gone (then the command reports what serves, or, if it had resumed another's handover
+first, takes the lock again and goes on with its own). `Agent = FALSE` is a machine with no agent, Linux, the agent's
+own job, or an agent whose job is `serve` (it serves at once, while the command waits under the lock, as a fork does).
 
 Actions, one per step of `Handover::Run` (`Options::hook`):
 
@@ -32,10 +46,13 @@ Actions, one per step of `Handover::Run` (`Options::hook`):
   (`.state-*` removed), `Inspect` (resumes any unfinished `handover/state` first so `previous` is never overwritten by
   a broken build; otherwise checks target and running server), `Unlock`;
 - stage transitions (`WriteState` through `.state-*` + `rename` -> `state`, then `SyncState` on `handover/`):
-  `wswitch`/`sswitch` -> `Switch`, `wdrain`/`sdrain` -> `DrainStep`, `wstart`/`sstart` -> `StartStep`,
-  `wrollback`/`srollback` -> `RollbackSwitch` -> `StartRollback`, and `ClearState`/`SyncClear`;
-- server and environment: `TurnOpen`, `TurnEnd`, `DrainLate`, `SrvDrainExit`, `Die` (`SIGKILL`: OS lock released, disk
-  unchanged), `Crash` (all processes end, server down, unsynced bytes/directory ops subsetted).
+  `wswitch`/`sswitch` -> `Switch`, `wdrain`/`sdrain` -> `DrainStep` (asks) -> `DrainWait` (polls; on a withdrawal
+  defers to `wrollback` or `clear`, or with `to!` stops), `wstart`/`sstart` -> `StartStep`,
+  `wrollback`/`srollback` -> `RollbackSwitch` -> `StartRollback`, and `ClearState`/`SyncClear`; with `Agent`, `Await`
+  and `SupStart`;
+- server and environment: `TurnOpen`, `TurnEnd`, `AgentsStart`, `AgentsEnd`, `DrainLate`, `SrvDrainExit` (at a quiet
+  point: `server/drain.h` `drainVerdict`), `Withdraw` (work still running past the deadline), `Die` (`SIGKILL`: OS
+  lock released, disk unchanged), `Crash` (all processes end, server down, unsynced bytes/directory ops subsetted).
 
 Properties:
 
@@ -48,18 +65,22 @@ Properties:
 | `StateValid` | invariant | every `handover/state` on disk is whole, names a `Tested` target, and keeps a working rollback build (`(Tested \ Broken) \cup {0}`) |
 | `IdleCurrentWorks` | invariant | whenever no handover is active and `~HasState`, `cur` is a working tested build |
 | `DrainCutsOnlyLate` | action | a non-legacy server with an open turn stops for handover only once its drain deadline has passed |
-| `StopOnlyLegacy` | action | an non-draining server stops without a crash only when it is `LegacyBuild` |
+| `StopOnlyLegacy` | action | a non-draining server stops without a crash only when it is `LegacyBuild`, or one whose drain was withdrawn that `--interrupt` stops |
+| `NeverCutsWork` | action | a non-legacy server holding work (open turn, starting driver, background agent) is never stopped without a crash, except by an actor running `to!` (`--interrupt`) |
 | `HandoverEnds` | temporal | every handover or resume begun returns to `"idle"` |
-| `AlwaysRecoversToServing` | temporal | cut anywhere (`Die` or `Crash`, target working or broken, turn open or not), `handover resume` brings a working tested build to `SERVING`, clears `handover/state`, and leaves `cur = srv.b` |
+| `StartServes` | temporal | a command that reaches `"start"` (with a working target, or a previous build to roll back to) ends without `failed`: its target or its previous build serves. A command killed or cut by a crash does not fail; resume finishes it |
+| `AlwaysRecoversToServing` | temporal | cut anywhere (`Die` or `Crash`, target working or broken, turn open or not), `handover resume` brings a working tested build to `SERVING`, clears `handover/state`, and leaves `cur = srv.b`, or work keeps running on the build serving (a deferral) |
 
 ## Instances
 
 | config | what | when | result |
 |---|---|---|---|
-| `Handover.cfg` | two actors, builds `{1, 2, 3}`, tested `{1, 2}`, broken `{2}`, death + crash + open turn | per commit | pass: 8,255 distinct states, 4 s on 4 workers |
-| `HandoverCutResume.cfg` | `a1` hands over to any build and may die or crash anywhere; `a2` runs `resume` (`AlwaysRecoversToServing`) | per commit | pass: 1,594 distinct states, 3 s on 4 workers |
-| `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | per commit | pass: 1,764 distinct states, 5 s on 4 workers |
-| `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two turns | nightly | pass: 89,535 distinct states, 7 s on 8 workers |
+| `Handover.cfg` | two actors, builds `{1, 2, 3}`, tested `{1, 2}`, broken `{2}`, death + crash + one piece of work (a turn or background agents) | per commit | pass: 22,290 distinct states, 2 s on 4 workers |
+| `HandoverCutResume.cfg` | `a1` hands over (`to` or `to!`) to any build and may die or crash anywhere; `a2` runs `resume` (`AlwaysRecoversToServing`) | per commit | pass: 2,624 distinct states, 1 s on 4 workers |
+| `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | per commit | pass: 2,408 distinct states, 1 s on 4 workers |
+| `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | per commit | pass: 153,698 distinct states, 92 s on 4 workers |
+| `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
+| `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
 
 ## Reversed witnesses
 
@@ -67,32 +88,44 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 
 | witness | the break | property | states |
 |---|---|---|---|
-| `HNoLock` | `handover/`'s `flock` is skipped | `OneHandover` | 9 |
-| `HNoSync` | `.state-*` and `handover/` are not synced before acting | `IdleCurrentWorks` | 45 |
-| `HInMemoryOnly` | stages are kept in memory without `handover/state` | `IdleCurrentWorks` | 21 |
-| `HOverwritePrev` | a new `handover <hash>` overwrites an unfinished `handover/state` instead of resuming it first | `StateValid` | 794 |
-| `HNoRollback` | a failed target build clears `handover/state` without rolling back to `previous` | `IdleCurrentWorks` | 29 |
-| `HStopCutsTurn` | non-legacy server stopped immediately instead of draining open turns | `DrainCutsOnlyLate` | 76 |
-| `HStopIdleNonLegacy` | non-legacy server stopped without `drain` | `StopOnlyLegacy` | 20 |
-| `HNoDrainDeadline` | draining server waits forever for a hung turn | `HandoverEnds` | 83 |
-| `HUntestedTarget` | untested build accepted by `handover` | `CurrentTested` | 17 |
-| `HServeBroken` | broken build allowed to reach `SERVING` | `NeverServesBroken` | 26 |
-| `HResumeIgnoresState` | `resume` ignores `handover/state` after a cut | `AlwaysRecoversToServing` | 108 |
+| `HNoLock` | `handover/`'s `flock` is skipped | `OneHandover` | 15 |
+| `HNoSync` | `.state-*` and `handover/` are not synced before acting | `IdleCurrentWorks` | 78 |
+| `HInMemoryOnly` | stages are kept in memory without `handover/state` | `IdleCurrentWorks` | 38 |
+| `HOverwritePrev` | a new `handover <hash>` overwrites an unfinished `handover/state` instead of resuming it first | `StateValid` | 1,715 |
+| `HNoRollback` | a failed target build clears `handover/state` without rolling back to `previous` | `IdleCurrentWorks` | 51 |
+| `HStopCutsTurn` | non-legacy server stopped immediately instead of draining open turns | `DrainCutsOnlyLate` | 172 |
+| `HStopIdleNonLegacy` | non-legacy server stopped without `drain` | `StopOnlyLegacy` | 34 |
+| `HNoDrainDeadline` | draining server waits forever for a hung turn | `HandoverEnds` | 188 |
+| `HUntestedTarget` | untested build accepted by `handover` | `CurrentTested` | 28 |
+| `HServeBroken` | broken build allowed to reach `SERVING` | `NeverServesBroken` | 46 |
+| `HResumeIgnoresState` | `resume` ignores `handover/state` after a cut | `AlwaysRecoversToServing` | 160 |
+| `HCutAtDeadline` | the server before no-interrupt: a draining server exits at its deadline whatever work runs | `NeverCutsWork` | 196 |
+| `HIgnoresAgents` | the server before no-interrupt: the drain counts only the open turn, so background agents are killed | `NeverCutsWork` | 213 |
+| `HDeferStops` | a handover without `--interrupt` stops a server whose drain was withdrawn | `NeverCutsWork` | 201 |
+| `HHoldLockStart` | the code before 2026-11-29 (the studio, 2026-11-28): with `Agent`, the command kicks the agent and awaits `SERVING` holding the lock, so the supervisor never starts anything; the start times out, the rollback's start times out, the command fails, and only then does the supervisor roll back | `StartServes` | 65 |
 
 ## The code bound to the model
 
 `HandoverTrace.tla` checks traces of `src/server/handover.cpp` emitted by `tests/server/handover_walk.cpp` over real
-`Builds` folders and real `PosixFs` files and `flock`s. Accepted (`TraceUnfinished` violated at the final record): seeds
-`1`, `2`, `3` at 600 steps (`tlc_handover_trace_seed_*`). Rejected (`pass`, no behaviour reaches the end): all 8 C++
-faults (`tlc_handover_trace_*_rejected`):
+`Builds` folders and real `PosixFs` files and `flock`s. The walk's simulated server takes its drain decision from the
+server's own `drainVerdict` (`src/server/drain.h`), and its handovers run `to` and `to!` (`--interrupt`). Accepted
+(`TraceUnfinished` violated at the final record): seeds `1`, `2`, `3`, `9` at 600 steps (`tlc_handover_trace_seed_*`;
+seed 1 has a withdrawal, seed 9 four), and the same seeds with `--agent` (`tlc_handover_trace_agent_seed_*`, `TAgent`):
+a third thread runs the agent's supervisor `sup` (`resume()` whenever `SupStart` allows it), and a1's and a2's starts
+only kick it (`StartReply::Delegated`), so every trace has `await` and `sup_start` steps and `sup` forking target and
+rollback builds. Rejected (`pass`, no behaviour reaches the end): all 12 C++ faults (`tlc_handover_trace_*_rejected`):
 
-| fault | seed | states matched | where the trace leaves the model |
+| fault | seed | distinct states | where the trace leaves the model |
 |---|---|---|---|
-| `no-lock` | 1 | 3 | first `lock` step: kernel `flock` probe sees `none` |
-| `allow-untested` | 1 | 11 | `inspect` accepts untested build 3 |
-| `no-sync` | 1 | 28 | `wswitch` skips `sswitch` |
-| `in-memory-only` | 1 | 28 | `wswitch` writes no `handover/state` |
-| `stop-cuts` | 1 | 36 | `drain` stops non-legacy server instead of draining |
-| `no-rollback` | 1 | 73 | failed start of broken build skips `wrollback` |
-| `serve-broken` | 1 | 73 | broken build answers `SERVING` |
-| `overwrite-prev` | 2 | 84 | `inspect` on `to` ignores unfinished `handover/state` |
+| `no-lock` | 1 | 2 | first `lock` step: kernel `flock` probe sees `none` |
+| `allow-untested` | 1 | 8 | `inspect` accepts untested build 3 |
+| `no-sync` | 1 | 42 | `wswitch` skips `sswitch` |
+| `in-memory-only` | 1 | 42 | `wswitch` writes no `handover/state` |
+| `stop-cuts` | 1 | 534 | `drain` stops non-legacy server instead of draining |
+| `no-rollback` | 1 | 97 | failed start of broken build skips `wrollback` |
+| `serve-broken` | 1 | 97 | broken build answers `SERVING` |
+| `overwrite-prev` | 2 | 27 | `inspect` on `to` ignores unfinished `handover/state` |
+| `cut-at-deadline` | 1 | 536 | the server exits (`srv_exit`) past its deadline with work running |
+| `agents-ignored` | 7 | 286 | the server exits (`srv_exit`) while a background agent runs |
+| `defer-stops` | 8 | 159 | `drain_wait` of a plain `to` stops the server after its `withdraw` |
+| `hold-lock-start` (`--agent`) | 1 | 179 | `start` kicks the agent but keeps the lock instead of going to `await` |

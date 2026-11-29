@@ -92,11 +92,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down open the linked-account picker and highlight the previous or next
-account. Up and Down continue through the list, wrapping at either end. Enter confirms the highlighted account.
-Clicking a row confirms that account directly. Escape cancels and keeps the overlay and draft open. A change of
-AI, session, current account or connection dismisses the picker. If the server reorders its accounts, the
-highlight follows the same account ID. The server validates an exact account selection before applying it.
+On an AI tab, Command-Up and Command-Down scroll to the transcript edges. The default `account_switch_keys` map binds ArrowUp to -1 and ArrowDown to 1. With an empty prompt or output focus, these cycle through signed-in accounts in roster order for the current session. In a populated, focused prompt they move the caret. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -107,8 +103,8 @@ The stock Starlark window program reads two optional maps from the fork’s clie
 
 ```json
 {
-  "account_picker_shortcuts": {"Command+ArrowUp": "previous", "Command+ArrowDown": "next"},
-  "account_picker_keys": {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}
+  "account_picker_shortcuts": {},
+  "account_picker_keys": {"ArrowUp": "previous", "ArrowDown": "next", "Command+ArrowUp": "previous", "Command+ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}
 }
 ```
 
@@ -182,6 +178,11 @@ window["account_items"] = [{"text": "Continue", "action": action}]
 window["shortcuts"].append(["Command+K", "account_action", action])
 ```
 
+The account, model and effort selectors take focus within the active tab. The default
+`message_card.backdrop_opacity` is 0.5. Opening a selector clears the output selection
+and hides the prompt caret. Up and Down move the highlight, Enter confirms and Escape
+returns to the draft. The tab strip stays available while a selector is open.
+
 The returned `message_card` controls heading size, card fill, radius, `selected_fill`, `selected_ink`
 and `email_weight`. Set `row_height`, `row_gap` and `heading_gap` in multiples of the active body
 line height. `selector_width_em` fixes the selector width in body-font units (default 16).
@@ -213,7 +214,15 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws across the transcript's width. A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+
+`/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
+handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
+window keeps what a quit would lose: every AI tab's unsent draft and held message (through the kept drafts), the
+selected tab, the layout and the terminals, whether the overlay showed, and a normal window's place. The old window
+ends only once the new one is up; if the new one cannot start, the old one stays and says why. An applied bundle from
+before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. Not
+supported on Windows and iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active
@@ -291,7 +300,7 @@ nonempty strings of at most 256 bytes). It never hides user messages, AI replies
 routine authentication and account-switch history, including expired sign-in attempts. Visible app responses use
 left-aligned dark bubbles with white text and the shared Markdown renderer, including `/help`, `/info` and setting confirmations.
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the
-hidden history. In `transcript_style`, `"tool_prompts": {"Bash": "$ "}` displays Bash activity as a selectable monospace command. Each key matches the tool name exactly. An empty map preserves the original tool labels. Apply the client policy to see the changes in a running window.
+hidden history. In `transcript_style`, `"tool_prompts": {"Bash": "$ "}` displays Bash activity as a selectable monospace command. Each key matches the tool name exactly. With both `tool_previews` and `tool_prompts` empty, entries use their original tool labels. Apply the client policy to see the changes in a running window.
 
 `tool_inks` maps exact tool names to `#RRGGBB` colors, overriding `command_ink` for those tools. The shipped profile
 uses dark purple (`#aa79dd`) for Edit, MultiEdit, Write, apply_patch and ApplyPatch; shell commands remain orange.
@@ -306,7 +315,7 @@ The Starlark `window` result accepts these color settings, also available in the
 | `transcript_style.fill` | Sent message bubbles and tool blocks |
 | `transcript_style.panel_fill` | Output panel (defaults to the tab strip fill) |
 | `transcript_style.command_ink` | AI tool activity, including shell commands |
-| `transcript_style.link_ink` | HTTP and HTTPS links (defaults to the selected tab fill) |
+| `transcript_style.link_ink` | HTTP and HTTPS links in the bubbles, the tool lines and the prompt as it is typed (defaults to the selected tab fill) |
 | `transcript_style.code_fill` | Rounded background behind inline code |
 | `transcript_style.code_ink` | Inline code text (defaults to the speaker’s color) |
 | `prompt_style.fill` | Prompt input background |
@@ -490,9 +499,17 @@ and model settings. Compaction releases the provider session and starts the next
 Nexus's bounded transcript handoff. Both context operations require an idle conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
+`/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
+
+`/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
+the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and
+stops its own loop, as Command-Q does: no message goes to the server or any AI, and the server, its
+drivers, sessions and services keep running. It works while signed out.
+
 ### Conversation commands and the activity indicator
 
 The server handles `/info` and `/model [model [effort]]` in the conversation Starlark module.
+A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
 A combined selection returns one `set_model` operation with `text` and an optional `effort`.
 Both settings share a durable commit. Submitting bare `/model` or `/effort` in the window
 opens the centered selector. Arrow keys move the highlight, Enter applies it and Escape restores
@@ -522,9 +539,7 @@ disables the sweep and collapse. Both the overlay and opaque windows request HDR
 
 Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript.
 
-Read tool calls display the path alone through `transcript_style.tool_prompts.Read = ""`. File tools, including Read,
-Edit and Write, use the purple entries in `transcript_style.tool_inks`; this map takes precedence over the legacy
-`read_path_ink` fallback.
+The shipped `transcript_style.tool_previews` displays file operations with an action and filename, tool lookups with the selected name, and task controls with a short label. A tail monitor shows the filename it watches. The stored tool summary keeps the original details.
 
 For a single active cell, `transcript_style.scanner_pulse_floor` sets the dimmest part of the pulse (0–1, default 0.12).
 
@@ -549,9 +564,23 @@ Set `hold_on_enter` for client-side message staging. Enter holds the current dra
 
 Pasting a file, clipboard image, or at least 4096 bytes of text into an AI prompt inserts a compact filename or byte count. The contents are held in client memory until send. Releasing the bubble uploads each attachment over SSH to the server helper `~/.local/bin/nexus-receive` (Python 3 and Git). The helper resolves the AI’s configured instance and stores the bytes under `incoming/<unique directory>/<original basename>` inside its working directory. The AI receives that relative path. Clipboard images use `pasted-image.png` and text uses `pasted.txt`. The client accepts up to 32 MiB per attachment and 128 MiB staged across tabs. An interrupted upload keeps the bubble available to retry during the current run.
 
+A pasted image reaches the AI as an image. The AI's driver reads each `incoming/<24 hex digits>/<name>` path the prompt names, from its own working directory alone (a regular file of one name, not through a symlink), and gives each that is a PNG, JPEG, GIF or WebP by its bytes to the harness as an image with the prompt, the path kept in the text: Claude as an image block, Codex as an image input, Antigravity and Grok as an ACP image when the agent says it takes images. An image past 3.75 MiB, past 8000 pixels a side, damaged, or past 20 in one prompt, and every image for a harness that takes none (Muse), is not attached: the prompt tells the AI its path and why, and the person sees a notice saying the same. The upload needs the repository's `tools/nexus-receive` on the server login's PATH; an older copy that reads `friends.json` refuses every upload with `nexus-receive: Command '['git', ... 'HEAD:friends.json']' returned non-zero exit status 128`, and the window shows that line.
+
+### Images in replies
+
+An AI's reply that holds a Markdown image of an absolute path, `![what](/dir/file.png)`, shows the image in its place in the conversation. The window may run on another machine, so it never reads its own disk: it asks the server, over the same ssh the link's bootstrap uses, with `nexus-server reply-image <session> <path>`, and at most two at once. The server answers only for a session it holds whose AI works on its machine, and reads the file only:
+
+- from under that session's working directory (its ais.json instance's `dir`), with every symlink resolved, the opened file's own path checked again, and nothing escaping it;
+- never from the home's `.nexus`, `.ssh`, `.config`, `Library`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.claude`, `.claude.json`, `.codex`, `.gemini`, `.grok`, `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc` or `.local/share/keyrings`, from an ais.json `limit_keeps_out` directory, or from another AI's directory inside this one;
+- when the path is absolute, at most 4096 bytes, with no control character and no `.`, `..` or empty part;
+- when it is a regular file of one name (no hard links, no FIFO or folder) of at most 10 MiB;
+- when its bytes are a PNG, JPEG, GIF or WebP image (by its magic bytes, never its name), at most 8192 pixels a side and 32 million pixels. SVG is never shown: it can carry script and fetch other files.
+
+The window checks the bytes again when they arrive, shows at most eight images a reply and holds at most 64 MiB of them, letting go of the least recently drawn. An image that is not shown says why in its place, in one line: what the server refused and its reason, bytes that were no image, the server unreachable after three tries, or a server too old to send images. Only an AI's own reply shows images; a path in a person's message or another AI's bus message stays words. Nothing here shows the person what the AI could not already show: the AI can read every file under its working directory and could put its bytes in a reply as text. The window's record of the images is `src/reply_images.h`, modelled in `models/ReplyImages.tla`; the reading is `src/server/reply_image.h`.
+
 The optional `sounds` entries `open`, `close`, `dialog`, `confirm`, `cancel`, and `ready` use the same chirp fields. The client remembers /quiet across launches. /quiet off and /loud restore sound.
 
-Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes them globally.
+Copying selected transcript text clears its highlight and plays `sounds.copy`. All cues pass through the client audio player, where `/quiet` mutes cues for the selected session and account.
 
 In an AI chat, `transcript_scroll_keys` maps key chords to `top`, `bottom`, `page_up` or `page_down`. Control-Up and Control-Down snap to the oldest and newest displayed output. Page Up and Page Down move one viewport. The prompt retains focus.
 
@@ -564,9 +593,11 @@ values for the `ui_*` groups are generated from the shipped JSON at build time, 
 not require maintaining a second list in C++.
 
 The server also handles `app.notice`: input `{kind, ...named_fields}` produces a JSON string for command acknowledgements.
-The shipped `client/window.star` formats `/help`; `server/conversation.star` formats `/info`, model/effort lists,
+The shipped `client/window.star` formats `/help`; `server/conversation.star` formats `/info`, `/usage` (last reported included usage by harness and subscription account), model/effort lists,
 setting acknowledgements and goal status as Markdown. Native state changes and validation remain authoritative.
 
 The client window operation `["select_prompt", "start"|"end"]` extends the focused AI prompt selection to the corresponding document edge, retaining its anchor. It does nothing outside a focused AI prompt or during input-method composition.
 
 The connection presentation uses `ui_text.connecting_label` ("Connecting to nexus"), `ui_style.connecting_text_size` (56), and `ui_colors.connecting_ink` (white). While the link is connecting, it replaces the dashboard waiting captions with one centered label. It shares the prompt cursor's HDR pulse settings and respects reduced motion and display headroom. Connection failures retain their actionable diagnostics.
+
+The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3). Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down and Escape to `previous`, `next` and `dismiss` while an AI paragraph is selected.

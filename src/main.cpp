@@ -24,11 +24,12 @@
 // screenshot show one after a command has printed. The terminal tabs open at quit come back at launch, in their order,
 // each a new login shell in the directory its shell last worked in (tab_order.h).
 //
-// The first tab is always the sprint tab: nova-sprint's served board (board.h), at the address in the sprint's record
-// (sprint.h) or the client config's sprint-url (client_home.h). The AI tabs are the server's AIs (frame_host.h
+// The first tabs are the server's dashboards (sync/dashboards.h), one tab each, labelled with its name; with none, there is
+// no dashboard tab. A dashboard's tab shows the page at the address the server gives for it (board.h, frame_host.h
+// takeDashboards); the window looks up no address itself. The AI tabs are the server's AIs (frame_host.h
 // takeAIs), in the order the person last left them. The window opens on the tab selected when it last quit
-// (tab_order.h), or the sprint tab if that tab is gone or nothing is saved; --tab N opens tab N, and a screenshot
-// without --tab shows the sprint tab. The text scale (Command-plus and Command-minus) is saved as it changes and comes
+// (tab_order.h), or the first tab if that tab is gone or nothing is saved; --tab N opens tab N, and a screenshot
+// without --tab shows the first tab. The text scale (Command-plus and Command-minus) is saved as it changes and comes
 // back at launch.
 // --backdrop draws the screenshot see-through,
 // as the overlay is, over coloured stripes in place of the screen behind it.
@@ -66,6 +67,8 @@
 #include <sstream>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
+#include <map>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -96,6 +99,7 @@
 #include "board.h"
 #include "client_home.h"
 #include "client_lock.h"
+#include "client_restart.h"
 #include "client_lock_platform.h"
 #include "window_lock.h"
 #include "font_prefetch.h"
@@ -140,6 +144,11 @@
 #include "sync/wire.h"
 #endif
 
+#if defined(__APPLE__)
+#include "client_reload.h"
+#include "pr/ui_records.h"
+#endif
+
 namespace {
 
 using namespace nexus;
@@ -157,6 +166,21 @@ struct App {
     Model* model = nullptr;
     View view;
     UiAudio audio;
+    std::map<std::string, bool> sessionQuiet;
+    std::string soundServer;
+    bool defaultQuiet = false;
+    std::string soundKey() const {
+        const auto scope = host.soundScope();
+        return scope.empty() ? std::string{} : soundServer + " " + scope;
+    }
+    void play(const Chirp& cue) {
+#if !defined(_WIN32)
+        if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
+#endif
+        const auto it = sessionQuiet.find(soundKey());
+        audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
+        audio.play(cue);
+    }
     Look look;
     PrFontSet* fonts = nullptr;
     bool overlay = true;            // the overlay window; --windowed gives a normal window
@@ -178,7 +202,7 @@ struct App {
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
     // The sign-in page and the board's links, opened in the system's browser off the frame thread, open() to close().
     std::unique_ptr<UrlOpener> urls;
-    std::function<SprintBoardAddress()> findBoard; // the board's address; unset, the sprint's (board.h)
+    bool statePages = true;         // false with --state: a screenshot of a state file loads no dashboard's page
     unsigned bench = 0;     // with --bench, frames to draw back to back before stopping
     FrameStats stats;
     FrameTrace frameTrace;
@@ -192,6 +216,10 @@ struct App {
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
     FrameHost host;
+#if defined(__APPLE__)
+    ClientReload reload;
+    const ClientModule* module = nullptr;
+#endif
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
     // Only the explicit --locked screenshot fixture owns a lock. A live client uses the signed-in OS session.
@@ -206,6 +234,15 @@ struct App {
     std::unique_ptr<LockEvents> lockEvents;     // the events Prax does not report, from start()
 #if NEXUS_LIVE_LINK
     std::unique_ptr<LinkPort> link;
+#endif
+#if !defined(_WIN32)
+    // /restart (client_restart.h). The old window's side: the rules over this process's ports, and the new window
+    // it started. The new window's side: its end of the socket, and what the old window showed.
+    std::unique_ptr<ClientRestart> restart;
+    std::unique_ptr<RestartChild> restartChild;
+    RestartParent restartFrom;
+    std::optional<RestartState> restored;
+    double restartShowUntil = 0;
 #endif
 };
 
@@ -226,6 +263,10 @@ constexpr uint64_t kPolicyCheckTag = 3;
 // The client lock's idle check (ClientLock::tick), and how often it runs: a window locks within this of its timeout.
 constexpr uint64_t kLockTickTag = 4;
 constexpr uint64_t kClockTickTag = 5;
+// /restart: the old window's poll of the new one, and the new window's wait for the old one to end before it shows.
+constexpr uint64_t kRestartTag = 6;
+constexpr uint64_t kRestartShowTag = 7;
+constexpr double kRestartPollSeconds = 0.05;
 constexpr double kLockTickSeconds = 5;
 // How long after a show the overlay must have the keyboard. Not measured: Prax gives an overlay the keyboard within
 // prAppWindowFocus, so this only has to outlast the frames that report it (a guess, as the earlier code's was).
@@ -247,8 +288,10 @@ double lockNow() {
 
 // Does what the overlay's rules answered. Show covers the screen with the window, shows it and gives it the keyboard
 // (prAppWindowFocus shows a hidden window first, and gives an overlay the keyboard without activating nexus), then
-// checks after kKeyCheckSeconds that it has the keyboard.
-void carryOut(App& a, OverlayAct act) {
+// checks after kKeyCheckSeconds that it has the keyboard. Hide hides it and, on macOS, gives the keyboard back to the
+// app the person was in when the overlay showed, if the overlay held the keyboard and the hide is no `handOff` to the
+// browser (overlay.h overlayReturnsFocus, platform.h returnOverlayFocus).
+void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (act == OverlayAct::None || a.window == nullptr)
         return;
     PrAppWindow* window = prStudioWindowAppWindow(a.window);
@@ -259,6 +302,7 @@ void carryOut(App& a, OverlayAct act) {
     if ((act == OverlayAct::Hide) == bool(prAppWindowIsVisible(window))) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
 #endif
     if (act == OverlayAct::Hide) {
+        a.host.secrets.closeVault();
         PrSurface focusSurface{};
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, false, false);
@@ -267,8 +311,17 @@ void carryOut(App& a, OverlayAct act) {
         a.boardRevealStep.reset();
         a.view.accountPicker.reset();
         prAppTimerCancel(app, kKeyCheckTag);
-        if (prAppWindowIsVisible(window)) a.audio.play(a.view.windowApp.surface.closeChirp);
+        if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
+        // Read before the hide, which takes the keyboard from the window.
+        const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
         prAppWindowSetVisible(window, false);
+#if NEXUS_MACOS
+        if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
+            returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
+#else
+        (void)hadKeyboard;
+        (void)handOff;
+#endif
         return;
     }
 #if NEXUS_MACOS
@@ -276,11 +329,14 @@ void carryOut(App& a, OverlayAct act) {
     if (a.lock && !a.lock->requestReveal(lockNow())) return;
 #endif
     PrSurface surface{};
+#if NEXUS_MACOS
+    if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
+#endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
     if (!prAppWindowIsVisible(window)) {
-        if (!a.view.lockScreen && a.board && a.model->tab_count() && a.model->tab(a.model->active()).kind == TabKind::Sprint)
+        if (!a.view.lockScreen && a.board && a.model->tab_count() && a.model->tab(a.model->active()).kind == TabKind::Dashboard)
             a.board->prepare({});
         a.preparingReveal = true;
         a.revealFrameReady = false;
@@ -478,7 +534,7 @@ bool open(void* context, PrStudioWindow* window) {
 #ifdef __APPLE__
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
-        trackForegroundPriority(surface, a.view.hide, a.view.windowApp.surface.flags.foreground_priority);
+        trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
 #endif
     const auto power = prAppPower(prStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;
@@ -524,15 +580,13 @@ bool open(void* context, PrStudioWindow* window) {
     const auto logLine = [](const std::string& line) { std::fprintf(stderr, "nexus: %s\n", line.c_str()); };
     const auto openExternal = [&a](const std::string& url) {
         // A requested browser/sign-in handoff deliberately releases focus before launching another app.
-        if (a.overlay) carryOut(a, OverlayAct::Hide);
+        if (a.overlay) carryOut(a, OverlayAct::Hide, true);
         a.urls->open(url);
     };
     board.open = openUnlessLocked(openExternal, lockedNow, logLine);
-    // Linked to a server: the board it says it serves, and this window's own lookup only if it says none.
-    board.fromServer = a.link != nullptr;
     if (a.overlay)
         board.visible = [&a] { return overlayVisible(a); };
-    if (clientConfig().sprintEnabled) a.board = std::make_unique<PraxBoard>(board);
+    a.board = std::make_unique<PraxBoard>(board);
     a.view.board = a.board.get();
     a.host.terminals = a.terminals.get();
     a.host.board = a.board.get();
@@ -541,7 +595,7 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.copy = [&a](const std::string& text) {
         if (!a.window || prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
                 {text.data(), text.size()}) != PrStatus_Ok) return false;
-        a.audio.play(a.view.windowApp.surface.copyChirp);
+        a.play(a.view.windowApp.surface.copyChirp);
         return true;
     };
     a.view.paste = [&a] {
@@ -554,8 +608,11 @@ bool open(void* context, PrStudioWindow* window) {
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
     // shows from the start, so it may claim now.
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
-    a.view.playChirp = [&a](const Chirp& cue) { a.audio.play(cue); };
+    a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
     a.host.signIn.openUrl = openExternal;
+#if NEXUS_LINK && !defined(_WIN32)
+    a.host.signIn.forwardPage = forwardSignInPage;
+#endif
     // Return or a click on the lock screen asks the system again.
     a.view.unlock = [&a] { if (a.lock) a.lock->ask(); };
     if (!a.overlay && (!a.lock || a.lock->drawsContent())) {
@@ -563,12 +620,29 @@ bool open(void* context, PrStudioWindow* window) {
     }
     setBudget(a, prStudioWindowApp(window));
     a.wakeApp = prStudioWindowApp(window);
+#if defined(__APPLE__)
+    a.reload.start([&a] { if (auto* app = a.wakeApp.load()) prAppWake(app); });
+#endif
     prAppWake(prStudioWindowApp(window));   // a link that changed before the window opened
     // A window that is not an overlay shows from the start: it asks the owner now.
     if (!a.overlay) {
         a.lockInbox->app = prStudioWindowApp(window);
         if (a.lock) a.lock->ask();
     }
+#if !defined(_WIN32)
+    // A restarted normal window stands where the old one stood, then tells it that it is up (client_restart.h).
+    if (!a.overlay && a.restartFrom.restarting()) {
+        auto* appWindow = prStudioWindowAppWindow(window);
+        if (a.restored && a.restored->havePosition) {
+            if (a.restored->width && a.restored->height)
+                prAppWindowSetExtent(appWindow, PrUVec2{a.restored->width, a.restored->height});
+            const PrAppDisplayPosition place{PrAppDisplayId(a.restored->display), PrVec2{a.restored->x, a.restored->y}};
+            prAppWindowSetPosition(appWindow, &place);
+        }
+        a.restartFrom.ready();
+        a.restartFrom.close();
+    }
+#endif
     return true;
 }
 
@@ -585,10 +659,14 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
         a.terminals->readDirectories();
     }
     a.host.keepTerminals();
+#if defined(__APPLE__)
+    a.reload.stop();
+#endif
     a.wakeApp = nullptr;
     a.window = nullptr;
     a.view.paste = nullptr;
     a.view.openLink = nullptr;
+    a.host.signIn.lost();
     a.host.signIn.openUrl = nullptr;
     a.host.ui = nullptr;
     a.host.board = nullptr;
@@ -621,11 +699,25 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.hitch.begin();
     // The idle check before the frame is built, so that a frame after the timeout is the lock screen's.
     if (a.lock) a.lock->tick(lockNow());
-    a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+#if defined(__APPLE__)
+    if (const auto* next = a.reload.current(); next != a.module) {
+        a.module = next;
+        prUiForget(prStudioWindowKit(window)->ui, &a.look);
+        a.view.tabWidths.clear();
+        a.view.items.clear();
+        std::fprintf(stderr, "nexus: applied native client module %.12s\n", next->revision);
+    }
+    if (a.module) {
+        a.module->begin(a.host, prStudioWindowKit(window), a.fonts, f->time, f->display);
+    } else
+#endif
+    {
+        a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+    }
     if (a.preparingReveal) {
         // A locked window shows the lock screen alone: it waits for no page.
         const bool sprint = !a.view.lockScreen && a.board && a.model->tab_count() &&
-            a.model->tab(a.model->active()).kind == TabKind::Sprint;
+            a.model->tab(a.model->active()).kind == TabKind::Dashboard;
         a.revealFrameReady = !sprint || (a.boardRevealStep && a.board->readyToReveal(*a.boardRevealStep));
         return;
     }
@@ -689,10 +781,22 @@ bool start(void* context, PrStudioApp* studio) {
         // The one launch failure the person must be told: on Windows nexus has no terminal, so a message box says it.
         showLaunchError(line);
     } else {
-        a.audio.play(a.view.windowApp.surface.startupChirp);
+        a.play(a.view.windowApp.surface.startupChirp);
     }
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
+    // A restart is the exception: the overlay shows again if it showed, once the old window has ended.
+#if !defined(_WIN32)
+    if (a.restartFrom.restarting()) {
+        a.restartFrom.ready();
+        if (a.restored && a.restored->overlayVisible && status == PrStatus_Ok) {
+            a.restartShowUntil = lockNow() + kRestartShowSeconds;
+            prAppTimerSet(prStudioAppApp(studio), kRestartShowTag, kRestartPollSeconds, kRestartPollSeconds);
+        } else {
+            a.restartFrom.close();
+        }
+    }
+#endif
     if (status != PrStatus_Ok)
         carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     return true;
@@ -735,6 +839,20 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+#if !defined(_WIN32)
+    if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
+        if (a.restart) a.restart->tick(lockNow());
+        if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(prStudioAppApp(studio), kRestartTag);
+        return;
+    }
+    if (e->kind == PrAppEventKind_Timer && e->tag == kRestartShowTag) {
+        if (!a.restartFrom.parentGone() && lockNow() < a.restartShowUntil) return;
+        prAppTimerCancel(prStudioAppApp(studio), kRestartShowTag);
+        a.restartFrom.close();
+        if (!overlayVisible(a)) carryOut(a, a.rules.hotkey(false, false));
+        return;
+    }
+#endif
     if (!a.overlay) {
         // A normal window has no hotkey; the policy's idle timeout is all it reads.
         if (a.lock && e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
@@ -788,19 +906,32 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
     if (a.lock) a.lock->input(*e, lockNow());
     if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text ||
             e->kind == PrAppEventKind_PointerDown) a.view.lastInput = e->time;
+#if defined(__APPLE__)
+    if (a.module) return a.module->event(a.host, *e);
+#endif
     return a.host.event(*e);
 }
 
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
     a.view.extent = extent;
+#if defined(__APPLE__)
+    if (a.module) {
+        a.module->build(a.view, prStudioWindowKit(window), root);
+        return;
+    }
+#endif
     a.host.build(prStudioWindowKit(window), root);
 }
 
 bool laidOut(void* context, PrStudioWindow* window) {
     App& a = appOf(context);
-    if (a.bench == 0)
+    if (a.bench == 0) {
+#if defined(__APPLE__)
+        if (a.module) return a.module->wantsFrame(a.view);
+#endif
         return windowWantsFrame(a.view);
+    }
     if (a.stats.frames >= a.bench) {
         prAppStop(prStudioWindowApp(window));
         return false;
@@ -831,7 +962,7 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 // The completed frame must be visible before AppKit is asked to give the panel the keyboard.
                 prAppWindowSetOpacity(window, 1);
                 prAppWindowFocus(window);
-                a.audio.play(a.view.windowApp.surface.openChirp);
+                a.play(a.view.windowApp.surface.openChirp);
                 prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
                 // Platforms that authenticate over a visible window ask here. macOS is already unlocked.
                 if (a.lock) a.lock->shown();
@@ -877,7 +1008,6 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
     PraxBoard::Desc boardDesc;
     boardDesc.kit = off.kit();
     boardDesc.fonts = a.fonts;
-    boardDesc.find = a.findBoard;
     auto board = std::make_unique<PraxBoard>(boardDesc);
     a.view.board = board.get();
     auto frame = [&] {
@@ -887,15 +1017,25 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
             board->wait();
         }, [&] { board->wait(); });
     };
-    if (a.model->tab_count() != 0 && a.model->tab(a.model->active()).kind == TabKind::Sprint) {
-        // The board's page, once it has loaded and painted its first answers, within 20 s; or the line that says why
-        // it has none.
-        for (int i = 0; i < 1000 && !board->settled(); ++i) {
-            frame();
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (a.model->tab_count() != 0 && a.model->tab(a.model->active()).kind == TabKind::Dashboard) {
+        // The dashboard's page at the address the server gave, once it has loaded and painted its first answers,
+        // within 20 s; or the line that says why it has none.
+        const std::string& name = a.model->tab(a.model->active()).name;
+        const std::string url = a.host.dashboardUrl(name);
+        if (!a.statePages) {
+            std::fprintf(stderr, "nexus: a screenshot of a state file loads no dashboard's page\n");
+        } else if (url.empty()) {
+            std::fprintf(stderr, "nexus: the server gave no address for the dashboard \"%s\"\n", name.c_str());
+        } else {
+            board->offer(url);
+            for (int i = 0; i < 1000 && !board->settled(); ++i) {
+                frame();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            if (!board->settled())
+                std::fprintf(stderr, "nexus: the dashboard \"%s\" did not settle: %s\n", name.c_str(),
+                    board->problem().c_str());
         }
-        if (!board->settled())
-            std::fprintf(stderr, "nexus: the sprint board did not settle: %s\n", board->problem().c_str());
     }
     if (a.demoTerminal) {
         // A terminal tab running /bin/sh in the home directory, after a command has printed, within 10 s.
@@ -986,6 +1126,7 @@ int main(int argc, char** argv) {
     bool lost = false;
     bool lockedShot = false;
     bool usage = false;
+    const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
     for (int i = 1; i < argc && !usage; ++i) {
         if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server = argv[++i];
@@ -1022,12 +1163,27 @@ int main(int argc, char** argv) {
     // terminal: its error lines go to nexus.log there (src/platform.h). Then its config, whose problems are logged
     // (clientConfig also says when there is no home to read it from). A screenshot of a state file reads neither.
     std::string home;
+    // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
+    // second window does. The variable leaves the environment either way, so no child of this window sees it.
+#if !defined(_WIN32)
+    RestartParent restartFrom;
+    const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
+#else
+    const bool restarted = false;
+#endif
     if (state == nullptr) {
         std::string homeWhy;
         const bool haveHome = clientHome(&home, &homeWhy);
         const bool madeHome = haveHome && makeClientHome(home, &homeWhy);
         if (!usage && !shot && !printConfig) {
-            if (!madeHome || !claimClientHome(home, &homeWhy)) {
+            bool claimed = madeHome && claimClientHome(home, &homeWhy);
+            for (int i = 0; restarted && madeHome && !claimed && homeWhy.empty() && i < int(kRestartLockSeconds * 20); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                claimed = claimClientHome(home, &homeWhy);
+            }
+            if (restarted && !claimed && homeWhy.empty())
+                homeWhy = "the window being restarted did not let the client home go";
+            if (!claimed) {
                 if (homeWhy.empty()) return 0;
                 std::fprintf(stderr, "nexus: %s\n", homeWhy.c_str());
                 return 1;
@@ -1096,7 +1252,7 @@ int main(int argc, char** argv) {
         policy::Host policy("client");
         if (!home.empty()) policy.watch(home + "/policy.bundle.json");
         WindowApplication description;
-        description.update(policy, "sprint", {}, false, false, 0, 0);
+        description.update(policy, "dashboard", {}, false, false, 0, 0);
         std::string why;
         const auto hotkey = overlayBinding(policy, why);
         if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
@@ -1187,10 +1343,30 @@ int main(int argc, char** argv) {
                 "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
         }
     }
-    // The sprint tab first, and no AIs yet.
-    static Model model({}, fromState || clientConfig().sprintEnabled);
+    // What the window being restarted showed (client_restart.h): its drafts are given back with the kept ones (once
+    // each), and the file goes once read.
+    std::optional<RestartState> restored;
+    if (restarted && !home.empty()) {
+        const std::string path = home + "/" + kRestartStateFile;
+        std::string text, why;
+        RestartState saved;
+        if (fileTabOrderStore(path).read(&text, &why) && parseRestartState(text, &saved, &why)) {
+            carryRestartDrafts(&kept, saved.drafts);
+            restored = std::move(saved);
+        } else if (!why.empty()) {
+            std::fprintf(stderr, "nexus: %s could not be restored (%s)\n", path.c_str(), why.c_str());
+        }
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+    // No dashboards and no AIs yet: both are the server's (sync/dashboards.h, sync/client.h), and arrive with its
+    // state; a screenshot of a state file has the file's dashboards from the start.
+    static Model model({});
 #if NEXUS_LIVE_LINK
     if (fromState) {
+        std::vector<std::string> dashboards;
+        for (const sync::Dashboard& d : held.dashboards()) dashboards.push_back(d.name);
+        model.sync_dashboards(dashboards);
         sync::AIStrip{}.take(model, held);
         if (!tabGiven) tab = model.active() + 1;
     }
@@ -1238,15 +1414,30 @@ int main(int argc, char** argv) {
     a.view.model = &model;
     a.view.look = &a.look;
     if (live && !home.empty()) {
-        const auto store = fileTabOrderStore(home + "/quiet.txt");
+        a.soundServer = server ? server : "";
         std::string saved, error;
-        if (store.read(&saved, &error)) a.audio.setQuiet(saved == "on\n");
+        if (fileTabOrderStore(home + "/quiet.txt").read(&saved, &error)) a.defaultQuiet = saved == "on\n";
+        const auto store = fileTabOrderStore(home + "/session-quiet.txt");
+        if (store.read(&saved, &error)) {
+            std::istringstream rows(saved);
+            std::string key;
+            bool quiet;
+            while (rows >> std::quoted(key) >> quiet) a.sessionQuiet[key] = quiet;
+        }
         a.view.setQuiet = [&a, store](bool quiet) {
+            const auto key = a.soundKey();
+            if (key.empty()) { a.view.problem = "Select a connected AI conversation to change its sound."; return; }
+            if (quiet == a.defaultQuiet) a.sessionQuiet.erase(key);
+            else a.sessionQuiet[key] = quiet;
             a.audio.setQuiet(quiet);
+            std::ostringstream rows;
+            for (const auto& [slot, value] : a.sessionQuiet) rows << std::quoted(slot) << ' ' << value << '\n';
             std::string why;
-            if (!store.write(quiet ? "on\n" : "off\n", &why)) a.view.problem = why;
+            if (!store.write(rows.str(), &why)) a.view.problem = why;
         };
     }
+    // /quit ends this window only: the loop stops as Command-Q's does, and no message goes to the server or any AI.
+    a.view.quit = [&a] { if (a.window) prAppStop(prStudioWindowApp(a.window)); };
     a.host.model = &model;
     a.host.view = &a.view;
     if (live) {
@@ -1266,7 +1457,7 @@ int main(int argc, char** argv) {
             a.host.groupPolicyReady = true;
             a.host.restoreLayout();
         };
-        a.view.windowApp.update(*a.view.application, "sprint", {}, false, false, 0, model.tab_count(), {});
+        a.view.windowApp.update(*a.view.application, "dashboard", {}, false, false, 0, model.tab_count(), {});
         model.set_tab_groups(a.view.windowApp.groups);
         model.select_tab(savedTabPosition(model, SavedTab{}));
         a.view.restoreTabLayout();
@@ -1279,10 +1470,10 @@ int main(int argc, char** argv) {
                                             lockHooks(a, false));
     }
     // The window opens on the tab --tab names; without it, on the tab selected when nexus last quit, found by who it is
-    // or, for a terminal, by its place among the terminals (tab_order.h), or the sprint tab. A saved AI's tab is
+    // or, for a terminal, by its place among the terminals (tab_order.h), or the first tab. A saved AI's tab is
     // selected once the server's AIs arrive (sync/ai_strip.h). A --tab past the tabs there at launch, with a
     // server, is judged once the server's AIs have arrived (below, after the link starts). A screenshot without
-    // --tab uses the state file's primary chat when present, or the sprint tab.
+    // --tab uses the state file's primary chat when present, or the first tab.
     SavedTab savedTab;
     bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
     if (!tabGiven && live && !haveLayout) {
@@ -1354,6 +1545,106 @@ int main(int argc, char** argv) {
         };
     }
     a.host.hitch = &a.hitch;
+#if !defined(_WIN32)
+    a.restartFrom = std::move(restartFrom);
+    a.restored = std::move(restored);
+    // /restart (client_restart.h): this window's side of the handshake, over its own processes, lock, hotkey and files.
+    if (live && !home.empty()) {
+        struct Saved {
+            std::vector<std::pair<std::string, std::string>> drafts;
+            bool kept = false;      // the drafts went into the kept drafts' file, to be taken back on a failure
+            bool released = false;  // the client home's lock and the hotkey were let go
+        };
+        auto saved = std::make_shared<Saved>();
+        const std::string statePath = home + "/" + kRestartStateFile;
+        const std::string keptHost = server ? server : "";
+        RestartPorts ports;
+        ports.save = [&a, saved, statePath, keptHost](std::string* why) {
+            *saved = Saved{};
+            saved->drafts = restartDrafts(*a.model);
+            if (a.host.keptStore && keptServer(keptHost) && !saved->drafts.empty()) {
+                if (!saveKeptChange(*a.host.keptStore, KeptChange{keptHost, saved->drafts, {}}, why)) return false;
+                saved->kept = true;
+            }
+            // The selected tab, the layout and the terminals as they are now (each is saved as it changes, too).
+            if (a.terminals) a.terminals->readDirectories();
+            a.host.keepTerminals();
+            a.host.keepSelection();
+            RestartState state;
+            state.overlayVisible = a.overlay && overlayVisible(a);
+            state.drafts = saved->drafts;
+            PrAppDisplayPosition place{};
+            if (!a.overlay && a.window && prAppWindowPosition(prStudioWindowAppWindow(a.window), &place)) {
+                state.havePosition = true;
+                state.display = place.display;
+                state.x = place.position.x;
+                state.y = place.position.y;
+                state.width = unsigned(a.view.extent.x);
+                state.height = unsigned(a.view.extent.y);
+            }
+            if (!fileTabOrderStore(statePath).write(formatRestartState(state), why)) return false;
+            writer.flush();
+            writer.hold();
+            return true;
+        };
+        ports.spawn = [&a, args = restartArguments(launchArgs)](std::string* why) {
+            a.restartChild = std::make_unique<RestartChild>();
+            return a.restartChild->start(currentExecutable(), args, why);
+        };
+        ports.release = [&a, saved] {
+            if (a.overlay && a.window) prAppHotkeyUnregister(prStudioWindowApp(a.window), kHotkeyTag);
+            releaseClientHome();
+            saved->released = true;
+        };
+        ports.poll = [&a] { return a.restartChild ? a.restartChild->poll() : RestartSignal::Gone; };
+        ports.stop = [&a](bool force) { if (a.restartChild) a.restartChild->stop(force); };
+        ports.ended = [&a] { return !a.restartChild || a.restartChild->ended(); };
+        ports.reclaim = [&a, saved, home, statePath, keptHost](std::string* why) {
+            a.restartChild.reset();
+            bool ok = true;
+            if (saved->released) {
+                std::string claimWhy;
+                if (!claimClientHome(home, &claimWhy)) {
+                    *why = claimWhy.empty() ? "another Nexus window now holds the client home, so this one saves "
+                        "nothing more" : claimWhy;
+                    writer.discard();
+                    ok = false;
+                }
+                if (a.overlay && a.window)
+                    prAppHotkeyRegister(prStudioWindowApp(a.window), a.registeredHotkey, kHotkeyTag);
+            }
+            if (ok) {
+                writer.resume();
+                if (saved->kept) {
+                    std::string ignored;
+                    saveKeptChange(*a.host.keptStore, KeptChange{keptHost, {}, saved->drafts}, &ignored);
+                }
+            }
+            std::error_code ignored;
+            std::filesystem::remove(statePath, ignored);
+            *saved = Saved{};
+            return ok;
+        };
+        ports.exit = [&a] {
+            writer.discard();   // nothing this window still has to write lands over what the new one reads
+            if (a.window) {
+                prAppWindowSetVisible(prStudioWindowAppWindow(a.window), false);
+                prAppStop(prStudioWindowApp(a.window));
+            }
+        };
+        ports.failed = [&a](const std::string& why) {
+            std::fprintf(stderr, "nexus: /restart: %s; this window keeps running\n", why.c_str());
+            a.view.problem = "Restart failed: " + why + ". This window keeps running.";
+            requestFrame(a);
+        };
+        a.restart = std::make_unique<ClientRestart>(std::move(ports));
+        a.view.restartClient = [&a] {
+            if (!a.window) return;
+            if (a.restart->begin(lockNow()))
+                prAppTimerSet(prStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
+        };
+    }
+#endif
 #if NEXUS_LIVE_LINK
     if (server != nullptr) {
 #if NEXUS_LINK
@@ -1421,7 +1712,7 @@ int main(int argc, char** argv) {
     // it has lost the server).
     if (fromState) {
         a.host.showState(held, lost);
-        a.findBoard = [] { return SprintBoardAddress{"", "a screenshot of a state file shows no sprint board"}; };
+        a.statePages = false;
     }
 #endif
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.

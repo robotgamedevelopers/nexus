@@ -88,12 +88,16 @@ endif()
 add_dependencies(model_checks supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
 foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue shutdown restart continuation settings account place limit activity signin steering)
+              hub_ai_removed queue shutdown restart continuation settings account place limit activity holds_work
+              signin steering)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 add_test(NAME ais_unit_driver_table COMMAND driver_table_test)
 set_tests_properties(ais_unit_driver_table PROPERTIES LABELS unit TIMEOUT 30)
+# Native peer messaging: which bus-send the server takes as the live session's (Supervisor::takesBusSend).
+add_test(NAME supervisor_unit_bus_send COMMAND supervisor_test bus_send)
+set_tests_properties(supervisor_unit_bus_send PROPERTIES LABELS unit TIMEOUT 30)
 
 # The secret dialog (docs/secrets.md): the desk, the prompt, their codecs, the hub over the server's store, the account's
 # file at every crash point (all on MemFs: unit), and the leak test, which searches every output for the fake value.
@@ -125,7 +129,7 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_late hub_older leak leak_scan)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_older leak leak_scan paste)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -177,7 +181,7 @@ if(NOT WIN32)
                  stop_hammered account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
-                 instance_dir instance_elsewhere instance_moved
+                 instance_dir image_scope instance_elsewhere instance_moved
                  instance_default instance_removed held secret_ask secret_sign_in secret_leak_witness)
         add_test(NAME ais_functional_${case} COMMAND drivers_functional $<TARGET_FILE:nexus_fake_driver>
                  ${CMAKE_CURRENT_BINARY_DIR}/ais-${case} ${case})
@@ -262,6 +266,8 @@ tlc_test(tlc_supervisor_witness_setting_ignored WSupSettingIgnored WSupSettingIg
          PROPERTY WrittenWithSetting)
 tlc_test(tlc_supervisor_witness_setting_not_cleared WSupSettingNotCleared WSupSettingNotCleared.cfg action
          PROPERTY WrittenWithSetting)
+tlc_test(tlc_supervisor_witness_starts_on_defaults WSupStartsOnDefaults WSupStartsOnDefaults.cfg action
+         PROPERTY StartsOnSetting)
 tlc_test(tlc_supervisor_witness_account_ignored WSupAccountIgnored WSupAccountIgnored.cfg action
          PROPERTY NoSendOnOldAccount)
 tlc_test(tlc_supervisor_witness_account_cuts WSupAccountCuts WSupAccountCuts.cfg action PROPERTY AccountKeepsTurn)
@@ -357,6 +363,13 @@ foreach(group sha manifest evidence formats names prune program)
 endforeach()
 
 if(NOT WIN32)
+    # Reading the image a reply names (src/server/reply_image.h) on real files: every way out of the root refused.
+    add_executable(reply_image_functional reply_image_functional.cpp)
+    target_link_libraries(reply_image_functional PRIVATE nexus_drivers)
+    target_compile_options(reply_image_functional PRIVATE ${warnings})
+    add_test(NAME reply_image_functional COMMAND reply_image_functional ${CMAKE_CURRENT_BINARY_DIR}/reply-image)
+    set_tests_properties(reply_image_functional PROPERTIES LABELS functional TIMEOUT 60)
+
     add_executable(builds_functional builds_functional.cpp)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})
@@ -497,32 +510,42 @@ endforeach()
 #               drain deadline, pre-drain legacy stop), broken-build rollback (crash and hung store-lock holder),
 #               fork/_exit crash at every hook step followed by resume, concurrent handovers, and unlockable filesystem
 #               refusals.
-#   model       TLC: Handover.tla (spec, cut-and-resume, legacy), 11 reversed witnesses, and handover_walk traces
-#               checked against HandoverTrace.tla (plus 8 faulty walks rejected).
+#   model       TLC: Handover.tla (spec, cut-and-resume, legacy, and both again where a launchd agent's supervisor
+#               runs the server), 15 reversed witnesses, and handover_walk traces (with and without --agent) checked
+#               against HandoverTrace.tla (plus 12 faulty walks rejected).
 #   model_nightly  Handover.tla on its larger two-actor, two-command, two-crash instance.
 add_executable(handover_test handover_test.cpp)
 target_link_libraries(handover_test PRIVATE nexus_handover)
 target_compile_options(handover_test PRIVATE ${warnings})
-foreach(group drain state handover rollback crash refusals)
+foreach(group drain state handover rollback crash refusals agent)
     add_test(NAME handover_unit_${group} COMMAND handover_test ${group})
     set_tests_properties(handover_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+# A start goes through the launch agent that runs the server (src/server/launch_agent.h): its decisions.
+add_executable(launch_agent_test launch_agent_test.cpp)
+target_link_libraries(launch_agent_test PRIVATE nexus_handover)
+target_compile_options(launch_agent_test PRIVATE ${warnings})
+add_test(NAME launch_agent_unit COMMAND launch_agent_test)
+set_tests_properties(launch_agent_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(nexus_fake_build_server fake_build_server.cpp)
     target_link_libraries(nexus_fake_build_server PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(nexus_fake_build_server PRIVATE ${warnings})
 
+    add_executable(nexus_fake_launchd fake_launchd.cpp)
+    target_compile_options(nexus_fake_launchd PRIVATE ${warnings})
+
     add_executable(handover_functional handover_functional.cpp)
-    target_link_libraries(handover_functional PRIVATE nexus_handover nexus_builds nexus_store)
+    target_link_libraries(handover_functional PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(handover_functional PRIVATE ${warnings})
-    add_dependencies(handover_functional nexus_fake_build_server)
+    add_dependencies(handover_functional nexus_fake_build_server nexus_fake_launchd)
 
     string(MD5 handover_build_hash "${CMAKE_BINARY_DIR}")
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
     set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
     foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
-                 concurrent_and_locks)
+                 concurrent_and_locks launch_agent)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${handover_func_base}-${case})
         set_tests_properties(handover_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -565,6 +588,9 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_cut_resume HandoverCutResume.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_legacy HandoverLegacy.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_large HandoverLarge.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
+    # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
+    handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120)
+    handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
 
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
@@ -588,19 +614,34 @@ if(NOT WIN32)
                       PROPERTY NeverServesBroken)
     handover_tlc_test(tlc_handover_witness_resume_ignores_state witnesses/HResumeIgnoresState.cfg Handover temporal
                       PROPERTY AlwaysRecoversToServing)
+    handover_tlc_test(tlc_handover_witness_cut_at_deadline witnesses/HCutAtDeadline.cfg Handover action
+                      PROPERTY NeverCutsWork)
+    handover_tlc_test(tlc_handover_witness_agents_ignored witnesses/HIgnoresAgents.cfg Handover action
+                      PROPERTY NeverCutsWork)
+    handover_tlc_test(tlc_handover_witness_defer_stops witnesses/HDeferStops.cfg Handover action
+                      PROPERTY NeverCutsWork)
+    handover_tlc_test(tlc_handover_witness_hold_lock_start witnesses/HHoldLockStart.cfg Handover temporal
+                      PROPERTY StartServes)
 
-    foreach(seed 1 2 3)
+    foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
                           PROPERTY TraceUnfinished WALK ${seed} 600)
     endforeach()
     foreach(fault_seed no-lock:1 no-sync:1 in-memory-only:1 overwrite-prev:2 no-rollback:1 stop-cuts:1
-                       allow-untested:1 serve-broken:1)
+                       allow-untested:1 serve-broken:1 cut-at-deadline:1 agents-ignored:7 defer-stops:8)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)
         handover_tlc_test(tlc_handover_trace_${fault}_rejected HandoverTrace.cfg HandoverTrace pass
                           WALK ${seed} 600 --fault ${fault})
     endforeach()
+    # The launch agent's supervisor as a third actor (handover_walk --agent), and the start awaited under the lock.
+    foreach(seed 1 2 3 9)
+        handover_tlc_test(tlc_handover_trace_agent_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
+                          PROPERTY TraceUnfinished WALK ${seed} 600 --agent)
+    endforeach()
+    handover_tlc_test(tlc_handover_trace_hold-lock-start_rejected HandoverTrace.cfg HandoverTrace pass
+                      WALK 1 600 --agent --fault hold-lock-start)
 endif()
 
 # Supervision (src/server/supervision.h, src/server/supervise_state.h, docs/builds.md, models/supervision):

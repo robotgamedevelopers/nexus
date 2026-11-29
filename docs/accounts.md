@@ -142,15 +142,24 @@ you want to cycle them. Run `nexus-server config check` and
 `nexus-server config reload`. The same provider driver handles both logins. Each has its own
 sign-in and private account directory. Keep an enrolled account's name when adding another login.
 
-Open the AI's tab and press **⌘↓** or **⌘↑** to open its account menu and move the
-highlight. Press **Enter** to select the highlighted row or **Esc** to cancel. The server remembers
-the selection for this session across reconnects. Other sessions keep their own selections.
+With output focused or the draft empty, press **Up** or **Down** to cycle through this AI’s signed-in accounts. Other sessions keep their selections. In a populated prompt these arrows move the caret. **⌘↑** and **⌘↓** scroll the transcript.
 
 When the selected account needs a login, press **Enter** in the prompt or click **Sign in to**
 above it. The card shows the selected account’s label (or name) and its configured email on a separate line when available. This opens the selected account’s browser flow. An empty prompt works. Any draft
 stays in the composer through sign-in. If the browser page closes or reports an error, select the same account
 again in the window that opened it to reopen the active sign-in page. After the attempt expires, selecting the
 account starts a fresh attempt. Press **Enter** again after sign-in to send your draft.
+
+An Antigravity account signs in from any window, on any machine. When Google's page shows a code to paste into
+your application, the tab that started the sign-in asks for it in a masked field: paste it and press **Enter**. It is
+sent once, to that sign-in alone, and the field is cleared. **Esc** puts the field away; selecting the account again
+in that window brings it back. A code with no sign-in waiting, a second code, or one pasted in another window is
+refused with a plain line in the session. Something that is not a code (two words, a sentence) is never sent: the
+window says so and keeps the field open. If the server refuses a code, the field opens again so you can paste the
+right one. A Nexus window from before this cannot take a code: the server says so in the session, and an updated
+window signs in. A server from before this can sign Antigravity in only from a window on its own machine; a window
+elsewhere says the server is too old. Its attempt holds the sign-in until it ends, within 10 minutes; then press
+**Sign in** in a window on the server's machine.
 
 When an AI has at least two linked subscription accounts, **auto** is the first menu choice and the
 stock server profile uses it for fresh sessions. It starts on the first signed-in linked subscription. When
@@ -197,10 +206,28 @@ or sign out of Claude in that browser and sign in with the displayed email. Nexu
 only when Claude reports that email for the login just completed. A mismatch or missing identity
 leaves the selected slot awaiting sign-in.
 
+### The server's login switch
+
+The server also takes a sign-in claim that names a session and another of its AI's linked accounts as a switch (the
+window's `/login` signs out first instead, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
+once, its driver ends as soon as no turn is open, and the next one starts on the new account's own login. A sign-in
+that fails, is declined on the page or expires changes nothing: the conversation stays where it was and is told so.
+An account that is signed in already needs no browser: the conversation moves to it at once. Each account's login is
+its own file under `accounts/<name>/`, and a driver reads only its account's, so nothing of the old account is where
+the new one's driver reads. The old account's login is kept for switching back. These rules are
+`models/LoginSwitch.tla`, and `link_e2e_account_switch` runs them through the real server and link.
+
+A Claude account with no `email` learns it from its first sign-in: the identity Claude reports for the login just
+completed is recorded as the account's `email` in `accounts.json` (a commit in the config repository), shown in the
+account menu, and told in the transcript ("Signed in to work as you@example.org."). From then on the account takes only
+that identity. A sign-in whose identity is already another Claude account's email is refused, and its login removed:
+a browser still signed in to one account (a personal session, say) cannot quietly become another account's login. The
+conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
+signs in by the older `claude setup-token`, which proves no identity.
+
 To clear an existing Nexus login, open the AI tab, type `/logout`
 in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
-or cancel an in-progress sign-in first. This removes the Nexus credential for that account across
-the AIs that share it. Other account slots and the sign-in session in your browser are independent.
+or cancel an in-progress sign-in first. Nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
 Press **Enter** on the sign-in card to enroll that account again.
 
 A configured Claude email also applies to existing accounts at upgrade. An older `setup-token`
@@ -209,34 +236,25 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
-The account menu can switch between saved logins. Choosing another account in the sign-in card explicitly signs the current account out first.
+With an empty prompt or with output focused, Up/Down cycles through this AI’s signed-in accounts for the current conversation. With a draft in focus, Up/Down moves the cursor between displayed lines.
 
-- **The menu under the tab.** Press the active AI's tab (on iPhone, the AI's name at the top of its page). The
+Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
+
+
+Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
+
+- **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
-  signed-in accounts, the current one marked, and last **Sign in to another account…**. Keep the finger down,
-  slide onto an account and lift: the AI switches to it. Lift anywhere else and the menu closes with no change;
+  signed-in accounts, the current one marked, and last **Log in to a new account…**. Keep the finger down,
+  slide onto an account and lift to select it for this conversation. The last row opens the signed-out slots for this AI. Choosing one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
 - **`/account`** opens the same list as a dialog. Its last row runs `/login`.
-- **`/login`** opens the original centered sign-in card, using the policy’s `message_card` appearance.
-  In overlay mode the card stays inside the overlay window, so it never steals native keyboard focus and hides Nexus.
-  Every linked account is listed, including saved logins. Up/Down selects an address, Enter signs in (or switches
-  to an already signed-in account), and Escape closes the card. Choosing a different account first removes the
-  current account's saved Nexus login. The client waits for the server to confirm that removal before selecting
-  the new account. A refusal stops the switch and the server's notice explains why.
-  For Claude, Nexus then opens claude.ai in the system browser. Sign out there, return to Nexus and choose
-  **I’ve signed out — Continue**. If Claude already shows its sign-in page, continue. Nexus cannot inspect the
-  browser session, so it waits for this explicit confirmation before starting enrollment; opening the page alone
-  does not count as signing out. Cancelling leaves the new account selected and does not restore the old login.
-  A failed enrollment also leaves the new account selected. A retry of the current account reopens its existing
-  sign-in, preserving a callback already received. A saved target login is reused after the browser step.
-- **`/logout`** asks first, naming the email, then deletes that account's saved login. If the AI was on it, the
-  AI moves to its next signed-in account, or shows the sign-in prompt when there is none.
+- **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
+- **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
-The menu and `/account` preserve saved logins; a different account chosen through `/login` removes the previous one. The
-menu's look is the client policy's `account_menu` ([policy.md](policy.md#the-account-menu)). The gesture is
-modelled in `models/AccountMenu.tla`; login preparation is in `models/LoginPreparation.tla`. Both have implementation trace checks and negative witnesses. The client uses the server's action acknowledgment, durable sign-out notice and account status together; an acknowledgment alone is not success. A server that cannot confirm actions must be updated before this flow can run.
+The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
 
 ## ais.json
 
@@ -522,8 +540,9 @@ Adding a required Claude email to a legacy login requires a browser sign-in to e
 |---|---|---|---|---|---|
 | `claude` with `email` | `verified-claude.json` with the verified address and private OAuth grant | the grant declares its access expiry | Claude CLI uses the private refresh grant | checks the email before use and requests renewal when the access token is near expiry | [Verified Claude sign-in](secrets.md#verified-claude-sign-in) |
 | `claude` without `email` | `oauth-token`: the token `claude setup-token` prints, for the account's Claude subscription | one year from when it was made | nothing: it has no refresh token; a person runs `claude setup-token` again | built: counts the year from the file's time, tells the account's sessions 30, 7 and 1 days ahead, and on the day asks for a new one in the window, saying why | code.claude.com/docs/en/authentication ("Generate a long-lived token": one year, no refresh); code.claude.com/docs/en/errors ("OAuth token has expired", "OAuth token revoked") |
-| `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | Nexus enrolls the named account with device authorization and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
-| `antigravity`, `grok`, `muse` | browser grant in the named account’s private harness home | managed by the vendor CLI | the corresponding CLI | Nexus opens a private enrollment page, verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md) |
+| `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | Nexus enrolls the named account through the normal ChatGPT browser flow and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
+| `antigravity` | Google browser grant in the named account’s private harness home | managed by the vendor CLI | Antigravity's `agy` | From any window on any machine: Nexus opens Google's page, takes the code Google shows in that tab's masked field and hands it once to the waiting `agy`; verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md), [Sign-in](secrets.md#browser-sign-in-for-codex-antigravity-grok-and-muse) |
+| `grok`, `muse` | browser grant in the named account’s private harness home | managed by the vendor CLI | the corresponding CLI | Nexus opens a private enrollment page from a window on the server's machine, verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md) |
 | gemini (Google sign-in) | `oauth_creds.json`: access and refresh tokens | access tokens about an hour | google-auth-library refreshes them from the refresh token, unattended | roadmap (`login-life-gemini`): no gemini driver yet | geminicli.com/docs/get-started/authentication; google-gemini/gemini-cli `packages/core/src/code_assist/oauth2.ts` |
 | an API key (Anthropic Console, OpenAI, Gemini, xAI) | the key | until it is revoked; an xAI key may carry an optional expiry chosen when it is made | nothing needed | roadmap (`login-life-api-keys`): no provider of nexus stores a key yet | each provider's key docs (docs.x.ai for the optional expiry) |
 
@@ -656,6 +675,36 @@ and noninteractive bench commands. The API accepts a method, literal string fiel
 selection. For a server-owned bus sender, `nova-bus who` also works for CLI callers such as Sprint.
 Remove the entry and relaunch the driver to revoke the routes.
 
+### The project shell in an Antigravity session on Studio
+
+An Antigravity AI whose instance directory is its `--project-root` runs commands through the
+`project_shell` tool inside `nova-sandbox`. The shell gets the PATH that your login shell's startup
+files give a command (for example `~/sdk/env.sh` sourced from `~/.zshenv`), with each folder by its
+real path, then the system folders. It can read each PATH folder, the toolchain that each link in a
+PATH folder points to (`sdk/bin/go` grants `sdk/go1.26.10`), and `/opt` when a PATH folder is under
+it, so that Homebrew links such as `go` resolve. It never reads `~/.nexus`, `~/.ssh`, `~/.config`,
+`~/.codex`, `~/.claude`, `~/.gemini`, `~/.grok`, `~/.local/share`, `~/Library`, a kept-out directory or
+the account's home. To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
+
+The shell reaches the fleet over ssh as a Claude session does, with the same config and keys, but it
+never reads `~/.ssh`. At launch the driver reads the `Host` aliases in `~/.ssh/config` and the files it
+includes, and asks `ssh -G` what each one resolves to. It writes a private view beside the account's
+room with a flattened config and a hard link to each identity, certificate and known-hosts file those
+hosts name that exists. `ssh`, `scp` and `sftp` on the shell's PATH use that config. The shell can
+read only that view, so a key the config names is readable and a key it does not name is not. The wall
+refuses to bind a unix socket, so the shell runs without ControlMaster and each `ssh` connects on its
+own. New host keys are not saved. A host must already be in `known_hosts`. The view is removed when the
+driver ends. To change what the shell reaches, edit `~/.ssh/config`. The next driver launch picks it up.
+
+The same `work-routes.json` entry gives this shell GitHub access. Only `repository` and `ghConfig` are
+used. The shell can read the `ghConfig` directory and gets `GH_CONFIG_DIR` set to it, so `gh` uses that
+login. Git uses `gh auth git-credential` for `https://github.com`, and the repository's
+`git@github.com:` origin goes over HTTPS. The AI can read the login in that directory, so use the AI's
+own GitHub CLI config. Without an entry, the shell has no GitHub login.
+
 A Claude AI with `startup.no_sandbox: true` in nova-config runs commands with the operating-system access of the Nexus server login. This takes effect at driver launch. Omit the field or set it to false to use the sandbox. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
 
 Nexus checks the AI registry in the background (normally every 30 seconds). Changing a Claude AI’s startup.no_sandbox setting recycles that AI’s driver. Granting access lets the current turn finish. Revoking access stops the active turn. The next driver reads the current registry row and resumes the session.
+
+Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately.
+Nexus refreshes signed-in verified Claude and standard Codex RPC slots in the background every five minutes, including before the first turn. A missing provider reading is displayed as unreported. API-billed accounts are excluded. The command uses no model turn.

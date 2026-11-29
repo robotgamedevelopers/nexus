@@ -16,9 +16,6 @@
     "selected_weight": 700,
     "reserve_width": true
   },
-  "tab_labels": {
-    "sprint": "Dashboard"
-  },
   "transcript_style": {
     "pending_outline_width": 3,
     "sent_outline_width": 0,
@@ -82,8 +79,6 @@
   "centered_account_menu": true,
   "sign_in_on_select": true,
   "account_picker_shortcuts": {
-    "ArrowUp": "previous",
-    "ArrowDown": "next",
     "Command+ArrowUp": "previous",
     "Command+ArrowDown": "next"
   }

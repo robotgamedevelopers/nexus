@@ -33,6 +33,8 @@ std::string kindOf(const DriverMessage& message) {
             return "text";
         } else if constexpr (std::is_same_v<M, TextEnd>) {
             return "text-end";
+        } else if constexpr (std::is_same_v<M, Quota>) {
+            return "quota";
         } else if constexpr (std::is_same_v<M, ChildAgents>) {
             return "child-agents";
         } else if constexpr (std::is_same_v<M, Tool>) {
@@ -41,6 +43,10 @@ std::string kindOf(const DriverMessage& message) {
             return "done";
         } else if constexpr (std::is_same_v<M, Error>) {
             return "error";
+        } else if constexpr (std::is_same_v<M, BusQuery>) {
+            return "bus-query";
+        } else if constexpr (std::is_same_v<M, BusSend>) {
+            return "bus-send";
         } else if constexpr (std::is_same_v<M, AskSecret>) {
             return "ask-secret";
         } else if constexpr (std::is_same_v<M, Queue>) {
@@ -473,6 +479,11 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
     }
     if (std::holds_alternative<Hello>(message)) {
         end(brokeProtocol("wrote a second hello"), now);
+    } else if (const auto* q = std::get_if<Quota>(&message)) {
+        out_.account = driverAccount_;
+        const auto window = std::pair{q->minutes, q->model};
+        if (out_.quota.size() < 16 || out_.quota.contains(window))
+            out_.quota[window] = q->usedPercent;
     } else if (const Credential* c = std::get_if<Credential>(&message)) {
         out_.account = driverAccount_;
         out_.signedIn = c->billing == Billing::Subscription;
@@ -962,7 +973,27 @@ void Supervisor::startDriver(Millis now) {
                 argv.insert(argv.end(), {"--keep-out", d});
             }
         }
+        // The session's model and effort, where it has them: the harness starts on them, so no settings line changes
+        // them after the start. Claude takes a change after its start as the person's /model and shows it in the
+        // conversation, so a driver started again (a handover, a resume) would otherwise look like the person
+        // switching models (docs/roadmap.sexp, t-takeover-no-interrupt). A value the drivers file's line gives is
+        // replaced, as --account's is.
+        auto give = [&argv](const char* name, const std::string& value) {
+            if (value.empty()) {
+                return;
+            }
+            for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
+                if (argv[i] == name) {
+                    argv[i + 1] = value;
+                    return;
+                }
+            }
+            argv.insert(argv.end(), {name, value});
+        };
+        give("--model", config_.model);
+        give("--effort", config_.effort);
     }
+    const bool named = !argv.empty();
     command(Command::Kind::Start, std::move(argv));
     phase_ = Phase::Starting;
     stage_ = Stage::None;
@@ -977,8 +1008,9 @@ void Supervisor::startDriver(Millis now) {
     sandboxChanged_ = false;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};
-    driverModel_.clear();
-    driverEffort_.clear();
+    // Given at the start, above (Supervisor.tla StartDriver: told is the setting); a start naming no program tells none.
+    driverModel_ = named ? config_.model : std::string();
+    driverEffort_ = named ? config_.effort : std::string();
     driverSteers_ = false;
     driverFollowsUp_ = false;
     driverSettles_ = false;

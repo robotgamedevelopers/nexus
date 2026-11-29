@@ -5,6 +5,7 @@
 #include "server/handover.h"
 #include "store/fs.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -104,6 +105,9 @@ struct FakeServer final : ServerPort {
     bool draining = false;
     bool turnOpen = false;
     std::uint64_t turnEndsAt = 0;
+    bool agents = false;           // a background agent runs (a driver's child-agents count above zero)
+    std::uint64_t agentsEndAt = 0;
+    int withdrawals = 0;
     std::uint64_t drainLimitMs = 1000;
     std::uint64_t drainDeadline = 0;
     int drainRequests = 0;
@@ -117,10 +121,25 @@ struct FakeServer final : ServerPort {
         if (turnOpen && turnEndsAt > 0 && now >= turnEndsAt) {
             turnOpen = false;
         }
-        if (!down && draining && (!turnOpen || now >= drainDeadline)) {
+        if (agents && agentsEndAt > 0 && now >= agentsEndAt) {
+            agents = false;
+        }
+        if (down) {
+            return;
+        }
+        // The server's own decision (server/drain.h), as its loop takes it.
+        switch (drainVerdict(draining, turnOpen || agents, now >= drainDeadline)) {
+        case DrainVerdict::Exit:
             down = true;
             draining = false;
             build.clear();
+            break;
+        case DrainVerdict::Withdraw:
+            draining = false;
+            ++withdrawals;
+            break;
+        case DrainVerdict::Serve:
+            break;
         }
     }
 
@@ -160,6 +179,7 @@ struct FakeServer final : ServerPort {
         legacy = false;
         draining = false;
         turnOpen = false;
+        agents = false;
         build.clear();
         return store::Status::ok();
     }
@@ -191,25 +211,47 @@ void testDrain() {
     Drain d(500);
     CHECK(!d.draining());
     CHECK(!d.late(0));
-    CHECK(!d.stopNow(false, 0));
+    CHECK(d.step(false, 0) == DrainVerdict::Serve);
     CHECK(!d.untilDeadline(0).has_value());
+
+    // The verdict: exit only at a quiet point; work past the deadline withdraws, never exits (Handover.tla).
+    CHECK(drainVerdict(false, false, false) == DrainVerdict::Serve);
+    CHECK(drainVerdict(false, true, true) == DrainVerdict::Serve);
+    CHECK(drainVerdict(true, false, false) == DrainVerdict::Exit);
+    CHECK(drainVerdict(true, false, true) == DrainVerdict::Exit);
+    CHECK(drainVerdict(true, true, false) == DrainVerdict::Serve);
+    CHECK(drainVerdict(true, true, true) == DrainVerdict::Withdraw);
 
     d.request(100);
     CHECK(d.draining());
     CHECK(!d.late(599));
     CHECK(d.late(600));
-    CHECK(d.stopNow(false, 100));
-    CHECK(!d.stopNow(true, 100));
-    CHECK(!d.stopNow(true, 599));
-    CHECK(d.stopNow(true, 600));
     CHECK(d.untilDeadline(100) == std::optional<std::uint64_t>(500));
     CHECK(d.untilDeadline(599) == std::optional<std::uint64_t>(1));
     CHECK(d.untilDeadline(600) == std::optional<std::uint64_t>(0));
     CHECK(d.untilDeadline(900) == std::optional<std::uint64_t>(0));
+    CHECK(d.step(true, 100) == DrainVerdict::Serve && d.draining());
+    CHECK(d.step(true, 599) == DrainVerdict::Serve && d.draining());
 
-    // A second request preserves the first deadline.
+    // A second request while draining preserves the first deadline.
     d.request(400);
     CHECK(d.late(600));
+
+    // Busy at the deadline: withdrawn, and the server is no longer draining (nothing cut).
+    CHECK(d.step(true, 600) == DrainVerdict::Withdraw);
+    CHECK(!d.draining() && !d.late(600) && !d.untilDeadline(600).has_value());
+    CHECK(d.step(true, 700) == DrainVerdict::Serve && d.step(false, 700) == DrainVerdict::Serve);
+
+    // A request after a withdrawal starts a new deadline; quiet before it, the server exits.
+    d.request(1000);
+    CHECK(d.draining() && !d.late(1499) && d.late(1500));
+    CHECK(d.step(true, 1200) == DrainVerdict::Serve);
+    CHECK(d.step(false, 1300) == DrainVerdict::Exit);
+
+    // Quiet at once: exit, also past the deadline.
+    Drain q(500);
+    q.request(0);
+    CHECK(q.step(false, 9000) == DrainVerdict::Exit);
 
     CHECK(statusBuildLine("", false) == "build none");
     CHECK(statusBuildLine("", true) == "build none draining");
@@ -322,7 +364,9 @@ void testHandover() {
         CHECK(!srv.turnOpen && srv.build == kB2);
     }
 
-    // 3. Stuck turn hits server's drain deadline and still hands over within bounded time.
+    // 3. A turn outlasting the server's drain deadline is never cut: the server withdraws the drain and serves on,
+    //    current goes back to B1, nothing is stopped, and the handover ends deferred (Handover.tla NeverCutsWork).
+    //    Then `--interrupt`, the operator's override, hands over and cuts it.
     {
         store::MemFs fs;
         FakePlacement pl;
@@ -334,15 +378,102 @@ void testHandover() {
         Options opts;
         opts.now_ms = [&] { return now; };
         opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        std::vector<std::string> steps;
+        opts.hook = [&](const std::string& step) { steps.push_back(step); };
+        Handover h(fs, pl, srv, "handover", opts);
+
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(now >= 200 && now < opts.drain_wait_ms);
+        CHECK(srv.withdrawals == 1 && srv.stopCalls == 0 && srv.startCalls == 0);
+        CHECK(!srv.down && srv.build == kB1 && !srv.draining && srv.turnOpen);
+        CHECK(pl.cur == kB1 && pl.prev == kB2);
+        CHECK(!fs.has("handover/state"));
+        CHECK(!r.err.empty() && r.err[0].find("withdrew the drain") != std::string::npos &&
+              r.err[0].find("nothing was cut") != std::string::npos &&
+              r.err[0].find("--interrupt") != std::string::npos);
+        CHECK(!r.out.empty() && r.out.back() == "deferred: still serving " + kB1);
+        // The steps: ask once ("drain"), then poll ("drain_wait"), then roll current back.
+        CHECK(std::count(steps.begin(), steps.end(), "drain") == 1);
+        CHECK(std::count(steps.begin(), steps.end(), "drain_wait") >= 1);
+        CHECK(std::find(steps.begin(), steps.end(), "rollback") != steps.end());
+        CHECK(std::find(steps.begin(), steps.end(), "start") == steps.end());
+
+        Result ri;
+        CHECK(command("unused", {kB2, "--interrupt", "extra"}, {}, ri) == kExitUsage);
+        CHECK(command("unused", {"resume", "--interrupt"}, {}, ri) == kExitUsage);
+
+        Result r2;
+        const std::uint64_t began = now;
+        CHECK(h.to(kB2, r2, true) == kExitOk);
+        CHECK(now - began >= 200);
+        CHECK(srv.withdrawals == 2 && srv.stopCalls == 1);
+        CHECK(!srv.down && srv.build == kB2 && pl.cur == kB2);
+    }
+
+    // 4. Background agents hold the drain like an open turn: the handover waits for them, then hands over.
+    {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.agents = true;
+        srv.agentsEndAt = 150;
+        srv.drainLimitMs = 1000;
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
         Handover h(fs, pl, srv, "handover", opts);
 
         Result r;
         CHECK(h.to(kB2, r) == kExitOk);
-        CHECK(now >= 200);
+        CHECK(now >= 150 && now < 1000);
+        CHECK(srv.stopCalls == 0 && srv.withdrawals == 0);
         CHECK(srv.build == kB2);
     }
 
-    // 4. Pre-drain legacy server (1-line status) and intermediate server (UnknownRequest on drain) use stop().
+    // 5. Background agents that outlast the deadline: deferred like a turn, nothing stopped.
+    {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.agents = true;
+        srv.drainLimitMs = 300;
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        Handover h(fs, pl, srv, "handover", opts);
+
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(srv.stopCalls == 0 && srv.agents && srv.build == kB1 && pl.cur == kB1);
+    }
+
+    // 6. A server still draining when the handover's own wait ends (a server that never withdraws): deferred, nothing
+    //    stopped, current left on the target for the server's own quiet point, no state left behind.
+    {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.turnOpen = true;
+        srv.drainLimitMs = 1'000'000;
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        opts.drain_wait_ms = 500;
+        Handover h(fs, pl, srv, "handover", opts);
+
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(srv.stopCalls == 0 && srv.draining && srv.turnOpen && srv.build == kB1);
+        CHECK(pl.cur == kB2);
+        CHECK(!fs.has("handover/state"));
+        CHECK(!r.err.empty() && r.err[0].find("still draining") != std::string::npos);
+    }
+
+    // 7. Pre-drain legacy server (1-line status) and intermediate server (UnknownRequest on drain) use stop().
     for (int mode = 0; mode < 2; ++mode) {
         store::MemFs fs;
         FakePlacement pl;
@@ -361,7 +492,7 @@ void testHandover() {
         CHECK(srv.build == kB2);
     }
 
-    // 5. Cold start (`resume` when no server is running brings `current` up).
+    // 8. Cold start (`resume` when no server is running brings `current` up).
     {
         store::MemFs fs;
         FakePlacement pl;
@@ -666,6 +797,231 @@ void testRefusals() {
     CHECK(h.status(r) == kExitFailed);
 }
 
+// Where a launchd agent runs the server (server/launch_agent.h): a command's start is a `launchctl kickstart`, and the
+// agent's supervisor resumes `handover/state` once the handover lock is free (Handover.tla Sup, Await, StartServes).
+// AgentPort is the command's view of the server: everything as FakeServer, but a start only kicks the agent. The
+// supervisor is a second Handover over the same MemFs that forks (FakeServer itself), run from the command's sleeps
+// whenever `handover/state` is left (or no server runs) and no one holds the handover lock, as supervision.cpp's
+// Check does.
+struct AgentPort final : ServerPort {
+    FakeServer& srv;
+    int kicks = 0;
+    bool kicked = false;
+
+    explicit AgentPort(FakeServer& s) : srv(s) {}
+
+    store::Status probe(ServerSeen* out) override { return srv.probe(out); }
+    DrainReply requestDrain(std::string* why) override { return srv.requestDrain(why); }
+    store::Status stop() override { return srv.stop(); }
+    StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
+                         std::string* why) override {
+        if (!kicked) {
+            kicked = true;
+            ++kicks;
+            return StartReply::Delegated;
+        }
+        // Awaited under the lock (Fault::HoldLockStart): the supervisor cannot start it, so the start times out.
+        if (elapsed_ms >= limit_ms) {
+            *why = "build " + expectedBuild + " did not answer SERVING within " + std::to_string(limit_ms) + " ms";
+            return StartReply::Failed;
+        }
+        return StartReply::Waiting;
+    }
+    void keepStarted() override { kicked = false; }
+    void abortStarted() override { kicked = false; }
+};
+
+struct AgentRig {
+    store::MemFs fs;
+    FakePlacement pl;
+    std::uint64_t now = 0;
+    FakeServer srv{pl, now};
+    AgentPort port{srv};
+    bool supAlive = true;    // the agent's supervisor runs (launchd keeps it alive)
+    bool inSup = false;
+    int supRuns = 0;
+    int supRolledBack = 0;
+    std::vector<std::string> steps;
+    bool lockHeldInAwait = false;
+    std::unique_ptr<Handover> sup;
+    std::unique_ptr<Handover> cli;
+
+    explicit AgentRig(Fault fault = Fault::None) {
+        Options so;
+        so.now_ms = [this] { return now; };
+        so.sleep_ms = [this](std::uint64_t ms) { now += ms; };
+        so.lock_wait_ms = 0;
+        sup = std::make_unique<Handover>(fs, pl, srv, "handover", so);
+
+        Options co;
+        co.fault = fault;
+        co.now_ms = [this] { return now; };
+        co.sleep_ms = [this](std::uint64_t ms) {
+            now += ms;
+            supervise();
+        };
+        co.hook = [this](const std::string& step) {
+            if (step != "idle") {
+                steps.push_back(step);
+            }
+            if (step == "await" && cli->holdsLock()) {
+                lockHeldInAwait = true;
+            }
+        };
+        cli = std::make_unique<Handover>(fs, pl, port, "handover", co);
+    }
+
+    bool handoverLockFree() {
+        std::unique_ptr<store::FileLock> peek;
+        const store::Status ls = fs.lock("handover", store::LockMode::Shared, peek);
+        return ls.is_ok() || ls.code() == store::Status::Code::NotFound;
+    }
+
+    // supervision.cpp Check: paused while another holds the handover lock; otherwise resumes what is left.
+    void supervise() {
+        if (!supAlive || inSup || !handoverLockFree()) {
+            return;
+        }
+        if (!fs.has("handover/state") && !srv.down) {
+            return;
+        }
+        inSup = true;
+        Result r;
+        const int rc = sup->resume(r);
+        CHECK(rc != kExitBusy);
+        ++supRuns;
+        if (rc == kExitRolledBack) {
+            ++supRolledBack;
+        }
+        inSup = false;
+    }
+
+    std::string stateStage() {
+        store::Bytes raw;
+        if (!fs.read_all("handover/state", raw).is_ok()) {
+            return "none";
+        }
+        StateRecord rec;
+        std::string why;
+        if (!readState(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()), &rec, &why)) {
+            return "damaged";
+        }
+        return stageName(rec.stage);
+    }
+
+    bool sawStep(const std::string& s) const { return std::find(steps.begin(), steps.end(), s) != steps.end(); }
+};
+
+void testAgent() {
+    // 1. A working target: the command drains, records `starting`, kicks the agent once, hands the lock over and
+    //    awaits; the supervisor starts kB2 and clears the state; the command reports it serving.
+    {
+        AgentRig g;
+        Result r;
+        CHECK(g.cli->to(kB2, r) == kExitOk);
+        CHECK(g.port.kicks == 1);
+        CHECK(g.supRuns >= 1);
+        CHECK(g.pl.cur == kB2 && g.pl.prev == kB1);
+        CHECK(!g.srv.down && g.srv.build == kB2 && !g.srv.draining);
+        CHECK(!g.fs.has("handover/state"));
+        CHECK(g.sawStep("start") && g.sawStep("await") && !g.lockHeldInAwait);
+        CHECK(!g.sawStep("wrollback"));
+        CHECK(std::find(r.out.begin(), r.out.end(), "serving " + kB2 + " (previous " + kB1 + ")") != r.out.end());
+        CHECK(!g.cli->holdsLock());
+    }
+
+    // 2. A broken target: the supervisor's start fails and it rolls back to kB1 itself; the command reports the
+    //    rollback (exit 5) and kB1 serves.
+    {
+        AgentRig g;
+        Result r;
+        CHECK(g.cli->to(kBad, r) == kExitRolledBack);
+        CHECK(g.port.kicks == 1);
+        CHECK(g.supRolledBack == 0);  // the supervisor resumes: its own exit is OK once kB1 serves
+        CHECK(g.pl.cur == kB1);
+        CHECK(!g.srv.down && g.srv.build == kB1);
+        CHECK(!g.fs.has("handover/state"));
+        CHECK(std::find(r.out.begin(), r.out.end(), "rolled back to " + kB1) != r.out.end());
+        CHECK(!r.err.empty());
+    }
+
+    // 3. Reversed (the code before 2026-11-29, the studio's 2026-11-28 handover): awaited under the lock, the
+    //    supervisor is paused on it, the target's start times out, the rollback's start times out the same way, and
+    //    the command fails with no server; the supervisor finishes the rollback only once the command has ended.
+    {
+        AgentRig g(Fault::HoldLockStart);
+        Result r;
+        CHECK(g.cli->to(kB2, r) == kExitFailed);
+        CHECK(g.port.kicks == 2);
+        CHECK(g.supRuns == 0);
+        CHECK(g.srv.down);
+        CHECK(g.stateStage() == "rolling-back");
+        CHECK(!r.err.empty() && r.err.back().find("rollback to " + kB1 + " failed") != std::string::npos);
+        g.supervise();
+        CHECK(g.supRuns == 1 && !g.srv.down && g.srv.build == kB1 && g.pl.cur == kB1);
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 4. The agent never comes (its supervisor is not running): the command gives up after agent_wait_ms without the
+    //    lock, `starting` stays durable, and a resume (the supervisor once launchd starts it) finishes it.
+    {
+        AgentRig g;
+        g.supAlive = false;
+        Result r;
+        const std::uint64_t before = g.now;
+        CHECK(g.cli->to(kB2, r) == kExitFailed);
+        CHECK(g.now - before >= kAgentWaitMs);
+        CHECK(g.stateStage() == "starting");
+        CHECK(g.handoverLockFree());
+        g.supAlive = true;
+        g.supervise();
+        CHECK(!g.srv.down && g.srv.build == kB2 && g.pl.cur == kB2);
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 5. A handover left `starting` by a cut run (kB1 -> kB2): `handover kB3` resumes it first through the agent, takes
+    //    the lock back once the supervisor has finished it, then hands over to kB3 the same way.
+    {
+        AgentRig g;
+        g.supAlive = false;
+        {
+            Result r0;
+            CHECK(g.cli->to(kB2, r0) == kExitFailed);  // its own run ends; the record stays `starting`
+        }
+        CHECK(g.stateStage() == "starting" && g.srv.down);
+        g.supAlive = true;
+        g.steps.clear();
+        g.port.kicks = 0;
+        Result r;
+        CHECK(g.cli->to(kB3, r) == kExitOk);
+        CHECK(g.port.kicks == 2);
+        CHECK(g.pl.cur == kB3 && g.pl.prev == kB2);
+        CHECK(!g.srv.down && g.srv.build == kB3);
+        CHECK(!g.fs.has("handover/state"));
+        CHECK(std::count(g.steps.begin(), g.steps.end(), "await") >= 2);
+        CHECK(std::count(g.steps.begin(), g.steps.end(), "lock") == 2);
+    }
+
+    // 6. `handover resume` of an interrupted rollback goes through the agent too: the supervisor starts previous.
+    {
+        AgentRig g;
+        CHECK(g.fs.private_dir("handover").is_ok());
+        const std::string text = formatState(StateRecord{kBad, kB1, Stage::RollingBack});
+        CHECK(g.fs.write_new("handover/state", std::span<const std::uint8_t>(
+                                                   reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
+                  .is_ok());
+        g.pl.cur = kBad;
+        g.pl.prev = kB1;
+        g.srv.down = true;
+        g.srv.build.clear();
+        Result r;
+        CHECK(g.cli->resume(r) == kExitOk);
+        CHECK(g.port.kicks == 1);
+        CHECK(g.pl.cur == kB1 && !g.srv.down && g.srv.build == kB1);
+        CHECK(!g.fs.has("handover/state"));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -680,6 +1036,7 @@ int main(int argc, char** argv) {
         {"rollback", testRollback},
         {"crash", testCrash},
         {"refusals", testRefusals},
+        {"agent", testAgent},
     };
     int ran = 0;
     for (const auto& g : groups) {

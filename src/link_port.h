@@ -7,8 +7,10 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "reply_images.h"
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/sessions.h"
@@ -29,13 +31,36 @@ struct LinkState {
     std::vector<std::uint64_t> cut;
 };
 
+// How one ask for a reply's image ended (reply_images.h): its bytes, the server's refusal, or no server reached.
+struct ImageFetch {
+    ImageRef ref;
+    ImageAnswer how = ImageAnswer::Refused;
+    std::string payload;        // the bytes, or the reason
+};
+
 struct LinkPort {
     virtual ~LinkPort() = default;
     // The latest state; true if it changed since the last call that returned true. Never waits.
     virtual bool poll(LinkState* out) = 0;
+    // Private per-window vault channel. The caller supplies only the current
+    // binding. Values are never actions or part of the shared session state.
+    virtual bool startVault(sync::SessionId, const std::string&, const std::string&, const std::string&,
+                            const std::string&, sync::SecretValue) { return false; }
+    virtual void cancelVault() {}
+    virtual bool finishVault(sync::SecretValue&, bool&) { return false; }
     virtual void requestHistory(sync::SessionId, std::uint64_t, std::uint64_t) {}
     // An action for the server, in order. Never waits.
     virtual std::uint64_t send(sync::Action action) = 0;
+    // Asks the server for an image a reply of `session` names (`nexus-server reply-image`); its end comes from
+    // takeImages, later. Never waits. A link that cannot ask refuses it, with the reason.
+    virtual void requestImage(sync::SessionId session, const std::string& path) {
+        unasked_.push_back({{session, path}, ImageAnswer::Refused, "this window's link cannot ask the server for images"});
+    }
+    // The asks that ended since the last call.
+    virtual std::vector<ImageFetch> takeImages() { return std::exchange(unasked_, {}); }
+
+private:
+    std::vector<ImageFetch> unasked_;
 };
 
 } // namespace nexus

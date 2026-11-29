@@ -127,22 +127,32 @@ void exercise(const fs::path& executable) {
 
     int offers = 0;
     bool ready = false, admitted = false;
+    std::vector<std::chrono::steady_clock::time_point> offeredAt;
     const auto accept = [&](const std::string& inbox, const BusMessage& message) {
         require(inbox == "reader", "delivery arrived at the wrong inbox");
         require(message.id == "1730800000000-1" && message.from == "sender" &&
                 message.replyTo == "1730800000000-0", "message identity or reply reference changed");
         require(message.subject == "topic\tname" && message.body == "first\nsecond\r\\end", "TSV escapes lost");
-        if (++offers == 1) return BusAccept::Retry;
+        offeredAt.push_back(std::chrono::steady_clock::now());
+        // Two refusals in a row, as for a signed-out recipient, then a deferral.
+        if (++offers <= 2) return BusAccept::Retry;
         if (!ready) return BusAccept::Wait;
         admitted = true;
         return BusAccept::Admit;
     };
     until(listeners, [&] { return fs::exists(home.root / "reader.refused"); }, accept, "refused delivery was acknowledged or hung");
-    until(listeners, [&] { return offers >= 3; }, accept, "listener failed to restart or hold a deferred message");
+    until(listeners, [&] { return offers >= 4; }, accept, "listener failed to restart or hold a deferred message");
     std::ifstream launches(home.root / "reader.launches");
-    int first = 0, second = 0, extra = 0;
-    require((launches >> first >> second) && !(launches >> extra) && first != second,
+    int first = 0, second = 0, third = 0, extra = 0;
+    require((launches >> first >> second >> third) && !(launches >> extra) && first != second && second != third,
             "deferred delivery restarted the hook instead of retaining its socket");
+    // A refused message ends the hook by design: BusInbox reports why. The exit itself is not a fault to log.
+    require(std::none_of(reports.begin(), reports.end(), [](const std::string& r) {
+                return r.find("hook exited") != std::string::npos; }),
+            "a refused delivery was reported as a hook failure");
+    // The restart after a refusal backs off: 1 s, then 2 s for a second refusal in a row.
+    const auto firstGap = offeredAt[1] - offeredAt[0], secondGap = offeredAt[2] - offeredAt[1];
+    require(secondGap >= 2s && secondGap - firstGap >= 500ms, "repeated refusals did not back off the hook restart");
     require(!fs::exists(home.root / "reader.acked"), "deferred delivery was acknowledged");
     ready = true;
     until(listeners, [&] { return admitted; }, accept, "listener did not admit the deferred message");

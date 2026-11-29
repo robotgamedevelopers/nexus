@@ -29,7 +29,7 @@ below says what the binding covers, and what it does not yet.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
 4. A window shows a dialog for the oldest open request it has not answered, one at a time. A person pastes the value
-   into one window and presses Enter, or presses Escape to cancel.
+   into one window and presses Enter, or presses Escape to cancel. The field stays masked. Holding **Hold to reveal** previews the current entry inside the dialog until the person releases it.
 5. Enter sends the value up that window's actions to the server, once, and closes that window's dialog. Escape sends
    a cancel. Nothing is ever sent to another window.
 6. The server takes the first answer for an open request, against the request's state when it processes it. A value
@@ -211,10 +211,44 @@ provider's console, short enough that a forgotten request does not hold an asker
 
 Each account has a separate directory under `~/.nexus/server/harness/<provider>/<account>/`.
 The server reads the provider's `signin` command from its drivers file and supplies
-the selected account name. The window connected to that server over loopback opens
-the helper's one-time local page in the user's browser. The provider's device link,
-code or pasted response stays in that browser flow. The window claims a flow and
-opens its page through the existing sign-in protocol.
+the selected account name. For Codex, Grok and Muse, the window connected to that
+server over loopback opens the helper's one-time local page in the user's browser,
+and the provider's device link or code stays in that browser flow. The window
+claims a flow and opens its page through the existing sign-in protocol.
+
+Antigravity ends its Google sign-in on a page that shows a code to paste into the
+application, so it has no local page. Any window, on any machine, claims the flow
+and opens Google's page (https, `accounts.google.com` only, checked on the server
+and in the window). When `agy` asks for the code, the helper says so, and the
+server tells the holding window alone (`SignInOffer.code_wanted`). That tab asks
+for it in the masked secret dialog; Enter sends it once as `SignInCode` over the
+window's link, and the field is wiped. The server hands it to the waiting `agy`
+only when the flow is running, its process asked, no code went yet, and the
+window sending it holds the flow (`SignInDesk::code`); the runner writes it to the
+`agy` terminal once. Every other code is refused and reaches no process. The
+refusal's plain line goes into the session the sending window names (its tab's)
+only when that session is on the account the code is for: the live flow's
+account while the flow exists, and when it is gone (ended, or never there), the
+account the window's own action names, which nothing else vouches for. A refusal
+naming a session on any other account writes nothing there, and a log line says
+so, without the code (`Hub::signInRefusal`). The window checks the paste is
+a code (`isSignInCode`) before sending it, and once the server has applied a code
+and the flow still asks, it asks again, so a refused paste can be retried. A
+window from before this claims without `Action.pastes_code` and is refused the
+flow with a plain line; a server from before this offers its loopback page, which
+a window on another machine does not open, saying the server is too old and
+that a window on the server's machine can sign in once this attempt ends, within
+the flow's 10-minute deadline (`docs/formats.md`). The code is never logged, never in a transcript, a state
+or a file; only `agy` keeps the login it makes, in the account's harness home
+(`models/SignInPaste.tla`, bound to `SignInDesk` by `tlc_signin_paste_trace_*`).
+
+When Studio offers a Google account page for Antigravity, the MacBook opens it directly in the default browser. Paste Google’s return code into the masked field on Emma’s tab. The field sends the code only to the enrollment the window owns. Its status and retry messages belong to the initiating session. Switching tabs hides that session’s field and notices, including when another tab uses the same account. An account switch in progress resumes when you return to its tab. Confirming or cancelling in another tab acts only on that tab’s switch.
+
+On macOS and Linux, a remote Codex or Antigravity sign-in offering a private helper page opens that page through SSH.
+The client uses its configured server destination and requires a trusted SSH host key. It binds only
+the matching IPv4 loopback port, waits for SSH to confirm the bind, and then opens the browser.
+The page path stays out of SSH arguments. Ending the flow, losing the connection, or locking the
+client closes the forward. An occupied port produces a retry message on the sign-in card.
 
 The server accepts a successful helper exit for the current flow only after it
 verifies the account's owner-only enrollment receipt. That receipt contains the
@@ -852,3 +886,13 @@ Any host, on our own machines or on GCP or AWS:
 
 The process-level baseline, for comparison: bubblewrap, which Claude's sandbox already uses on Linux and WSL2 (with
 Seatbelt on macOS), and nsjail, a comparable process jail.
+
+## Stored secrets in an AI tab
+
+Open `/secrets` on the desktop to list names in the selected account’s vault. Select a name and hold Reveal to see its value. Release to mask it again. Escape closes the window. Switching tabs or account slots clears the value. Use `/secrets set NAME` to store or replace a value, and `/secrets NAME` to open one directly. Type secret values only in the masked field. A failed save keeps the entered value available for retry while the dialog is open.
+
+Each AI and account slot has its own encrypted store under the server’s `vault/AI/SLOT/` directory. The first write initializes an owner seat and recovery identity. Back up this private directory with the server's protected state. Existing external nova-secrets directories are separate. The desktop opens a private request over the configured server connection, and the live server checks the tab's active AI and account binding. The vault contents never enter conversation history.
+
+The `nexus_secrets` MCP tool can list secret names and registered seats. Initializing a vault, changing seats or granting named values requires the corresponding operator capability in `tool-grants` (for example `rowan secrets.seat.add`). A grant writes an encrypted recipient file using the supplied age public key. Upstream's grant-ledger protection applies when removing seats. The MCP tool returns a human-entry command for `set`.
+
+To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. Nexus runs the installed program with the named values and returns its success or failure. Child output stays private.

@@ -54,5 +54,11 @@ private:
 bool overlayCloseFailed(bool opened, bool stopping);
 // Eligibility only. Native focus recovery occurs before observe(), and may be refused by the OS.
 bool overlayMayRestoreFocus(bool enabled, bool visible, bool keyed, bool yielded);
+// After a hide: whether nexus gives the keyboard back to the app that had it before the overlay showed (platform.h
+// returnOverlayFocus). Only an overlay that held the keyboard as it hid gives it back: one that had lost it (Command-Tab,
+// a click on another app) leaves it where the person put it, and a hide that hands off to the browser (`handOff`)
+// leaves it to the browser. Owner, 2026-11-29: after a dismiss, the app from before (Safari) must take the keyboard
+// with no click. Model: Overlay.tla HideReturnsKeyboard and HideKeepsOthers.
+bool overlayReturnsFocus(bool hadKeyboard, bool handOff);
 
 } // namespace nexus

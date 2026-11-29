@@ -69,6 +69,19 @@ struct Settings {
 // ask-secret (docs/secrets.md). A driver that does not know this kind skips it, and never asks.
 struct ServerInfo {
     std::vector<std::string> features;
+    std::string roadmap{};
+    std::string cairn{};
+    std::string cairnStore{};
+    std::string reserve{};
+    std::string reserveContext{};
+    std::string toolPrincipal{};
+    std::string toolkit{};
+    std::string sandbox{};
+    std::string vault{};
+    std::string vaultContext{};
+    std::string fleetConfig{};
+    std::string fleetStore{};
+    std::string fleetScope{};
     bool operator==(const ServerInfo&) const = default;
 };
 
@@ -101,7 +114,12 @@ struct FollowUp {
     bool operator==(const FollowUp&) const = default;
 };
 
-using ServerMessage = std::variant<Send, Stop, Settings, ServerInfo, SecretAnswer, Steer, FollowUp, Unknown>;
+struct BusResult {
+    std::string nonce, receipt, error;
+    bool operator==(const BusResult&) const = default;
+};
+
+using ServerMessage = std::variant<Send, Stop, Settings, ServerInfo, SecretAnswer, Steer, FollowUp, BusResult, Unknown>;
 
 // ---- Driver to server ----
 
@@ -145,6 +163,14 @@ struct TextEnd {
 };
 
 // The AI used a tool: its name and one line saying what it did.
+// Account-wide usage of an included quota window, measured by the harness.
+struct Quota {
+    unsigned minutes = 0;
+    unsigned usedPercent = 0;
+    std::string model{};
+    bool operator==(const Quota&) const = default;
+};
+
 struct ChildAgents {
     std::uint32_t count;
     bool operator==(const ChildAgents&) const = default;
@@ -220,8 +246,20 @@ struct Settled {
     bool operator==(const Settled&) const = default;
 };
 
-using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Done, Error, AskSecret,
-    Queue, Settled, Unknown>;
+struct BusQuery {
+    std::uint64_t turn = 0;
+    std::string nonce, action;
+    bool operator==(const BusQuery&) const = default;
+};
+
+struct BusSend {
+    std::uint64_t turn = 0;
+    std::string nonce, to, subject, body, replyTo;
+    bool operator==(const BusSend&) const = default;
+};
+
+using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
+    Queue, Settled, BusSend, BusQuery, Unknown>;
 
 // ---- Encoding and decoding ----
 

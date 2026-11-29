@@ -72,6 +72,10 @@ void append(Output& into, Output from) {
         into.signedIn = from.signedIn;
         into.account = from.account;
     }
+    for (const auto& [minutes, used] : from.quota) {
+        into.quota[minutes] = used;
+        into.account = from.account;
+    }
     if (from.usageLimit) {
         into.usageLimit = true;
         into.account = from.account;
@@ -416,6 +420,41 @@ bool Drivers::limitedOf(const sync::SessionInfo& info) const {
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
 std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
+}
+
+bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
+    *scope = {};
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr) {
+        *why = "this server holds no session " + std::to_string(id);
+        return false;
+    }
+    const ResolvedDriver driver = resolve(id);
+    const Config c = config(id, driver);
+    if (!c.here) {
+        *why = "session " + std::to_string(id) + "'s AI works on another machine; its images are there";
+        return false;
+    }
+    if (driver.cwd.empty() || driver.cwd[0] != '/' || driver.cwd == "/") {
+        *why = driver.problem.empty() ? "session " + std::to_string(id) + " has no working directory to show images "
+            "from" : driver.problem;
+        return false;
+    }
+    scope->roots.push_back(driver.cwd);
+    scope->denied = homeDenied(options_.home);
+    for (const auto& d : keepsOut()) scope->denied.push_back(d);
+    // Another AI's directory inside this one is that AI's, not this session's.
+    if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr) {
+        const accounts::Instance* own = instanceOf(stored->info);
+        for (const auto& ai : registry->ais)
+            for (const auto& in : ai.instances) {
+                if (&in == own || in.dir == driver.cwd || in.dir.size() <= driver.cwd.size() + 1 ||
+                    in.dir.compare(0, driver.cwd.size() + 1, driver.cwd + "/") != 0) continue;
+                if (ai.name == stored->info.aiName) continue;   // this AI's own other instance
+                scope->denied.push_back(in.dir);
+            }
+    }
+    return true;
 }
 
 DriverTable Drivers::readDriverTable(std::string& problem) const {
@@ -913,7 +952,7 @@ bool Drivers::alive() const {
 
 bool Drivers::busy() const {
     return std::any_of(slots_.begin(), slots_.end(),
-        [](const auto& t) { return t.second.sup.state().openTurn != 0 || t.second.sup.phase() == Phase::Starting; });
+        [](const auto& t) { return t.second.sup.holdsWork(); });
 }
 
 const Supervisor* Drivers::supervisor(sync::SessionId id) const {
@@ -1157,6 +1196,22 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         }
         const Phase before = t.sup.phase();
         const bool talking = before == Phase::Idle || before == Phase::Working || before == Phase::Stopping;
+        if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
+            const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
+                query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            auto result = active ? hub_->busStatus(id, query->action) : std::string{};
+            tell(p, driver::encode(driver::BusResult{query->nonce, result, result.empty() ? "Bus status unavailable." : ""}).line, now);
+            continue;
+        }
+        if (const auto* send = std::get_if<driver::BusSend>(&*item.message)) {
+            if (p.nativeBus && t.sup.takesBusSend(send->turn)) {
+                mail_.push_back({id, p.pid, *send});
+            } else {
+                tell(p, driver::encode(driver::BusResult{send->nonce, {},
+                    "Send from a live Nexus session, after its last turn and not while it is being stopped."}).line, now);
+            }
+            continue;
+        }
         if (const driver::AskSecret* ask = std::get_if<driver::AskSecret>(&*item.message); ask != nullptr && talking) {
             if (options_.secrets) {
                 asks_.push_back(Ask{id, *ask});
@@ -1166,8 +1221,42 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         append(out, t.sup.message(*item.message, now));
         const Phase after = t.sup.phase();
         // Its hello: what this server takes beyond version 1, before anything else it is told.
-        if (options_.secrets && before == Phase::Starting && (after == Phase::Idle || after == Phase::Working)) {
-            tell(p, driver::encode(driver::ServerInfo{{"secrets"}}).line, now);
+        if (before == Phase::Starting && (after == Phase::Idle || after == Phase::Working)) {
+            const auto* hello = std::get_if<driver::Hello>(&*item.message);
+            p.nativeBus = hello && std::find(hello->features.begin(), hello->features.end(), "native-bus") != hello->features.end();
+            driver::ServerInfo info;
+            if (options_.secrets) info.features.push_back("secrets");
+            if (p.nativeBus) {
+                info.features.push_back("native-bus");
+                info.features.push_back("bus-status");
+            }
+            if (!options_.roadmap.empty() && ::access(options_.roadmap.c_str(), X_OK) == 0) info.roadmap = options_.roadmap;
+            if (!options_.cairnRoot.empty() && ::access(options_.cairn.c_str(), X_OK) == 0) {
+                info.cairn = options_.cairn;
+                info.cairnStore = options_.cairnRoot + "/" + std::to_string(id);
+            }
+            if (!options_.reserveRoot.empty() && ::access(options_.reserve.c_str(), X_OK) == 0) {
+                info.toolPrincipal = aiOf(id);
+                info.reserve = options_.reserve;
+                info.reserveContext = options_.reserveRoot + "/" + std::to_string(id);
+            }
+            if (::access(options_.toolkit.c_str(), X_OK) == 0) info.toolkit = options_.toolkit;
+            if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
+            const auto* binding = store_.find(id);
+            if (binding && accounts::isName(binding->info.aiName) && accounts::isName(binding->info.account) &&
+                binding->info.account == t.sup.account() && !options_.vaultRoot.empty() && ::access(options_.vault.c_str(), X_OK) == 0) {
+                info.vault = options_.vault;
+                info.vaultContext = options_.vaultRoot + "/" + binding->info.aiName + "/" + binding->info.account;
+            }
+            if (binding && accounts::isName(binding->info.aiName) && !options_.fleetStore.empty() &&
+                ::access(options_.fleetConfig.c_str(), X_OK) == 0) {
+                info.toolPrincipal = binding->info.aiName;
+                info.fleetConfig = options_.fleetConfig;
+                info.fleetStore = options_.fleetStore;
+                if (accounts::isName(binding->info.account) && binding->info.account == t.sup.account())
+                    info.fleetScope = std::to_string(id) + "." + binding->info.account;
+            }
+            if (!info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }
@@ -1280,9 +1369,14 @@ bool Drivers::serve(Millis now, bool* changed) {
         }
         append(out, t.sup.tick(now));
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.
+        if (hub_ && out.usageLimit) hub_->reportQuota(out.account, 0, 100);
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;
+        }
+        if (hub_) {
+            for (const auto& [window, used] : out.quota)
+                hub_->reportQuota(out.account, window.first, used, window.second);
         }
         if ((out.signedIn || out.usageLimit) && !out.account.empty()) {
             reports.push_back(Report{id, out.account, out.signedIn, out.usageLimit});
@@ -1336,6 +1430,20 @@ bool Drivers::serve(Millis now, bool* changed) {
             }
         }
     }
+    // Receiving can start another driver. Finish traversing slots before admitting peer turns.
+    for (const auto& send : mail_) {
+        auto it = slots_.find(send.session);
+        if (!hub_ || it == slots_.end() || !it->second.proc || it->second.proc->pid != send.pid) continue;
+        const auto& m = send.message;
+        std::string why;
+        auto receipt = hub_->sendBus(send.session, m.nonce, m.to, m.subject, m.body, m.replyTo, why);
+        if (hub_->failed()) return false;
+        if (changed && !receipt.empty()) *changed = true;
+        auto sender = slots_.find(send.session);
+        if (sender != slots_.end() && sender->second.proc && sender->second.proc->pid == send.pid)
+            tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
+    }
+    mail_.clear();
     // The drivers' asks for secrets: each opens a request, or is answered at once (busy, no-client); a malformed one
     // ends its driver as a line refused (docs/secrets.md). The answer goes back through tellSecret().
     const std::vector<Ask> asks = std::move(asks_);

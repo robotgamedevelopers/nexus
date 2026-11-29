@@ -86,7 +86,7 @@ struct Window {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     Look look;
-    Model model{std::vector<AIInfo>{}, true};
+    Model model{std::vector<AIInfo>{}};
     View view;
     FrameHost host;
     test::FakeLink link;
@@ -175,6 +175,14 @@ struct Window {
         if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
     }
     void press(PrVec2 at) { send(pointerEvent(PrAppEventKind_PointerDown, at)); frame(); }
+    void doublePress(PrVec2 at) {
+        press(at);
+        lift(at);
+        auto second = pointerEvent(PrAppEventKind_PointerDown, at);
+        second.pointer.clicks = 2;
+        send(second);
+        frame();
+    }
     void slide(PrVec2 at) { send(pointerEvent(PrAppEventKind_PointerMove, at)); frame(); }
     void lift(PrVec2 at) { send(pointerEvent(PrAppEventKind_PointerUp, at)); frame(); }
     void enter() {
@@ -256,13 +264,16 @@ struct Window {
     }
 };
 
-// A press on the active AI's tab opens the menu in that same frame. Plant: open on the lift instead.
+// The first tap selects the tab. Its second press opens the menu in that frame. Plant: open on the lift instead.
 void pressOnTheActiveTabOpensTheMenu() {
     Window w;
     CHECK(!w.menuShows());
     w.press(w.centre(w.tabNode("rowan")));
+    CHECK(!w.menuShows());
+    w.lift(w.centre(w.tabNode("rowan")));
+    w.doublePress(w.centre(w.tabNode("rowan")));
     CHECK(w.menuShows());
-    CHECK(w.view.accounts.rowNodes.size() == 3);    // a1, a2, Sign in to another account…
+    CHECK(w.view.accounts.rowNodes.size() == 3);    // a1, a2, Log in to a new account…
     w.lift(w.centre(w.tabNode("rowan")));
 }
 
@@ -271,7 +282,7 @@ void pressOnTheActiveTabOpensTheMenu() {
 void pressSlideAndLiftSwitches() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.view.accounts.rowNodes.size() == 3);
     if (w.view.accounts.rowNodes.size() != 3) return;
     const PrVec2 row2 = w.below(at, 1);
@@ -280,7 +291,7 @@ void pressSlideAndLiftSwitches() {
     CHECK(w.view.accounts.gesture.hovered() == std::optional<std::size_t>(1));
     w.lift(row2);
     CHECK(!w.menuShows());
-    CHECK((w.switches() == std::vector<std::string>{"7:a2"}));
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
     CHECK(w.model.tab(w.model.active()).name == "rowan");
 }
 
@@ -288,7 +299,7 @@ void pressSlideAndLiftSwitches() {
 void pressAndLiftClosesAndChangesNothing() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.menuShows());
     w.lift(at);
     CHECK(!w.menuShows());
@@ -296,7 +307,7 @@ void pressAndLiftClosesAndChangesNothing() {
     CHECK(w.switches().empty());
     CHECK(w.model.tab(w.model.active()).name == "rowan");
     // Lifting below the menu's last row, off every row, changes nothing either.
-    w.press(at);
+    w.doublePress(at);
     const auto menu = w.bounds(w.view.accounts.node);
     w.slide(PrVec2{at.x, menu.bottom + 40});
     w.lift(PrVec2{at.x, menu.bottom + 40});
@@ -310,7 +321,7 @@ void downThenAcrossStaysTheMenu() {
     Window w;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
     const auto order = w.tabOf("rowan");
-    w.press(at);
+    w.doublePress(at);
     if (w.view.accounts.rowNodes.size() != 3) {
         CHECK(w.view.accounts.rowNodes.size() == 3);
         return;
@@ -323,7 +334,7 @@ void downThenAcrossStaysTheMenu() {
     CHECK(w.menuShows());
     CHECK(w.view.accounts.gesture.hovered() == std::optional<std::size_t>(1));
     w.lift(across);
-    CHECK((w.switches() == std::vector<std::string>{"7:a2"}));
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2"}));
     CHECK(w.tabOf("rowan") == order);
 }
 
@@ -335,7 +346,7 @@ void pressThenSidewaysDragMovesTheTab() {
     CHECK(w.tabOf("rowan") + 1 == w.tabOf("stella"));
     const PrVec2 start = w.centre(w.tabNode("rowan"));
     const PrRect stella = w.bounds(w.tabNode("stella"));
-    w.press(start);
+    w.doublePress(start);
     CHECK(w.menuShows());
     w.slide(PrVec2{start.x + 20, start.y + 2});
     CHECK(!w.menuShows());
@@ -360,7 +371,7 @@ void pressOnAnotherTabNeverOpens() {
 // The current account is marked, and only it. Plant: mark every row.
 void theCurrentAccountIsMarked() {
     Window w;
-    w.press(w.centre(w.tabNode("rowan")));
+    w.doublePress(w.centre(w.tabNode("rowan")));
     const auto& rows = w.view.accounts.rows;
     CHECK(rows.size() == 3);
     if (rows.size() != 3) return;
@@ -389,7 +400,7 @@ void theMenuSitsUnderTheHighlight(PrVec2 size, const char* device) {
     const PrLayoutNode tab = w.tabNode("rowan");
     const PrRect highlight = w.bounds(tab);
     const Looks label = w.looks(tab);
-    w.press(w.centre(tab));
+    w.doublePress(w.centre(tab));
     const PrRect menu = w.bounds(w.view.accounts.node);
     const bool ok = menu.top >= highlight.bottom && std::fabs(menu.left - highlight.left) <= 0.5f &&
                     menu.top - highlight.bottom <= 8;
@@ -425,7 +436,7 @@ void theLabelNeverChanges() {
     const Looks before = w.looks(tab);
     CHECK(before.text == "Rowan" && before.size > 0);
     const PrVec2 at = w.centre(tab);
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.looks(tab) == before);
     w.frame();
     CHECK(w.looks(tab) == before);
@@ -440,7 +451,7 @@ void theLabelNeverChanges() {
     CHECK(w.looks(tab) == before);
     // A tab move: the label goes with its tab and looks the same.
     const PrRect stella = w.bounds(w.tabNode("stella"));
-    w.press(at);
+    w.doublePress(at);
     w.slide(PrVec2{at.x + 20, at.y});
     w.slide(PrVec2{stella.right - 2, at.y});
     w.lift(PrVec2{stella.right - 2, at.y});
@@ -461,7 +472,7 @@ void stillFramesWhileTheMenuIsOpen() {
     const PrLayoutNode focusBefore = prUiFocus(w.ui);
     const bool editingBefore = w.editing;
     const PrVec2 at = w.centre(w.tabNode("rowan"));
-    w.press(at);
+    w.doublePress(at);
     CHECK(w.menuShows());
     CHECK(prUiFocus(w.ui) == focusBefore && w.editing == editingBefore);
     const PrLayoutNode menu = w.view.accounts.node;
@@ -489,7 +500,7 @@ void stillFramesWhileTheMenuIsOpen() {
     CHECK(refocused == 0 && toggled == 0 && asked == 0);
 }
 
-// /account opens the dialog of rowan's signed-in accounts, the current one checked, then "Sign in to another account…";
+// /account opens the dialog of rowan's signed-in accounts, the current one checked, then "Log in to a new account…";
 // choosing a row switches. Plant: bind /account to nothing (window.star).
 void accountCommandOpensTheSelector() {
     Window w;
@@ -519,12 +530,12 @@ void accountCommandOpensTheSelector() {
 // The menu's last row runs /login: its card lists all linked accounts. Plant: filter saved logins out.
 void signInRowRunsLogin() {
     Window w;
-    w.press(w.centre(w.tabNode("rowan")));
+    w.doublePress(w.centre(w.tabNode("rowan")));
     const PrVec2 last = w.below(w.centre(w.tabNode("rowan")), 2);
     w.slide(last);
     w.lift(last);
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Login);
-    CHECK(w.view.accounts.dialogRows.size() == 3 && w.view.accounts.dialogRows[2].account == "a3");
+    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::SelectLogin);
+    CHECK(w.view.accounts.dialogRows.size() == 1 && w.view.accounts.dialogRows[0].account == "a3");
     CHECK(w.switches().empty());
 }
 
@@ -536,8 +547,13 @@ void loginCardUsesTheOriginalLayout() {
         w.rowan[1].needsSignIn = true;
         w.publish();
         w.frame();
+        // Leave the automatic sign-in picker before typing a command in the prompt.
+        w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
+        w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
+        w.frame();
         w.command("/login");
         w.frame();
+        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Login);
         CHECK(w.view.accountMenu != kPrLayoutNodeNone);
         CHECK(w.view.accountRows.size() == 3);
         if (w.view.accountRows.size() != 3) continue;
@@ -566,7 +582,7 @@ void loginCardUsesTheOriginalLayout() {
         CHECK(w.switches().empty());
         w.enter();
         CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-        CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.switches().empty());
+        CHECK(w.switches() == std::vector<std::string>{"7:a3"});
     }
     Window pointer;
     pointer.command("/login");
@@ -576,7 +592,7 @@ void loginCardUsesTheOriginalLayout() {
         const auto at = pointer.centre(pointer.view.accountRows.back());
         pointer.press(at);
         pointer.lift(at);
-        CHECK(pointer.link.sent.back().kind == sync::ActionKind::SignOut && pointer.switches().empty());
+        CHECK(pointer.switches() == std::vector<std::string>{"7:a3"});
     }
 }
 
@@ -610,7 +626,7 @@ void overlayKeepsDialogsInsideItsWindow() {
     overlay.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Up, PrAppKeyCode_ArrowUp));
     overlay.frame();
     overlay.enter();
-    CHECK(overlay.link.sent.back().kind == sync::ActionKind::SignOut && overlay.switches().empty());
+    CHECK(overlay.switches() == std::vector<std::string>{"7:a3"});
     CHECK(prUiViewports(overlay.ui, nullptr, 0) == 0);
 }
 
@@ -636,104 +652,92 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     CHECK(!w.host.event(up));
     prUiPushEvent(w.ui, kPrUiViewportMain, &up);
     w.frame();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.switches().empty());
+    CHECK(w.switches() == std::vector<std::string>{"7:a3"});
 }
 
-// The real UI starts one ordered preparation; server refusal or an unacknowledged action cannot advance it.
-void loginSignsOutThenSwitches() {
+void arrowsSelectOnlySavedSlots() {
     Window w;
-    std::vector<std::string> pages;
-    w.host.signIn.openUrl = [&](const std::string& url) { pages.push_back(url); };
-    w.view.loginAccount("a3");
-    const auto count = w.link.sent.size();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.link.sent.back().account == "a1");
-    w.view.loginAccount("a2"); // A second click cannot overlap the mutation already sent.
-    w.frame();
-    CHECK(w.link.sent.size() == count && pages.empty());
-    w.rowan[0].needsSignIn = true;
-    w.notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of a1 in Nexus."));
+    auto arrow = [&](PrAppKey key, PrAppKeyCode code) {
+        w.send(keyEvent(PrAppEventKind_KeyDown, key, code));
+        w.send(keyEvent(PrAppEventKind_KeyUp, key, code));
+        w.frame();
+    };
+    arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.switches() == std::vector<std::string>{"set:7:a2"});
+    w.current = "a2";
     w.publish();
     w.frame();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount && w.link.sent.back().text == "a3");
-    CHECK(pages.empty()); // Sending selection is not its acknowledgment.
-    w.current = "a3";
+    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK((w.switches() == std::vector<std::string>{"set:7:a2", "set:7:a1"}));
+    w.current = "a1";
     w.publish();
+    w.model.set_draft(w.model.active(), "first line\nsecond line");
+    w.view.prompted = ~std::size_t(0);
     w.frame();
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::BrowserLogout);
-    CHECK((pages == std::vector<std::string>{"https://claude.ai/"}));
-    const auto selected = w.link.sent.size();
-    w.view.activateSignIn();
-    w.frame();
-    CHECK(w.link.sent.size() == selected && pages.size() == 1);
-    w.view.browserLogoutConfirmed();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "a3");
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    w.offers = {sync::SignInOffer{.id = 4, .account = "a3", .provider = "claude", .opener = w.host.signIn.opener.token()}};
-    w.publish();
-    w.frame();
-    CHECK(!w.view.problem.empty()); // Merely selecting a3 is not a completed login.
-    w.offers.clear();
-    w.publish();
-    w.frame();
-    CHECK(w.view.problem.find("did not finish") != std::string::npos);
-    CHECK(w.current == "a3" && w.rowan[0].needsSignIn);
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim); // Failure never requests a fallback.
+    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.switches().size() == 2);
 }
 
-void refusedSignOutStopsLogin() {
-    for (const bool alreadyUnsigned : {false, true}) {
-        Window w;
-        w.rowan[0].needsSignIn = alreadyUnsigned;
-        // An OLD success notice must not count as this request's success.
-        w.notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of a1 in Nexus."));
-        w.publish(); w.frame();
-        w.view.loginAccount("a3");
-        const auto count = w.link.sent.size();
-        w.publish(); w.frame(); // Acknowledged but refused: no new success notice.
-        CHECK(w.link.sent.size() == count && w.link.sent.back().kind == sync::ActionKind::SignOut);
-        CHECK(w.view.problem.find("switch stopped") != std::string::npos);
-        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    }
+void selectChoosesTheSessionSlot() {
+    Window direct;
+    direct.command("/select " + kLong);
+    CHECK(direct.switches() == std::vector<std::string>{"set:7:a2"});
+
+    Window invalid;
+    invalid.command("/select unknown@example.test");
+    CHECK(invalid.switches().empty());
+    CHECK(!invalid.view.problem.empty());
+    CHECK(invalid.model.tab(invalid.model.active()).draft == "/select unknown@example.test");
+
+    Window picker;
+    picker.command("/select");
+    picker.frame();
+    CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::Select);
+    CHECK(picker.view.accountRows.size() == 3);
+    if (picker.view.accountRows.size() != 3) return;
+    auto point = picker.centre(picker.view.accountRows.back());
+    picker.press(point);
+    picker.lift(point);
+    picker.frame();
+    CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::SelectLogin);
+    CHECK(picker.view.accounts.dialogRows.size() == 1 && picker.view.accounts.dialogRows.front().account == "a3");
+    picker.enter();
+    CHECK(picker.switches() == std::vector<std::string>{"7:a3"});
+    picker.model.select_tab(picker.tabOf("stella"));
+    picker.rowan.back().needsSignIn = false;
+    picker.publish();
+    picker.frame();
+    CHECK((picker.switches() == std::vector<std::string>{"7:a3", "set:7:a3"}));
 }
 
-void cancelledBrowserLogoutNeverStartsEnrollment() {
+void loginEnrollsOnlyItsSlot() {
     Window w;
+    w.view.loginAccount("a2"); // Already enrolled.
+    CHECK(w.switches().empty());
     w.view.loginAccount("a3");
-    w.rowan[0].needsSignIn = true;
-    w.notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of a1 in Nexus."));
-    w.publish(); w.frame();
-    w.current = "a3";
-    w.publish(); w.frame();
-    const auto count = w.link.sent.size();
-    w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
-    w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
-    w.frame(); w.frame();
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
-    CHECK(w.link.sent.size() == count);
-    CHECK(w.view.problem.find("cancelled") != std::string::npos);
-    w.view.browserLogoutConfirmed(); // A stale UI action cannot revive the cancelled preparation.
-    CHECK(w.link.sent.size() == count);
+    w.view.loginAccount("a3");
+    CHECK(w.switches() == std::vector<std::string>{"7:a3"});
+    CHECK(w.link.sent.back().aiName == "rowan");
+    w.rowan[2].needsSignIn = false;
+    w.publish();
+    w.frame();
+    CHECK(w.current == "a1" && !w.rowan[0].needsSignIn && !w.rowan[1].needsSignIn);
+    CHECK(w.host.signIn.activeAccount == "a1");
+    for (const auto& action : w.link.sent) CHECK(action.kind != sync::ActionKind::SignOut);
 }
 
-// /logout asks first, naming the email; only the confirm signs out (SignOut naming the session and the account), and
-// the AI moves to the next signed-in account by its claim. Plants: sign out on Enter with no confirm; move by SetAccount.
-void logoutConfirmsThenMoves() {
+// Even with another signed-in slot, confirmation only sends SignOut for the current session/account.
+void logoutKeepsSelectedSlot() {
     Window w;
     w.command("/logout");
     CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Logout);
-    CHECK(w.view.accounts.logoutShown == "person@home.test");
-    CHECK(w.view.accounts.logoutNext == kLong);
-    for (const auto& a : w.link.sent) CHECK(a.kind != sync::ActionKind::SignOut);
+    CHECK(w.view.accounts.logoutShown == "person@home.test" && w.view.accounts.logoutNext.empty());
+    const auto before = w.link.sent.size();
     CHECK(w.view.logout());
-    std::size_t signOut = w.link.sent.size(), move = w.link.sent.size();
-    for (std::size_t i = 0; i < w.link.sent.size(); ++i) {
-        if (w.link.sent[i].kind == sync::ActionKind::SignOut) signOut = i;
-        if (w.link.sent[i].kind == sync::ActionKind::SignInClaim) move = i;
-    }
-    CHECK(signOut < w.link.sent.size() && w.link.sent[signOut].account == "a1" && w.link.sent[signOut].session == kRowan);
-    CHECK(move < w.link.sent.size() && move > signOut && w.link.sent[move].account == "a2" &&
-          w.link.sent[move].request == 0);
-    CHECK((w.switches() == std::vector<std::string>{"7:a2"}));
+    CHECK(w.link.sent.size() == before + 1);
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut && w.link.sent.back().account == "a1" &&
+          w.link.sent.back().session == kRowan);
+    CHECK(w.switches().empty());
 }
 
 // /logout of the only signed-in account: the AI is left to the sign-in prompt, with no move. Plant: move anyway.
@@ -757,10 +761,7 @@ void rowsFromTheRoster() {
           rows[2].signIn);
     CHECK(accountLoginRows(roster).size() == 3 && accountLoginRows(roster)[0].account == "a1" &&
           accountLoginRows(roster)[1].account == "a2" && accountLoginRows(roster)[2].account == "a3");
-    CHECK(accountAfterLogout(roster, "a1") == "a3");
-    CHECK(accountAfterLogout(roster, "a3") == "a1");
-    roster.accounts[3].needsSignIn = true;
-    CHECK(accountAfterLogout(roster, "a1").empty());
+
 }
 
 } // namespace
@@ -783,10 +784,10 @@ int main() {
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();
     loginMouseClickDoesNotSelectTheTranscript();
-    loginSignsOutThenSwitches();
-    refusedSignOutStopsLogin();
-    cancelledBrowserLogoutNeverStartsEnrollment();
-    logoutConfirmsThenMoves();
+    arrowsSelectOnlySavedSlots();
+    selectChoosesTheSessionSlot();
+    loginEnrollsOnlyItsSlot();
+    logoutKeepsSelectedSlot();
     logoutOfTheLastAccountMovesNowhere();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
