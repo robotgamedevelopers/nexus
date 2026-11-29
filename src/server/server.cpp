@@ -1577,8 +1577,18 @@ int Server::run() {
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
     int status = 0;
     bool drained = false;
+    // A drain ends at a quiet point; work outlasting its deadline withdraws it, and nothing is cut (server/drain.h).
+    auto quietNow = [this] {
+        const DrainVerdict v = drain_.step(drivers_->busy(), static_cast<std::uint64_t>(nowMs()));
+        if (v == DrainVerdict::Withdraw) {
+            std::fprintf(stderr, "nexus-server: drain withdrawn: work was still running when its deadline passed (an "
+                                 "open turn or a background agent), so this server serves on and cuts nothing; hand "
+                                 "over again at a quiet point\n");
+        }
+        return v == DrainVerdict::Exit;
+    };
     while (!stopping_ && !gStop) {
-        if (drain_.stopNow(drivers_->busy(), static_cast<std::uint64_t>(nowMs()))) {
+        if (quietNow()) {
             drained = true;
             break;
         }
@@ -1610,7 +1620,7 @@ int Server::run() {
                 close(fd);
             }
         }
-        if (drain_.stopNow(drivers_->busy(), static_cast<std::uint64_t>(nowMs()))) {
+        if (quietNow()) {
             drained = true;
             break;
         }

@@ -757,7 +757,27 @@ void Supervisor::startDriver(Millis now) {
                 argv.insert(argv.end(), {"--keep-out", d});
             }
         }
+        // The session's model and effort, where it has them: the harness starts on them, so no settings line changes
+        // them after the start. Claude takes a change after its start as the person's /model and shows it in the
+        // conversation, so a driver started again (a handover, a resume) would otherwise look like the person
+        // switching models (docs/roadmap.sexp, t-takeover-no-interrupt). A value the drivers file's line gives is
+        // replaced, as --account's is.
+        auto give = [&argv](const char* name, const std::string& value) {
+            if (value.empty()) {
+                return;
+            }
+            for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
+                if (argv[i] == name) {
+                    argv[i + 1] = value;
+                    return;
+                }
+            }
+            argv.insert(argv.end(), {name, value});
+        };
+        give("--model", config_.model);
+        give("--effort", config_.effort);
     }
+    const bool named = !argv.empty();
     command(Command::Kind::Start, std::move(argv));
     phase_ = Phase::Starting;
     stage_ = Stage::None;
@@ -772,8 +792,9 @@ void Supervisor::startDriver(Millis now) {
     sandboxChanged_ = false;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};
-    driverModel_.clear();
-    driverEffort_.clear();
+    // Given at the start, above (Supervisor.tla StartDriver: told is the setting); a start naming no program tells none.
+    driverModel_ = named ? config_.model : std::string();
+    driverEffort_ = named ? config_.effort : std::string();
     retiring_ = false;
 }
 

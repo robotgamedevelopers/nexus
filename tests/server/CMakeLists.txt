@@ -86,7 +86,8 @@ endif()
 add_dependencies(model_checks supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
 foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue shutdown restart continuation settings account place limit activity signin)
+              hub_ai_removed queue shutdown restart continuation settings account place limit activity holds_work
+              signin)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -260,6 +261,8 @@ tlc_test(tlc_supervisor_witness_setting_ignored WSupSettingIgnored WSupSettingIg
          PROPERTY WrittenWithSetting)
 tlc_test(tlc_supervisor_witness_setting_not_cleared WSupSettingNotCleared WSupSettingNotCleared.cfg action
          PROPERTY WrittenWithSetting)
+tlc_test(tlc_supervisor_witness_starts_on_defaults WSupStartsOnDefaults WSupStartsOnDefaults.cfg action
+         PROPERTY StartsOnSetting)
 tlc_test(tlc_supervisor_witness_account_ignored WSupAccountIgnored WSupAccountIgnored.cfg action
          PROPERTY NoSendOnOldAccount)
 tlc_test(tlc_supervisor_witness_account_cuts WSupAccountCuts WSupAccountCuts.cfg action PROPERTY AccountKeepsTurn)
@@ -495,8 +498,8 @@ endforeach()
 #               drain deadline, pre-drain legacy stop), broken-build rollback (crash and hung store-lock holder),
 #               fork/_exit crash at every hook step followed by resume, concurrent handovers, and unlockable filesystem
 #               refusals.
-#   model       TLC: Handover.tla (spec, cut-and-resume, legacy), 11 reversed witnesses, and handover_walk traces
-#               checked against HandoverTrace.tla (plus 8 faulty walks rejected).
+#   model       TLC: Handover.tla (spec, cut-and-resume, legacy), 14 reversed witnesses, and handover_walk traces
+#               checked against HandoverTrace.tla (plus 11 faulty walks rejected).
 #   model_nightly  Handover.tla on its larger two-actor, two-command, two-crash instance.
 add_executable(handover_test handover_test.cpp)
 target_link_libraries(handover_test PRIVATE nexus_handover)
@@ -505,22 +508,31 @@ foreach(group drain state handover rollback crash refusals)
     add_test(NAME handover_unit_${group} COMMAND handover_test ${group})
     set_tests_properties(handover_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+# A start goes through the launch agent that runs the server (src/server/launch_agent.h): its decisions.
+add_executable(launch_agent_test launch_agent_test.cpp)
+target_link_libraries(launch_agent_test PRIVATE nexus_handover)
+target_compile_options(launch_agent_test PRIVATE ${warnings})
+add_test(NAME launch_agent_unit COMMAND launch_agent_test)
+set_tests_properties(launch_agent_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 if(NOT WIN32)
     add_executable(nexus_fake_build_server fake_build_server.cpp)
     target_link_libraries(nexus_fake_build_server PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(nexus_fake_build_server PRIVATE ${warnings})
 
+    add_executable(nexus_fake_launchd fake_launchd.cpp)
+    target_compile_options(nexus_fake_launchd PRIVATE ${warnings})
+
     add_executable(handover_functional handover_functional.cpp)
-    target_link_libraries(handover_functional PRIVATE nexus_handover nexus_builds nexus_store)
+    target_link_libraries(handover_functional PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
     target_compile_options(handover_functional PRIVATE ${warnings})
-    add_dependencies(handover_functional nexus_fake_build_server)
+    add_dependencies(handover_functional nexus_fake_build_server nexus_fake_launchd)
 
     string(MD5 handover_build_hash "${CMAKE_BINARY_DIR}")
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
     set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
     foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
-                 concurrent_and_locks)
+                 concurrent_and_locks launch_agent)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${handover_func_base}-${case})
         set_tests_properties(handover_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -586,13 +598,19 @@ if(NOT WIN32)
                       PROPERTY NeverServesBroken)
     handover_tlc_test(tlc_handover_witness_resume_ignores_state witnesses/HResumeIgnoresState.cfg Handover temporal
                       PROPERTY AlwaysRecoversToServing)
+    handover_tlc_test(tlc_handover_witness_cut_at_deadline witnesses/HCutAtDeadline.cfg Handover action
+                      PROPERTY NeverCutsWork)
+    handover_tlc_test(tlc_handover_witness_agents_ignored witnesses/HIgnoresAgents.cfg Handover action
+                      PROPERTY NeverCutsWork)
+    handover_tlc_test(tlc_handover_witness_defer_stops witnesses/HDeferStops.cfg Handover action
+                      PROPERTY NeverCutsWork)
 
-    foreach(seed 1 2 3)
+    foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
                           PROPERTY TraceUnfinished WALK ${seed} 600)
     endforeach()
     foreach(fault_seed no-lock:1 no-sync:1 in-memory-only:1 overwrite-prev:2 no-rollback:1 stop-cuts:1
-                       allow-untested:1 serve-broken:1)
+                       allow-untested:1 serve-broken:1 cut-at-deadline:1 agents-ignored:7 defer-stops:8)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)

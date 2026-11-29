@@ -99,6 +99,7 @@ struct SimServer {
     int b = 0;  // 0 (down), 1..3, or kLegacyBuild (9)
     bool draining = false;
     bool turn = false;
+    bool agents = false;  // a background agent runs in some session (the driver's child-agents count)
     bool late = false;
 };
 
@@ -138,6 +139,7 @@ public:
             return DrainReply::UnknownRequest;
         }
         srv.draining = true;
+        srv.late = false;  // Drain::request: a new deadline
         return DrainReply::Accepted;
     }
 
@@ -156,6 +158,7 @@ public:
         srv.b = id;
         srv.draining = false;
         srv.turn = false;
+        srv.agents = false;
         srv.late = false;
         return StartReply::Waiting;
     }
@@ -294,6 +297,15 @@ Fault parseFault(const std::string& name) {
     }
     if (name == "serve-broken") {
         return Fault::ServeBroken;
+    }
+    if (name == "cut-at-deadline") {
+        return Fault::CutAtDeadline;
+    }
+    if (name == "agents-ignored") {
+        return Fault::AgentsIgnored;
+    }
+    if (name == "defer-stops") {
+        return Fault::DeferStops;
     }
     throw std::runtime_error("unknown fault `" + name + "`");
 }
@@ -464,7 +476,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
         const std::string pcs = "<<\"" + (actors[0].busy ? actors[0].at : std::string("idle")) + "\", \"" +
                                 (actors[1].busy ? actors[1].at : std::string("idle")) + "\">>";
         const std::string srvRec = "[b |-> " + std::to_string(srv.b) + ", draining |-> " + boolLiteral(srv.draining) +
-                                   ", turn |-> " + boolLiteral(srv.turn) + ", late |-> " + boolLiteral(srv.late) + "]";
+                                   ", turn |-> " + boolLiteral(srv.turn) + ", agents |-> " + boolLiteral(srv.agents) +
+                                   ", late |-> " + boolLiteral(srv.late) + "]";
 
         std::ostringstream line;
         line << "[op |-> \"" << op << "\""
@@ -487,11 +500,23 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
     record("init");
 
     for (int step = 0; step < maxSteps; ++step) {
-        // Environment actions on the simulated server (open/close turns, drain deadline, drain exit).
+        // Environment actions on the simulated server (open/close turns, start/end background agents, drain deadline,
+        // and the server's own drain verdict: server/drain.h drainVerdict, as server.cpp's loop takes it). The faults
+        // put back the server before no-interrupt: busy without agents, and an exit at the deadline.
         const std::uint64_t draw = below(100);
-        if (srv.b != 0 && srv.draining && (!srv.turn || srv.late) && draw < 35) {
+        const bool busy = srv.turn || (srv.agents && fault != Fault::AgentsIgnored);
+        DrainVerdict verdict = drainVerdict(srv.draining, busy, srv.late);
+        if (fault == Fault::CutAtDeadline && verdict == DrainVerdict::Withdraw) {
+            verdict = DrainVerdict::Exit;
+        }
+        if (srv.b != 0 && verdict == DrainVerdict::Exit && draw < 35) {
             srv = SimServer{};
             record("srv_exit");
+            continue;
+        }
+        if (srv.b != 0 && verdict == DrainVerdict::Withdraw && draw < 35) {
+            srv.draining = false;
+            record("withdraw");
             continue;
         }
         if (srv.b != 0 && srv.draining && !srv.late && draw < 50) {
@@ -507,6 +532,16 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
         if (srv.turn && draw >= 12 && draw < 24) {
             srv.turn = false;
             record("turn_end");
+            continue;
+        }
+        if (srv.b != 0 && !srv.agents && draw >= 24 && draw < 30) {
+            srv.agents = true;
+            record("agents_start");
+            continue;
+        }
+        if (srv.agents && draw >= 30 && draw < 40) {
+            srv.agents = false;
+            record("agents_end");
             continue;
         }
         if ((actors[0].busy || actors[1].busy) && draw >= 96) {
@@ -531,13 +566,14 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
                 record("start", a.name, "resume", 0);
             } else {
                 const int target = static_cast<int>(below(3)) + 1;
+                const bool interrupt = (below(3) == 0);
                 const std::string h = hashOf[target];
                 a.clockMs = 0;
-                advanceActor(a, true, [&a, h] {
+                advanceActor(a, true, [&a, h, interrupt] {
                     Result r;
-                    (void)a.handover->to(h, r);
+                    (void)a.handover->to(h, r, interrupt);
                 });
-                record("start", a.name, "to", target);
+                record("start", a.name, interrupt ? "to!" : "to", target);
             }
             continue;
         }
