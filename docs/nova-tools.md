@@ -86,32 +86,32 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | partial | nexus_tools plan fleet audit | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `audit` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 | `check` | adapted | nexus_tools check fleet | Checks the packaged controller; no connection to hosts | tests/driver/fleet_package.py |
-| `ci-rules` | partial | nexus_tools plan fleet ci-rules | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `ci-rules` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 | `commit-guard` | adapted | nexus_config fleet commit-guard | Current project, one commit or explicit range, operator rules | tests/driver/config_package.py |
-| `github-runners` | partial | nexus_tools plan fleet github-runners | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `health` | partial | nexus_tools plan fleet health | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `github-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `health` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `install` | partial | nexus_tools plan fleet install | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `join` | partial | nexus_tools plan fleet join | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `netwatch` | partial | nexus_tools plan fleet netwatch | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `install` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `join` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `netwatch` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 | `plays` | available | nexus_tools plays | Read-only bundled data | tools/toolkit/check_ports.py |
-| `postgres` | partial | nexus_tools plan fleet postgres | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `prompt` | partial | nexus_tools plan fleet prompt | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `push-guard` | partial | nexus_tools plan fleet push-guard | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `redis` | partial | nexus_tools plan fleet redis | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `postgres` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `prompt` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit fleet.prompt.PROFILE grant; disposable-login apply verified | tests/driver/fleet_package.py |
+| `push-guard` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `redis` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 | `rented` | available | nexus_config fleet rented | Read-only shared rental records | tests/driver/config_package.py |
-| `runner-packages` | partial | nexus_tools plan fleet runner-packages | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `sdk-toolchain` | partial | nexus_tools plan fleet sdk-toolchain | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `seat` | partial | nexus_tools plan fleet seat | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `secrets-refresh` | partial | nexus_tools plan fleet secrets-refresh | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `services` | partial | nexus_tools plan fleet services | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `runner-packages` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `sdk-toolchain` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `seat` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `secrets-refresh` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `services` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 | `show` | available | nexus_tools show | Read-only bundled data | tools/toolkit/check_ports.py |
-| `ssh-names` | partial | nexus_tools plan fleet ssh-names | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `tailscale` | partial | nexus_tools plan fleet tailscale | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
-| `up` | pending | — | Unavailable | Inventory only |
-| `windows-runners` | partial | nexus_tools plan fleet windows-runners | Offline task plan with bundled roles and sample inventory | tests/driver/fleet_package.py |
+| `ssh-names` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `tailscale` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
+| `up` | partial | nexus_config fleet apply (ordered up profile) | Explicit up and step grants; provider bootstrap not ported | tests/driver/fleet_package.py |
+| `windows-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Scoped profile execution; task plan tested on synthetic inventory | tests/driver/fleet_package.py |
 
 ## nova-reserve
 

@@ -6,8 +6,9 @@ import {callHelper} from './tool-helper.js';
 export interface ConfigContext extends ReserveContext { project?: string }
 
 export function configTool(getContext: () => ConfigContext | undefined) {
-    return tool('nexus_config', 'Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).', {
+    return tool('nexus_config', 'Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Run operator-defined fleet jobs with action fleet apply, fleet status, or fleet cancel. Supply name (profile) and a unique runId; reuse the ID to retry. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).', {
         action: z.string(),
+        runId: z.string().optional(),
         kind: z.string().optional(),
         name: z.string().optional(),
         fields: z.record(z.string(), z.string()).optional(),

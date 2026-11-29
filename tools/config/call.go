@@ -20,6 +20,7 @@ import (
 )
 
 type request struct {
+	RunID       string
 	After       *int64
 	WaitSeconds int
 	Action      string
@@ -63,7 +64,7 @@ func command(q request, actor string) ([]string, string, error) {
 		if q.Limit != nil {
 			args = append(args, "--max", strconv.Itoa(*q.Limit))
 		}
-	case "friend watch", "fleet rented", "fleet commit-guard":
+	case "friend watch", "fleet rented", "fleet commit-guard", "fleet apply", "fleet status", "fleet cancel":
 	default:
 		if len(args) != 2 || kinds[args[0]] == nil || !slices.Contains(kindOps, args[1]) || strings.Join(args, " ") != q.Action {
 			return nil, "", invalid
@@ -145,6 +146,12 @@ func call(args []string, in io.Reader, out io.Writer) error {
 	if err != nil || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return errors.New("unsafe config store")
 	}
+	if q.Action == "fleet apply" || q.Action == "fleet status" || q.Action == "fleet cancel" {
+		return fleetJob(dir, actor, q, out)
+	}
+	if q.RunID != "" {
+		return errors.New("runId only applies to fleet jobs")
+	}
 	if q.Action == "fleet commit-guard" {
 		if len(args) != 4 {
 			return errors.New("missing project binding")
@@ -211,6 +218,12 @@ func call(args []string, in io.Reader, out io.Writer) error {
 }
 
 func main() {
+	if len(os.Args) == 6 && os.Args[1] == "fleet-worker" {
+		if err := workFleet(os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if err := call(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
