@@ -136,6 +136,7 @@ class Turn:
         self.writing = False
         self.abandoned = False
         self.mail = {}
+        self.children = 0
 
     async def send_mail(self, args):
         def result(message, failed=False):
@@ -193,7 +194,10 @@ class Turn:
             emit("quota", minutes=minutes, used_percent=round(percent))
 
     def child_agents(self, count):
-        emit("child-agents", count=count)
+        """Reports the turn's running child agents when their number changes (docs/driver-protocol.md)."""
+        if count != self.children:
+            self.children = count
+            emit("child-agents", count=count)
 
     def delta(self, value):
         if not isinstance(value, str):
@@ -326,6 +330,9 @@ class Turn:
                     await proc.communicate()
             await resources.aclose()
             if not self.abandoned:
+                # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
+                # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
+                self.child_agents(0)
                 self.end()
                 emit("done", turn=self.number, outcome=outcome)
         return fatal

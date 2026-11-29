@@ -184,7 +184,12 @@ for line in sys.stdin:
                 turnId="t",
                 item={"type": "agentMessage", "text": "Reply ✅"},
             )
-            pending = [("turn/completed", {"threadId": session, "turn": {"id": "t", "status": "completed"}})]
+            # A test's notifications for the turn (its agents, say), sent before the turn completes.
+            scripted = home / "codex-events.json"
+            pending = []
+            if scripted.exists():
+                pending = [(e["method"], e["params"]) for e in json.loads(scripted.read_text())]
+            pending.append(("turn/completed", {"threadId": session, "turn": {"id": "t", "status": "completed"}}))
             result = {"turn": {"id": "t"}}
         else:
             event(

@@ -258,6 +258,50 @@ def codex_quota(turn, limits):
                 turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
 
 
+class CodexAgents:
+    """The agents a Codex turn spawned that have work running (models/RpcChildAgents.tla).
+
+    Codex reports them on the spawning thread. Its multi-agent v2 (0.16x) writes a subAgentActivity item for each
+    spawn ("started"), each message or task given to an agent ("interacted"), and each agent's turn that ends
+    ("completed", "interrupted"); the older collaboration tools write a collabAgentToolCall item with each target's
+    status. A spawned agent's own thread may also report its turns. An agent counts from its start until one of
+    those says it ended; an end Codex never reports leaves it counted until the turn ends, when the driver reaps
+    the app server and every agent with it (Turn.run then reports zero). The agents of a spawned agent count too."""
+
+    RUNNING = {"pendingInit", "running"}
+
+    def __init__(self, root):
+        self.root = root
+        self.family = {root}
+        self.running = set()
+
+    def mark(self, child, running):
+        if isinstance(child, str) and child != self.root:
+            self.family.add(child)
+            (self.running.add if running else self.running.discard)(child)
+
+    def update(self, method, params):
+        """Takes one notification from the app server; returns the number of agents running."""
+        thread = params.get("threadId")
+        if not isinstance(thread, str) or thread not in self.family:
+            return len(self.running)
+        item = params.get("item") if method == "item/completed" else None
+        if isinstance(item, dict) and item.get("type") == "subAgentActivity":
+            kind = item.get("kind")
+            if kind in ("started", "interacted", "completed", "interrupted"):
+                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"))
+        elif isinstance(item, dict) and item.get("type") == "collabAgentToolCall":
+            states = item.get("agentsStates")
+            for child, state in (states.items() if isinstance(states, dict) else ()):
+                if isinstance(state, dict):
+                    self.mark(child, state.get("status") in self.RUNNING)
+        elif thread != self.root and method == "turn/started":
+            self.mark(thread, True)
+        elif thread != self.root and method in ("turn/completed", "thread/closed"):
+            self.mark(thread, False)
+        return len(self.running)
+
+
 async def codex(rpc, turn):
     await rpc.call("initialize", {
         "clientInfo": {"name": "nexus", "version": "1"}, "capabilities": {"experimentalApi": True},
@@ -313,37 +357,24 @@ async def codex(rpc, turn):
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
-    children = set()
+    agents = CodexAgents(sid)
     failure_notice = None
     while True:
         method, params = await rpc.event()
         if method == "account/rateLimits/updated":
             codex_quota(turn, params.get("rateLimits"))
             continue
-        thread = params.get("threadId")
-        if thread != sid:
-            if thread in children and (method == "turn/completed" or method == "thread/closed"):
-                children.remove(thread)
-                turn.child_agents(len(children))
+        turn.child_agents(agents.update(method, params))
+        if params.get("threadId") != sid:
             continue
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
-            if item.get("type") == "collabAgentToolCall":
-                before = len(children)
-                for child, state in item.get("agentsStates", {}).items():
-                    if state.get("status") in ("running", "pendingInit"):
-                        children.add(child)
-                    else:
-                        children.discard(child)
-                if len(children) != before:
-                    turn.child_agents(len(children))
             if item.get("type") == "agentMessage":
                 turn.block(item["text"])
         if method == "error" and params.get("turnId") == tid and params.get("willRetry") is False:
             failure_notice = params.get("error")
         if method == "turn/completed" and params["turn"]["id"] == tid:
-            if children:
-                turn.child_agents(0)  # this turn owns the app-server process
+            # Turn.run reaps the app server, and its agents with it, then reports zero.
             completed = params["turn"]
             if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
                 raise usage_limit()

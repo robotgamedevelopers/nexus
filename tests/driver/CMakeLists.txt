@@ -189,6 +189,15 @@ steering_trace_test(tlc_supervisor_steering_trace_faulty_early_follow_rejected 4
 # A server that writes into a turn after reading its settled (Supervisor::into without its settled check).
 steering_trace_test(tlc_supervisor_steering_trace_faulty_write_settled_rejected 1 2000 write-settled invariant
                     TraceMatches)
+# The child agents an rpc driver counts for Codex (models/RpcChildAgents.tla, backends.CodexAgents): the spec per
+# commit, its wider instance nightly, and a reversed witness each for the driver before it, which wrote zero only when
+# the parent's turn completed, and which never saw Codex 0.16x's subAgentActivity starts. drivers/rpc/test_driver.py
+# (CodexAgentCount, test_codex_reports_*) holds the driver to the same behaviours.
+tlc_test(tlc_rpc_child_agents RpcChildAgents RpcChildAgents.cfg pass)
+tlc_test(tlc_rpc_child_agents_wide RpcChildAgents RpcChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
+         PROPERTY ZeroWhenIdle)
+tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PROPERTY NeverUnder)
 
 # The unit test runs under the sanitizers with the model's programs (cmake --build <dir> --target model_checks).
 add_dependencies(model_checks driver_protocol_test)
