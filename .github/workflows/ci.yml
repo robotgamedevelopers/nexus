@@ -148,16 +148,24 @@ jobs:
         run: bash .github/python-tests-selftest.sh
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
       # that need a real Mac (.github/python-native-tests.txt) are not this job's: the nightly python-native job runs them.
+      # The project tools' MCP tests run the roadmap, Cairn and reservation helpers, built here from tools/ as
+      # CMakeLists.txt builds them for nexus-server, with the fleet's Go (on the PATH or in ~/sdk/bin).
       - name: Exercise the installed Starlark host and driver launcher
         shell: bash
         run: |
           set -euo pipefail
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-policy.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
-          python3 -m venv "$runtime"
-          "$runtime/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
-          "$runtime/bin/python" .github/python-tests.py --tier pr --start policy
-          "$runtime/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          for helper in roadmap cairn reserve; do
+            (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .)
+          done
+          export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
+          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
+          python3 -m venv "$runtime/venv"
+          "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
+          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run
