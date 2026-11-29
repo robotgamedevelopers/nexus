@@ -30,6 +30,10 @@ if(NOT NEXUS_IOS)
 # and protobuf_generate.
 find_package(protobuf CONFIG QUIET)
 if(NOT protobuf_FOUND)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Fleet targets can run the release without installing the protobuf runtime.
+        option(Protobuf_USE_STATIC_LIBS "Link the distribution's static protobuf runtime" ON)
+    endif()
     find_package(Protobuf MODULE QUIET)
 endif()
 if(NOT protobuf_FOUND AND NOT Protobuf_FOUND)

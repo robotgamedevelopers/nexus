@@ -9,7 +9,7 @@ import (
 func TestToolkitDiscovery(t *testing.T) {
 	for _, c := range []struct{ action, tool, name, want string }{
 		{"catalog", "reserve", "set", "reserve.set"},
-		{"catalog", "fleet", "up", "partial"},
+		{"catalog", "fleet", "up", "nexus_config fleet apply"},
 		{"help", "secrets", "", "nova-secrets"},
 		{"schema", "config", "", "CREATE"},
 		{"show", "fleet", "audit", "---"},

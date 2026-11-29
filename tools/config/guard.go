@@ -106,38 +106,15 @@ func checkCommits(dir, project, rev string, out io.Writer) error {
 	if !filepath.IsAbs(project) || !guardRevision.MatchString(rev) {
 		return errors.New("commit guard needs the bound project and a commit or range")
 	}
-	rulesFile, err := os.OpenFile(filepath.Join(dir, "commit-guard"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return errors.New("install commit-guard rules in the fleet-config directory")
-	}
-	defer rulesFile.Close()
-	info, err := rulesFile.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errors.New("invalid commit-guard rules file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(rulesFile, 65537))
-	if err != nil || len(raw) > 65536 {
-		return errors.New("could not read commit-guard rules")
-	}
-	rules, err := parseRules(string(raw))
+	rules, err := readGuardRules(filepath.Join(dir, "commit-guard"))
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	args := []string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false", "log", "--no-decorate", "--no-notes", "--no-show-signature", "-z", guardFormat}
+	revisions := []string{rev}
 	if !strings.Contains(rev, "..") {
-		args = append(args, "-1")
+		revisions = []string{"-1", rev}
 	}
-	args = append(args, rev, "--")
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
-	buf := new(guardLog)
-	cmd.Stdout = buf
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("read commits in the bound project: %w", err)
-	}
-	commits, err := parseLog(buf.data.String())
+	commits, err := readGuardLog(project, revisions)
 	if err != nil {
 		return err
 	}
@@ -148,4 +125,83 @@ func checkCommits(dir, project, rev string, out io.Writer) error {
 		}
 	}
 	return json.NewEncoder(out).Encode(map[string]any{"ok": len(flagged) == 0, "checked": len(commits), "refused": flagged})
+}
+
+func readGuardRules(name string) (guardRules, error) {
+	rulesFile, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return guardRules{}, errors.New("install commit-guard rules in the fleet-config directory")
+	}
+	defer rulesFile.Close()
+	info, err := rulesFile.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return guardRules{}, errors.New("invalid commit-guard rules file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(rulesFile, 65537))
+	if err != nil || len(raw) > 65536 {
+		return guardRules{}, errors.New("could not read commit-guard rules")
+	}
+	return parseRules(string(raw))
+}
+
+func readGuardLog(project string, revisions []string) ([]guardCommit, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	args := []string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false", "log", "--no-decorate", "--no-notes", "--no-show-signature", "-z", guardFormat}
+	args = append(args, revisions...)
+	args = append(args, "--")
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	buf := new(guardLog)
+	cmd.Stdout = buf
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("read commits in the bound project: %w", err)
+	}
+	return parseLog(buf.data.String())
+}
+
+// A git pre-push hook receives one proposed update per line on stdin.
+var gitObjectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func checkPush(rulesPath string, updates io.Reader) error {
+	rules, err := readGuardRules(rulesPath)
+	if err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(io.LimitReader(updates, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 {
+		return errors.New("could not read bounded pre-push updates")
+	}
+	var tips, exclusions []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 4 || !gitObjectID.MatchString(fields[1]) || !gitObjectID.MatchString(fields[3]) {
+			return errors.New("invalid pre-push update")
+		}
+		if strings.Trim(fields[1], "0") == "" {
+			continue
+		}
+		tips = append(tips, fields[1])
+		if strings.Trim(fields[3], "0") != "" {
+			exclusions = append(exclusions, "^"+fields[3])
+		}
+	}
+	if len(tips) == 0 {
+		return nil
+	}
+	revs := append([]string{"--ignore-missing"}, tips...)
+	revs = append(revs, exclusions...)
+	commits, err := readGuardLog(".", append(revs, "--not", "--remotes"))
+	if err != nil {
+		return err
+	}
+	for _, c := range commits {
+		if rules.judge(c) != "" {
+			return fmt.Errorf("Nexus refused commit %s under a guarded identity", c.sha)
+		}
+	}
+	return nil
 }
