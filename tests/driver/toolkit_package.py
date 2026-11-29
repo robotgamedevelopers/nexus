@@ -41,7 +41,8 @@ async def check(tree):
                 assert (await call("nexus_secrets", action="init"))["isError"]
                 assert (await call("nexus_secrets", action="show", name="EXAMPLE"))["isError"]
                 assert {"nexus_secrets", "nexus_tools", "nexus_cairn", "nexus_reserve"} <= names
-                assert "pending" in (await call("nexus_tools", action="catalog", tool="fleet", name="up"))["content"][0]["text"]
+                assert "tasks:" in (await call("nexus_tools", action="plan", tool="fleet", name="prompt"))["content"][0]["text"]
+                assert "ordered up profile" in (await call("nexus_tools", action="catalog", tool="fleet", name="up"))["content"][0]["text"]
                 stats = await call("nexus_cairn", action="stats", files={"note.md":"# Workshop\nAmber lantern lights the workbench."})
                 assert not stats.get("isError"), stats
                 assert (await call("nexus_reserve", action="set", slots=3))["isError"]

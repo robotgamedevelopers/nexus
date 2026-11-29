@@ -32,7 +32,7 @@ def verify(stage):
         target=root/"disposable-login"
         target.mkdir()
         (profile/"profile.json").write_text(json.dumps({"Play":"prompt","Minutes":1}))
-        (profile/"inventory.yml").write_text(json.dumps({"all":{"hosts":{"fixture":{"ansible_connection":"local","ansible_python_interpreter":str(stage/"fleet/python/bin/python3.13"),"ansible_remote_tmp":str(root/"ansible-tmp")}},"children":{"windows":{"hosts":{}}}}}))
+        (profile/"inventory.yml").write_text(json.dumps({"all":{"hosts":{"fixture":{"ansible_connection":"local","ansible_python_interpreter":str(stage/"drivers/fleet/python/bin/python3.13"),"ansible_remote_tmp":str(root/"ansible-tmp")}},"children":{"windows":{"hosts":{}}}}}))
         (profile/"vars.json").write_text(json.dumps({"nova_home":str(target),"nova_prompt_shell":"/bin/zsh"}))
         grants=root/"tool-grants"
         grants.touch(mode=0o600)

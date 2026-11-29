@@ -17,7 +17,7 @@ func fleetPreview(action, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(filepath.Dir(filepath.Dir(exe)), "fleet")
+	root := filepath.Join(filepath.Dir(filepath.Dir(exe)), "drivers", "fleet")
 	catalog, err := data.ReadFile("assets/plays.txt")
 	if err != nil {
 		return "", err

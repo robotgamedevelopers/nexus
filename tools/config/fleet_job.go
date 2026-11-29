@@ -232,7 +232,7 @@ func workFleet(dir, actor, name, id string) error {
 	if err != nil {
 		return err
 	}
-	bundle := filepath.Join(filepath.Dir(filepath.Dir(exe)), "fleet")
+	bundle := filepath.Join(filepath.Dir(filepath.Dir(exe)), "drivers", "fleet")
 	var plays []string
 	for _, name := range p.plays() {
 		play := filepath.Join(bundle, "plays", name+".yml")
