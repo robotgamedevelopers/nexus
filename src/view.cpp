@@ -2399,7 +2399,7 @@ struct Builder {
             const float room = std::max(0.f, (items.width - panelPadding) * look.transcriptStyle.replyWidth / 100 -
                 2 * look.transcriptStyle.captionPaddingX * k() - chevron - 2);
             const auto preview = ellipsize(full, room, [&](std::string_view text) { return menuTextWidth(text, PrKitTextRole_Mono); }, "");
-            const auto node = label(tools, preview, line);
+            const auto node = toolLine(tools, full, preview, line);
             const auto& style = look.transcriptStyle;
             const auto toolInk = style.toolInks.find(tool);
             ink(node, toolInk != style.toolInks.end() ? toolInk->second :
@@ -2408,6 +2408,41 @@ struct Builder {
             view.selection.paragraph(node, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
         }
         return tools;
+    }
+
+    // A tool line: `preview`, which is `full` or `full` cut to fit (ellipsize). Its links are the
+    // bubbles' (chatLinks over `full`), each in the link ink and opening its whole URL when pressed, as a bubble's
+    // link does (ChatSelection::link), cut or not. A line with none is one label.
+    PrLayoutNode toolLine(PrLayoutNode tools, const std::string& full, const std::string& preview, PrKitTextStyle line) {
+        if (!look.transcriptStyle.markdown) return label(tools, preview, line);
+        auto found = view.toolLinks.find(full);
+        if (found == view.toolLinks.end()) {
+            if (view.toolLinks.size() >= 512) view.toolLinks.clear();
+            found = view.toolLinks.emplace(full, chatLinks(full, true)).first;
+        }
+        const auto& links = found->second;
+        if (links.empty()) return label(tools, preview, line);
+        // The part of `full` the preview still shows: all of it, or the prefix before a cut (and its mark, if any).
+        static constexpr std::string_view kDots = "\xE2\x80\xA6";
+        const std::string_view whole = full;
+        const std::size_t kept = whole.starts_with(preview) ? preview.size() :
+            preview.ends_with(kDots) && whole.starts_with(std::string_view(preview).substr(0, preview.size() - kDots.size())) ?
+            preview.size() - kDots.size() : 0;
+        const std::string_view text = preview;
+        const auto node = prKitText(kit, tools, {}, line);
+        const auto color = look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill);
+        std::size_t at = 0;
+        for (const auto& link : links) {
+            if (link.start >= kept) break;
+            if (link.start > at) prLayoutTreeFrameText(tree, node, 0, sv(text.substr(at, link.start - at)));
+            const auto end = std::min(link.end, kept);
+            const auto span = prKitText(kit, node, {}, line);
+            ink(span, color, true);
+            view.selection.link(prLayoutTreeFrameText(tree, span, 0, sv(text.substr(link.start, end - link.start))), link.href);
+            at = end;
+        }
+        if (at < text.size()) prLayoutTreeFrameText(tree, node, 0, sv(text.substr(at)));
+        return node;
     }
 
     void transcript(PrLayoutNode window) {
@@ -2928,6 +2963,72 @@ struct Builder {
         prLayoutTreeFrameElement(tree, parent, 0, prLayoutStyleIntern(tree, &record));
     }
 
+    // The prompt's Markdown as the person's bubble will read it once it is sent: the bubble's parse (parseChatMarkdown,
+    // placed in the text by chatSourceRuns) and the bubble's inks. Its links show in the link ink
+    // (transcript_style.link_ink), its inline code on the code fill in the code ink, and the markup the bubble does
+    // not show (emphasis's `*` and `_`, code's backticks, a heading's `#`, a list's marker, a quote's `>`, a fence)
+    // dimmed, never hidden: the text is the text sent. A marker that does not pair yet is text, and stays as it is.
+    // Only highlights: their colors change no layout, and the text, the caret, the selection, an input method's
+    // composition and the undo history stay the edit's. The faces (bold, italic, monospace, a heading's size) stay
+    // the prompt's own: a face is a style run of a text edit buffer the caller owns (PrKitTextArea.buffer), which the
+    // prompt's value-form edit does not have. A press in the prompt places the caret, so a link there opens nothing.
+    // The text is parsed again only when it changes, as the area shows it (with any marked text in it).
+    void promptMarkdown(PrLayoutNode edit, PrColor selectionFill) {
+        const auto& style = look.transcriptStyle;
+        if (!style.markdown || model.tab(model.active()).draft.empty()) return;
+        PrLayoutNode leaf = kPrLayoutNodeNone;
+        textNodes(tree, edit, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
+        if (!leaf) return;
+        const auto text = prLayoutNodeText(tree, leaf);
+        const std::string_view shown(text.data, text.size);
+        if (shown != view.promptMarkdownText) {
+            view.promptMarkdownText = shown;
+            view.promptRuns = chatSourceRuns(shown, true);
+        }
+        std::vector<PrLayoutHighlight> highlights;
+        const auto add = [&](size_t start, size_t end, PrColor16 color, PrColor16 background = {}) {
+            PrLayoutHighlight h{};
+            h.start = uint32_t(start);
+            h.end = uint32_t(end);
+            h.color = color;
+            h.background = background;
+            highlights.push_back(h);
+        };
+        const auto markup = prColor16FromColor(faded(rgb(look.prompt.ink), look.ui.prompt_markup_opacity));
+        const auto markupBetween = [&](size_t from, size_t to) {
+            for (size_t i = from; i < to && i < shown.size(); ++i) {
+                if (shown[i] == ' ' || shown[i] == '\n' || shown[i] == '\t') continue;
+                size_t j = i;
+                while (j < to && j < shown.size() && shown[j] != ' ' && shown[j] != '\n' && shown[j] != '\t') ++j;
+                add(i, j, markup);
+                i = j;
+            }
+        };
+        size_t at = 0;
+        const auto link = prColor16FromColor(rgb(style.linkInk.value_or(look.tabs.selectedFill)));
+        for (const auto& run : view.promptRuns) {
+            markupBetween(at, run.start);
+            at = std::max(at, run.end);
+            if (!run.href.empty()) add(run.start, run.end, link);
+            else if (run.inlineCode)
+                add(run.start, run.end, style.codeInk ? prColor16FromColor(rgb(*style.codeInk)) : PrColor16{},
+                    style.codeBackground ? prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
+        }
+        markupBetween(at, shown.size());
+        if (highlights.empty()) return;
+        // Setting the leaf's highlights replaces the selection the edit set on it this round (pr/ui_text_edit.h), so
+        // it is set again over them, as the edit sets it: while the area has focus and the selection is not empty.
+        // It is not read back from the leaf, which until the frame's commit still holds a selection the edit has
+        // since dropped.
+        if (prUiFocus(ui) == edit) {
+            const auto selection = prUiTextEditSelection(ui, edit);
+            if (selection.anchor != selection.caret)
+                add(std::min(selection.anchor, selection.caret), std::max(selection.anchor, selection.caret), PrColor16{},
+                    prColor16FromColor(selectionFill));
+        }
+        prLayoutTreeFrameSetHighlights(tree, leaf, highlights.data(), uint32_t(highlights.size()));
+    }
+
     // `composing`: an input method was composing in the prompt before this round's events (read in build).
     void goalBubble(PrLayoutNode footer) {
         if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return;
@@ -2993,6 +3094,7 @@ struct Builder {
         const bool focused = !pickerInput && !asking && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
         const auto selected = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
         highlight = faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity);
+        const auto selectionFill = highlight;
         PrLayoutNode edit = prKitTextArea(kit, box, area, PrKitFieldStyle{});
         highlight = savedHighlight;
         PrKitPlace fill{};
@@ -3046,6 +3148,7 @@ struct Builder {
         }
         if (value != kPrLayoutNodeNone)
             ink(value, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
+        promptMarkdown(edit, selectionFill);
         promptCaret(box, edit);
         // The line about cut text stands for the draft as the cut left it, and goes once that draft changes.
         if (!view.cut.empty() && view.cutTab == model.tab(active).id) {

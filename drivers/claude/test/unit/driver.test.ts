@@ -803,6 +803,36 @@ void test('toolSummary is one line of what the tool acts on', () => {
         'work oauth-token');
 });
 
+// The tool lines nexus shows come from Claude's structured tool_use blocks (Driver.assistant writes a `tool` message
+// with the block's name and this summary; nexus-server joins them as "<name>: <summary>"), never from the AI's prose.
+// Each of Claude Code's tools, by the input field it is summarised from; a URL stays whole for the window's links.
+void test('toolSummary for each of Claude Code\'s tools', () => {
+    const url = 'https://github.com/google-antigravity/antigravity-cli/issues/1890';
+    const cases: [string, Record<string, unknown>, string][] = [
+        ['Bash', { command: 'cd build &&\n  ctest -L unit', description: 'Run tests' }, 'cd build &&   ctest -L unit'],
+        ['Read', { file_path: '/w/src/view.cpp', offset: 10 }, '/w/src/view.cpp'],
+        ['Edit', { file_path: '/w/a.cpp', old_string: 'a', new_string: 'b' }, '/w/a.cpp'],
+        ['MultiEdit', { file_path: '/w/a.cpp', edits: [] }, '/w/a.cpp'],
+        ['Write', { file_path: '/w/b.cpp', content: 'x' }, '/w/b.cpp'],
+        ['NotebookEdit', { notebook_path: '/w/n.ipynb', new_source: 'x' }, '/w/n.ipynb'],
+        ['Glob', { pattern: 'src/**/*.cpp', path: '/w' }, '/w'],
+        ['Grep', { pattern: 'https?://', path: '/w/src' }, '/w/src'],
+        ['LS', { path: '/w' }, '/w'],
+        ['WebFetch', { url, prompt: 'What does it say?' }, url],
+        ['WebSearch', { query: 'prax markdown autolinks' }, 'prax markdown autolinks'],
+        ['Agent', { description: 'Find the link colour', prompt: 'Look', subagent_type: 'Explore' }, 'Find the link colour'],
+        ['Task', { description: 'Find the link colour', prompt: 'Look' }, 'Find the link colour'],
+        ['ToolSearch', { query: 'select:WebFetch', max_results: 1 }, 'select:WebFetch'],
+        ['TodoWrite', { todos: [] }, '{"todos":[]}'],
+        ['mcp__nexus__nexus_cairn', { action: 'search', query: 'links' }, 'links'],
+    ];
+    for (const [name, input, summary] of cases) {
+        assert.equal(toolSummary(name, input), summary, name);
+    }
+    // A multi-line command is one line, each line break a space; its URL is kept as it is.
+    assert.equal(toolSummary('Bash', { command: `curl -s \\\n${url}\n| head` }), `curl -s \\ ${url} | head`);
+});
+
 void test('roadmap discovery before hello uses the packaged helper announced before the first turn', {
     skip: !process.env['NEXUS_TEST_ROADMAP'],
 }, async () => {

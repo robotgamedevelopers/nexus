@@ -14,6 +14,7 @@ struct ChatRun {
     PrKitTextRole role;
     std::string href;
     bool inlineCode = false;
+    bool decoration = false;    // drawn for the source's markup (a quote's bar), not text of the source
 };
 
 struct ChatCell {
@@ -32,6 +33,38 @@ struct ChatParagraph {
     std::vector<std::vector<ChatCell>> tableRows;
 };
 using ChatMarkdown = std::vector<ChatParagraph>;
+
+// The Markdown of a message as its bubble shows it: the parse every bubble uses. `preserveBreaks` keeps each line feed
+// (a person's, a notice's and a bus message's text) instead of joining the lines of a paragraph.
+// `merge` joins the texts of one look into one run, as the bubbles draw them; off, each text the parse gives is a run of
+// its own, which places each in the source (chatSourceRuns).
+ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, bool merge = true);
+
+// A link as a bubble shows it: the bytes [start, end) of the source that show in the link ink, and where it goes.
+struct ChatLink {
+    size_t start, end;
+    std::string href;
+    bool operator==(const ChatLink&) const = default;
+};
+
+// The links in `source`, found as its bubble finds them (parseChatMarkdown: GFM autolinks, written-out links and
+// links to http or https only), placed back in the source by their runs' text (chatSourceRuns). The prompt (its text as typed) and the
+// tool lines show these, so the prompt, a tool line and the bubble agree on what is a link and where it is.
+std::vector<ChatLink> chatLinks(std::string_view source, bool preserveBreaks);
+
+// Each run of the bubble's Markdown (ChatRun) placed back in its source: the bytes [start, end) that show its text.
+// The bytes no run covers are the markup the bubble does not show (the `*` of emphasis, a code span's backticks, a
+// heading's `#`, a list's marker, a quote's `>`, a fence) and the line feeds between blocks. A marker that does not
+// pair, as `*` does while it is being typed, is text, in a run.
+struct ChatSourceRun {
+    size_t start, end;
+    PrKitTextRole role;
+    bool inlineCode;
+    std::string href;
+};
+std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source);
+std::vector<ChatSourceRun> chatSourceRuns(std::string_view source, bool preserveBreaks);
+std::vector<ChatLink> chatLinks(const ChatMarkdown& paragraphs, std::string_view source);
 
 // Cache only recently displayed source. Queued messages and growing replies can change between frames.
 class ChatMarkdownCache {

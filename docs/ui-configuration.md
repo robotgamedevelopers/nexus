@@ -156,6 +156,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `caret_floor` | `0.48` |
 | `selection_opacity` | `0.42` |
 | `transcript_selection_opacity` | `0.65` |
+| `prompt_markup_opacity` | `0.5` |
 | `focused_outline_width` | `2` |
 | `focused_outline_inset` | `4` |
 | `selector_padding_lines` | `0.18` |
