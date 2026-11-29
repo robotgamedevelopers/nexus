@@ -422,7 +422,7 @@ async def serve(args):
                 if config is None and store is None:
                     args.fleet_config = None
                 elif principal and all(isinstance(p, str) and os.path.isabs(p) for p in (config, store)):
-                    args.fleet_config = (config, store, principal)
+                    args.fleet_config = (config, store, principal, args.cwd)
                 else:
                     raise ValueError("Invalid fleet config binding")
                 if args.reserve and principal:

@@ -37,7 +37,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { cairnTool } from './cairn.js';
 import { vaultTool } from './vault.js';
-import { configTool } from './config.js';
+import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
@@ -465,7 +465,7 @@ export class Driver {
     private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
     private vault: SessionToolContext | undefined;
-    private fleetConfig: ReserveContext | undefined;
+    private fleetConfig: ConfigContext | undefined;
     private toolkit: string | undefined;
     private roadmap: string | undefined;
     private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
@@ -914,7 +914,7 @@ export class Driver {
                     this.sawServer = true;
                     this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext, ...(m.toolPrincipal ? {principal: m.toolPrincipal} : {})} : undefined;
                     this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
-                    this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal} : undefined;
+                    this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext} : undefined;
                     this.toolkit = m.toolkit;
                     this.roadmap = m.roadmap;

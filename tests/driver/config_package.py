@@ -25,6 +25,21 @@ def check(binary):
             p=subprocess.run([binary,"mcp-call",root/"fleet-config","tester"],input=json.dumps(dict(action=action,**kwargs)),capture_output=True,text=True,timeout=12)
             assert (p.returncode==0)==ok,(action,p.stderr)
             return p.stdout
+        project=root/"project"
+        project.mkdir()
+        def git(*args):
+            return subprocess.run(["git","-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false",*args],cwd=project,check=True,capture_output=True,text=True).stdout.strip()
+        git("init")
+        git("commit","--allow-empty","-m","First")
+        first=git("rev-parse","HEAD")
+        git("commit","--allow-empty","-m","Second","-m","Test AI marker")
+        def guard(rev):
+            return subprocess.run([binary,"mcp-call",root/"fleet-config","tester",project],input=json.dumps({"action":"fleet commit-guard","name":rev}),capture_output=True,text=True)
+        assert guard("HEAD").returncode
+        (root/"fleet-config"/"commit-guard").write_text("person fixture@example.invalid\nmarker test ai marker\n")
+        assert json.loads(guard(first).stdout)=={"ok":True,"checked":1,"refused":[]}
+        assert json.loads(guard(first+"..HEAD").stdout)=={"ok":False,"checked":1,"refused":[git("rev-parse","HEAD")]}
+        assert guard("--all").returncode and guard("../other").returncode
         grants.write_text("other config.machine.add\n")
         call("machine add",False,name="bench",fields={"user":"tester"})
         grants.write_text("".join(f"tester config.{kind}.{op}\n" for kind in fixtures for op in ("add","set","remove")))

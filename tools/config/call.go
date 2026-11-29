@@ -63,7 +63,7 @@ func command(q request, actor string) ([]string, string, error) {
 		if q.Limit != nil {
 			args = append(args, "--max", strconv.Itoa(*q.Limit))
 		}
-	case "friend watch", "fleet rented":
+	case "friend watch", "fleet rented", "fleet commit-guard":
 	default:
 		if len(args) != 2 || kinds[args[0]] == nil || !slices.Contains(kindOps, args[1]) || strings.Join(args, " ") != q.Action {
 			return nil, "", invalid
@@ -106,7 +106,7 @@ func command(q request, actor string) ([]string, string, error) {
 }
 
 func call(args []string, in io.Reader, out io.Writer) error {
-	if len(args) != 3 || args[0] != "mcp-call" || !filepath.IsAbs(args[1]) || filepath.Base(args[1]) != "fleet-config" || args[2] == "" {
+	if (len(args) != 3 && len(args) != 4) || args[0] != "mcp-call" || !filepath.IsAbs(args[1]) || filepath.Base(args[1]) != "fleet-config" || args[2] == "" {
 		return errors.New("missing server binding")
 	}
 	dir, actor := args[1], args[2]
@@ -144,6 +144,12 @@ func call(args []string, in io.Reader, out io.Writer) error {
 	info, err := lock.Stat()
 	if err != nil || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return errors.New("unsafe config store")
+	}
+	if q.Action == "fleet commit-guard" {
+		if len(args) != 4 {
+			return errors.New("missing project binding")
+		}
+		return checkCommits(dir, args[3], q.Name, out)
 	}
 	mode := syscall.LOCK_SH
 	if grant != "" {
