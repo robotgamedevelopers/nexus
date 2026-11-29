@@ -757,6 +757,22 @@ void textKeysWorkWithCapsLock() {
     CHECK(h.active().draft.empty());
 }
 
+void typedStopTargetsActiveTurn() {
+    Harness h;
+    h.type(" /stop ");
+    h.enter();
+    h.frame();
+    CHECK(h.stops == 1 && h.active().draft.empty());
+    h.type("/stop");
+    h.enter(style::kCommand);
+    h.frame();
+    CHECK(h.stops == 2 && h.active().queue.empty() && h.active().transcript.empty());
+    h.type("/stopping");
+    h.enter();
+    h.frame();
+    CHECK(h.stops == 2);
+}
+
 // /quit asks this window alone to quit (View::quit): no message is sent or held, the draft is cleared, and it is
 // listed by /help. Typed text that only starts with it is an ordinary message and does not quit.
 void quitCommandQuitsTheClientOnly() {
@@ -4826,6 +4842,7 @@ int main(int argc, char** argv) {
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
     escapeHidesAndCommandEscapeStops();
+    typedStopTargetsActiveTurn();
     quitCommandQuitsTheClientOnly();
     escapeWindowedHidesNothing();
     escapeWhileComposingDoesNotHide();

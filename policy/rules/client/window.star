@@ -66,6 +66,7 @@ _COMMAND_HELP = {
     "/quiet off": "Restore sounds for this conversation and selected account.",
     "/loud": "Turn sounds back on (same as /quiet off).",
     "/restart": "Quit and relaunch this Nexus window, keeping its tabs, drafts and overlay. Restarts the client only: never the server or any AI's session.",
+    "/stop": "Stop the current AI turn (same as Command–Escape).",
     "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
 }
 
@@ -474,6 +475,8 @@ def handle(event, state, config):
             return [{"op": "notice", "text": "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() in ["/quiet", "/quiet off", "/loud"]:
             return [{"op": "quiet" if state["text"].strip() == "/quiet" else "loud"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/stop":
+            return [{"op": "stop"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":

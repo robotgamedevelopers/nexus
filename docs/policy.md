@@ -499,6 +499,8 @@ and model settings. Compaction releases the provider session and starts the next
 Nexus's bounded transcript handoff. Both context operations require an idle conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
+`/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
+
 `/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
 the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and
 stops its own loop, as Command-Q does: no message goes to the server or any AI, and the server, its

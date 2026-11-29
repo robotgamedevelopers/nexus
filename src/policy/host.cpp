@@ -201,6 +201,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Restart;
         } else if (client && !text.data && (name == "quiet" || name == "loud")) {
             plan.delivery = name == "quiet" ? Delivery::Quiet : Delivery::Loud;
+        } else if (client && !text.data && name == "stop") {
+            plan.delivery = Delivery::Stop;
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
         } else if (client && !text.data && (name == "hold" || name == "release")) {
