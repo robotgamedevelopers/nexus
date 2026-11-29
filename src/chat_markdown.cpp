@@ -103,8 +103,8 @@ struct Writer {
         case PrMarkdownNodeKind_TableCell:
             if (enter) {
                 auto& cell = paragraphs.back().tableRows.back().emplace_back();
-                cell.align = s.alignment == PrMarkdownAlignment_Right ? PrKitTextAlign_End :
-                    s.alignment == PrMarkdownAlignment_Center ? PrKitTextAlign_Center : PrKitTextAlign_Start;
+                cell.align = static_cast<PrKitTextAlign>(s.alignment == PrMarkdownAlignment_Right ? PrKitTextAlign_End :
+                    s.alignment == PrMarkdownAlignment_Center ? PrKitTextAlign_Center : PrKitTextAlign_Start);
             }
             if (s.header) strong += delta;
             break;
