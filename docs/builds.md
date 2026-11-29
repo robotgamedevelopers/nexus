@@ -196,6 +196,56 @@ $ nexus-server builds list
 3f2a... current tested in-use formats:store-record=3/3,store-snapshot=4/4,config=2/2,link=4/1,driver-protocol=1/1
 ```
 
+## The privacy grant (macOS)
+
+On macOS the AIs' drivers (node, python, codex, agy and what they start) read protected places, such as an external
+volume under `/Volumes`, only under a privacy grant: **Full Disk Access** (or **Removable Volumes**) given to
+`nexus-server` once, in System Settings > Privacy & Security. Without it they get "Operation not permitted".
+
+Whose grant it is: launchd makes an agent's own process responsible for everything it starts, and children inherit
+that unless they disclaim it, so the server's supervisor (`nexus-server supervise --launchd`, the launch agent's job)
+is responsible for `serve`, every `service-child`, the bus hooks and every driver. Measured on a Mac with
+`responsibility_get_pid_responsible_for_pid`: every one of them names the supervisor, and the supervisor's own path is
+the resolved one, `builds/<hash>/bin/nexus-server`. Nothing in nexus disclaims responsibility.
+
+Why the grant lasts across builds: TCC (macOS privacy) records a grant with the program's designated requirement and
+checks it at each access. A program signed ad hoc is recorded by its path with a requirement of its cdhash (its exact
+bytes), so a new build, at a new path with new bytes, is a new program and needs the grant again. A program signed
+with a real identity is recorded by its signing identifier, wherever it lives, with the requirement its signature
+carries. The build signs `nexus-server` (cmake/macos_signing.cmake) after every link with:
+
+- the identifier `com.robotgamedevelopers.nexus-server` (`NEXUS_SERVER_SIGN_ID`), and
+- the designated requirement `identifier "com.robotgamedevelopers.nexus-server" and anchor apple generic and
+  certificate leaf[subject.OU] = <team>`: the identifier and the team, no cdhash and no certificate name, so a rebuild
+  and a renewed certificate of the same team both satisfy it.
+
+So the grant is made once and every later build that keeps the identifier and the team keeps it. `codesign -d -r-
+~/.local/bin/nexus-server` shows the requirement; two builds of different source show the same one.
+
+The identity is `NEXUS_MAC_SIGN_IDENTITY`, the one nexus.app is signed with:
+
+- `auto` (the default): the first, by name, of the keychain's valid "Apple Development" identities
+  (`security find-identity -v -p codesigning`). The configure signs a trial file with it and says which identity and
+  team it found. Configure in a login session: from ssh the login keychain is locked (`errSecInternalComponent`), and
+  the configure warns and signs ad hoc.
+- `-`: ad hoc. **What it costs:** every build is a new program to macOS, so the grant must be made again after every
+  build is placed, and until it is, drivers cannot read protected places. A machine without an identity, and a CI run
+  (`CI` or `GITHUB_ACTIONS` set), sign ad hoc.
+- a name or SHA-1: that identity; the configure fails if it cannot sign.
+
+Signing happens at link, before the build is tested, staged and placed: the bytes tested are the bytes hashed and
+placed, and `place` and `verify` read them back as any other file. A real signature differs on every signing, so two
+builds of the same source have different hashes (two placed builds, not one); nothing relies on their being equal.
+The signature asks for no hardened runtime (TCC does not need it, and its library validation would refuse libraries
+the server loads) and no timestamp (signing stays off the network).
+
+**The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the program
+`~/.nexus/server/current/bin/nexus-server` (in the open panel, Command-Shift-G and paste the path; Command-Shift-.
+shows the hidden folder). The list then shows **nexus-server**. Turn it on, and restart the server (`nexus-server
+handover` to the current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`) so the
+supervisor starts under it. A build signed ad hoc before this change is a different program: its old entry, if any,
+can be removed.
+
 ## The model and its tests
 
 `models/placement/README.md` lists the model's variables, actions, invariants and liveness, its reversed witnesses,

@@ -32,6 +32,10 @@ include(cmake/test_targets.cmake)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
+# The identity nexus.app and nexus-server are signed with, so a macOS privacy grant lasts across builds.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    include(cmake/macos_signing.cmake)
+endif()
 # Windows is 64-bit only: there is no 32-bit build.
 if(WIN32 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "nexus: Windows builds are 64-bit only; configure with -A x64")
@@ -562,6 +566,11 @@ if(NEXUS_LINK)
     target_link_libraries(nexus-link-relay PRIVATE nexus_link nexus_relay_wire)
     # The helper goes beside nexus-server: the server finds it there.
     add_dependencies(nexus-server nexus-signin-open)
+    # Signed with a stable identifier and team, so Full Disk Access granted once lasts across builds
+    # (cmake/macos_signing.cmake).
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_sign_server(nexus-server)
+    endif()
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
@@ -581,7 +590,8 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
     # launch shows nothing), which still starts at main(). The system's part of the overlay is src/platform.h.
     if(APPLE)
         add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm)
-        set(NEXUS_MAC_SIGN_IDENTITY "" CACHE STRING "Signing identity for local nexus.app builds")
+        # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
+        # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
         set_source_files_properties(src/platform_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_source_files_properties(src/lock_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -613,7 +623,7 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
     # is what ships: the stand-in in it is a configure error, not a warning.
     if(NEXUS_TEST_AUTHENTICATOR)
         if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$"
-                OR (APPLE AND NEXUS_MAC_SIGN_IDENTITY))
+                OR (APPLE AND DEFINED NEXUS_MAC_SIGN AND NOT NEXUS_MAC_SIGN STREQUAL "-"))
             message(FATAL_ERROR "NEXUS_TEST_AUTHENTICATOR is ON in a Release, multi-config or signed build "
                 "(CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}): the stand-in unlocks with no real check and is never shipped. "
                 "Build it as Debug, unsigned, or turn it off.")

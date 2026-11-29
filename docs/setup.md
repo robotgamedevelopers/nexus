@@ -18,7 +18,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure -R '^(window_input|sync_unit)$'
 ```
 
-Install the server and `tools/nexus-receive` on the server login's PATH. Use the [server build and supervision guide](builds.md) to place the build, select it and register its launchd or systemd unit. Keep the client app at a stable path. Stage the driver for the harness you are using. Claude needs the compiled Node driver. Codex, Antigravity, Grok and Muse use the Python RPC adapters. Use the provider's actual entry point and account requirements. [Claude driver](../drivers/claude/drivers.example) · [RPC drivers](../drivers/rpc/README.md)
+Install the server and `tools/nexus-receive` on the server login's PATH. Use the [server build and supervision guide](builds.md) to place the build, select it and register its launchd or systemd unit. On macOS, configure from the human's login session (not ssh) so the build signs nexus.app and nexus-server with their Apple Development identity; then ask the human, once, to give **nexus-server** Full Disk Access in System Settings > Privacy & Security, which lets the AIs' drivers read external volumes and lasts across every later build ([the privacy grant](builds.md#the-privacy-grant-macos); a build signed ad hoc needs it again after every build). Keep the client app at a stable path. Stage the driver for the harness you are using. Claude needs the compiled Node driver. Codex, Antigravity, Grok and Muse use the Python RPC adapters. Use the provider's actual entry point and account requirements. [Claude driver](../drivers/claude/drivers.example) · [RPC drivers](../drivers/rpc/README.md)
 
 ## 3. Provision local Nova services
 
