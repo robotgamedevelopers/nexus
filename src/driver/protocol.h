@@ -197,13 +197,19 @@ struct AskSecret {
     bool operator==(const AskSecret&) const = default;
 };
 
+struct BusQuery {
+    std::uint64_t turn = 0;
+    std::string nonce, action;
+    bool operator==(const BusQuery&) const = default;
+};
+
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce, to, subject, body, replyTo;
     bool operator==(const BusSend&) const = default;
 };
 
-using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret, BusSend, Unknown>;
+using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret, BusSend, BusQuery, Unknown>;
 
 // ---- Encoding and decoding ----
 

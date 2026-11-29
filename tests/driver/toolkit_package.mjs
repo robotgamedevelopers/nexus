@@ -15,7 +15,8 @@ const fixture = mkdtempSync(path.join(tmpdir(), 'nexus-vault-'));
 const {instance} = secretMcpServer(async () => 'unused', undefined, undefined, undefined,
     () => helper('roadmap'), undefined, undefined, () => helper('tools'),
     () => ({helper: helper('secrets'), store: path.join(fixture, 'vault/fixture/first')}),
-    () => ({helper: helper('config'), store: path.join(fixture, 'fleet-config'), principal:'fixture'}));
+    () => ({helper: helper('config'), store: path.join(fixture, 'fleet-config'), principal:'fixture'}),
+    async action => ({receipt: action === 'pending' ? 'Waiting 0' : '', error: ''}));
 const client = new Client({name:'package-check',version:'1'});
 const [a,b] = InMemoryTransport.createLinkedPair();
 await instance.connect(b);
@@ -28,6 +29,7 @@ try {
         assert.ok(!result.isError,result.content[0].text);
         return result.content[0].text;
     };
+    assert.equal(await call('nexus_bus_status',{action:'pending'}), 'Waiting 0');
     JSON.parse(await call('nexus_config',{action:'machine list'}));
     assert.equal(await call('nexus_secrets',{action:'names'}), 'None.');
     assert.equal((await client.callTool({name:'nexus_secrets',arguments:{action:'init'}})).isError,true);

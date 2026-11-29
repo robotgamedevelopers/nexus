@@ -14,12 +14,12 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 | --- | --- | --- | --- | --- |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
 | `hook` | adapted | Nexus delivers messages to the receiving session | Addressed AI and receiving session | drivers/claude/test/unit/driver.test.ts |
-| `pending` | pending | — | Unavailable | Inventory only |
+| `pending` | adapted | nexus_bus_status pending | Current conversation | tests/store/durable_test.cpp |
 | `send` | adapted | nexus_bus_send; caller identity and recipient session are server-bound | Addressed AI and receiving session | drivers/claude/test/unit/driver.test.ts |
-| `show agents` | pending | — | Unavailable | Inventory only |
-| `show codex-agents` | pending | — | Unavailable | Inventory only |
-| `show codex-wake` | pending | — | Unavailable | Inventory only |
-| `who` | pending | — | Unavailable | Inventory only |
+| `show agents` | adapted | nexus_bus_status show agents | Current conversation | tests/store/durable_test.cpp |
+| `show codex-agents` | adapted | nexus_bus_status show codex-agents | Current conversation | tests/store/durable_test.cpp |
+| `show codex-wake` | adapted | nexus_bus_status show codex-wake | Current conversation | tests/store/durable_test.cpp |
+| `who` | adapted | nexus_bus_status who | Configured Nexus AI roster | tests/store/durable_test.cpp |
 
 ## nova-cairn
 

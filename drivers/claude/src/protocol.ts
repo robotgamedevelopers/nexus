@@ -91,6 +91,7 @@ export type DriverMessage =
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode }
+    | { kind: 'bus-query'; turn: number; nonce: string; action: string }
     | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string };
 

@@ -96,6 +96,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
                          'mcp_servers.nexus.tools.nexus_roadmap.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_cairn.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_secrets.approval_mode="approve"',
+                         'mcp_servers.nexus.tools.nexus_bus_status.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_config.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_reserve.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_tools.approval_mode="approve"',

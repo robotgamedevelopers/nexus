@@ -18,10 +18,10 @@
   {
     "tool": "bus",
     "verb": "pending",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_bus_status pending",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
   },
   {
     "tool": "bus",
@@ -34,34 +34,34 @@
   {
     "tool": "bus",
     "verb": "show agents",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_bus_status show agents",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
   },
   {
     "tool": "bus",
     "verb": "show codex-agents",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_bus_status show codex-agents",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
   },
   {
     "tool": "bus",
     "verb": "show codex-wake",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_bus_status show codex-wake",
+    "scope": "Current conversation",
+    "evidence": "tests/store/durable_test.cpp"
   },
   {
     "tool": "bus",
     "verb": "who",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_bus_status who",
+    "scope": "Configured Nexus AI roster",
+    "evidence": "tests/store/durable_test.cpp"
   },
   {
     "tool": "cairn",

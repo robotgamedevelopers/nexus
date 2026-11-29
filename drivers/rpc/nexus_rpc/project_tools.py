@@ -76,7 +76,7 @@ async def shell(wall, root, scratch, command):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
@@ -119,6 +119,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                                 result["tools"].append(cairn_tool.TOOL)
                             if roadmap:
                                 result["tools"].append(roadmap_tool.TOOL)
+                            if query_bus:
+                                result["tools"].append(bus_tool.STATUS_TOOL)
                             if native_send:
                                 result["tools"].append(bus_tool.NATIVE_TOOL)
                             elif sender:
@@ -137,6 +139,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                             result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
                         elif method == "tools/call" and root and params.get("name") == COMMAND:
                             result = await shell(wall, root, scratch, params["arguments"]["command"])
+                        elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
+                            result = await query_bus(params.get("arguments"))
                         elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
                             result = await native_send(params.get("arguments"))
                         elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:

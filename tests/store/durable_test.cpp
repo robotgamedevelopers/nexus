@@ -686,6 +686,19 @@ void test_native_bus() {
         CHECK(hub.sendBus(2, nonce, "bo", "Review", "Please check.", {}, why) == receipt);
         const auto* recipient = ds.find(3);
         CHECK(recipient && recipient->busPrompts.size() == 1);
+        CHECK(hub.busStatus(3, "who").find("ada\t") != std::string::npos);
+        CHECK(hub.busStatus(3, "pending") == "Waiting 0");
+        CHECK(hub.busStatus(3, "show codex-agents").find("nexus_bus_send") != std::string::npos);
+        CHECK(hub.busStatus(3, "show agents") == hub.busStatus(3, "show codex-agents"));
+        CHECK(hub.busStatus(3, "show codex-wake").find("Waiting 0") != std::string::npos);
+        auto queued = recipient->driver;
+        queued.waiting = {recipient->busPrompts.begin()->second, "private human prompt"};
+        CHECK(ds.commit(3, {SessionChange{nullptr, {}, queued}}, "", 0, &why));
+        const auto pending = hub.busStatus(3, "pending");
+        CHECK(pending.find(receipt) != std::string::npos && pending.find("Review") != std::string::npos);
+        CHECK(pending.find("private human prompt") == std::string::npos);
+        CHECK(hub.busStatus(2, "pending").find(receipt) == std::string::npos);
+        CHECK(hub.busStatus(9999, "pending").empty());
         CHECK(hub.state().init_diff().find("Please check.") != std::string::npos);
     }
     fs.crash(fs.plan_all(false));
