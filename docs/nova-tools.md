@@ -101,7 +101,7 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 | `prompt` | pending | — | Unavailable | Inventory only |
 | `push-guard` | pending | — | Unavailable | Inventory only |
 | `redis` | pending | — | Unavailable | Inventory only |
-| `rented` | pending | — | Unavailable | Inventory only |
+| `rented` | available | nexus_config fleet rented | Read-only shared rental records | tests/driver/config_package.py |
 | `runner-packages` | pending | — | Unavailable | Inventory only |
 | `sdk-toolchain` | pending | — | Unavailable | Inventory only |
 | `seat` | pending | — | Unavailable | Inventory only |

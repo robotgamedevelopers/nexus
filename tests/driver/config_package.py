@@ -36,6 +36,13 @@ def check(binary):
             assert name in call(kind+" list")
             assert name in call(kind+" show",name=name)
             call(kind+" set",name=name,fields=updates[kind])
+        report=json.loads(call("fleet rented"))
+        assert report["total"]["Machines"]==1 and report["total"]["Unknown"]==1
+        call("rented set",name="box",fields={"price":"1.25","price_from":"provider","return_by":"2026-11-14T00:00:00Z"})
+        report=json.loads(call("fleet rented"))
+        assert report["total"]["Rate"]==1.25 and report["machines"][0]["Name"]=="box"
+        assert report["total"]["Cost"]==report["machines"][0]["Cost"]
+        assert report["total"]["Unknown"]==0
         assert "bench" in call("inventory")
         assert "tester" in call("history",kind="machine",name="bench")
         snapshot=json.loads(call("friend watch"))

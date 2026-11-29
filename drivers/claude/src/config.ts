@@ -4,7 +4,7 @@ import type {ReserveContext} from './reserve.js';
 import {callHelper} from './tool-helper.js';
 
 export function configTool(getContext: () => ReserveContext | undefined) {
-    return tool('nexus_config', 'Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Also supports history, inventory and friend watch (current directory).', {
+    return tool('nexus_config', 'Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Also supports fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).', {
         action: z.string(),
         kind: z.string().optional(),
         name: z.string().optional(),
