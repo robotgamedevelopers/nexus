@@ -451,27 +451,42 @@ if(NEXUS_LINK)
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
         WORKING_DIRECTORY ${reserve_src}
-        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go ${reserve_src}/grants.go
+        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox)
+    foreach(helper IN ITEMS tools sandbox secrets)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox)
+            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
         endif()
         file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS ${helper_src}/*.go ${helper_src}/go.mod ${helper_src}/go.sum ${helper_src}/*.tmpl ${helper_src}/assets/*)
         add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper}
             COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                     ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper} .
             WORKING_DIRECTORY ${helper_src}
-            DEPENDS ${helper_inputs}
+            DEPENDS ${helper_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
             VERBATIM)
         add_custom_target(nexus_${helper}_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper})
     endforeach()
+    foreach(dep IN ITEMS sops age-keygen)
+        if(dep STREQUAL "sops")
+            set(package github.com/getsops/sops/v3/cmd/sops)
+        else()
+            set(package filippo.io/age/cmd/age-keygen)
+        endif()
+        set(vault_deps ${CMAKE_CURRENT_SOURCE_DIR}/tools/secrets/deps)
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep}
+            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -mod=readonly -trimpath -ldflags=-s\ -w -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep} ${package}
+            WORKING_DIRECTORY ${vault_deps}
+            DEPENDS ${vault_deps}/go.mod ${vault_deps}/go.sum VERBATIM)
+        add_custom_target(nexus_${dep}_bin DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep})
+        add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
+    endforeach()
     add_executable(nexus-server src/server/main.cpp)
-    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool)
+    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool nexus_secrets_tool)
     target_compile_options(nexus-server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server PRIVATE nexus_server)
     if(NEXUS_SANDBOX_TOOLS)

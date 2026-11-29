@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import tempfile
 
-from . import bus_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from . import bus_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -76,7 +76,7 @@ async def shell(wall, root, scratch, command):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, cairn=None, reserve=None, toolkit_path=None, wall=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, roadmap=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
@@ -111,6 +111,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                                 result["tools"].append(toolkit.TOOL)
                             if reserve:
                                 result["tools"].append(reserve_tool.TOOL)
+                            if vault:
+                                result["tools"].append(vault_tool.TOOL)
                             if cairn:
                                 result["tools"].append(cairn_tool.TOOL)
                             if roadmap:
@@ -123,6 +125,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, r
                             result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                         elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
                             result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
+                        elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
+                            result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
                         elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
                             result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                         elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:

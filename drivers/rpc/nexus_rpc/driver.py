@@ -226,14 +226,15 @@ class Turn:
                        and Path(self.cwd).resolve() == Path(self.project_root).resolve())
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
+            vault = getattr(self, "vault", None)
             cairn = getattr(self, "cairn", None)
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
-            if project or native or roadmap or cairn or reserve or toolkit:
+            if project or native or roadmap or vault or cairn or reserve or toolkit:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, roadmap=roadmap, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None)))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -394,7 +395,7 @@ async def serve(args):
                 args.roadmap = msg.get("roadmap")
                 if args.roadmap is not None and (not isinstance(args.roadmap, str) or not os.path.isabs(args.roadmap)):
                     raise ValueError("Invalid roadmap helper path")
-                for tool, context_key in (("cairn", "cairnStore"), ("reserve", "reserveContext")):
+                for tool, context_key in (("vault", "vaultContext"), ("cairn", "cairnStore"), ("reserve", "reserveContext")):
                     helper, context = msg.get(tool), msg.get(context_key)
                     if helper is None and context is None:
                         setattr(args, tool, None)

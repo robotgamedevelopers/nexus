@@ -57,6 +57,7 @@ std::vector<ServerMessage> serverMessages() {
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
+        ServerInfo{{}, "", "", "", "", "", "", "", "", "/build/bin/nexus-secrets", "/store/vault/ai/slot"},
         ServerInfo{{}, "", "", "", "/build/bin/nexus-reserve", "/store/reserve/42"}, ServerInfo{{}}, ServerInfo{{"secrets", "a feature from the future"}},
         SecretAnswer{1, true, ""}, SecretAnswer{kMaxInteger, false, "busy"}, SecretAnswer{3, false, "no-client"},
         SecretAnswer{5, true, "unconfirmed"}};

@@ -68,6 +68,8 @@ struct ServerInfo {
     std::string toolPrincipal{};
     std::string toolkit{};
     std::string sandbox{};
+    std::string vault{};
+    std::string vaultContext{};
     bool operator==(const ServerInfo&) const = default;
 };
 

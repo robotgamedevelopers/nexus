@@ -16,6 +16,7 @@ async def check(tree):
         root = Path(tmp)
         grants = root / "tool-grants"
         async with project_tools(root, None, [], toolkit_path=str(helper / "nexus-tools"),
+                                 vault=(str(helper / "nexus-secrets"), str(root / "vault/fixture/first")),
                                  cairn=(str(helper / "nexus-cairn"), str(root / "notes/1")),
                                  reserve=(str(helper / "nexus-reserve"), str(root / "reserve/1"), "fixture")) as (_, socket):
             reader, writer = await asyncio.open_unix_connection(str(socket))
@@ -29,7 +30,10 @@ async def check(tree):
 
             try:
                 names = {tool["name"] for tool in (await rpc("tools/list", {}))["tools"]}
-                assert {"nexus_tools", "nexus_cairn", "nexus_reserve"} <= names
+                assert (await call("nexus_secrets", action="names"))["content"][0]["text"] == "None."
+                assert (await call("nexus_secrets", action="init"))["isError"]
+                assert (await call("nexus_secrets", action="show", name="EXAMPLE"))["isError"]
+                assert {"nexus_secrets", "nexus_tools", "nexus_cairn", "nexus_reserve"} <= names
                 assert "pending" in (await call("nexus_tools", action="catalog", tool="fleet", name="up"))["content"][0]["text"]
                 stats = await call("nexus_cairn", action="stats", files={"note.md":"# Workshop\nAmber lantern lights the workbench."})
                 assert not stats.get("isError"), stats

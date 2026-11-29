@@ -34,6 +34,8 @@ export interface ServerInfo {
     kind: 'server';
     features: string[];
     roadmap?: string;
+    vault?: string;
+    vaultContext?: string;
     cairn?: string;
     cairnStore?: string;
     reserve?: string;
@@ -246,6 +248,11 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             }
             const roadmap = member(value, 'roadmap');
             if (roadmap !== undefined && typeof roadmap !== 'string') return field('has an invalid roadmap helper');
+            const vault = member(value, 'vault'), vaultContext = member(value, 'vaultContext');
+            if (vault !== undefined || vaultContext !== undefined) {
+                if (typeof vault !== 'string' || !vault.startsWith('/') || typeof vaultContext !== 'string' || !vaultContext.startsWith('/'))
+                    return field('has an invalid vault configuration');
+            }
             const cairn = member(value, 'cairn'), cairnStore = member(value, 'cairnStore');
             if (cairn !== undefined || cairnStore !== undefined) {
                 if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
@@ -264,6 +271,7 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
                 ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
+                ...(typeof vault === 'string' && typeof vaultContext === 'string' ? {vault, vaultContext} : {}),
                 ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
         }
         case 'bus-result': {
