@@ -216,6 +216,7 @@ struct View {
     bool dialogVisible = false, savingPower = false;
     double lastInput = -100;
     std::function<void(bool)> setQuiet;
+    std::function<void()> quit;  // /quit: ends this window only (the main loop stops); the server is not asked anything
     ChatMarkdownCache markdown;
     // The images AI replies name by path (reply_images.h): asked of the server by the host (frame_host.cpp), drawn here.
     ReplyImages images;

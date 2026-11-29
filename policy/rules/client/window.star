@@ -37,6 +37,7 @@ _COMMAND_HELP = {
     "/quiet": "Mute nexus sounds.",
     "/quiet off": "Turn sounds back on.",
     "/loud": "Turn sounds back on (same as /quiet off).",
+    "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
 }
 
 def _shortcuts():
@@ -328,6 +329,8 @@ def handle(event, state, config):
             ]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() in ["/quiet", "/quiet off", "/loud"]:
             return [{"op": "quiet" if state["text"].strip() == "/quiet" else "loud"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
+            return [{"op": "quit"}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
             return [{"op": "clear_local"}]
         if state["text"] == "/logout":

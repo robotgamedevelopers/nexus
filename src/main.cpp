@@ -1036,6 +1036,8 @@ int main(int argc, char** argv) {
             if (!store.write(quiet ? "on\n" : "off\n", &why)) a.view.problem = why;
         };
     }
+    // /quit ends this window only: the loop stops as Command-Q's does, and no message goes to the server or any AI.
+    a.view.quit = [&a] { if (a.window) prAppStop(prStudioWindowApp(a.window)); };
     a.host.model = &model;
     a.host.view = &a.view;
     if (live) {
