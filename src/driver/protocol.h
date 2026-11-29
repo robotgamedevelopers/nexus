@@ -245,6 +245,12 @@ struct Settled {
     bool operator==(const Settled&) const = default;
 };
 
+struct BusQuery {
+    std::uint64_t turn = 0;
+    std::string nonce, action;
+    bool operator==(const BusQuery&) const = default;
+};
+
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce, to, subject, body, replyTo;
@@ -252,7 +258,7 @@ struct BusSend {
 };
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    BusSend, Queue, Settled, Unknown>;
+    BusSend, BusQuery, Queue, Settled, Unknown>;
 
 // ---- Encoding and decoding ----
 

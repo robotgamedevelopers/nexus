@@ -286,6 +286,9 @@ struct DriverEncoder {
             w.turn(*m.turn);
         w.str("code", errorCodeName(m.code));
     }
+    void operator()(const BusQuery& m) {
+        w.str("kind", "bus-query").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+    }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
@@ -742,6 +745,9 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             if (code == errorCodeName(c))
                 m.code = c;
         return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "bus-query") {
+        return result<DriverMessage>(BusQuery{f.turn(), f.str("nonce", true, true), f.str("action", true, true)}, f);
     }
     if (kind == "bus-send") {
         BusSend m{f.turn(), f.str("nonce", true, true), f.str("to", true, true), f.str("subject", true, true),

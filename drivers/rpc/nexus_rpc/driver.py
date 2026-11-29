@@ -148,13 +148,24 @@ class Turn:
                 any(ord(c) < 32 for c in args["subject"]) or
                 not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args["to"])):
             return result("Supply a recipient, a subject and a message body.", True)
+        return await self.mail_request("bus-send", args, result)
+
+    async def query_bus(self, args):
+        from .bus_tool import ACTIONS
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        if not isinstance(args, dict) or set(args) != {"action"} or args["action"] not in ACTIONS:
+            return result("Invalid status query.", True)
+        return await self.mail_request("bus-query", args, result)
+
+    async def mail_request(self, kind, args, result):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
-        if len(json.dumps({"kind": "bus-send", **msg}, ensure_ascii=False).encode()) >= LIMIT:
+        if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
             return result("The message exceeds the Nexus driver line limit.", True)
         reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
         try:
-            emit("bus-send", **msg)
+            emit(kind, **msg)
             answer = await asyncio.wait_for(reply, 30)
             return result(answer["error"] or answer["receipt"], bool(answer["error"]))
         except TimeoutError:
@@ -235,7 +246,7 @@ class Turn:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None)))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -422,6 +433,7 @@ async def serve(args):
                         raise ValueError(f"Invalid {name} helper")
                     setattr(args, name, path)
                 args.native_bus = "native-bus" in msg["features"]
+                args.bus_status = "bus-status" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

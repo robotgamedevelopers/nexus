@@ -1161,6 +1161,13 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         }
         const Phase before = t.sup.phase();
         const bool talking = before == Phase::Idle || before == Phase::Working || before == Phase::Stopping;
+        if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
+            const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
+                query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            auto result = active ? hub_->busStatus(id, query->action) : std::string{};
+            tell(p, driver::encode(driver::BusResult{query->nonce, result, result.empty() ? "Bus status unavailable." : ""}).line, now);
+            continue;
+        }
         if (const auto* send = std::get_if<driver::BusSend>(&*item.message)) {
             if (p.nativeBus && before == Phase::Working && t.sup.state().openTurn == send->turn) {
                 mail_.push_back({id, p.pid, *send});
@@ -1183,7 +1190,10 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             p.nativeBus = hello && std::find(hello->features.begin(), hello->features.end(), "native-bus") != hello->features.end();
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
-            if (p.nativeBus) info.features.push_back("native-bus");
+            if (p.nativeBus) {
+                info.features.push_back("native-bus");
+                info.features.push_back("bus-status");
+            }
             if (!options_.roadmap.empty() && ::access(options_.roadmap.c_str(), X_OK) == 0) info.roadmap = options_.roadmap;
             if (!options_.cairnRoot.empty() && ::access(options_.cairn.c_str(), X_OK) == 0) {
                 info.cairn = options_.cairn;

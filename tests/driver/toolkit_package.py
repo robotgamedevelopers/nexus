@@ -15,7 +15,10 @@ async def check(tree):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         grants = root / "tool-grants"
-        async with project_tools(root, None, [], toolkit_path=str(helper / "nexus-tools"),
+        async def status(args):
+            assert args == {"action":"pending"}
+            return {"content":[{"type":"text","text":"Waiting 0"}]}
+        async with project_tools(root, None, [], query_bus=status, toolkit_path=str(helper / "nexus-tools"),
                                  fleet_config=(str(helper / "nexus-config"), str(root / "fleet-config"), "fixture"),
                                  vault=(str(helper / "nexus-secrets"), str(root / "vault/fixture/first")),
                                  cairn=(str(helper / "nexus-cairn"), str(root / "notes/1")),
@@ -31,6 +34,7 @@ async def check(tree):
 
             try:
                 names = {tool["name"] for tool in (await rpc("tools/list", {}))["tools"]}
+                assert (await call("nexus_bus_status", action="pending"))["content"][0]["text"] == "Waiting 0"
                 assert not (await call("nexus_config", action="machine list")).get("isError")
                 assert (await call("nexus_config", action="machine add", name="bench", fields={"user":"tester"}))["isError"]
                 assert (await call("nexus_secrets", action="names"))["content"][0]["text"] == "None."

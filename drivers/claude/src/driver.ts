@@ -42,7 +42,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { roadmapTool } from './roadmap.js';
-import { busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
+import { nativeBusStatus, type BusStatus, busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
 import {
@@ -93,6 +93,7 @@ export interface HarnessStart {
     toolkit?: () => string | undefined;
     roadmap?: () => string | undefined;
     sendMail?: NativeSend;
+    queryBus?: BusStatus;
     supportsNativeMail?: () => boolean;
     askSecret: (account: string, what: string, why: string) => Promise<string>;
 }
@@ -403,7 +404,7 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => SessionToolContext | undefined, fleetConfig?: () => ReserveContext | undefined): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => SessionToolContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -413,6 +414,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(toolkit ? [toolkitTool(toolkit)] : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
+            ...(queryBus ? [nativeBusStatus(queryBus)] : []),
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(vault ? [vaultTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap)] : []),
@@ -459,6 +461,7 @@ export class Driver {
     private cost: number | undefined;
     private plan = '';
     private nativeBus = false;
+    private busStatus = false;
     private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
     private vault: SessionToolContext | undefined;
@@ -557,12 +560,14 @@ export class Driver {
         this.host.exit(code);
     }
 
-    private async sendMail(generation: number, args: PeerMessage) {
+    private async sendMail(generation: number, args: PeerMessage | {action: string}) {
         const t = this.current();
         if (!this.nativeBus || !t || this.ended || t.stopping || generation !== this.generation)
             return {receipt: '', error: 'Send from an active turn on a Nexus server with native messaging.'};
         const nonce = randomUUID().replaceAll('-', '');
-        const msg = {kind: 'bus-send' as const, turn: t.turn, nonce, ...args};
+        if ('action' in args && !this.busStatus) return {receipt: '',error:'Bus status unavailable on this server.'};
+        const msg = 'action' in args ? {kind:'bus-query' as const,turn:t.turn,nonce,action:args.action}
+            : {kind: 'bus-send' as const, turn: t.turn, nonce, ...args};
         if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
             return {receipt: '', error: 'This message exceeds the Nexus driver line limit.'};
         return new Promise<{receipt: string; error: string}>(resolve => {
@@ -636,6 +641,7 @@ export class Driver {
         const start: HarnessStart = { prompts: this.prompts, cwd: this.args.cwd, settingSources: this.args.settingSources,
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
             askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
+        start.queryBus = action => this.sendMail(generation, {action});
         start.sendMail = args => this.sendMail(generation, args);
         start.reserve = () => this.reserve;
         start.cairn = () => this.cairn;
@@ -913,6 +919,7 @@ export class Driver {
                     this.toolkit = m.toolkit;
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');
+                    this.busStatus = m.features.includes('bus-status');
                     if (m.features.includes('secrets')) {
                         this.secrets = true;
                         this.record('server');

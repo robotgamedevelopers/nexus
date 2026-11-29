@@ -276,6 +276,7 @@ public:
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
+    std::string busStatus(SessionId from, const std::string& action) const;
     std::string sendBus(SessionId from, const std::string& nonce, const std::string& to,
                         const std::string& subject, const std::string& body, const std::string& replyTo,
                         std::string& why);

@@ -398,6 +398,43 @@ bool Hub::receiveBus(const std::string& recipient, const std::string& id, const 
     return deliverBus(recipient, busReceiptKey(recipient, id), sender, displayBody, promptBody, why);
 }
 
+std::string Hub::busStatus(SessionId from, const std::string& action) const {
+    const auto* source = store_.find(from);
+    if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
+    if (action == "show agents" || action == "show codex-agents")
+        return "Nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send. Set reply_to to the received message ID when replying.";
+    if (action == "who") {
+        std::string result;
+        for (const auto& ai : accounts_->ais) {
+            std::string state = "configured";
+            for (const auto& s : state_.sessions()) {
+                if (s->info.aiName != ai.name) continue;
+                if (s->activity == Activity::Working || s->activity == Activity::Busy) { state = "working"; break; }
+                if (s->activity == Activity::Idle) state = "idle";
+            }
+            result += (result.empty() ? "" : "\n") + ai.name + "\t" + state;
+        }
+        return result;
+    }
+    if (action != "pending" && action != "show codex-wake") return {};
+    std::size_t count = 0;
+    std::string items;
+    for (const auto& waiting : source->driver.waiting) {
+        const auto match = std::find_if(source->busPrompts.begin(), source->busPrompts.end(),
+            [&](const auto& item) { return item.second == waiting; });
+        if (match == source->busPrompts.end() || !waiting.starts_with("Nexus message from ")) continue;
+        const auto header = waiting.find('\n'), subject = waiting.find("\nSubject: ");
+        if (header == waiting.npos || subject == waiting.npos) continue;
+        auto end = waiting.find('\n', subject + 10);
+        ++count;
+        if (count <= 100) items += "\n" + waiting.substr(0, header) + "  " + waiting.substr(subject + 10, end - subject - 10);
+    }
+    std::string result = "Waiting " + std::to_string(count);
+    if (action == "show codex-wake") result = std::string(source->driver.openTurn ? "Active turn" : "Idle") + "\n" + result;
+    if (count > 100) items += "\nShowing the first 100.";
+    return result + items;
+}
+
 std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::string& to, const std::string& subject,
                          const std::string& body, const std::string& replyTo, std::string& why) {
     const auto* source = store_.find(from);

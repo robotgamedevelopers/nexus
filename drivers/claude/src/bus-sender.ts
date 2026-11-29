@@ -11,6 +11,16 @@ export const sendName = 'nexus_bus_send';
 export interface PeerMessage { to: string; subject: string; body: string; reply_to?: string | undefined }
 export type NativeSend = (args: PeerMessage) => Promise<{receipt: string; error: string}>;
 
+export type BusStatus = (action: string) => Promise<{receipt: string; error: string}>;
+export function nativeBusStatus(query: BusStatus) {
+    return tool('nexus_bus_status', 'See configured peers or inspect incoming delivery in this conversation.', {
+        action: z.enum(['who','pending','show agents','show codex-agents','show codex-wake']),
+    }, async ({action}) => {
+        const {receipt,error} = await query(action);
+        return {isError: Boolean(error), content: [{type:'text' as const, text:error || receipt}]};
+    });
+}
+
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
     return tool(sendName, 'Send to another Nexus AI. Use the received message ID to reply into its original chat.',
         {to: z.string().regex(name), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
