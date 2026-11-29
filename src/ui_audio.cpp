@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <numbers>
 
 namespace nexus {
@@ -19,29 +20,50 @@ UiAudio::~UiAudio() {
 
 void UiAudio::setQuiet(bool quiet) {
     std::lock_guard lock(mutex_);
-    quiet_ = quiet;
-    if (quiet) requested_ = 0;
+    session_.setQuiet(quiet);
     wake_.notify_one();
 }
 
 void UiAudio::play(const Chirp& cue) {
     if (cue.gain <= 0) return;
     std::lock_guard lock(mutex_);
-    if (quiet_) return;
+    if (session_.quiet()) return;
     auto field = [](float value) { return uint64_t(std::lround(value)); };
-    requested_ = field(cue.startHz) | (field(cue.endHz) << 16) |
-        (field(cue.durationMs) << 32) | (uint64_t(cue.synth) << 47) | (field(cue.gain * 65535) << 48);
+    session_.request(field(cue.startHz) | (field(cue.endHz) << 16) |
+        (field(cue.durationMs) << 32) | (uint64_t(cue.synth) << 47) | (field(cue.gain * 65535) << 48));
     if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
     wake_.notify_one();
 }
 
+// One line to nexus.log (stderr there) per change the session reports, never one per cue. Called on the worker's thread
+// without the lock, so that a play() on the frame's thread never waits on the log's write.
+static void report(UiAudioSession::Note note) {
+    switch (note) {
+    case UiAudioSession::Note::Refused:
+        std::fprintf(stderr, "nexus: ui audio: the output did not start; cues are dropped until it does\n");
+        break;
+    case UiAudioSession::Note::Recovered:
+        std::fprintf(stderr, "nexus: ui audio: the output starts again\n");
+        break;
+    case UiAudioSession::Note::Lost:
+        std::fprintf(stderr, "nexus: ui audio: the output stopped rendering mid-burst; opening it again\n");
+        break;
+    case UiAudioSession::Note::None:
+        break;
+    }
+}
+
 void UiAudio::run() {
     using namespace std::chrono_literals;
+    const auto now = [] {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
     std::unique_lock lock(mutex_);
     while (!quitting_) {
-        wake_.wait(lock, [&] { return quitting_ || requested_; });
+        wake_.wait(lock, [&] { return quitting_ || session_.wantsOpen(); });
         if (quitting_) break;
         lock.unlock();
+        // A fresh output for each burst: Core Audio's default output, on whatever device is the default now.
         auto* output = prAudioOutputCreate(PrAudioOutputBackend_Default, {48000, 2});
         bool started = false;
         if (output) {
@@ -49,28 +71,42 @@ void UiAudio::run() {
             rate_ = format.sampleRate;
             channels_ = format.channels;
             position_ = length_ = 0;
+            idle_.store(true);
+            pending_.store(0);
+            renders_.store(0);
             started = prAudioOutputStart(output, render, this);
         }
         lock.lock();
-        while (started && !quitting_ && !quiet_) {
-            if (requested_) {
-                pending_.store(requested_);
-                requested_ = 0;
-            }
-            // Release the device after the last tone has drained. No callbacks or timer run between bursts.
-            if (!wake_.wait_for(lock, 150ms, [&] { return quitting_ || quiet_ || requested_; }) &&
-                    idle_.load() && !pending_.load()) break;
+        session_.opened(started, now());
+        if (const auto note = session_.note(); note != UiAudioSession::Note::None) {
+            lock.unlock();
+            report(note);
+            lock.lock();
         }
-        if (!started) requested_ = 0;
+        auto why = UiAudioSession::Check::Drained;
+        while (started && !quitting_) {
+            if (const auto cue = session_.take()) pending_.store(cue);
+            const bool woke = wake_.wait_for(lock, 150ms, [&] { return quitting_ || session_.quiet() || session_.waiting(); });
+            if (quitting_) break;
+            why = session_.check(renders_.load(), !idle_.load() || pending_.load(), !woke, now());
+            if (why != UiAudioSession::Check::Keep) break;
+        }
+        const uint64_t untaken = pending_.exchange(0);
         lock.unlock();
         prAudioOutputDestroy(output);
-        pending_.store(0);
         lock.lock();
+        if (started) session_.closed(why, untaken);
+        if (const auto note = session_.note(); note != UiAudioSession::Note::None) {
+            lock.unlock();
+            report(note);
+            lock.lock();
+        }
     }
 }
 
 void UiAudio::render(void* context, float* samples, uint32_t frames) {
     auto& voice = *static_cast<UiAudio*>(context);
+    voice.renders_.fetch_add(1, std::memory_order_relaxed);  // the session's sign that the output is alive
     for (uint32_t i = 0; i < frames; ++i) {
         if (voice.position_ == voice.length_) {
             const uint64_t next = voice.pending_.exchange(0);
