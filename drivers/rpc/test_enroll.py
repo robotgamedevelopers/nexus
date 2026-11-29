@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
-from nexus_rpc import codex_account, muse_account
+from nexus_rpc import antigravity_account, codex_account, muse_account
 from nexus_rpc.account_runtime import (
     PENDING,
     enrolled,
@@ -412,12 +412,12 @@ store.mkdir(parents=True)
 class PastedCodeFlow(unittest.TestCase):
     """run_paste: the vendor's URL and the ask for its code go to the runner; the runner's one line is the code."""
 
-    def start(self, home):
+    def start(self, home, peer=PASTE_PEER):
         login = Login(
             "antigravity",
             "remote-fixture",
             home,
-            [sys.executable, "-c", PASTE_PEER],
+            [sys.executable, "-c", peer],
             process_env("antigravity", home),
         )
         self.addCleanup(login.close)
@@ -464,8 +464,37 @@ class PastedCodeFlow(unittest.TestCase):
             self.assertEqual(until(2), [GOOGLE, CODE_ASK])
             os.write(writer, b"wrong-answer\n")
             worker.join(4)
-            self.assertEqual(result, [1])
+            self.assertEqual(result, [24])
             self.assertEqual(until(2), [GOOGLE, CODE_ASK])
+            self.assertIsNone(enrolled(home, "antigravity"))
+
+    def test_completed_vendor_stage_can_be_recovered_without_another_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            with antigravity_account.staged_login(home) as (stage, promote):
+                login = Login("antigravity", "fixture", home, [], {}, login_home=stage, promote=promote)
+                with self.assertRaisesRegex(ValueError, "not ready"):
+                    login.commit()
+            self.assertTrue(stage.is_dir())
+            self.assertIsNone(enrolled(home, "antigravity"))
+            private = stage / ".gemini/antigravity-cli"
+            private.mkdir(parents=True, mode=0o700)
+            (stage / ".gemini").chmod(0o700)
+            (private / "antigravity-oauth-token").write_text('{"access_token":"fixture"}')
+            self.assertTrue(recover(home, "antigravity", antigravity_account, None))
+            self.assertTrue(enrolled(home, "antigravity"))
+            self.assertFalse(stage.exists())
+
+    def test_rejected_exchange_has_a_safe_exit_status(self):
+        peer = PASTE_PEER.replace("print('That code was not accepted.')",
+                                  "print('oauth2: invalid_grant'); sys.exit(1)")
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            _, writer, worker, result, until = self.start(home, peer)
+            until(2)
+            os.write(writer, b"fixture\n")
+            worker.join(4)
+            self.assertEqual(result, [21])
             self.assertIsNone(enrolled(home, "antigravity"))
 
     def test_the_runner_ending_its_terminal_ends_the_enrollment(self):
