@@ -113,6 +113,7 @@ public:
         std::string vaultRoot{};
         std::string fleetConfig{};
         std::string fleetStore{};
+        std::function<void(const std::string&)> logged{};  // each line the drivers log, as written (the tests read it)
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -278,5 +279,9 @@ private:
     };
     std::vector<SendMail> mail_;
 };
+
+// The session `nexus-server stop-turn <target>` names: a session number the store holds, or the name of an AI with
+// exactly one session (the primary conversation is never named so). False, with why, otherwise.
+bool stopTurnTarget(const sync::SessionStore& store, const std::string& target, sync::SessionId* id, std::string* why);
 
 } // namespace nexus::server

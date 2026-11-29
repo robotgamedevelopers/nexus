@@ -947,28 +947,15 @@ void Server::control(int fd) {
     }
     // `nexus-server stop-turn <session|ai>`: a stop of the session's current turn, for when no window can send one.
     if (request.starts_with("stop-turn ")) {
-        const std::string target = request.substr(10);
-        std::vector<sync::SessionId> found;
-        if (!target.empty() && target.size() <= 20 && target.find_first_not_of("0123456789") == std::string::npos) {
-            const sync::SessionId id = std::stoull(target);
-            if (store_.find(id)) found.push_back(id);
+        sync::SessionId id = 0;
+        std::string why;
+        if (!stopTurnTarget(store_, request.substr(10), &id, &why)) {
+            writeAll(fd, "ERROR " + why + "\n");
         } else {
-            for (const auto id : store_.ids()) {
-                const auto* row = store_.find(id);
-                if (row && row->info.aiName == target && row->info.aiName != kPrimaryChat) found.push_back(id);
-            }
-        }
-        if (found.empty()) {
-            writeAll(fd, "ERROR no session " + target + "\n");
-        } else if (found.size() > 1) {
-            std::string ids;
-            for (const auto id : found) ids += " " + std::to_string(id);
-            writeAll(fd, "ERROR " + target + " has more than one session (" + ids.substr(1) + "): name one by number\n");
-        } else {
-            controlStops_.push_back(found.front());
+            controlStops_.push_back(id);
             std::fprintf(stderr, "nexus-server: session %llu: stop asked for by nexus-server stop-turn\n",
-                static_cast<unsigned long long>(found.front()));
-            writeAll(fd, "OK session " + std::to_string(found.front()) + "\n");
+                static_cast<unsigned long long>(id));
+            writeAll(fd, "OK session " + std::to_string(id) + "\n");
         }
         return;
     }

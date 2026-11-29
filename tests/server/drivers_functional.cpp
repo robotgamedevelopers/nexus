@@ -174,6 +174,7 @@ struct Server {
     // The secret dialog's effects through the server's own SecretLines: each answer to its asker's driver (and kept,
     // with each log line, for the case to read).
     std::vector<std::string> log;
+    std::vector<std::string> logged;    // each line the drivers logged (Drivers::Options::logged)
     std::unique_ptr<SecretLines> lines;
     bool takers = false;
     std::set<pid_t> pids;               // every driver seen running
@@ -185,8 +186,9 @@ struct Server {
             std::fprintf(stderr, "drivers_functional: %s\n", why.c_str());
             std::exit(1);
         }
-        drivers = std::make_unique<Drivers>(store, Drivers::Options{dir + "/drivers", dir, kTiming, now, kHost, {},
-                                                                    secrets});
+        Drivers::Options options{dir + "/drivers", dir, kTiming, now, kHost, {}, secrets};
+        options.logged = [this](const std::string& line) { logged.push_back(line); };
+        drivers = std::make_unique<Drivers>(store, std::move(options));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
         drivers->attach(*hub);
         if (secrets) {
@@ -354,6 +356,36 @@ void stop(Server& s, const std::string& dir, const std::string& fake) {
     s.send("again");
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
     CHECK(s.drivers->pid(kAda) == first);
+}
+
+// Every stop is logged with what it did, so that a stop that never reached the server is told from one that did
+// nothing (2026-11-29: no stop in the log, and none known to have arrived); and nexus-server stop-turn names its
+// session by number or by AI.
+void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n");
+    CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
+    const auto count = [&](const std::string& part) {
+        return std::count_if(s.logged.begin(), s.logged.end(), [&](const std::string& l) { return has(l, part); });
+    };
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // idle: nothing to stop, logged all the same
+    CHECK(count("session 1: stop: no driver runs") + count("session 1: stop: no turn running") == 1);
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
+    CHECK(count("session 1: stop: turn 1 is being stopped") == 1);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // Command-Escape pressed again
+    CHECK(count("session 1: stop: turn 1 is already being stopped") == 1);
+    CHECK(s.serveUntil([&] { return idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "N Stopped."}));
+
+    sync::SessionId id = 0;
+    std::string why;
+    CHECK(stopTurnTarget(s.store, "1", &id, &why) && id == kAda);
+    CHECK(stopTurnTarget(s.store, "ada", &id, &why) && id == kAda);
+    CHECK(!stopTurnTarget(s.store, "99", &id, &why) && why == "no session 99");
+    CHECK(!stopTurnTarget(s.store, "bo", &id, &why) && why == "no session bo");
+    CHECK(!stopTurnTarget(s.store, "", &id, &why));
 }
 
 // The AI's text growing shows as the tab's open entry, in memory only; a prompt queued meanwhile waits for the
@@ -2023,7 +2055,7 @@ int main(int argc, char** argv) {
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
-                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"account", account},
+                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
                 {"sign_in", signIn}, {"no_credential", noCredential},
                 {"usage_limit", usageLimit}, {"continuation", continuation}, {"bus_continuation", busContinuation},
