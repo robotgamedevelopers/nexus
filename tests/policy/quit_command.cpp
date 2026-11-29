@@ -43,7 +43,8 @@ int main() {
     CHECK(plan(host, "Enter", "/quitter").delivery != Delivery::Quit);
     CHECK(plan(host, "Enter", "hello /quit").delivery != Delivery::Quit);
     bool listed = false;
-    for (const auto& line : plan(host, "Enter", "/help").notices) listed = listed || line.rfind("/quit  ", 0) == 0;
+    // /help lays commands out as a Markdown table (a row "| `/quit` | ... |").
+    for (const auto& line : plan(host, "Enter", "/help").notices) listed = listed || line.find("| `/quit` | ") != std::string::npos;
     CHECK(listed);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
