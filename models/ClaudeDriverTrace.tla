@@ -22,7 +22,7 @@
 EXTENDS Integers, Sequences, TLC, ClaudeDriverTraceData
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-          secrets, asking, asks, sent, dones, wrote, want, turnWant, act, k, l
+          secrets, asking, asks, bus, sent, dones, wrote, want, turnWant, act, k, l
 
 D == INSTANCE ClaudeDriver WITH MaxTurn <- TraceMaxTurn, MaxAsk <- TraceMaxAsk, Fields <- TraceFields,
                                 Values <- TraceValues, Resumes <- {"none", "given"}
@@ -45,12 +45,13 @@ Matches(r) ==
     /\ secrets = r.secrets
     /\ asking = r.asking
     /\ asks = r.asks
+    /\ bus = r.bus
     /\ wrote = r.wrote
 
 TraceMatches == Matches(Traces[k][l])
 
 Step(r) ==
-    CASE r.op = "server"          -> D!S(D!ServerSecrets)
+    CASE r.op = "server"          -> D!ServerLine(r.secrets, r.bus)
       [] r.op = "send"            -> D!S(D!Send(r.turn))
       [] r.op = "stop"            -> D!Stop(r.turn)
       [] r.op = "settings"        -> D!S(D!Settings(r.changes))
@@ -67,6 +68,8 @@ Step(r) ==
       [] r.op = "tool"            -> D!S(D!Tool)
       [] r.op = "ask"             -> D!S(D!AskSent)
       [] r.op = "ask-refused"     -> D!S(D!AskRefused)
+      [] r.op = "bus-send"        -> D!S(D!BusSent)
+      [] r.op = "bus-refused"     -> D!S(D!BusRefused)
       [] r.op = "assistant-error" -> D!S(D!AssistantError(r.code))
       [] r.op = "result"          -> D!S(D!ResultWindow(r.kind, r.rejectedLimit, D!Refuse, D!NotFound))
       [] r.op = "refused"         -> D!S(D!Refuse)
@@ -75,7 +78,7 @@ Step(r) ==
       [] OTHER                    -> FALSE
 
 traceVars == <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-               secrets, asking, asks, sent, dones, wrote, want, turnWant, act, k, l>>
+               secrets, asking, asks, bus, sent, dones, wrote, want, turnWant, act, k, l>>
 
 TraceInit == k \in 1..Len(Traces) /\ l = 1 /\ D!InitWith(Traces[k][1].resume)
 
@@ -98,6 +101,7 @@ StopNeverLater == D!StopNeverLater
 AskOnlyRunning == D!AskOnlyRunning
 NoDoneInBlock == D!NoDoneInBlock
 AskGate == D!AskGate
+BusGate == D!BusGate
 SecretMatchesAsk == D!SecretMatchesAsk
 SettingsNeverChangeOpen == D!SettingsNeverChangeOpen
 SettingsFromNextSend == D!SettingsFromNextSend

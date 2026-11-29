@@ -59,11 +59,16 @@ standard input first, and ends a driver that does not exit.
 
 A driver advertises `native-bus` in its hello and enables delivery when the server echoes that feature.
 The `nexus_bus_send` MCP tool accepts `to`, a one-line `subject`, a `body` and an optional `reply_to`.
-The driver writes `bus-send` with those fields, the active `turn` and a random 32-character lowercase
-hex `nonce`. The server derives the sender from the driver session. It answers with `bus-result`
-carrying the same nonce, a `receipt` on success or an `error` on refusal. Retrying the same delivery
-with the original nonce returns the same receipt. A reply must name a receipt held by the replying
-conversation and address the original sender. Nexus delivers it to that sender’s original conversation.
+The driver writes `bus-send` with those fields, the last `turn` the server sent it and a random
+32-character lowercase hex `nonce`. That turn may be done: a harness can begin a turn of its own with
+no Nexus turn open (Claude does, to deliver a background agent's result), and its sends are the
+session's. The server takes a `bus-send` naming its open turn, or, with the driver idle, the last
+turn it sent; it refuses one while a stop is written, while the driver starts or is being ended, and
+for any other turn. The driver refuses locally after it ends, from a harness it has replaced, before
+any turn, and while the open turn is being stopped. The server derives the sender from the driver
+session. It answers with `bus-result` carrying the same nonce, a `receipt` on success or an `error` on
+refusal. Retrying the same delivery with the original nonce returns the same receipt. A reply must
+name a receipt held by the replying conversation and address the original sender. Nexus delivers it to that sender’s original conversation.
 
 ## Server to driver
 
