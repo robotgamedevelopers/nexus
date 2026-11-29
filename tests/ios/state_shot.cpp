@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
         held = withAccounts(held);
     }
     // No sprint tab on iOS (platform.h NEXUS_PROCESSES).
-    nexus::Model model({}, false);
+    nexus::Model model({});
     nexus::Look look;
     nexus::View view;
     view.model = &model;
