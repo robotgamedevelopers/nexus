@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
-                                     shell_command, toolchain_reads, workspace_root)
+                                     shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
 
 
 def _layout(tmp):
@@ -134,6 +134,73 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             # Without the grants the same link is outside the wall.
             refused = await asyncio.wait_for(shell(wall, root, scratch, f"{sdk}/bin/go"), 60)
             self.assertTrue(refused["isError"])
+
+    async def test_ssh_view_reads_its_links_and_never_the_ssh_directory(self):
+        import asyncio
+        from nexus_rpc.project_tools import shell
+
+        wall = Path.home() / ".local/bin/nova-sandbox"
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir, view, root, scratch = (Path(tmp).resolve() / name for name in ("ssh", "view", "project", "s"))
+            for folder in (ssh_dir, view, root, scratch):
+                folder.mkdir()
+            (ssh_dir / "config").write_text("Host fleet\n")
+            (ssh_dir / "key").write_text("key text\n")
+            (ssh_dir / "unnamed").write_text("not linked\n")
+            ssh_view(view, ssh_dir, lambda host: {"identityfile": [str(ssh_dir / "key")]})
+            setup = {"path": f"{view}/bin:{SYSTEM_PATH}", "reads": [view], "env": {}}
+            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key && command -v ssh", setup), 60)
+            self.assertFalse(result["isError"], result)
+            self.assertIn("key text", result["content"][0]["text"])
+            self.assertIn(f"{view}/bin/ssh", result["content"][0]["text"])
+            for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
+                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
+                self.assertTrue(refused["isError"], path)
+
+
+class SshView(unittest.TestCase):
+    def test_hosts_are_the_concrete_aliases_of_the_config_and_its_includes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = Path(tmp).resolve()
+            (ssh_dir / "config.d").mkdir()
+            (ssh_dir / "config.d/fleet").write_text("Host macbook studio\n  HostName macbook.example\n")
+            (ssh_dir / "config").write_text("Include config.d/*\nInclude ~/absent-file\nHost space space-root\n"
+                                            "Host * !bad\n  User x\nHost=b?\nMatch host other\nHost studio\n")
+            self.assertEqual(ssh_hosts(ssh_dir), ["macbook", "studio", "space", "space-root"])
+            self.assertEqual(ssh_hosts(ssh_dir / "absent"), [])
+
+    def test_view_links_each_named_file_and_flattens_each_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir, view = Path(tmp).resolve() / "ssh", Path(tmp).resolve() / "view"
+            ssh_dir.mkdir()
+            view.mkdir()
+            (ssh_dir / "config").write_text("Host macbook\nHost bare\n")
+            for name in ("rowan", "known_hosts", "fleet.known_hosts", "unnamed"):
+                (ssh_dir / name).write_text(name)
+            settings = {
+                "macbook": {"hostname": ["macbook.example"], "user": ["glenn"], "port": ["22"],
+                            "proxyjump": ["none"], "identityfile": [str(ssh_dir / "rowan"), str(ssh_dir / "id_absent")],
+                            "userknownhostsfile": [str(ssh_dir / "known_hosts"), str(ssh_dir / "fleet.known_hosts")],
+                            "controlmaster": ["auto"]},
+                "bare": {"hostname": ["bare.example"], "identityfile": [str(ssh_dir / "rowan")]}}
+            linked = ssh_view(view, ssh_dir, settings.get)
+            self.assertEqual(linked, [ssh_dir / "rowan", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
+            for source in linked:
+                self.assertTrue((view / source.name).samefile(source))
+            self.assertFalse((view / "unnamed").exists())
+            self.assertEqual((view / "config").read_text(), (
+                f'Host macbook\n  hostname "macbook.example"\n  user "glenn"\n  port "22"\n'
+                f'  identityfile "{view}/rowan"\n'
+                f'  userknownhostsfile "{view}/known_hosts" "{view}/fleet.known_hosts"\n'
+                '  controlmaster no\n  controlpath none\n  updatehostkeys no\n\n'
+                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan"\n'
+                '  userknownhostsfile "/dev/null"\n  controlmaster no\n  controlpath none\n  updatehostkeys no\n'))
+            for program in ("ssh", "scp", "sftp"):
+                self.assertEqual((view / "bin" / program).read_text(),
+                                 f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
+            empty = Path(tmp) / "empty"
+            empty.mkdir()
+            self.assertIsNone(ssh_view(view, empty, settings.get))
 
 
 class ProjectTests(unittest.TestCase):
