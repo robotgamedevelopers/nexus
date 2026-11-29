@@ -234,18 +234,33 @@ and inspects `handover/state` first:
    broken build that never reached `SERVING`.
 2. **`switching`**: switches `builds/active` atomically to `(target, previous)` (`Builds::makeCurrent`).
 3. **`draining`**: asks the running server on `server.sock` to `drain` (`nexus-server drain`). While draining, the
-   server keeps answering `SERVING` (`build <hash> draining`) and serving open windows until no session has an open
-   turn or starting driver (or its 10-minute drain deadline passes), then closes `server.sock`, ends its drivers, and
-   exits `75` (`EX_TEMPFAIL`). A server from before `drain` is stopped with `stop`.
+   server keeps answering `SERVING` (`build <hash> draining`) and serving open windows until it reaches a quiet point:
+   no session has an open turn, a starting driver, or a background agent its driver reports (`child-agents`). Then it
+   closes `server.sock`, ends its drivers, and exits `75` (`EX_TEMPFAIL`). An upgrade never interrupts a working AI
+   (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `NeverCutsWork` in `models/handover/Handover.tla`): work still
+   running when the 10-minute drain deadline passes is not cut. The server withdraws the drain, says so in its log,
+   and serves on; the handover then switches `builds/active` back to the build still serving, clears
+   `handover/state`, and exits `6` (deferred), with nothing stopped. `nexus-server handover <hash> --interrupt` is the
+   operator's override: it waits the same way, then stops the server and the work it kept. A server from before
+   `drain` is stopped with `stop`. A server from before the quiet point (one that counts only open turns and exits at
+   its deadline) still does that: the first handover away from it can end background agents.
 4. **`starting`**: starts `<server dir>/current/bin/nexus-server serve --dir <server dir>` and waits up to 30 s for
-   `status` to answer `SERVING` with `build <target>`.
+   `status` to answer `SERVING` with `build <target>`. Where a launchd agent in the person's gui domain runs
+   `nexus-server serve` or `supervise` for this server directory (any plist in `~/Library/LaunchAgents`, whatever its
+   label, loaded in `gui/<uid>`), the server is started by that agent, `launchctl kickstart -k gui/<uid>/<label>`,
+   never forked from the session that ran `handover`: from ssh or a room's shell that is a Background session, whose
+   login keychain is locked, so a server forked there gives every AI a session where gh and keychain reads fail, and
+   the agent then starts again every `ThrottleInterval` and exits because the socket is held
+   (`src/server/launch_agent.h`). Only the agent's own job (launchd's `XPC_SERVICE_NAME` is its label), a machine with
+   no such agent loaded, and Linux fork the server themselves.
 5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
    ended, `rolling-back` is synced to `handover/state`, `builds/active` is switched back to `previous`, `previous` is
    started until it answers `SERVING`, and `handover/state` is removed and synced.
 
 Exit statuses of `nexus-server handover`: `0` ok (for `resume`, recovered to `SERVING`); `1` failed; `2` usage; `3`
 refused (not placed, untested, incompatible formats, no current build); `4` lock busy; `5` target failed to serve and
-rolled back to `previous`.
+rolled back to `previous`; `6` deferred: work outlasted the drain, nothing was cut, and the old build serves on (hand
+over again at a quiet point, or with `--interrupt`).
 
 Handover does not touch `<server dir>/policy.bundle.json`. If the server has one, apply it again from the new build's
 commit after the handover ([docs/policy.md](policy.md#after-deploying-a-build)); until then the new build warns at
@@ -291,6 +306,10 @@ end
 
 The serving process also runs the selected Nova services for this machine. Use
 `nexus-server services status` to see their state. [Configure and transfer a service](service-migration.md).
+
+A `supervise` (with or without `--start`) run anywhere but as the job of the launch agent that runs this server (above,
+under Handover's `starting`) starts no server of its own: it clears `supervise/stopped` for `--start` (with neither,
+a stopped server stays stopped), runs `launchctl kickstart -k gui/<uid>/<label>`, says so, and exits `0`.
 
 At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `supervise/`'s own descriptor:
 

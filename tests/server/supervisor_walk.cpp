@@ -557,11 +557,15 @@ private:
             if (c.kind == Command::Kind::Start) {
                 ++procs_;
                 resumed_.clear();
-                toldModel_.clear();     // a driver starts on the harness's defaults
+                toldModel_.clear();     // a driver starts on the harness's defaults, but for what its start gives
                 toldEffort_.clear();
                 for (std::size_t i = 0; i + 1 < c.argv.size(); ++i) {
                     if (c.argv[i] == "--resume") {
                         resumed_ = c.argv[i + 1];
+                    } else if (c.argv[i] == "--model") {
+                        toldModel_ = c.argv[i + 1];
+                    } else if (c.argv[i] == "--effort") {
+                        toldEffort_ = c.argv[i + 1];
                     }
                 }
             } else if (c.kind == Command::Kind::Write) {

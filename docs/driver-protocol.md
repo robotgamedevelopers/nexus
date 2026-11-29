@@ -15,6 +15,8 @@ The server starts the driver with these arguments:
 | `--cwd <dir>` | the directory the harness works in; always given |
 | `--resume <session id>` | resume this harness session (an id the driver reported in a `session` message); absent for a new session |
 | `--limit cwd` | the AI is limited to its directory (`docs/accounts.md`, "limit"): the AI reads and writes only in `--cwd` (and what its harness needs to run); absent for an AI not limited. A driver that supports it lists `"limit"` in its hello's `features`; the server never relies on an unknown argument being refused, and ends a driver that does not list it. A driver that lists it but cannot enforce it here refuses to start with an `error` (code `other`), never runs unlimited |
+| `--model <model>` | the session's model, given when it has one (absent: the harness's default). The harness starts on it, so a driver started again (a handover, a resume) changes no model after its start, which a harness may show in the conversation as the person's own switch. A later change comes as a `settings` line. A value the drivers file's line gives is replaced |
+| `--effort <level>` | the session's effort, given when it has one, as `--model` |
 | `--keep-out <dir>` | with `--limit cwd` only, once per directory of ais.json's `"limit_keeps_out"` (`docs/accounts.md`, "limit"): one more absolute directory the limited AI is kept out of, on top of the ones the driver always keeps out. It only adds. A driver refuses it without `--limit cwd`, and refuses a directory that is not absolute or is `/`; an older driver refuses the argument it does not know, so it never runs weaker |
 
 When started through the [AI launcher](policy.md#ai-identity-at-startup), the driver also receives

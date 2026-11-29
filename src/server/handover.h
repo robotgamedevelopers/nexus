@@ -21,11 +21,13 @@
 
 #include "server/builds.h"
 #include "server/drain.h"
+#include "server/launch_agent.h"
 #include "store/fs.h"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +40,7 @@ constexpr int kExitUsage = 2;       // the command line does not read
 constexpr int kExitRefused = 3;     // a rule refused the target (not placed, untested, formats, no current build)
 constexpr int kExitBusy = 4;        // another handover held the lock on handover/ for the whole wait
 constexpr int kExitRolledBack = 5;  // the target build failed to reach SERVING; rolled back to `previous`, now serving
+constexpr int kExitDeferred = 6;    // work outlasted the drain (it withdrew): nothing cut, the old build serves on
 
 constexpr std::uint64_t kLockWaitMs = 60'000;
 constexpr std::uint64_t kLockRetryMs = 10;
@@ -82,6 +85,9 @@ enum class Fault {
     StopCuts,
     AllowUntested,
     ServeBroken,
+    CutAtDeadline,   // the walk's server exits at its deadline whatever runs (the server before no-interrupt)
+    AgentsIgnored,   // the walk's server counts only the open turn (Drivers::busy before no-interrupt)
+    DeferStops,      // a handover without --interrupt stops a server whose drain was withdrawn
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.
@@ -122,7 +128,8 @@ public:
 
 struct Options {
     // Called before each step (matching `pc` in Handover.tla: lock, settle, clean, inspect, wswitch, sswitch, switch,
-    // wdrain, sdrain, drain, wstart, sstart, start, wrollback, srollback, rollback, start_rb, clear, sclear, unlock),
+    // wdrain, sdrain, drain, drain_wait, wstart, sstart, start, wrollback, srollback, rollback, start_rb, clear, sclear,
+    // unlock),
     // and with "idle" when the command ends.
     std::function<void(const std::string& step)> hook;
     std::function<std::uint64_t()> now_ms;
@@ -136,6 +143,8 @@ struct Options {
     bool lock_already_held = false;
     pid_t* adopted_pid_out = nullptr;
     Fault fault = Fault::None;
+    // How a start reaches launchd (server/launch_agent.h); unset: the real one for $HOME.
+    std::optional<launch::Seam> launch;
 };
 
 struct Result {
@@ -154,8 +163,10 @@ public:
     Handover& operator=(const Handover&) = delete;
 
     // Hands over to placed build `hash`: switches `builds/active`, drains the running server, starts `hash`, and rolls
-    // back to `previous` if `hash` fails to reach SERVING within `start_wait_ms`.
-    int to(const std::string& hash, Result& r);
+    // back to `previous` if `hash` fails to reach SERVING within `start_wait_ms`. A drain the server withdraws (work
+    // outlasted its deadline) defers the handover: `builds/active` goes back to the build still serving and nothing is
+    // stopped (kExitDeferred), unless `interrupt` (`--interrupt`, the operator's override) stops it then.
+    int to(const std::string& hash, Result& r, bool interrupt = false);
     // Finishes any interrupted handover in `handover/state`, or ensures `builds/active`'s current build is serving.
     int resume(Result& r);
     // Reports `handover/state`, `builds/active`, and the running server without changing anything.
@@ -182,7 +193,8 @@ std::unique_ptr<PlacementPort> makeBuildsPlacement(const std::string& serverDir,
 std::unique_ptr<ServerPort> makePosixServerPort(const std::string& serverDir,
                                                 const std::function<std::uint64_t()>& now_ms = {},
                                                 const std::function<void(std::uint64_t)>& sleep_ms = {},
-                                                pid_t* adopted_pid_out = nullptr);
+                                                pid_t* adopted_pid_out = nullptr,
+                                                const launch::Seam& launch = {});
 
 // `nexus-server handover [<hash>|resume|status|help]`: exit status as above.
 int command(const std::string& serverDir, const std::vector<std::string>& args, const Options& options, Result& r);

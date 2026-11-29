@@ -102,6 +102,7 @@ EffectsForOpen == L!EffectsForOpen
 EndsAnsweredOrCut == L!EndsAnsweredOrCut
 TextKept == L!TextKept
 StartsSound == L!StartsSound
+StartsOnSetting == L!StartsOnSetting
 NoSendWithoutCredential == L!NoSendWithoutCredential
 StopForOpen == L!StopForOpen
 StopEndsWhatRuns == L!StopEndsWhatRuns

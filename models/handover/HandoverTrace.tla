@@ -66,6 +66,7 @@ Step(r) ==
       [] r.op = "wdrain"     -> S!WriteState(r.p, "wdrain", "draining", "sdrain", "drain")
       [] r.op = "sdrain"     -> S!SyncState(r.p, "sdrain", "drain")
       [] r.op = "drain"      -> S!DrainStep(r.p)
+      [] r.op = "drain_wait" -> S!DrainWait(r.p)
       [] r.op = "wstart"     -> S!WriteState(r.p, "wstart", "starting", "sstart", "start")
       [] r.op = "sstart"     -> S!SyncState(r.p, "sstart", "start")
       [] r.op = "start_srv"  -> S!StartStep(r.p)
@@ -78,6 +79,9 @@ Step(r) ==
       [] r.op = "unlock"     -> S!Unlock(r.p)
       [] r.op = "turn_open"  -> S!TurnOpen
       [] r.op = "turn_end"   -> S!TurnEnd
+      [] r.op = "agents_start" -> S!AgentsStart
+      [] r.op = "agents_end" -> S!AgentsEnd
+      [] r.op = "withdraw"   -> S!Withdraw
       [] r.op = "drain_late" -> S!DrainLate
       [] r.op = "srv_exit"   -> S!SrvDrainExit
       [] r.op = "die"        -> S!Die(r.p)
@@ -107,5 +111,6 @@ StateValid == S!StateValid
 IdleCurrentWorks == S!IdleCurrentWorks
 DrainCutsOnlyLate == S!DrainCutsOnlyLate
 StopOnlyLegacy == S!StopOnlyLegacy
+NeverCutsWork == S!NeverCutsWork
 
 =============================================================================
