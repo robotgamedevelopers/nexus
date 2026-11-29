@@ -21,9 +21,10 @@ var jobName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 var jobID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 type jobProfile struct {
-	Steps   []string
-	Play    string
-	Minutes int
+	ApprovedHosts map[string]string
+	Steps         []string
+	Play          string
+	Minutes       int
 }
 type jobReceipt struct {
 	State string `json:"state"`
@@ -73,7 +74,19 @@ func profile(dir, name string) (jobProfile, string, error) {
 			return p, "", errors.New("invalid fleet play")
 		}
 	}
-	if err := ownerPath(filepath.Join(base, "inventory.yml"), false); err != nil {
+	if len(p.ApprovedHosts) > 0 {
+		if len(p.ApprovedHosts) > 1024 {
+			return p, "", errors.New("inventory too large")
+		}
+		if _, err := os.Lstat(filepath.Join(base, "inventory.yml")); !errors.Is(err, os.ErrNotExist) {
+			return p, "", errors.New("select one inventory source")
+		}
+		for host, digest := range p.ApprovedHosts {
+			if !namePattern.MatchString(host) || !hostDigest.MatchString(digest) {
+				return p, "", errors.New("invalid inventory approval")
+			}
+		}
+	} else if err := ownerPath(filepath.Join(base, "inventory.yml"), false); err != nil {
 		return p, "", errors.New("profile inventory unavailable")
 	}
 	return p, base, nil
@@ -249,7 +262,15 @@ func workFleet(dir, actor, scope, name, id string) error {
 	defer os.RemoveAll(tmp)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(p.Minutes)*time.Minute)
 	defer cancel()
-	args := []string{"-IB", "-m", "ansible.cli.playbook", "-i", filepath.Join(base, "inventory.yml")}
+	inventoryFile := filepath.Join(base, "inventory.yml")
+	if len(p.ApprovedHosts) > 0 {
+		inventoryFile, err = approvedSnapshot(dir, actor, tmp, p.ApprovedHosts)
+		if err != nil {
+			state = "inventory_changed"
+			return err
+		}
+	}
+	args := []string{"-IB", "-m", "ansible.cli.playbook", "-i", inventoryFile}
 	vars := filepath.Join(base, "vars.json")
 	if err := ownerPath(vars, false); err == nil {
 		args = append(args, "--extra-vars", "@"+vars)

@@ -74,6 +74,26 @@ def verify(stage):
         run("apply","sequence")
         assert finish("sequence")=="finished"
         assert (target/".bashrc").read_text().count("# BEGIN nova-fleet")==1
+        # An operator may pin inventory rows instead of duplicating host settings.
+        (profile/"inventory.yml").unlink()
+        def catalog(action,**kwargs):
+            p=subprocess.run([config,"mcp-call",store,"fixture-ai"],input=json.dumps(dict(action=action,**kwargs)),capture_output=True,text=True,check=True)
+            return p.stdout
+        grants.write_text("fixture-ai config.machine.add\nfixture-ai config.machine.set\nfixture-ai fleet.prompt.fixture\n")
+        catalog("machine add",name="fixture",fields={"user":"test","roles":"bench"})
+        catalog("machine add",name="unselected",fields={"user":"test","roles":"bench"})
+        pins=json.loads(catalog("fleet targets"))
+        (profile/"profile.json").write_text(json.dumps({"play":"prompt","minutes":1,"approvedHosts":{"fixture":pins["fixture"]}}))
+        vars_path=profile/"vars.json"
+        variables=json.loads(vars_path.read_text())
+        variables.update(ansible_connection="local",ansible_python_interpreter=str(stage/"drivers/fleet/python/bin/python3.13"),ansible_remote_tmp=str(root/"ansible-tmp"))
+        vars_path.write_text(json.dumps(variables))
+        run("apply","from-catalog")
+        assert finish("from-catalog")=="finished"
+        assert "unselected" not in (target/".bashrc").read_text()
+        catalog("machine set",name="fixture",fields={"address":"192.0.2.20"})
+        run("apply","changed-record")
+        assert finish("changed-record")=="inventory_changed"
     print(f"Packaged controller loaded {len(verified)} upstream plays. Scoped apply, retries, cancellation, revocation and ordered plays passed on a disposable login.")
 
 if __name__=="__main__":
