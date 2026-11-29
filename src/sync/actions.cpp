@@ -50,9 +50,9 @@ const char* kindName(ActionKind kind) {
         case ActionKind::SignInOpened: return "sign-in-opened";
         case ActionKind::SignOut: return "sign-out";
         case ActionKind::SignInCallback: return "sign-in-callback";
+        case ActionKind::SignInCode: return "sign-in-code";
         case ActionKind::SignInCancel: return "sign-in-cancel";
         case ActionKind::ResolveLimit: return "resolve-limit";
-        case ActionKind::SignInCode: return "sign-in-code";
     }
     return "unknown";
 }

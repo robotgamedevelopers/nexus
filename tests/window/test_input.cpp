@@ -927,7 +927,8 @@ void draftAndScrollStayWithTheirAI() {
     h.frame();
     const float scrolled = prLayoutUnitToPx(prLayoutNodeScroll(h.tree, h.view.transcript).y);
     CHECK(scrolled < -100 || scrolled > 100);
-    // In mid-history the content extends past both edges. The viewport clips just the two bottom corners.
+    // Overflow reaches the divider, including both upper corners. The bottom corners stay rounded.
+    CHECK(near(port.top, h.bounds(prLayoutNodeParent(h.tree, h.view.transcript)).top));
     auto hitsConversation = [&](float x, float y) {
         PrLayoutNode hits[64]{};
         auto count = prLayoutTreeHitTest(h.tree, {prLayoutUnitFromPx(x), prLayoutUnitFromPx(y)}, hits, 64);
@@ -1361,6 +1362,172 @@ void namedBusBubbles() {
     CHECK(h.bounds(h.findText(h.window(), "sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
 }
 
+void checkMarkdownQuote(Harness& h, bool marks) {
+    const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
+                              "The following line stays inside the same bubble.";
+    h.model.append(0, {EntryKind::AI, "> " + words + "\n>\n> Second paragraph\n\n│ Literal bar"});
+    h.frame();
+    h.frame();
+    const auto first = h.findText(h.window(), words);
+    const auto second = h.findText(h.window(), "Second paragraph");
+    const auto literal = h.findText(h.window(), "│ Literal bar");
+    CHECK(first && second && literal);
+    if (!first || !second || !literal) return;
+    auto container = [&](PrLayoutNode leaf) {
+        const auto span = prLayoutNodeParent(h.tree, leaf);
+        return prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, span));
+    };
+    const auto content = container(first);
+    const auto bubble = prLayoutNodeParent(h.tree, content);
+    CHECK(h.hasText(bubble, "“") == marks && h.hasText(bubble, "”") == marks);
+    const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, bubble));
+    const auto decoration = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+    CHECK(decoration.outlineStyle == PrDrawBorderStyle_Solid && near(prLayoutUnitToPx(decoration.outlineWidth), marks ? 1.f : 3.f));
+    CHECK(content == container(second) && content != container(literal));
+    CHECK(near(h.bounds(second).left, h.bounds(first).left));
+    PrLayoutRect narrow{}, wide{}, lines[16]{};
+    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 0, 1, PrLayoutCoordinates_Viewport, &narrow, 1) == 1);
+    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 1, 2, PrLayoutCoordinates_Viewport, &wide, 1) == 1);
+    CHECK(near(prLayoutUnitToPx(narrow.right - narrow.left), prLayoutUnitToPx(wide.right - wide.left)));
+    const auto count = prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
+                                                 PrLayoutCoordinates_Viewport, lines, 16);
+    CHECK(count >= 2 && count <= 16);
+    if (count < 2 || count > 16) return;
+    const auto nextLine = std::find_if(lines + 1, lines + count, [&](const auto& box) {
+        return prLayoutUnitToPx(box.top) > prLayoutUnitToPx(lines[0].top) + 1;
+    });
+    CHECK(nextLine != lines + count && near(prLayoutUnitToPx(lines[0].left), prLayoutUnitToPx(nextLine->left)));
+}
+
+void outputParagraphSelection() {
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "First **paragraph**.\n\nSecond reply."});
+    h.model.append(0, {EntryKind::Person, "Human text"});
+    h.model.append(0, {EntryKind::Tool, "Work in progress"});
+    h.model.append(0, {EntryKind::AI, "Last reply."});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    auto select = [&](const char* text) {
+        const auto leaf = h.findText(h.window(), text);
+        CHECK(leaf);
+        if (!leaf) return;
+        auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 2, (rect.top+rect.bottom)/2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    };
+    auto selected = [&] { return h.view.selection.aiText([&](size_t i){ return selectedReplyParts(h.view,i); }); };
+    select("Second reply.");
+    CHECK(selected() == "Second reply." && prUiFocus(h.ui) != h.view.prompt);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
+    CHECK(selected() == "Second reply.\n\nLast reply.");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
+    CHECK(selected() == "Second reply.");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
+    CHECK(selected() == "First paragraph.\n\nSecond reply.");
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt && h.hides == 0);
+}
+
+void markdownTablesKeepColumns() {
+    Harness h;
+    const std::string table = "Before\n\n| Name | State |\n| :--- | ---: |\n| Alpha | **Ready** |\n| Beta | `Waiting` |\n\nAfter";
+    ChatMarkdownCache cache;
+    const auto& blocks = cache.get(table);
+    CHECK(blocks.size() == 3 && blocks[1].tableRows.size() == 3);
+    if (blocks.size() != 3 || blocks[1].tableRows.size() != 3) return;
+    CHECK(blocks[1].tableRows[0][1].align == PrKitTextAlign_End);
+    CHECK(blocks[1].tableRows[2][1].runs.front().inlineCode);
+    h.model.append(0, {EntryKind::AI, table});
+    h.frame(); h.frame(); h.frame();
+    const auto alpha = h.findText(h.window(), "Alpha"), beta = h.findText(h.window(), "Beta");
+    const auto ready = h.findText(h.window(), "Ready"), waiting = h.findText(h.window(), "Waiting");
+    CHECK(alpha && beta && ready && waiting);
+    CHECK(h.hasText(h.window(), "Name") && h.hasText(h.window(), "State"));
+    CHECK(h.hasText(h.window(), "Before") && h.hasText(h.window(), "After"));
+    if (!alpha || !beta || !ready || !waiting) return;
+    CHECK(near(h.bounds(alpha).left, h.bounds(beta).left));
+    CHECK(h.bounds(beta).top > h.bounds(alpha).top);
+    CHECK(h.bounds(ready).left > h.bounds(alpha).right);
+    CHECK(near(h.bounds(ready).right, h.bounds(waiting).right));
+}
+
+void usageReportBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1500};
+    h.model.append(0, {EntryKind::Person, "/usage"});
+    const std::string cost = "Total cost:     $87.22\r\nTotal duration (API):  2h 25m\r\n"
+        "Total duration (wall): 5h 3m\r\nUsage by model:\r\n  model-a: 77.1k input ($0.0471)\r\n"
+        "  model-b: 538.9k output\r\nPrompt cache (main): 28 requests";
+    h.model.append(0, {EntryKind::AI, cost});
+    h.frame(); h.frame();
+    const auto& theme = h.look.transcriptStyle;
+    const auto bubble = checkTextPaint(h, "Session usage", theme.ink, theme.fill);
+    for (const auto* line : {"$87.22", "2h 25m", "5h 3m", "model-a", "  ·  $0.0471", "77.1k input",
+            "model-b", "538.9k output", "Prompt cache (main)", "28 requests"})
+        CHECK(checkTextPaint(h, line, theme.ink, theme.fill) == bubble);
+    auto top = [&](const char* text) { return h.bounds(h.findText(bubble, text)).top; };
+    CHECK(top("$87.22") < top("2h 25m") && top("2h 25m") < top("5h 3m"));
+    CHECK(top("model-a") < top("77.1k input") && top("77.1k input") < top("model-b"));
+    const auto parts = selectedReplyParts(h.view, 1);
+    CHECK(std::find(parts.begin(), parts.end(), "model-a  ·  $0.0471\n77.1k input") != parts.end());
+
+    h.model.append(0, {EntryKind::Person, "/usage"});
+    h.model.append(0, {EntryKind::AI, "Five-hour window\nWeekly window"});
+    h.model.append(0, {EntryKind::Person, "Hello"});
+    h.model.append(0, {EntryKind::AI, "Normal reply"});
+    h.frame(); h.frame();
+    checkTextPaint(h, "Five-hour window\nWeekly window", theme.ink, theme.fill);
+    checkTextPaint(h, "Normal reply", theme.ink, *theme.panelFill);
+}
+
+void markdownTableRowsMeetAndWrap() {
+    const std::string next = "Keep investigating the quality threshold and confirm the result before merging.";
+    const std::string md = "Before the table\n\n| Item | State | Next |\n| --- | --- | --- |\n"
+        "| Sparse top-K | Fixed, quality gate **red** again | " + next + " |\n"
+        "| Follow-up | | Verify |\n\nAfter the table";
+    for (float width : {680.f, 1200.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 1100};
+        h.model.append(0, {EntryKind::AI, md});
+        for (int i = 0; i < 3; ++i) {
+            h.view.windowApp.transcriptStyle.replyWidth = 60;
+            h.frame();
+        }
+        auto cell = [&](const std::string& content) {
+            const auto leaf = h.findText(h.window(), content);
+            auto node = leaf ? prLayoutNodeParent(h.tree, leaf) : kPrLayoutNodeNone;
+            while (node) {
+                const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+                if (prLayoutBoxStyleRecord(h.tree, style.groups[PrLayoutGroup_Box]).display == PrLayoutDisplay_TableCell)
+                    break;
+                node = prLayoutNodeParent(h.tree, node);
+            }
+            return node;
+        };
+        const auto item = cell("Item"), state = cell("State"), last = cell("Next");
+        const auto detail = cell(next), verify = cell("Verify");
+        CHECK(item && state && last && detail && verify);
+        if (!item || !state || !last || !detail || !verify) continue;
+        const auto a = h.bounds(item), b = h.bounds(state), c = h.bounds(last);
+        const auto d = h.bounds(detail), e = h.bounds(verify);
+        CHECK(near(a.right, b.left) && near(b.right, c.left));
+        CHECK(near(c.bottom, d.top) && near(d.bottom, e.top));
+        CHECK(near(c.left, d.left) && near(d.left, e.left) && near(c.right, e.right));
+        CHECK(c.right <= h.extent.x && c.right - a.left <= 0.60f * width);
+        CHECK(c.right - a.left > 0.50f * width);
+        CHECK(c.right - c.left >= (c.right - a.left) * 0.29f);
+        PrLayoutRect lines[32]{};
+        const auto leaf = h.findText(detail, next);
+        const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(next.size()),
+            PrLayoutCoordinates_Viewport, lines, 32);
+        CHECK(count >= 2 && count <= 32);
+        if (count && count <= 32) CHECK(prLayoutUnitToPx(lines[count - 1].bottom) <= d.bottom);
+        CHECK(h.bounds(h.findText(h.window(), "After the table")).top >= e.bottom);
+    }
+}
+
 void markdownListsAndLinks() {
     Harness h;
     const std::string words = "First line wraps onto the next when several more words fill the available width and force it to wrap across the column.";
@@ -1467,7 +1634,7 @@ void personBubblesWrapFromTheRight() {
         const auto row = h.bounds(entries.front());
         const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries.front()));
         CHECK(near(bubble.right, row.right));
-        CHECK(std::abs((bubble.right - bubble.left) / (row.right - row.left) - 2.0f / 3.0f) < 0.01f);
+        CHECK(near(bubble.right - bubble.left, std::min(viewport / 2, (row.right - row.left) * 2 / 3)));
         CHECK(bubble.bottom - bubble.top > h.look.ui.line_pitch * 2);
         h.model.set_draft(0, text);
         h.model.hold_draft(0);
@@ -1475,7 +1642,7 @@ void personBubblesWrapFromTheRight() {
         const auto heldRow = h.bounds(h.entries().back());
         const auto held = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
         CHECK(near(held.right, heldRow.right));
-        CHECK(std::abs((held.right - held.left) / (heldRow.right - heldRow.left) - 2.0f / 3.0f) < 0.01f);
+        CHECK(near(held.right - held.left, std::min(viewport / 2, (heldRow.right - heldRow.left) * 2 / 3)));
     }
 }
 
@@ -1500,8 +1667,8 @@ void workLinesClipAtReplyWidth() {
         if (!leaf) continue;
         const auto raw = prLayoutNodeText(h.tree, leaf);
         const std::string preview(raw.data, raw.size);
-        CHECK(preview.ends_with("…"));
-        CHECK(("$ " + command).starts_with(preview.substr(0, preview.size() - 3)));
+        CHECK(!preview.empty() && !preview.ends_with("…"));
+        CHECK(("$ " + command).starts_with(preview));
         const auto text = h.bounds(leaf);
         const float padding = h.look.transcriptStyle.captionPaddingX * h.look.ui.scale(h.look.textSteps);
         CHECK(text.right <= bubble.right - padding + 1);
@@ -1530,9 +1697,30 @@ void warningsUseReplyWidthFromTheLeft() {
 
 void conversationBubblesAndSignInCard() {
     Harness h;
+    h.frame();
+    h.frame();
+    const auto viewport = h.bounds(h.view.transcript);
+    const auto panels = h.bounds(prLayoutNodeParent(h.tree, h.view.transcript));
+    CHECK(near(viewport.top - panels.top, h.bounds(h.view.promptBox).top - viewport.bottom));
+    const auto emptyPanel = h.bounds(h.view.conversation);
+    CHECK(emptyPanel.top < viewport.top + (viewport.bottom - viewport.top) * 0.1f);
+    CHECK(near(emptyPanel.bottom, viewport.bottom));
+    const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, h.view.transcript));
+    const auto frame = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+    CHECK(frame.outlineStyle == PrDrawBorderStyle_Solid);
+    CHECK(colorMatches(prColorFromColor16(frame.outlineColor), h.look.colors.output_border));
+    CHECK(frame.outlineWidth.raw == prLayoutUnitFromPx(h.look.ui.output_border_width).raw);
+    CHECK(frame.outlineOffset.raw == -frame.outlineWidth.raw);
+    h.model.append(0, Entry{EntryKind::Person, "Hello"});
+    h.frame();
+    h.frame();
+    CHECK(h.entries().size() == 1);
+    if (h.entries().size() == 1) {
+        const auto first = h.bounds(h.entries().front());
+        CHECK(first.bottom > viewport.bottom - (viewport.bottom - viewport.top) / 5);
+    }
     const std::string live = "Streaming reply";
     h.view.growing = [&](std::size_t) { return &live; };
-    h.model.append(0, Entry{EntryKind::Person, "Hello"});
     h.model.append(0, Entry{EntryKind::AI, "A reply."});
     h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});
     h.frame();
@@ -1540,9 +1728,10 @@ void conversationBubblesAndSignInCard() {
     const auto entries = h.entries();
     CHECK(entries.size() == 4);
     if (entries.size() != 4) return;
+    CHECK(near(emptyPanel.top, h.bounds(h.view.conversation).top));
     const auto bubble = [&](std::size_t i) { return prLayoutNodeFirstChild(h.tree, entries[i]); };
     CHECK(colorMatches(fillOf(h, bubble(0)), h.look.transcriptStyle.fill));
-    CHECK(colorMatches(fillOf(h, h.view.conversation), *h.look.transcriptStyle.panelFill));
+    CHECK(colorMatches(fillOf(h, h.view.transcript), *h.look.transcriptStyle.panelFill));
     CHECK(fillOf(h, bubble(1)).a == 0 && fillOf(h, bubble(3)).a == 0);
     CHECK(h.bounds(bubble(0)).left > h.bounds(bubble(1)).left);
     CHECK(near(h.bounds(bubble(1)).left, h.bounds(bubble(3)).left));
@@ -1590,7 +1779,7 @@ void signInCardInTheShippedMenu() {
     publish(true);
     h.commandDigit(2);
     h.frame();
-    CHECK(h.view.transcript == kPrLayoutNodeNone && !h.hasText(h.window(), "A reply."));
+    CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
     CHECK(h.hasText(h.view.accountMenu, "Please sign in to codex") && h.hasText(h.view.accountMenu, email));
@@ -1611,6 +1800,13 @@ void signInCardInTheShippedMenu() {
     CHECK(h.bounds(address).left >= narrow.left - 0.5f && h.bounds(address).right <= narrow.right + 0.5f);
     PrLayoutRect lines[8]{};
     CHECK(prLayoutNodeTextRangeBoxes(h.tree, address, 0, uint32_t(email.size()), PrLayoutCoordinates_Viewport, lines, 8) > 1);
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    h.frame();
+    CHECK(h.view.accountPicker && h.view.accountPicker->options[h.view.accountPicker->highlighted].name == "home");
+    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    h.frame();
+    CHECK(h.view.accountPicker && h.view.accountPicker->options[h.view.accountPicker->highlighted].name == "work");
+    CHECK(link.sent.empty());
     // Enter, on the account in use, starts its sign-in: the window claims it from the server.
     h.enter();
     h.frame();
@@ -1923,7 +2119,7 @@ void toolLinesAreOneCompactLine() {
     if (readLeaf) {
         const auto raw = prLayoutNodeText(h.tree, readLeaf);
         const std::string preview(raw.data, raw.size);
-        CHECK(preview.ends_with("…"));
+        CHECK(!preview.empty() && !preview.ends_with("…"));
         checkTextPaint(h, preview, shipped.toolInks.at("Read"), shipped.fill);
     }
     checkTextPaint(h, "Let me look.", shipped.ink, *shipped.panelFill);
@@ -2062,6 +2258,22 @@ void stateCursorUnderTheLastText() {
     h.view.cursor = nullptr;
     h.frame();
     CHECK(h.entries().size() == 2 && !h.view.breathing);
+}
+
+void compactToolLabelsKeepTheirSourceEntries() {
+    for (const auto& [entry, label] : std::vector<std::pair<std::string, std::string>>{
+             {"Write: /Users/glenn/project/My Notes.md", "Write My Notes.md"},
+             {"ToolSearch: select:TaskStop", "Find tool TaskStop"},
+             {"TaskStop: {\"task_id\":\"b3462ejpk\"}", "Stop task"},
+             {"Monitor: tail -n 0 -F /Volumes/nova/rowan/bus-inbox/inbox.log | grep --line-buf", "Monitor inbox.log"},
+             {"Monitor: tail -F '/project/logs/build one.log' | grep done", "Monitor build one.log"},
+             {"Monitor: some-command --verbose", "Monitor"}}) {
+        Harness h;
+        h.model.append(0, {EntryKind::Tool, entry});
+        h.frame(); h.frame();
+        CHECK(h.hasText(h.window(), label));
+        CHECK(h.active().transcript.back().text == entry);
+    }
 }
 
 void nativeBusSendIsPrivateInHistory() {
@@ -2281,8 +2493,8 @@ void scrollPastTheEndCountsTheLastItemOnce() {
     }
     h.frame();
     h.frame();
-    PrLayoutNode column = prLayoutNodeFirstChild(h.tree, h.view.transcript);
-    const float whole = h.height(column);
+    // Measure the messages themselves. The outer column also holds the collapsible divider gap.
+    const float whole = h.height(h.view.conversation);
     CHECK(h.entries().size() == 8);        // every item declared, and measured
     h.commandDigit(2);
     h.frame();
@@ -2290,10 +2502,9 @@ void scrollPastTheEndCountsTheLastItemOnce() {
     h.rounds = 1;                           // the one round that declares from that scroll
     h.commandDigit(1);
     h.rounds = 8;
-    column = prLayoutNodeFirstChild(h.tree, h.view.transcript);
     std::vector<PrLayoutNode> e = h.entries();
     CHECK(e.size() == 2 && h.hasText(e.back(), "line 7"));     // the spacer, and the last item
-    const float shown = h.height(column);
+    const float shown = h.height(h.view.conversation);
     if (shown < whole - 0.5f || shown > whole + 0.5f) {
         std::fprintf(stderr, "  column %.1f px with every item, %.1f px from past the end\n", double(whole),
             double(shown));
@@ -2489,91 +2700,36 @@ void accountPickerIsAnExplicitChoice() {
             static_cast<PrAppKeyCode>(next ? PrAppKeyCode_ArrowDown : PrAppKeyCode_ArrowUp), modifiers);
         h.frame();
     };
-    const auto preview = [&](const std::string& wanted, const std::string& current) {
-        if (!h.view.accountPicker) return false;
-        const auto& p = *h.view.accountPicker;
-        return p.tab == tabId && p.session == 17 && p.current == current && p.highlighted < p.options.size() &&
-               p.options[p.highlighted].name == wanted;
-    };
-    // An opening chord (Down) opens the menu on the account in use, centred over the window and anchored to no
-    // tab; it sends nothing and keeps the draft.
-    arrow(true, 0);
-    CHECK(preview("b", "b"));
-    CHECK(link.sent.empty() && signIns == 0 && h.active().id == tabId && h.active().draft == "keep my draft");
-    CHECK(h.view.accountAnchor == kPrLayoutNodeNone && h.view.accountMenu != kPrLayoutNodeNone);
-    if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    const PrRect menu = h.bounds(h.view.accountMenu);
-    CHECK(std::abs((menu.left + menu.right) / 2 - h.extent.x / 2) < 2);
-    CHECK(menu.top >= h.bounds(h.tabs()[h.model.active()]).bottom);
-    CHECK(h.view.accountRows.size() == 3);
-    for (const char* label : {"Personal", "Work", "Archive"}) CHECK(h.hasText(h.view.accountMenu, label));
-    // Open, the plain arrows move the highlight, and only that.
-    arrow(true, 0);
-    CHECK(preview("c", "b"));
-    arrow(false, 0);
-    CHECK(preview("b", "b"));
-    arrow(false, 0);
-    CHECK(preview("a", "b") && link.sent.empty());
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    // One paragraph spans several visual lines. Both arrows stay in the editor.
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    std::string paragraph;
+    for (int i = 0; i < 40; ++i) paragraph += "wrapped prompt ";
+    h.type(paragraph.c_str());
     h.frame();
-    CHECK(!h.view.accountPicker && h.view.accountMenu == kPrLayoutNodeNone && h.hides == 0);
-    CHECK(h.active().draft == "keep my draft" && link.sent.empty());
+    CHECK(h.view.promptRows > 1 && h.active().draft == paragraph);
+    const auto end = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    arrow(false, 0);
+    const auto above = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    CHECK(above > 0 && above < end && !h.view.accountPicker);
+    arrow(true, 0);
+    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == end && !h.view.accountPicker);
+    h.enter(PrAppModifierFlag_Shift);
+    h.type("next line");
+    CHECK(h.active().draft == paragraph + "\nnext line" && link.sent.empty());
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.type("keep my draft");
+    arrow(true, style::kCommand);
+    CHECK(!h.view.accountPicker && link.sent.empty() && h.active().draft == "keep my draft");
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    arrow(true, 0); // c is unsigned, wrap to the other enrolled slot.
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::SetAccount &&
+          link.sent.back().session == 17 && link.sent.back().text == "a" && link.sent.back().account == "b");
+    publish("a");
+    arrow(false, 0);
+    CHECK(link.sent.size() == 2 && link.sent.back().text == "b" && !h.view.accountPicker);
+    CHECK(signIns == 0 && h.active().id == tabId);
 
-    // Down alone opens it too (account_picker_shortcuts); Enter chooses the highlighted account, and only then is
-    // anything sent.
-    arrow(true, 0);
-    CHECK(preview("b", "b") && link.sent.empty());
-    arrow(true, 0);
-    CHECK(preview("c", "b") && link.sent.empty());
-    h.enter();
-    h.frame();
-    CHECK(!h.view.accountPicker && signIns == 0 && h.active().draft == "keep my draft" && h.active().held.empty());
-    CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignOut &&
-          link.sent[0].session == 17 && link.sent[0].account == "b");
-    workUnsigned = true;
-    notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of b in Nexus."));
-    publish("b");
-    CHECK(link.sent.size() == 2 && link.sent[1].kind == sync::ActionKind::SetAccount && link.sent[1].text == "c");
-    // Archive needs signing in, and the shipped profile signs in on select (sign_in_on_select): once the server has
-    // the session on it, the window claims its sign-in, and the menu stands open asking for it.
-    publish("c");
-    CHECK(link.sent.size() == 3 && link.sent[2].kind == sync::ActionKind::SignInClaim && link.sent[2].account == "c" &&
-          link.sent[2].session == 17);
-    CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountRows.size() == 3);
-    arrow(false, 0);
-    CHECK(preview("b", "c"));
-    h.commandDigit(3);
-    h.frame();
-    CHECK(h.active().name == "f2" && !h.view.accountPicker && h.view.accountMenu == kPrLayoutNodeNone);
-    CHECK(link.sent.size() == 3);
-    h.commandDigit(2);
-    CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.active().draft == "keep my draft");
-    arrow(true, 0);
-    CHECK(preview("a", "c"));
-    CHECK(h.view.accountRows.size() == 3);
-    if (h.view.accountRows.size() != 3) return;
-    // A click on a row chooses it.
-    const auto point = h.centre(h.view.accountRows[1]);
-    h.pointer(PrAppEventKind_PointerDown, point);
-    h.pointer(PrAppEventKind_PointerUp, point);
-    CHECK(!h.view.accountPicker && signIns == 0 && h.active().draft == "keep my draft");
-    CHECK(link.sent.size() == 4 && link.sent[3].kind == sync::ActionKind::SignOut && link.sent[3].account == "c");
-    notices.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of c in Nexus."));
-    publish("c");
-    CHECK(link.sent.size() == 5 && link.sent[4].kind == sync::ActionKind::SetAccount && link.sent[4].text == "b");
-    publish("b");
-    CHECK(link.sent.size() == 6 && link.sent[5].kind == sync::ActionKind::SignInClaim && link.sent[5].account == "b");
-    workUnsigned = false;
-    publish("b");
-    CHECK(h.view.accountMenu == kPrLayoutNodeNone && link.sent.size() == 6);
-    // The shipped menu lists the linked accounts only: automatic choice is the server's (auto_accounts), never a row.
-    publish("a", true, true);
-    arrow(false, 0);
-    CHECK(preview("a", "a") && h.view.accountRows.size() == 3);
-    for (const auto row : h.view.accountRows) CHECK(!h.hasText(row, "auto"));
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    h.frame();
-    CHECK(link.sent.size() == 6 && h.active().draft == "keep my draft");
 }
 
 void fableLimitOffersKeyboardAndMouseChoices() {
@@ -2662,9 +2818,7 @@ void arrowsFollowTheActiveTab() {
     right();
     CHECK(h.active().name == "f1");
     h.type("unsent draft");
-    // In the shipped profile Command-Up/Down are the account menu's (accountPickerIsAnExplicitChoice), bound only to
-    // an AI's tab with an account list from its server: with none here they reach no account command, and never
-    // move the tab or touch the draft.
+    // Command arrows scroll the transcript and preserve the active tab and draft.
     std::vector<std::string> accountActions;
     h.view.accountAction = [&](const std::string& action) { accountActions.push_back(action); };
     down();
@@ -3180,6 +3334,12 @@ void onlyTheActiveTabShowsSelected() {
     h.commandDigit(2);
     h.frame();
     CHECK(inks() == "-x-");
+    CHECK(h.view.keyboardTabSelection);
+    for (const auto node : {h.tabs().front(), h.tabs().back()}) {
+        auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+        auto decoration = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+        CHECK(prColorFromColor16(decoration.background).a == 0);
+    }
     h.commandDigit(3);
     h.frame();
     CHECK(inks() == "--x");
@@ -3486,7 +3646,7 @@ void cleanNoticePresentation() {
     checkTextPaint(h, "model-a", 0xffffff, h.look.transcriptStyle.codeFill);
     CHECK(h.bounds(infoBubble).left < h.bounds(personBubble).left);
     CHECK(h.bounds(infoBubble).right - h.bounds(infoBubble).left < h.extent.x / 2);
-    checkTextPaint(h, "Edit: /tmp/example.cpp", 0x86c5ff, h.look.transcriptStyle.fill);
+    checkTextPaint(h, "Edit example.cpp", 0x86c5ff, h.look.transcriptStyle.fill);
     checkTextPaint(h, "$ build", 0x86c5ff, h.look.transcriptStyle.fill);
     h.type("/help"); h.enter(); h.frame();
     CHECK(h.view.helpTab == h.active().id && h.view.helpText.find("/goal <text>") != std::string::npos);
@@ -3663,7 +3823,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     CHECK(h.look.colors.background == 0x102030 && h.look.transcriptStyle.panelFill == 0x304050);
     auto canvas = fillOf(h, h.window()); canvas.a = 1;
     CHECK(colorMatches(canvas, 0x102030));
-    CHECK(colorMatches(fillOf(h, h.view.conversation), 0x304050));
+    CHECK(colorMatches(fillOf(h, h.view.transcript), 0x304050));
     CHECK(near(fillOf(h, h.window()).a, 0.9f));
     CHECK(near(h.kit->theme.types[PrKitTextRole_Body].size, 30));
     CHECK(h.look.ui.bubble_padding_x == 12 && h.look.ui.entry_gap == 22);
@@ -3726,6 +3886,10 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.view.choiceKind == "model" && h.view.accountRows.size() == 2 && link.sent.size() == beforeChoices);
+        CHECK(near(fillOf(h, prLayoutNodeParent(h.tree, h.view.accountMenu)).a, 0.5f));
+        CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
+        CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
+        CHECK(h.active().draft.empty());
         h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
         h.frame();
         CHECK(h.view.choiceValue == "model-b");
@@ -3736,6 +3900,10 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 2);
+        CHECK(near(fillOf(h, prLayoutNodeParent(h.tree, h.view.accountMenu)).a, 0.5f));
+        CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
+        CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
+        CHECK(h.active().draft.empty());
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
         h.frame();
         CHECK(h.view.choiceKind.empty() && h.hides == 0 && prUiFocus(h.ui) == h.view.prompt);
@@ -3793,7 +3961,7 @@ int main(int argc, char** argv) {
             h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, mods);
             h.frame();
         };
-        down(0);
+        down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 1);
         CHECK(h.hasText(h.tabs()[h.model.active()], "F1") && h.view.accountAnchor == kPrLayoutNodeNone);
         CHECK(h.view.accountRows.size() == 3);
@@ -3804,7 +3972,7 @@ int main(int argc, char** argv) {
         CHECK(std::abs((menu.left + menu.right) / 2 - h.extent.x / 2) < 2);
         CHECK(std::abs((menu.top + menu.bottom - h.extent.y) / 2) < 2);
         CHECK(colorMatches(fillOf(h, h.view.accountMenu), h.look.messageCard.fill));
-        down(0);
+        down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 2 && link.sent.empty());
         CHECK(near(h.bounds(h.view.accountMenu).left, menu.left) && near(h.bounds(h.view.accountMenu).right, menu.right));
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -3815,15 +3983,12 @@ int main(int argc, char** argv) {
         down(style::kCommand);
         h.enter();
         h.frame();
-        CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignOut && link.sent[0].account == "b");
-        publish("b", link.sent.size() + 1, true);
-        CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::SetAccount && link.sent.back().text == "c");
+        CHECK(link.sent.size() == 1 && link.sent[0].kind == sync::ActionKind::SignInClaim &&
+              link.sent[0].account == "c" && link.sent[0].session == 17);
         publish("c", link.sent.size() + 1, true);
-        CHECK(link.sent.size() == 3 && link.sent.back().kind == sync::ActionKind::SignInClaim &&
-              link.sent.back().account == "c" && link.sent.back().session == 17);
         CHECK(!h.view.accountPicker && h.view.accountRows.size() == 3);
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
-        CHECK(h.view.transcript == kPrLayoutNodeNone);
+        CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(h.hasText(h.view.accountMenu, "c@example.test"));
         h.view.askedTextSteps = 3;
         h.frame();
@@ -3868,7 +4033,7 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
-        CHECK(h.view.transcript == kPrLayoutNodeNone);
+        CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
         const std::string failure = "Could not sign in to c@example.test. The signed-in email differs.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
@@ -3877,8 +4042,10 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, failure));
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        CHECK(h.active().draft.empty() && h.view.accountMenu != kPrLayoutNodeNone);
+        CHECK(h.active().draft == "draft kept again" && h.view.accountMenu != kPrLayoutNodeNone);
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        h.frame();
+        h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
         h.type("/login");
         h.enter();
@@ -3898,7 +4065,7 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
-        CHECK(h.view.helpText.find("⌘↑ / ⌘↓") != std::string::npos);
+        CHECK(h.view.helpText.find("Scroll the transcript") != std::string::npos);
         CHECK(h.view.helpText.find("⌘+ / ⌘−") != std::string::npos);
         CHECK(h.view.helpText.find("/login") != std::string::npos);
         CHECK(h.hasText(h.view.transcript, "Keyboard actions") && h.hasText(h.view.transcript, "/goal <text>"));
@@ -3909,7 +4076,7 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(link.sent.size() == sent && h.active().draft.empty() && h.active().transcript.empty());
         CHECK(h.view.accountMenu == kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
-        down(0);
+        down(style::kCommand);
         CHECK(h.view.accountPicker && h.view.accountPicker->highlighted == 2);
         if (argc == 4) {
             std::filesystem::copy_file(argv[3], argv[2], std::filesystem::copy_options::overwrite_existing);
@@ -4055,6 +4222,9 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.look.messageCard.fill == 0xedf2ea && h.look.messageCard.ink == 0x192218);
         CHECK(h.look.messageCard.radius == 24 && h.kit->theme.types[PrKitTextRole_Display].size == 38);
+        { Harness styled; styled.view.application->watch(argv[1]);
+          for (int i=0; i<100 && !styled.view.windowApp.types.count("editor"); ++i) { styled.frame(); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+          checkMarkdownQuote(styled, true); }
         CHECK(h.kit->theme.palette.bg0.a == 1);   // ordinary window
         h.look.overlay = true;
         prUiForget(h.ui, &h.look);
@@ -4210,6 +4380,11 @@ int main(int argc, char** argv) {
     switchNoticeBubble();
     namedBusBubbles();
     copyMarkdownConversation();
+    { Harness h; checkMarkdownQuote(h, false); }
+    outputParagraphSelection();
+    markdownTablesKeepColumns();
+    markdownTableRowsMeetAndWrap();
+    usageReportBubble();
     markdownListsAndLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
@@ -4233,6 +4408,7 @@ int main(int argc, char** argv) {
     toolLinesAreOneCompactLine();
     growingTextShowsAfterTheTranscript();
     stateCursorUnderTheLastText();
+    compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();
     sendingKeepsBubbleOnScannerRow();

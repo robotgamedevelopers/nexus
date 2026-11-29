@@ -279,7 +279,7 @@ void accountCommandsUseTheActiveConversation() {
     w.host.signIn.step();
     CHECK(pages == 1);
     const auto actions = w.link.sent.size();
-    w.view.accountAction("sign_in:home");
+    CHECK(w.view.activateSignIn());
     CHECK(pages == 2 && w.link.sent.size() == actions);
     w.host.signIn.step();
     CHECK(pages == 2);
@@ -419,6 +419,90 @@ void logoutUsesTheConfirmedAccountAndReturnsToSignIn() {
     CHECK(!w.view.signOut() && w.link.sent.size() == 5);
 }
 
+void remoteSignInCardClaimsTheSelectedAccount() {
+    for (const std::string harness : {"codex", "antigravity"}) {
+        Window w("chat");
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 10;
+        session->info = {"chat", harness, "personal", "", ""};
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({session});
+        w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+        w.link.state.sessions.setNextAction(1);
+        w.link.changed = true;
+        w.host.pollLink();
+        w.host.signIn.forwardPage = [](const auto&, auto, bool, auto) -> std::unique_ptr<SignInForward> {
+            CHECK(false); // A claim has no page or port yet.
+            return {};
+        };
+        w.model.set_draft(w.model.active(), "keep my draft");
+        w.link.sent.clear();
+        w.view.accountAction("sign_in:personal");
+        CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().pastesCode && w.link.sent.back().account == "personal" && w.link.sent.back().session == 10);
+        CHECK(w.model.tab(w.model.active()).draft == "keep my draft");
+        // The server counted the claim without granting it. A second click must reach it.
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+        w.view.accountAction("sign_in:personal");
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    }
+}
+
+void signInFeedbackStaysInItsSession() {
+    Window w("emma");
+    auto emma = std::make_shared<sync::SessionView>();
+    emma->id = 10;
+    emma->info = {"emma", "antigravity", "personal", "", ""};
+    auto rowan = std::make_shared<sync::SessionView>();
+    rowan->id = 11;
+    rowan->info = {"rowan", "claude", "other", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.loopback = true;
+    w.link.state.sessions = sync::Sessions({emma, rowan});
+    w.link.state.sessions.setAIs({{"emma", {{"personal", "", true}}}, {"rowan", {{"other", "", false}}}});
+    w.link.changed = true;
+    w.host.pollLink();
+    w.view.accountAction("sign_in:personal");
+    w.view.accountAction("sign_in:personal");
+    const auto owner = w.model.tab(w.tabOf("emma")).id;
+    CHECK(w.view.signInFeedback(owner).find("Signing in") != std::string_view::npos);
+    CHECK(w.model.select_tab(w.tabOf("rowan")));
+    w.round();
+    CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).empty() && w.view.problem.empty());
+    CHECK(w.view.signInFeedback(owner).find("Signing in") != std::string_view::npos);
+
+    w.model.select_tab(w.tabOf("emma"));
+    auto& state = w.link.state.sessions;
+    const auto token = w.host.signIn.opener.token();
+    w.host.signIn.openUrl = [](const auto&) {};
+    state.setOffers({sync::SignInOffer{.id = 33, .account = "personal", .provider = "antigravity",
+        .opener = token, .host = "studio", .url = sync::SecretValue("https://accounts.google.com/o/oauth2/auth?test=1"),
+        .codeWanted = true}});
+    w.link.changed = true;
+    w.host.pollBackground();
+    CHECK(w.host.secrets.showing() != nullptr);
+    w.host.secrets.type("4/fixture-only");
+    w.host.secrets.submit();
+    w.host.pollBackground();
+    CHECK(w.view.signInFeedback(owner).find("Code submitted") != std::string_view::npos);
+    w.model.select_tab(w.tabOf("rowan"));
+    state.setOffers({sync::SignInOffer{.id = 34, .account = "personal", .provider = "antigravity"}});
+    w.link.changed = true;
+    w.host.pollBackground();
+    CHECK(w.view.signInFeedback(owner).find("fresh Google sign-in") != std::string_view::npos);
+    CHECK(w.view.signInFeedback(w.model.tab(w.model.active()).id).empty());
+
+    // Recovery may finish on another link after the original claim has already ended.
+    state.setAIs({{"emma", {{"personal", "", false}}}, {"rowan", {{"other", "", false}}}});
+    state.setOffers({});
+    w.link.changed = true;
+    w.host.pollBackground();
+    CHECK(w.view.signInFeedback(owner).empty());
+
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -455,73 +539,48 @@ void enterDuringAccountSwitchWaitsForServerState() {
     CHECK(w.link.sent.size() == 4 && w.link.sent.back().kind == sync::ActionKind::Send);
 }
 
-void remoteLoginSwitchAndRetry(bool cancelSupported) {
+void remoteSlotEnrollment(bool cancelSupported) {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
     session->id = 37;
     session->info = {"chat", "claude", "first", "", ""};
     std::vector<sync::SignInOffer> offers;
-    bool firstUnsigned = true, secondUnsigned = true;
+    bool secondUnsigned = true;
     auto publish = [&] {
         w.link.state.phase = sync::LinkPhase::Connected;
         w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*session)});
-        w.link.state.sessions.setAIs({{"chat", {{"first", "First", firstUnsigned}, {"second", "Second", secondUnsigned}}}});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", secondUnsigned}}}});
         w.link.state.sessions.setOffers(offers);
         w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
         w.link.changed = true;
         w.host.pollBackground();
     };
-    sync::SignInOffer first;
-    first.cancelSupported = cancelSupported;
-    first.id = 1; first.account = "first"; first.provider = "claude"; first.host = "studio";
-    first.opener = w.host.signIn.opener.token();
-    first.url = sync::SecretValue("https://claude.com/cai/oauth/authorize?client_id=test"
-        "&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=fakeFirst%26%2B%25");
-    auto second = first;
-    second.id = 2; second.account = "second";
+    sync::SignInOffer second;
+    second.id = 2; second.account = "second"; second.provider = "claude"; second.host = "studio";
+    second.cancelSupported = cancelSupported;
+    second.opener = w.host.signIn.opener.token();
     second.url = sync::SecretValue("https://claude.com/cai/oauth/authorize?client_id=test"
         "&redirect_uri=http%3A%2F%2Flocalhost%3A54546%2Fcallback&state=fakeSecond");
-    offers = {first};
     w.host.signIn.local = "laptop";
     w.host.signIn.openGate = [](const sync::SignInTarget&) { return std::unique_ptr<SignInGate>(); };
     std::vector<std::string> pages;
     w.host.signIn.openUrl = [&](const std::string& url) { pages.push_back(url); };
     publish();
-    CHECK(pages.size() == 1 && w.host.signIn.opener.gate() == first.id);
     w.model.set_draft(w.model.active(), "keep my draft");
+    const auto beforeEnrollment = w.link.sent.size();
     w.view.loginAccount("second");
-    w.host.pollBackground();
-    CHECK(pages.size() == 1 && !w.host.signIn.opener.gate());
-    if (cancelSupported) {
-        CHECK(w.link.sent.back().kind == sync::ActionKind::SignInCancel);
-        CHECK(w.link.sent.back().request == first.id && w.link.sent.back().secret.empty());
-        const auto count = w.link.sent.size();
-        offers.front().url.clear();
-        publish(); // Cancellation was accepted, but its child still owns the account.
-        CHECK(w.link.sent.size() == count);
-        CHECK(pages.size() == 1);
-    } else {
-        CHECK(w.link.sent.back().kind == sync::ActionKind::SignInCallback);
-        CHECK(sync::queryValue(w.link.sent.back().secret.bytes(), "error") == "access_denied");
-        CHECK(sync::queryValue(w.link.sent.back().secret.bytes(), "state") == "fakeFirst&+%");
-    }
-    // The server finishes cancellation before it is asked to sign the old account out.
-    offers.clear(); publish();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignOut);
-    session->entries.push_back(std::make_shared<sync::SessionEntry>(EntryKind::Notice, "Signed out of first in Nexus."));
-    publish();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount && w.link.sent.back().text == "second");
-    session->info.account = "second"; publish();
-    CHECK(pages.size() == 2 && pages.back() == "https://claude.ai/");
-    w.view.browserLogoutConfirmed();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    CHECK(w.link.sent.size() == beforeEnrollment + 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    CHECK(w.link.sent.back().account == "second");
     offers = {second}; publish();
-    CHECK(pages.size() == 3 && pages.back() == second.url.bytes());
+    CHECK(pages.size() == 1 && pages.back() == second.url.bytes());
     CHECK(w.host.signIn.opener.gate() == second.id);
     // Server completion is processed while hidden, with no renderer or frame build.
     secondUnsigned = false; offers.clear(); publish();
     CHECK(w.view.signInAccount().name.empty() && w.view.problem.empty());
     CHECK(!w.host.signIn.opener.gate());
+    for (const auto& action : w.link.sent) {
+        CHECK(action.kind != sync::ActionKind::SignOut && action.kind != sync::ActionKind::SetAccount);
+    }
     CHECK(w.model.tab(w.model.active()).draft == "keep my draft");
 }
 
@@ -690,8 +749,10 @@ int main() {
     accountPickerRechecksTheServerRoster();
     goalCancellationWaitsForServer();
     explicitSignInKeepsTheDraft();
-    remoteLoginSwitchAndRetry(false);
-    remoteLoginSwitchAndRetry(true);
+    remoteSlotEnrollment(false);
+    remoteSlotEnrollment(true);
+    remoteSignInCardClaimsTheSelectedAccount();
+    signInFeedbackStaysInItsSession();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();

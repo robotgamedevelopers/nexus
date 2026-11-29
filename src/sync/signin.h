@@ -90,13 +90,17 @@ bool signInHostAllowed(std::string_view provider, std::string_view host);
 // that a URL with either is on no list); empty for any other URL.
 std::string_view urlHost(std::string_view url);
 // Accept a provider authorization URL with its redirect and state, or the exact local broker URL for a provider
-// using a private page. The latter clears the target because the browser never needs a callback relay.
+// using a private page. The latter sets only the private page's loopback port.
 bool parseSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `url` is the exact private page an enrollment helper serves on the server's loopback
 // (http://127.0.0.1:<port>/nexus-signin/<64 hex>). For a provider that signs in by a pasted code, only a server from
 // before that sends one: SignInOpener opens it from a window on the server's machine, and says the server is too old
 // from any other (Step::Kind::OldServer).
 bool isLocalSignInPage(std::string_view url);
+// Google's account page for an Antigravity enrollment, which the claiming window opens as it is (no gate, no forward).
+bool vendorCodePage(std::string_view provider, std::string_view url);
+// parseSignInUrl, also accepting vendorCodePage with an empty target.
+bool parseOfferedSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `a` and `b` hold the same bytes, in a time that depends on their lengths alone: for a state and a nonce.
 bool sameBytes(std::string_view a, std::string_view b);
 // Whether `query` holds only bytes a request line carries as they are: no space, CR, LF or other control byte.
@@ -304,6 +308,8 @@ public:
         std::uint64_t id = 0;
         std::string account;
         SecretValue url;            // with Open
+        bool codexCallback = false;
+        bool privatePage = false;   // with Open: a provider enrollment page on the server loopback
         bool gate = false;          // with Open: bind the gate first (the server is on another machine)
         SignInTarget target;        // with gate: where the gate listens and what it takes
     };

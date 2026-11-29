@@ -29,12 +29,12 @@ wire::ActionKind actionOut(ActionKind k) {
         case ActionKind::SecretAnswer: return wire::ActionKind::SecretAnswer;
         case ActionKind::SecretCancel: return wire::ActionKind::SecretCancel;
         case ActionKind::SignInClaim: return wire::ActionKind::SignInClaim;
+        case ActionKind::SignInCode: return wire::ActionKind::SignInCode;
         case ActionKind::SignInCancel: return wire::ActionKind::SignInCancel;
         case ActionKind::SignInOpened: return wire::ActionKind::SignInOpened;
         case ActionKind::SignOut: return wire::ActionKind::SignOut;
         case ActionKind::SignInCallback: return wire::ActionKind::SignInCallback;
         case ActionKind::ResolveLimit: return wire::ActionKind::ResolveLimit;
-        case ActionKind::SignInCode: return wire::ActionKind::SignInCode;
     }
     return wire::ActionKind::None;
 }
@@ -65,12 +65,12 @@ ActionKind actionIn(wire::ActionKind k) {
         case wire::ActionKind::SecretAnswer: return ActionKind::SecretAnswer;
         case wire::ActionKind::SecretCancel: return ActionKind::SecretCancel;
         case wire::ActionKind::SignInClaim: return ActionKind::SignInClaim;
+        case wire::ActionKind::SignInCode: return ActionKind::SignInCode;
         case wire::ActionKind::SignInCancel: return ActionKind::SignInCancel;
         case wire::ActionKind::SignInOpened: return ActionKind::SignInOpened;
         case wire::ActionKind::SignOut: return ActionKind::SignOut;
         case wire::ActionKind::SignInCallback: return ActionKind::SignInCallback;
         case wire::ActionKind::ResolveLimit: return ActionKind::ResolveLimit;
-        case wire::ActionKind::SignInCode: return ActionKind::SignInCode;
         default: return ActionKind::Unknown;
     }
 }
@@ -102,13 +102,13 @@ std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& h
             continue;
         }
         x->kind = actionOut(a.kind);
+        x->pastes_code = a.pastesCode;
         x->session = a.session;
         putText(b.main, x->ai_name, a.aiName, scratch);
         putText(b.main, x->text, a.text, scratch);
         putText(b.main, x->account, a.account, scratch);
         x->request = a.request;
         putBytes(b.main, x->secret, a.secret.bytes());
-        x->pastes_code = a.pastesCode;
     }
     return saved(b, [](const wire::ActionsDiffBuilder& x) { return wire::ActionsDiffMeasure(x); },
         [](const wire::ActionsDiffBuilder& x, std::uint8_t* to, int64_t n) { return wire::ActionsDiffSave(x, to, n); },
@@ -153,13 +153,13 @@ std::vector<Action> readActionsTables(const std::string& diff, std::uint32_t for
             a.kind = ActionKind::Unknown;     // taken only from a link of 5 or later; nothing of it is kept
         }
         if (a.kind != ActionKind::Unknown) {
+            a.pastesCode = x.pastes_code;
             a.session = x.session;
             a.aiName = textOf(x.ai_name);
             a.text = textOf(x.text);
             a.account = textOf(x.account);
             a.request = x.request;
             a.secret = bytesOf(x.secret);
-            a.pastesCode = x.pastes_code;
         }
         out.push_back(std::move(a));
     }

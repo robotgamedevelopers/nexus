@@ -41,11 +41,6 @@ def _command(state):
     if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
         return None
     cmd = words[0]
-    if cmd == "/goal":
-        text = state["text"].strip()[len(cmd):].strip()
-        if not text:
-            return [{"op": "goal"}]
-        return [{"op": "goal", "text": "" if text in ["off", "clear"] else text}]
     if cmd == "/usage":
         if len(words) != 1:
             return [{"op": "notice", "text": "Use /usage on its own."}]
@@ -67,6 +62,11 @@ def _command(state):
             if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
                 lines.append("Using API Rate")
         return [{"op": "notice", "text": "\n".join(lines)}]
+    if cmd == "/goal":
+        text = state["text"].strip()[len(cmd):].strip()
+        if not text:
+            return [{"op": "goal"}]
+        return [{"op": "goal", "text": "" if text in ["off", "clear"] else text}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]

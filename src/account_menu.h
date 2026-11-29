@@ -4,7 +4,7 @@
 // and the frame host feeds it the pointer (frame_host.cpp routeAccountMenu). models/AccountMenu.tla is the gesture's
 // model; tests/window/account_menu_walk.cpp binds this code to it by its traces.
 //
-// The gesture, the owner's (2026-11-25): a press on the active AI's tab opens the menu at once, directly under the tab's
+// The second press of a double tap on the active AI's tab opens the menu at once, directly under the tab's
 // highlight; the finger slides down onto an account and lifts to choose it. Lifting anywhere that is not a row closes
 // the menu and changes nothing: no menu is left open for a tap. A movement from the press that is mostly sideways, past
 // the tab-move threshold, closes the menu and becomes the tab's move, as a drag of a tab always was. The first movement
@@ -29,14 +29,14 @@
 namespace nexus {
 
 // The text of the menu's and the /account dialog's last row, which runs /login.
-inline constexpr std::string_view kSignInAnotherRow = "Sign in to another account\xE2\x80\xA6";
+inline constexpr std::string_view kSignInAnotherRow = "Log in to a new account\xE2\x80\xA6";
 
 // One row: an account the AI can switch to at once (signed in), or the row that signs in another.
 struct AccountMenuRow {
     std::string account;    // the account's name on the server; empty for the sign-in row
     std::string text;       // its email, else its label, else its name; the sign-in row's text
     bool current = false;   // the account the AI's session is on now
-    bool signIn = false;    // the "Sign in to another account…" row
+    bool signIn = false;    // the "Log in to a new account…" row
     bool operator==(const AccountMenuRow&) const = default;
 };
 
@@ -64,25 +64,12 @@ inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster,
 }
 
 // The /login card shows every linked account in server order, including saved logins that can be switched to.
-inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster) {
+inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster, bool onlySignedOut = false) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
-        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), false, false});
+        if (pickable(a) && (!onlySignedOut || a.needsSignIn)) rows.push_back({a.name, accountShownAs(a), false, false});
     }
     return rows;
-}
-
-// Where an AI goes after /logout of `leaving`: the next signed-in account after it in the server's order, wrapping;
-// none (empty) when no other is signed in, and the AI then shows the sign-in prompt.
-inline std::string accountAfterLogout(const sync::ServerAI& roster, const std::string& leaving) {
-    const auto& list = roster.accounts;
-    const auto at = std::find_if(list.begin(), list.end(), [&](const auto& a) { return a.name == leaving; });
-    const std::size_t start = at == list.end() ? 0 : std::size_t(at - list.begin()) + 1;
-    for (std::size_t i = 0; i < list.size(); ++i) {
-        const auto& a = list[(start + i) % list.size()];
-        if (pickable(a) && !a.needsSignIn && a.name != leaving) return a.name;
-    }
-    return {};
 }
 
 // A rectangle in the window's viewport, in points (layout px).
@@ -150,12 +137,12 @@ inline AccountMenuLayout layoutAccountMenu(const MenuBox& highlight, std::size_t
     return out;
 }
 
-// `text` cut to fit `room` points as `measure` measures it, ending in "…" when cut: never wrapped. A cut falls between
+// `text` cut to fit `room` points as `measure` measures it, ending in the chosen marker when cut. A cut falls between
 // whole UTF-8 characters.
-inline std::string ellipsize(const std::string& text, float room, const std::function<float(std::string_view)>& measure) {
+inline std::string ellipsize(const std::string& text, float room, const std::function<float(std::string_view)>& measure,
+                             std::string_view marker = "…") {
     if (measure(text) <= room) return text;
-    static constexpr std::string_view kDots = "\xE2\x80\xA6";
-    if (measure(kDots) > room) return {};
+    if (measure(marker) > room) return {};
     std::vector<std::size_t> cuts;     // the byte offsets that start a character, past the first
     for (std::size_t i = 1; i < text.size(); ++i) {
         if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) cuts.push_back(i);
@@ -165,13 +152,13 @@ inline std::string ellipsize(const std::string& text, float room, const std::fun
     while (lo < hi) {
         const std::size_t mid = (lo + hi) / 2;
         std::string candidate = text.substr(0, cuts[mid]);
-        candidate += kDots;
+        candidate += marker;
         if (measure(candidate) <= room) lo = mid + 1;
         else hi = mid;
     }
-    if (lo == 0) return std::string(kDots);
+    if (lo == 0) return std::string(marker);
     std::string out = text.substr(0, cuts[lo - 1]);
-    out += kDots;
+    out += marker;
     return out;
 }
 

@@ -67,6 +67,8 @@
 #include <sstream>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
+#include <map>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -141,6 +143,11 @@
 #include "sync/wire.h"
 #endif
 
+#if defined(__APPLE__)
+#include "client_reload.h"
+#include "pr/ui_records.h"
+#endif
+
 namespace {
 
 using namespace nexus;
@@ -158,6 +165,18 @@ struct App {
     Model* model = nullptr;
     View view;
     UiAudio audio;
+    std::map<std::string, bool> sessionQuiet;
+    std::string soundServer;
+    bool defaultQuiet = false;
+    std::string soundKey() const {
+        const auto scope = host.soundScope();
+        return scope.empty() ? std::string{} : soundServer + " " + scope;
+    }
+    void play(const Chirp& cue) {
+        const auto it = sessionQuiet.find(soundKey());
+        audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
+        audio.play(cue);
+    }
     Look look;
     PrFontSet* fonts = nullptr;
     bool overlay = true;            // the overlay window; --windowed gives a normal window
@@ -193,6 +212,10 @@ struct App {
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
     FrameHost host;
+#if defined(__APPLE__)
+    ClientReload reload;
+    const ClientModule* module = nullptr;
+#endif
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
     // Only the explicit --locked screenshot fixture owns a lock. A live client uses the signed-in OS session.
@@ -260,6 +283,7 @@ void carryOut(App& a, OverlayAct act) {
     if ((act == OverlayAct::Hide) == bool(prAppWindowIsVisible(window))) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
 #endif
     if (act == OverlayAct::Hide) {
+        a.host.secrets.closeVault();
         PrSurface focusSurface{};
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, false, false);
@@ -268,7 +292,7 @@ void carryOut(App& a, OverlayAct act) {
         a.boardRevealStep.reset();
         a.view.accountPicker.reset();
         prAppTimerCancel(app, kKeyCheckTag);
-        if (prAppWindowIsVisible(window)) a.audio.play(a.view.windowApp.surface.closeChirp);
+        if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
         prAppWindowSetVisible(window, false);
         return;
     }
@@ -479,7 +503,7 @@ bool open(void* context, PrStudioWindow* window) {
 #ifdef __APPLE__
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
-        trackForegroundPriority(surface, a.view.hide, a.view.windowApp.surface.flags.foreground_priority);
+        trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
 #endif
     const auto power = prAppPower(prStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;
@@ -540,7 +564,7 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.copy = [&a](const std::string& text) {
         if (!a.window || prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
                 {text.data(), text.size()}) != PrStatus_Ok) return false;
-        a.audio.play(a.view.windowApp.surface.copyChirp);
+        a.play(a.view.windowApp.surface.copyChirp);
         return true;
     };
     a.view.paste = [&a] {
@@ -553,8 +577,11 @@ bool open(void* context, PrStudioWindow* window) {
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
     // shows from the start, so it may claim now.
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
-    a.view.playChirp = [&a](const Chirp& cue) { a.audio.play(cue); };
+    a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
     a.host.signIn.openUrl = openExternal;
+#if NEXUS_LINK && !defined(_WIN32)
+    a.host.signIn.forwardPage = forwardSignInPage;
+#endif
     // Return or a click on the lock screen asks the system again.
     a.view.unlock = [&a] { if (a.lock) a.lock->ask(); };
     if (!a.overlay && (!a.lock || a.lock->drawsContent())) {
@@ -562,6 +589,9 @@ bool open(void* context, PrStudioWindow* window) {
     }
     setBudget(a, prStudioWindowApp(window));
     a.wakeApp = prStudioWindowApp(window);
+#if defined(__APPLE__)
+    a.reload.start([&a] { if (auto* app = a.wakeApp.load()) prAppWake(app); });
+#endif
     prAppWake(prStudioWindowApp(window));   // a link that changed before the window opened
     // A window that is not an overlay shows from the start: it asks the owner now.
     if (!a.overlay) {
@@ -584,10 +614,14 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
         a.terminals->readDirectories();
     }
     a.host.keepTerminals();
+#if defined(__APPLE__)
+    a.reload.stop();
+#endif
     a.wakeApp = nullptr;
     a.window = nullptr;
     a.view.paste = nullptr;
     a.view.openLink = nullptr;
+    a.host.signIn.lost();
     a.host.signIn.openUrl = nullptr;
     a.host.ui = nullptr;
     a.host.board = nullptr;
@@ -620,7 +654,21 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.hitch.begin();
     // The idle check before the frame is built, so that a frame after the timeout is the lock screen's.
     if (a.lock) a.lock->tick(lockNow());
-    a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+#if defined(__APPLE__)
+    if (const auto* next = a.reload.current(); next != a.module) {
+        a.module = next;
+        prUiForget(prStudioWindowKit(window)->ui, &a.look);
+        a.view.tabWidths.clear();
+        a.view.items.clear();
+        std::fprintf(stderr, "nexus: applied native client module %.12s\n", next->revision);
+    }
+    if (a.module) {
+        a.module->begin(a.host, prStudioWindowKit(window), a.fonts, f->time, f->display);
+    } else
+#endif
+    {
+        a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+    }
     if (a.preparingReveal) {
         // A locked window shows the lock screen alone: it waits for no page.
         const bool sprint = !a.view.lockScreen && a.board && a.model->tab_count() &&
@@ -688,7 +736,7 @@ bool start(void* context, PrStudioApp* studio) {
         // The one launch failure the person must be told: on Windows nexus has no terminal, so a message box says it.
         showLaunchError(line);
     } else {
-        a.audio.play(a.view.windowApp.surface.startupChirp);
+        a.play(a.view.windowApp.surface.startupChirp);
     }
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
@@ -787,19 +835,32 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
     if (a.lock) a.lock->input(*e, lockNow());
     if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text ||
             e->kind == PrAppEventKind_PointerDown) a.view.lastInput = e->time;
+#if defined(__APPLE__)
+    if (a.module) return a.module->event(a.host, *e);
+#endif
     return a.host.event(*e);
 }
 
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
     a.view.extent = extent;
+#if defined(__APPLE__)
+    if (a.module) {
+        a.module->build(a.view, prStudioWindowKit(window), root);
+        return;
+    }
+#endif
     a.host.build(prStudioWindowKit(window), root);
 }
 
 bool laidOut(void* context, PrStudioWindow* window) {
     App& a = appOf(context);
-    if (a.bench == 0)
+    if (a.bench == 0) {
+#if defined(__APPLE__)
+        if (a.module) return a.module->wantsFrame(a.view);
+#endif
         return windowWantsFrame(a.view);
+    }
     if (a.stats.frames >= a.bench) {
         prAppStop(prStudioWindowApp(window));
         return false;
@@ -830,7 +891,7 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 // The completed frame must be visible before AppKit is asked to give the panel the keyboard.
                 prAppWindowSetOpacity(window, 1);
                 prAppWindowFocus(window);
-                a.audio.play(a.view.windowApp.surface.openChirp);
+                a.play(a.view.windowApp.surface.openChirp);
                 prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
                 // Platforms that authenticate over a visible window ask here. macOS is already unlocked.
                 if (a.lock) a.lock->shown();
@@ -1250,13 +1311,26 @@ int main(int argc, char** argv) {
     a.view.model = &model;
     a.view.look = &a.look;
     if (live && !home.empty()) {
-        const auto store = fileTabOrderStore(home + "/quiet.txt");
+        a.soundServer = server ? server : "";
         std::string saved, error;
-        if (store.read(&saved, &error)) a.audio.setQuiet(saved == "on\n");
+        if (fileTabOrderStore(home + "/quiet.txt").read(&saved, &error)) a.defaultQuiet = saved == "on\n";
+        const auto store = fileTabOrderStore(home + "/session-quiet.txt");
+        if (store.read(&saved, &error)) {
+            std::istringstream rows(saved);
+            std::string key;
+            bool quiet;
+            while (rows >> std::quoted(key) >> quiet) a.sessionQuiet[key] = quiet;
+        }
         a.view.setQuiet = [&a, store](bool quiet) {
+            const auto key = a.soundKey();
+            if (key.empty()) { a.view.problem = "Select a connected AI conversation to change its sound."; return; }
+            if (quiet == a.defaultQuiet) a.sessionQuiet.erase(key);
+            else a.sessionQuiet[key] = quiet;
             a.audio.setQuiet(quiet);
+            std::ostringstream rows;
+            for (const auto& [slot, value] : a.sessionQuiet) rows << std::quoted(slot) << ' ' << value << '\n';
             std::string why;
-            if (!store.write(quiet ? "on\n" : "off\n", &why)) a.view.problem = why;
+            if (!store.write(rows.str(), &why)) a.view.problem = why;
         };
     }
     a.host.model = &model;

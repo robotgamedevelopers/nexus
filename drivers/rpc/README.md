@@ -58,8 +58,10 @@ press **Enter** or click **Sign in to** to open that account’s browser flow. I
 
 For Codex, Grok and Muse, the local Nexus window opens a private page for that
 account. Complete the vendor's browser authorization there. Initial enrollment
-for these three needs a window connected to the server over loopback; a remote
-window can keep chatting on an enrolled account.
+for Grok and Muse needs a window connected to the server over loopback. On macOS
+and Linux, Codex can also enroll from a desktop connected to a remote server over
+SSH: the window forwards the account’s private page to the same loopback port on
+the desktop. A remote window can keep chatting on an enrolled account.
 
 Antigravity signs in from any Nexus window, on the server's machine or another
 one (an iPad, an iPhone, a Mac over ssh). The window that started the sign-in

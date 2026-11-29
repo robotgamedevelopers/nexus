@@ -571,7 +571,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const bool usageCommand = start != std::string::npos && text->compare(start, 6, "/usage") == 0 &&
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         if (accounts_ && usageCommand) {
-            const auto now = quotaNowMs();
+            const auto now = goalClock_();
             const auto* row = accounts_->account(session.info.account);
             if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
                 state.creditsAvailable = creditsAvailable_.contains(row->name);
@@ -1360,7 +1360,7 @@ void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned per
     auto& windows = quota_[account];
     const auto window = std::pair{minutes, model};
     if (windows.size() < 16 || windows.contains(window))
-        windows[window] = {percent, quotaNowMs()};
+        windows[window] = {percent, goalClock_()};
 }
 
 void Hub::reportSignedIn(const std::string& account, bool signedIn) {
@@ -1644,7 +1644,7 @@ void Hub::signInEnrolled(const std::string& account, const std::string& provider
 void Hub::signInExited(const std::string& account, std::uint64_t id, const std::string& why) {
     auto effects = signIns_.exited(account, id, why);
     const auto* a = accounts_ ? accounts_->account(account) : nullptr;
-    if (a && a->requiresVerifiedEmail() && !effects.notes.empty() && !why.empty()) {
+    if (a && (a->requiresVerifiedEmail() || (a->provider == "codex" && !a->email.empty())) && !effects.notes.empty() && !why.empty()) {
         effects.notes.front().text = "Could not sign in to " + a->email + ". " + why;
     }
     signInEffects(effects);
@@ -1745,6 +1745,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
         if (error.empty()) error = signOut_(*account);
     }
     if (error.empty()) {
+        quota_.erase(name);
         signedIn_.erase(name);
         stateAIs();
     }

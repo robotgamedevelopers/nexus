@@ -780,9 +780,8 @@ tlc_test(tlc_managed_service_trace ManagedServiceTrace ManagedServiceTrace.cfg p
 
 # The code trace includes delayed replies, confirmation and loss. Planted host mistakes must fail Matches.
 tlc_test(tlc_login_preparation_spec LoginPreparation LoginPreparation.cfg pass)
-tlc_test(tlc_login_preparation_no_browser LoginPreparation LoginPreparationNoBrowser.cfg pass)
 tlc_test(tlc_login_preparation_trace LoginPreparationTrace LoginPreparationTrace.cfg pass LOGINPREPTRACE)
-foreach(fault ack browser)
+foreach(fault ack receipt)
     tlc_test(tlc_login_preparation_${fault} LoginPreparationTrace LoginPreparationTrace.cfg invariant
              PROPERTY Matches LOGINPREPTRACE FAULTY ${fault})
 endforeach()

@@ -24,6 +24,42 @@ When started through the [AI launcher](policy.md#ai-identity-at-startup), the dr
 and supplies them to every harness creation, including resume and recovery from a missing session ID.
 A driver that cannot apply the context must refuse startup. The person's protocol messages retain their original text.
 
+The optional `roadmap` field on the server's feature message names the absolute path to its packaged
+`nexus-roadmap` helper. The Claude and RPC drivers expose `nexus_roadmap` to new and resumed
+sessions when this field is present. Its `example` action returns starter S-expression data.
+For `render` or `check`, pass the source text in `data`, the existing Markdown in `page`,
+and any evidence files as a map of filenames to contents in `evidence`. The optional `source`
+is the relative link from the page to the data. Omit `page` on the first render to get a starter
+page. Check reports the changed areas on drift. The MCP call operates on supplied text. The AI
+uses its existing project tools and permissions to read and save files.
+
+The optional `cairn` and `cairnStore` fields supply the packaged helper and the private directory
+for this Nexus session. Drivers use this pair when exposing `nexus_cairn` over MCP. Use
+`append` with a stable `entry` ID and `text`, `receipt` with the ID to recover the exact
+text, `index` for recent IDs, and `search` with a keyword `query`. An identical append
+can be retried. Different text under the same ID returns a conflict. Search and index take
+an optional `limit` (1–100, default 20). Resuming a Nexus session reopens its store.
+The server chooses the directory from the numeric Nexus session ID for every driver launch.
+
+The server advertises its bundled toolkit and sandbox using absolute `toolkit` and `sandbox` paths. Both drivers publish `nexus_tools`. Its catalog compares each upstream verb with its Nexus entry point. Its help, schema and fleet show actions read bundled data. Its sandbox diagnostics run the installed sandbox with a fixed operation. See [the verb matrix](nova-tools.md).
+
+The optional `toolPrincipal` is the AI name resolved by the server for this session. The reserve helper checks the operator's `<server-dir>/tool-grants` on each `set`. Put one exact `<ai> reserve.set` pair on a line in this owner-only regular file (mode 0600). A new install grants nobody this capability. Removing a line revokes it for running sessions. Catalog discovery grants no authority.
+
+The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
+server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
+before starting work through the usual project tools. A `held` result includes the lease
+token and expiry time. A `busy` result means retry later. Pass `exclusive: true` for a
+benchmark that needs the whole pool. Repeating an acquire returns the current hold.
+Use `renew` or `release` with the token from `your_lease`. A lease defaults to 15 minutes
+and accepts 1–120 minutes per grant or renewal. An expired lease stops counting automatically,
+even after a server restart. Jobs that outlive a lease must renew it while running.
+
+`status` shows capacity, available slots and the caller's own lease. The server chooses
+the owner. All sessions share one pool per Nexus server directory. It starts with one slot.
+An operator can set a different capacity by writing an integer (1–1024) to
+`<server-dir>/reserve/capacity`. Lowering capacity preserves current reservations and
+limits new grants. Only work that participates in the pool is coordinated.
+
 The account the harness uses is chosen by the environment the server starts the driver with, never by the protocol.
 The driver's standard error is free text for logs; the server shows none of it as conversation.
 
@@ -68,7 +104,7 @@ for any other turn. The driver refuses locally after it ends, from a harness it 
 any turn, and while the open turn is being stopped. The server derives the sender from the driver
 session. It answers with `bus-result` carrying the same nonce, a `receipt` on success or an `error` on
 refusal. Retrying the same delivery with the original nonce returns the same receipt. A reply must
-name a receipt held by the replying conversation and address the original sender. Nexus delivers it to that sender’s original conversation.
+name a receipt held by the replying conversation and address the original sender. Nexus delivers it to that sender’s original conversation. The server records the message and receipt together before it confirms delivery. The native path uses the existing driver connection and the Nexus store. It requires no Redis instance, listener registration or separately installed hook.
 
 ## Pasted images
 

@@ -137,6 +137,26 @@ struct FakeLink final : LinkPort {
     bool changed = false;
     std::vector<sync::Action> sent;
 
+    std::string vaultAction, vaultName;
+    sync::SecretValue vaultReply;
+    bool vaultReady = false;
+    bool startVault(sync::SessionId, const std::string& ai, const std::string& slot, const std::string& action,
+                    const std::string& name, sync::SecretValue) override {
+        if (ai != "fixture" || slot != "slot") return false;
+        vaultAction = action;
+        vaultName = name;
+        vaultReply = sync::SecretValue(action == "names" ? "EXAMPLE" : "synthetic-popup-value");
+        vaultReady = true;
+        return true;
+    }
+    bool finishVault(sync::SecretValue& value, bool& ok) override {
+        if (!vaultReady) return false;
+        value = std::move(vaultReply);
+        vaultReady = false;
+        ok = true;
+        return true;
+    }
+    void cancelVault() override { vaultReady = false; vaultReply.clear(); }
     bool poll(LinkState* out) override {
         if (!changed)
             return false;
@@ -902,6 +922,26 @@ void secretDialog(Window& w) {
     CHECK(w.fieldShows() == " ");
     w.type("abc");
     CHECK(w.fieldShows() == bullets(3) && !w.holdsText("abc"));
+    auto dialogRoot = w.view.secretField;
+    while (prLayoutNodeParent(w.tree, dialogRoot) != kPrLayoutNodeNone)
+        dialogRoot = prLayoutNodeParent(w.tree, dialogRoot);
+    const auto reveal = w.findPart(dialogRoot, "Hold to reveal");
+    CHECK(reveal != kPrLayoutNodeNone);
+    if (reveal != kPrLayoutNodeNone) {
+        const auto box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, reveal, PrLayoutCoordinates_Viewport));
+        PrAppEvent press{};
+        press.pointer.position = {(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+        press.pointer.primary = true;
+        press.pointer.type = PrAppPointerType_Mouse;
+        press.kind = PrAppEventKind_PointerDown;
+        w.push(press);
+        w.frames(2);
+        CHECK(w.holdsText("abc") && w.fieldShows() == bullets(3));
+        press.kind = PrAppEventKind_PointerUp;
+        w.push(press);
+        w.frames(2);
+        CHECK(!w.holdsText("abc") && w.prUiFocusIsField());
+    }
     for (int i = 0; i < 3; ++i) {
         w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     }
@@ -947,6 +987,47 @@ void secretDialog(Window& w) {
     }
     CHECK(w.view.secretShown == 0);
     w.frames(30);
+}
+
+void storedVault(Window& w) {
+    // Drive the window with synthetic replies; this test never opens a live vault.
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(4);
+    bool bound = true;
+    w.host.secrets.activeVault = [&bound] {
+        return LinkSecrets::Binding{1, "fixture", bound ? "slot" : "other"};
+    };
+    const auto sent = w.link.sent.size();
+    w.type("/secrets");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(3);
+    CHECK(w.link.vaultAction == "names" && w.holdsText("EXAMPLE"));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(3);
+    CHECK(w.link.vaultAction == "show" && w.link.vaultName == "EXAMPLE");
+    CHECK(w.holdsText("Hold to reveal") && !w.holdsText("synthetic-popup-value"));
+    auto reveal = w.findPart(prLayoutTreeRoot(w.tree), "Hold to reveal");
+    CHECK(reveal != kPrLayoutNodeNone);
+    if (reveal != kPrLayoutNodeNone) {
+        const auto box = prLayoutRectToPx(prLayoutNodeBounds(w.tree, reveal, PrLayoutCoordinates_Viewport));
+        PrAppEvent e{};
+        e.pointer.position = {(box.left+box.right)/2, (box.top+box.bottom)/2};
+        e.pointer.primary = true;
+        e.pointer.type = PrAppPointerType_Mouse;
+        e.kind = PrAppEventKind_PointerDown;
+        w.push(e);
+        w.frames(2);
+        CHECK(w.holdsText("synthetic-popup-value"));
+        e.kind = PrAppEventKind_PointerUp;
+        w.push(e);
+        w.frames(2);
+        CHECK(!w.holdsText("synthetic-popup-value"));
+    }
+    bound = false;
+    w.frames(2);
+    CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty());
+    CHECK(w.link.sent.size() == sent);
+    w.host.secrets.activeVault = {};
 }
 
 // In-app sign-in (docs/secrets.md "Sign-in") over an AI's tab with a long history, the server on another machine
@@ -1082,6 +1163,7 @@ const Case kCases[] = {
         "needs one (Prax text_font.cpp matchFallback); nexus loads the faces ahead (font_prefetch.h), Prax has no way "
         "to match a kit's text fonts ahead or off the frame thread", 145},
     {"secret_dialog", secretDialog},
+    {"stored_vault", storedVault},
     {"sign_in", signIn},
     {"slow_ssh_link", slowSshLink},
 };

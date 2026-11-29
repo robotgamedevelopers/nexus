@@ -42,6 +42,12 @@ struct LinkPort {
     virtual ~LinkPort() = default;
     // The latest state; true if it changed since the last call that returned true. Never waits.
     virtual bool poll(LinkState* out) = 0;
+    // Private per-window vault channel. The caller supplies only the current
+    // binding. Values are never actions or part of the shared session state.
+    virtual bool startVault(sync::SessionId, const std::string&, const std::string&, const std::string&,
+                            const std::string&, sync::SecretValue) { return false; }
+    virtual void cancelVault() {}
+    virtual bool finishVault(sync::SecretValue&, bool&) { return false; }
     virtual void requestHistory(sync::SessionId, std::uint64_t, std::uint64_t) {}
     // An action for the server, in order. Never waits.
     virtual std::uint64_t send(sync::Action action) = 0;

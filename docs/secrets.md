@@ -29,7 +29,7 @@ below says what the binding covers, and what it does not yet.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
 4. A window shows a dialog for the oldest open request it has not answered, one at a time. A person pastes the value
-   into one window and presses Enter, or presses Escape to cancel.
+   into one window and presses Enter, or presses Escape to cancel. The field stays masked. Holding **Hold to reveal** previews the current entry inside the dialog until the person releases it.
 5. Enter sends the value up that window's actions to the server, once, and closes that window's dialog. Escape sends
    a cancel. Nothing is ever sent to another window.
 6. The server takes the first answer for an open request, against the request's state when it processes it. A value
@@ -241,6 +241,14 @@ that a window on the server's machine can sign in once this attempt ends, within
 the flow's 10-minute deadline (`docs/formats.md`). The code is never logged, never in a transcript, a state
 or a file; only `agy` keeps the login it makes, in the account's harness home
 (`models/SignInPaste.tla`, bound to `SignInDesk` by `tlc_signin_paste_trace_*`).
+
+When Studio offers a Google account page for Antigravity, the MacBook opens it directly in the default browser. Paste Google’s return code into the masked field on Emma’s tab. The field sends the code only to the enrollment the window owns. Its status and retry messages belong to the initiating session. Switching tabs hides that session’s field and notices, including when another tab uses the same account. An account switch in progress resumes when you return to its tab. Confirming or cancelling in another tab acts only on that tab’s switch.
+
+On macOS and Linux, a remote Codex or Antigravity sign-in offering a private helper page opens that page through SSH.
+The client uses its configured server destination and requires a trusted SSH host key. It binds only
+the matching IPv4 loopback port, waits for SSH to confirm the bind, and then opens the browser.
+The page path stays out of SSH arguments. Ending the flow, losing the connection, or locking the
+client closes the forward. An occupied port produces a retry message on the sign-in card.
 
 The server accepts a successful helper exit for the current flow only after it
 verifies the account's owner-only enrollment receipt. That receipt contains the

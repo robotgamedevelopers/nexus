@@ -12,6 +12,8 @@
 // by a writer thread (tab_order.h asyncStore). The client runs at 120 Hz with an 8.3 ms budget (AGENTS.md).
 
 #pragma once
+
+#include "signin_forward.h"
 #include <future>
 
 #include <cstdint>
@@ -32,7 +34,6 @@
 
 #include "hitch.h"
 #include "link_port.h"
-#include "login_preparation.h"
 #include "model.h"
 #include "sync/actions.h"
 #include "sync/client.h"
@@ -63,12 +64,22 @@ class LinkSignIn;
 // alone while it is typed, then in the one action that carries it to the server, which the link's thread hands to mosh
 // and which is wiped once the server has acknowledged it. Nothing here waits: submit and cancel hand the action to the
 // port.
+class LinkSignIn;
+
 class LinkSecrets : public Secrets {
 public:
     LinkPort* port = nullptr;
     sync::SecretPrompt prompt;
     LinkSignIn* signIn = nullptr;       // its code ask, when it has one, shows first
 
+    struct Binding {
+        sync::SessionId session{};
+        std::string ai, account;
+        bool operator==(const Binding&) const = default;
+    };
+    std::function<Binding()> activeVault;
+    bool openVault(std::string_view action, std::string_view name) override;
+    void closeVault();
     const SecretAsk* showing() override;
     std::string_view typed() override;
     void type(std::string_view text) override;
@@ -80,6 +91,12 @@ public:
     static constexpr std::uint64_t kCodeAsk = std::uint64_t{1} << 63;
 
 private:
+    SecretAsk vault_;
+    Binding binding_;
+    sync::SecretValue vaultValue_;
+    std::string operation_, vaultName_;
+    std::uint64_t generation_ = 0;
+    void fetchVault();
     SecretAsk shown_;
     bool code_ = false;                 // what showing() last gave is the sign-in code's ask
 };
@@ -102,6 +119,12 @@ public:
     std::function<void()> wake;         // post an app wake when the browser callback arrives, even while hidden
     // Where the gate comes from: a test seam; empty: a SignInGate.
     std::function<std::unique_ptr<SignInGate>(const sync::SignInTarget&)> openGate;
+    std::map<std::string, sync::SessionId> claimSessions;
+    std::string problemAccount;
+    bool ownsActiveSession(const std::string& account) const {
+        const auto found = claimSessions.find(account);
+        return found == claimSessions.end() || (activeTab && found->second == activeTab().first);
+    }
     std::string problem;                // the last gate's failure, for the view's problem line; cleared when shown
     // The active tab's session and account, for the code ask (empty account: no account tab). Unset: none.
     std::function<std::pair<sync::SessionId, std::string>()> activeTab;
@@ -111,11 +134,15 @@ public:
     // clears code_wanted in the very state that acknowledges it): the ask opens again, so the person can paste again.
     void received(const sync::Sessions& state);
     void lost();
+    std::function<std::unique_ptr<SignInForward>(const std::string&, std::uint16_t, bool, std::function<void()>)> forwardPage;
+    bool canOpenPage(std::string_view provider) const {
+        return loopback || (forwardPage && (provider == "codex" || provider == "antigravity"));
+    }
     // The overlay was shown: the window may claim one flow.
     void shown() { opener.shown(); }
     // The client lock locked the window (client_lock.h): the claim a show allowed is taken back, and no step runs (no
     // claim, no URL opened, no callback sent up) until it is unlocked; the owner's next show allows one again.
-    void lock() { locked = true; opener.hidden(); }
+    void lock() { locked = true; opener.hidden(); forwards_.clear(); wipeCode(); }
     void unlock() { locked = false; }
     bool locked = false;
     // One step: the gate's callback up, a gate gone with its flow closed, then the opener's next claim or open. None
@@ -125,6 +152,15 @@ public:
     void choose(const std::string& account);
     // Reopen an owned page on explicit retry. A page not opened yet is handled by step().
     std::string reopen(const sync::SignInOffer& offer);
+    const sync::SignInOffer* codeAsk() const;
+    const sync::SecretValue& typedCode() const { return typed_; }
+    void typeCode(std::string_view text);
+    void submitCode();
+    void dismissCode();
+    void askCodeAgain(std::uint64_t id);
+    bool codeSent(std::uint64_t id) const { return codeSent_.contains(id); }
+
+    std::function<std::pair<sync::SessionId, std::string>()> activeTab;
     bool gateOpen() const { return gate_ != nullptr; }
 
     // The paste of a vendor's code (sync/signin.h signsInByPastedCode; models/SignInPaste.tla Paste): the offer this
@@ -148,6 +184,13 @@ private:
     std::map<std::uint64_t, std::uint64_t> codeSent_;   // flow -> the action that sent its code; asked again only
                                                         // after the server refused it (received)
     std::set<std::uint64_t> codePutAway_;
+    void pollForward();
+    struct ForwardedPage {
+        std::unique_ptr<SignInForward> connection;
+        sync::SecretValue pendingUrl;
+        bool acknowledged = false;
+    };
+    std::map<std::uint64_t, ForwardedPage> forwards_;
     std::unique_ptr<SignInGate> gate_;
     std::uint64_t gateFlow_ = 0;
 };
@@ -259,6 +302,7 @@ struct FrameHost {
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.
     std::string dashboardUrl(const std::string& name) const;
+    std::string soundScope() const;
 
 private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
@@ -283,27 +327,24 @@ private:
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;
     LimitOffer currentLimit() const;
-    std::optional<std::pair<sync::SessionId, std::string>> signInSelection_;
-    std::map<std::string, std::uint64_t> pendingClaims_; // until the offer changes or this link ends
+    std::map<sync::SessionId, std::string> signInSelections_;
+    struct PendingClaim { std::uint64_t flow, action; };
+    sync::SessionId selectedSession() const;
+    std::map<sync::SessionId, std::string> signInFeedback_;
+    std::map<std::string, PendingClaim> pendingClaims_; // until the offer changes or this link ends
     // /login after preparation: the selected session/account waiting for verified enrollment.
-    std::optional<std::pair<sync::SessionId, std::string>> pendingLogin_;
-    std::uint64_t pendingLoginAction_ = 0;
-    struct LoginPreparationState {
-        sync::SessionId session;
-        std::string previous, target;
-        LoginPreparation machine;
-        std::uint64_t action = 0, noticeFrom = 0;
-        bool signedOut = false;
+    struct PendingLogin {
+        std::string account;
+        std::optional<std::string> switchFrom;
+        std::uint64_t action = 0;
     };
-    std::optional<LoginPreparationState> loginPreparation_;
-    void prepareLogin(bool browserConfirmed = false);
-    void enrollSelected(const std::string& account);
-    std::string logoutNext_;    // /logout: the account the AI moves to after, chosen as the dialog opened
+    std::map<sync::SessionId, PendingLogin> pendingLogins_;
     const sync::ServerAI* rosterOf(sync::SessionId session) const;
     std::optional<std::string> signInTarget() const;
-    std::uint64_t claimAccount(sync::SessionId session, const std::string& account);
-    void startLogin(const std::string& account);
+    std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai);
+    void startLogin(const std::string& account, bool select = false);
     void settleLogin();
+    void settleLogin(sync::SessionId id);
     void wireAccountMenu();
     const sync::AccountChoice* activeChoice() const;
     const sync::SignInOffer* offerFor(const std::string& account) const;
@@ -312,7 +353,7 @@ private:
     std::optional<AccountPicker> previewAccounts(int direction) const;
     void pickerCommand(const std::string& command);
     void chooseAccount(std::string account);
-    void setAccount(sync::SessionId session, const std::string& target);
+    void setAccount(sync::SessionId session, const std::string& target, const std::string& previous = {});
     bool activateSignIn();
     const sync::ServerAI* activeAccountRoster() const;
     void wire();

@@ -17,6 +17,9 @@
 @property(nonatomic) task_role_t previousRole;
 @property(nonatomic, strong) id quitMonitor;
 @property(nonatomic) BOOL yieldFocus;
+@property(nonatomic, weak) NSWindow* overlay;
+@property(nonatomic, copy) void (^hideOverlay)(void);
+- (void)otherApplicationActivated:(NSNotification*)notification;
 - (void)suspendFocus:(NSNotification*)notification;
 - (void)update:(NSNotification*)notification;
 @end
@@ -76,6 +79,13 @@
         }
     }
 }
+- (void)otherApplicationActivated:(NSNotification*)notification {
+    NSRunningApplication* other = notification.userInfo[NSWorkspaceApplicationKey];
+    if (!other || other.processIdentifier == NSRunningApplication.currentApplication.processIdentifier) return;
+    if (!self.overlay.isVisible || self.overlay.alphaValue <= 0) return;
+    self.yieldFocus = YES;
+    if (self.hideOverlay) self.hideOverlay();
+}
 - (void)suspendFocus:(NSNotification*)notification {
     (void)notification;
     self.yieldFocus = YES;
@@ -120,6 +130,10 @@ void trackForegroundPriority(const PrSurface& surface, const std::function<void(
     observer.enabled = enabled;
     if (hide) {
         auto hideOverlay = hide;
+        observer.overlay = window;
+        observer.hideOverlay = ^{ hideOverlay(); };
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:observer selector:@selector(otherApplicationActivated:)
+            name:NSWorkspaceDidActivateApplicationNotification object:nil];
         __weak NSWindow* overlayWindow = window;
         observer.quitMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
             handler:^NSEvent*(NSEvent* event) {

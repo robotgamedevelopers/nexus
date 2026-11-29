@@ -16,6 +16,11 @@ struct ChatRun {
     bool inlineCode = false;
 };
 
+struct ChatCell {
+    std::vector<ChatRun> runs;
+    PrKitTextAlign align = PrKitTextAlign_Start;
+};
+
 struct ChatParagraph {
     std::vector<ChatRun> runs;
     std::string marker;
@@ -24,6 +29,7 @@ struct ChatParagraph {
     // the server sends for it (reply_images.h), or as a line saying why not. Empty for text.
     std::string image;
     std::string alt;
+    std::vector<std::vector<ChatCell>> tableRows;
 };
 using ChatMarkdown = std::vector<ChatParagraph>;
 
