@@ -62,13 +62,27 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
 
+    # The window's record of reply images (src/reply_images.h), for ReplyImagesTrace.tla.
+    add_executable(reply_images_walk reply_images_walk.cpp)
+    target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
+    target_compile_options(reply_images_walk PRIVATE ${warnings})
+
     add_dependencies(model_checks trace_walk glide_walk overlay_walk strip_walk watch_walk account_menu_walk)
+    add_dependencies(model_checks reply_images_walk)
 endif()
 
 add_test(NAME model_unit COMMAND model_test)
 set_tests_properties(model_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+# What an image's bytes are, and the window's record of the images replies name (src/image_check.h, src/reply_images.h).
+add_executable(reply_images_test reply_images_test.cpp)
+target_link_libraries(reply_images_test PRIVATE nexus_reply_images)
+target_compile_options(reply_images_test PRIVATE ${warnings})
+add_test(NAME reply_images_unit COMMAND reply_images_test)
+set_tests_properties(reply_images_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_dependencies(model_checks reply_images_test)
 
 # tlc_test(<name> <module> <cfg> <expect> [PROPERTY p] [SEED s STEPS n AIS f] [FAULTY <fault>] [BOARDS b] [CHURN]
 #          [BOARDCHURN]
@@ -116,7 +130,7 @@ function(tlc_test name module cfg expect)
         return()
     endif()
     set(options SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN NIGHTLY LINKWALK LABEL OVERLAY WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK SECWALK
-        SIGNWALK PASTEWALK RECONNECTWALK DRIVERWALK DRIVERTESTS STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE)
+        SIGNWALK PASTEWALK RECONNECTWALK DRIVERWALK DRIVERTESTS STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE IMAGEWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
@@ -184,6 +198,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DSERVICEWALK=$<TARGET_FILE:service_process_functional>)
     elseif(T_PICKERTRACE)
         list(APPEND defs -DPICKERWALK=$<TARGET_FILE:account_picker_trace>)
+    elseif(T_IMAGEWALK)
+        list(APPEND defs -DIMAGEWALK=$<TARGET_FILE:reply_images_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PLUGINTRACE)
         list(APPEND defs -DWALK=$<TARGET_FILE:trace_walk> -DPLUGINTRACE=ON -DDATA=PluginTabTraceData)
     elseif(T_DRIVERWALK)
@@ -699,3 +715,18 @@ tlc_test(tlc_managed_service_overlap_rejected ManagedService witnesses/WManagedS
 tlc_test(tlc_managed_service_early_rejected ManagedService witnesses/WManagedServiceEarly.cfg action PROPERTY OnlyWhenDue)
 tlc_test(tlc_managed_service_lost_schedule_rejected ManagedService witnesses/WManagedServiceForget.cfg invariant PROPERTY OneRunPerInterval)
 tlc_test(tlc_managed_service_trace ManagedServiceTrace ManagedServiceTrace.cfg pass SERVICETRACE)
+
+# The window's record of reply images (src/reply_images.h, models/ReplyImages.tla): the spec, its reversed witnesses
+# (the bytes shown unchecked, the asks uncapped, an unreachable server asked for ever), the code's walks on three
+# seeds checked against it, and the walks of the broken code rejected.
+tlc_test(tlc_reply_images_spec ReplyImages ReplyImages.cfg pass)
+tlc_test(tlc_reply_images_no_recheck ReplyImages witnesses/WReplyImagesNoRecheck.cfg invariant PROPERTY ShownOnlyAllowed)
+tlc_test(tlc_reply_images_no_cap ReplyImages witnesses/WReplyImagesNoCap.cfg invariant PROPERTY InFlightBound)
+tlc_test(tlc_reply_images_endless_retry ReplyImages witnesses/WReplyImagesEndlessRetry.cfg liveness)
+foreach(seed 1 2 3)
+    tlc_test(tlc_reply_images_trace_${seed} ReplyImagesTrace ReplyImagesTrace.cfg pass IMAGEWALK SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault recheck cap retry)
+    tlc_test(tlc_reply_images_trace_faulty_${fault} ReplyImagesTrace ReplyImagesTrace.cfg invariant PROPERTY Matches
+             IMAGEWALK SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()

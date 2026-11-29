@@ -422,6 +422,41 @@ std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
 }
 
+bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
+    *scope = {};
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr) {
+        *why = "this server holds no session " + std::to_string(id);
+        return false;
+    }
+    const ResolvedDriver driver = resolve(id);
+    const Config c = config(id, driver);
+    if (!c.here) {
+        *why = "session " + std::to_string(id) + "'s AI works on another machine; its images are there";
+        return false;
+    }
+    if (driver.cwd.empty() || driver.cwd[0] != '/' || driver.cwd == "/") {
+        *why = driver.problem.empty() ? "session " + std::to_string(id) + " has no working directory to show images "
+            "from" : driver.problem;
+        return false;
+    }
+    scope->roots.push_back(driver.cwd);
+    scope->denied = homeDenied(options_.home);
+    for (const auto& d : keepsOut()) scope->denied.push_back(d);
+    // Another AI's directory inside this one is that AI's, not this session's.
+    if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr) {
+        const accounts::Instance* own = instanceOf(stored->info);
+        for (const auto& ai : registry->ais)
+            for (const auto& in : ai.instances) {
+                if (&in == own || in.dir == driver.cwd || in.dir.size() <= driver.cwd.size() + 1 ||
+                    in.dir.compare(0, driver.cwd.size() + 1, driver.cwd + "/") != 0) continue;
+                if (ai.name == stored->info.aiName) continue;   // this AI's own other instance
+                scope->denied.push_back(in.dir);
+            }
+    }
+    return true;
+}
+
 DriverTable Drivers::readDriverTable(std::string& problem) const {
     std::string text;
     if (options_.readTable) {

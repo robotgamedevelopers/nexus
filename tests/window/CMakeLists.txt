@@ -147,7 +147,7 @@ if(NEXUS_WINDOW)
     # made up, but text is set in the system's fonts, an outside service: so a functional test, not a unit test.
     add_executable(nexus_input_tests test_input.cpp)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_input_tests PRIVATE nexus_frame)
+    target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png)
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/window.cmake")

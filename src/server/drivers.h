@@ -39,6 +39,7 @@
 
 #include "driver/protocol.h"
 #include "server/driver_table.h"
+#include "server/reply_image.h"
 #include "server/supervisor.h"
 #include "sync/hub.h"
 
@@ -185,6 +186,12 @@ public:
     void hold() { holding_ = true; }
     void release(Millis now);
     bool holding() const { return holding_; }
+
+    // Where session `id`'s reply images may come from (server/reply_image.h, docs/policy.md "Images in replies"): its
+    // working directory on this machine, without the home's credential folders (homeDenied), ais.json's
+    // "limit_keeps_out" and every other AI instance's directory inside it. False, with why, for a session this server
+    // does not hold or whose directory is not here.
+    bool imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const;
 
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs

@@ -50,7 +50,7 @@ for line in sys.stdin:
         result = {
             "authMethods": [{"id": "cached_token"}] if not bad else [],
             "agentCapabilities": {
-                "promptCapabilities": {"embeddedContext": True},
+                "promptCapabilities": {"embeddedContext": True, "image": True},
                 "_meta": {"antigravity": {"systemPrompt": {"append": True}}},
             },
         }
@@ -116,8 +116,12 @@ for line in sys.stdin:
             check_context(parts[0]["resource"]["text"])
         if mode == "muse":
             check_context(parts[0]["text"])
-        prompt = parts[-1]["text"]
+        texts = [x["text"] for x in parts if x.get("type") == "text"]
+        prompt = texts[-1].split(" incoming/")[0]
         assert prompt in ("Example?", "hold")
+        # The pasted images given with the prompt, as the harness took them, and the text it read.
+        (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
+            x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
         scenario = home / "prompt-errors.json"
         if scenario.exists():

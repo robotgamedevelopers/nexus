@@ -104,9 +104,66 @@ public:
 
     std::uint64_t send(sync::Action action) override { return link_->send(std::move(action)); }
 
+    // `nexus-server reply-image <session> <path>` over the bootstrap's ssh, as a history page is asked, on a thread of
+    // its own (server/reply_image.h). Exit 0 is the bytes; 3 the server's refusal, its reason on standard error; 1 or
+    // 2 a server too old to know the command; anything else, the server not reached.
+    void requestImage(sync::SessionId session, const std::string& path) override {
+        ImageRef ref{session, path};
+        std::packaged_task fetch([b = bootstrap_, run = run_, ref]() mutable {
+            ImageFetch out{ref, ImageAnswer::Unreached, {}};
+            auto verb = std::find(b.command.begin(), b.command.end(), "new");
+            if (verb == b.command.end()) {
+                out.how = ImageAnswer::Refused;
+                out.payload = "the server command this window runs has no `new` to ask images in place of";
+                return out;
+            }
+            *verb = "reply-image";
+            b.command.insert(b.command.end(), {std::to_string(ref.session), ref.path});
+            b.client.clear();
+            auto result = run(bootstrapCommand(b), std::max(b.timeoutSeconds, 30));
+            auto line = result.err.substr(0, 400);
+            while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+            if (const auto cut = line.rfind('\n'); cut != std::string::npos) line = line.substr(cut + 1);
+            if (result.end == CommandResult::End::Exited && result.code == 0 && !result.out.empty()) {
+                out.how = ImageAnswer::Bytes;
+                out.payload = std::move(result.out);
+            } else if (result.end == CommandResult::End::Exited && result.code == 3) {
+                out.how = ImageAnswer::Refused;
+                out.payload = line;
+            } else if (result.end == CommandResult::End::Exited && (result.code == 1 || result.code == 2)) {
+                out.how = ImageAnswer::Refused;
+                out.payload = "the server's nexus-server sends no images (it is older than this window, or not "
+                    "running)" + (line.empty() ? std::string() : ": " + line);
+            } else {
+                out.payload = line;
+            }
+            return out;
+        });
+        ImageJob job;
+        job.result = fetch.get_future();
+        job.worker = std::async(std::launch::async, [fetch = std::move(fetch), wake = wake_]() mutable {
+            fetch();
+            if (wake) wake();
+        });
+        images_.push_back(std::move(job));
+    }
+
+    std::vector<ImageFetch> takeImages() override {
+        std::vector<ImageFetch> done;
+        for (auto it = images_.begin(); it != images_.end();) {
+            if (it->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                ++it;
+                continue;
+            }
+            done.push_back(it->result.get());
+            it = images_.erase(it);
+        }
+        return done;
+    }
+
     // Ends the link: mosh's shutdown, so the server ends this session (up to two seconds, at quit).
     ~ClientPort() override { stopping_->store(true); }
-    void close() { stopping_->store(true); pages_.clear(); link_.reset(); }
+    void close() { stopping_->store(true); pages_.clear(); images_.clear(); link_.reset(); }
 
 private:
     struct HistoryJob {
@@ -121,6 +178,11 @@ private:
     std::function<void()> wake_;
     CommandRunner run_;   // the link's (ClientLink::Options run)
     std::map<sync::SessionId, HistoryJob> pages_;
+    struct ImageJob {
+        std::future<ImageFetch> result;
+        std::future<void> worker;
+    };
+    std::vector<ImageJob> images_;
     ClientLink::Snapshot latest_;
     std::unique_ptr<ClientLink> link_;
 };

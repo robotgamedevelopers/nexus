@@ -1,7 +1,9 @@
 """Vendor session protocols. Each invocation owns one provider process and one Nexus turn."""
 
+import base64
 import re
 import secrets
+import stat
 import time
 import uuid
 import logging
@@ -99,6 +101,137 @@ def text(value):
     return {"type": "text", "text": value}
 
 
+# Images the person pasted (docs/driver-protocol.md "Pasted images"), as drivers/claude/src/images.ts reads them: each
+# `incoming/<24 hex>/<name>` the prompt names, from the real --cwd alone, a regular file of one name that is a PNG,
+# JPEG, GIF or WebP by its bytes, within the caps; the path stays in the text.
+INCOMING = re.compile(r"(?:^|[^A-Za-z0-9_./-])incoming/([0-9a-f]{24})/")
+IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
+IMAGE_SIDE = 8000
+IMAGE_COUNT = 20
+
+
+def image_type(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def image_extent(data, kind):
+    if kind == "image/png":
+        return (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")) if data[12:16] == b"IHDR" else None
+    if kind == "image/gif":
+        return (int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")) if len(data) >= 10 else None
+    if kind == "image/webp":
+        chunk = data[12:16]
+        if len(data) < 30:
+            return None
+        if chunk == b"VP8X":
+            return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+        if chunk == b"VP8 ":
+            return int.from_bytes(data[26:28], "little") & 0x3FFF, int.from_bytes(data[28:30], "little") & 0x3FFF
+        if chunk == b"VP8L" and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        return None
+    at = 2
+    while at + 4 <= len(data):
+        if data[at] != 0xFF:
+            return None
+        marker = data[at + 1]
+        if marker == 0xFF:
+            at += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            at += 2
+            continue
+        if marker in (0xD9, 0xDA):
+            return None
+        length = int.from_bytes(data[at + 2 : at + 4], "big")
+        if length < 2:
+            return None
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return (int.from_bytes(data[at + 7 : at + 9], "big"), int.from_bytes(data[at + 5 : at + 7], "big")) \
+                if at + 9 <= len(data) else None
+        at += 2 + length
+    return None
+
+
+def pasted_images(prompt, cwd):
+    """[(relative path, media type, bytes)] of the images to give with `prompt`, and why each other pasted image is not."""
+    images, refused = [], []
+    try:
+        root = Path(cwd).resolve(strict=True)
+    except OSError:
+        return images, refused
+    starts = {}
+    for m in INCOMING.finditer(prompt):
+        starts.setdefault(m.group(1), []).append(m.start() + m.group(0).index("incoming/"))
+    named = []
+    for hex_name, at in starts.items():
+        folder = root / "incoming" / hex_name
+        try:
+            if folder.is_symlink() or not folder.is_dir() or folder.resolve(strict=True) != folder:
+                continue
+            names = sorted(p.name for p in folder.iterdir())
+        except OSError:
+            continue
+        for name in names:
+            relative = f"incoming/{hex_name}/{name}"
+            where = [s for s in at if prompt.startswith(relative, s)]
+            if not name.startswith(".") and where:
+                named.append((where[0], relative, folder / name))
+    for _, relative, path in sorted(named):
+        try:
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                continue
+            with open(path, "rb") as f:
+                data = f.read(IMAGE_BYTES + 1)
+        except OSError:
+            continue
+        kind = image_type(data)
+        if kind is None:
+            continue
+        if st.st_size > IMAGE_BYTES:
+            refused.append(f"{relative} is {st.st_size} bytes, past the {IMAGE_BYTES} an image may be")
+            continue
+        size = image_extent(data, kind)
+        if not size or not size[0] or not size[1]:
+            refused.append(f"{relative} is a damaged {kind[6:].upper()}: no size could be read")
+        elif max(size) > IMAGE_SIDE:
+            refused.append(f"{relative} is {size[0]} x {size[1]} pixels, past the {IMAGE_SIDE} a side an image may be")
+        elif len(images) >= IMAGE_COUNT:
+            refused.append(f"{relative} is past the {IMAGE_COUNT} images one prompt gives")
+        else:
+            images.append((relative, kind, data))
+    return images, refused
+
+
+def with_images(turn, takes_images):
+    """The prompt's text, with a line for each pasted image not given as one; and the images to give. Each one not
+    given is also told to the person, as a notice (an error line with no turn)."""
+    images, refused = pasted_images(turn.prompt, turn.args.cwd)
+    if images and not takes_images:
+        refused += [f"{relative}: this harness takes no images from nexus" for relative, _, _ in images]
+        images = []
+    for why in refused:
+        emit_notice(f"A pasted image was not given to {turn.harness} as an image: {why}.")
+    notes = "".join(
+        f"\n(nexus: {why}; it was not attached as an image. Open the file to see it.)" for why in refused)
+    return turn.prompt + ("\n" + notes if notes else ""), images
+
+
+def emit_notice(cause):
+    from .driver import emit
+    emit("error", code="other", cause=cause, fix="The AI was told the file's path; paste a smaller image to have it seen as one.")
+
+
 async def session(call, fresh, resume, session_id, notify):
     if session_id:
         try:
@@ -172,7 +305,9 @@ async def codex(rpc, turn):
     ):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
-    opts = {"threadId": sid, "input": [text(turn.prompt)]}
+    prompt, images = with_images(turn, True)
+    opts = {"threadId": sid, "input": [text(prompt)] + [
+        {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
     if turn.effort:
         opts["effort"] = turn.effort
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
@@ -317,7 +452,9 @@ async def acp(rpc, turn):
         await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
-    parts = [text(turn.prompt)]
+    prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
+    parts = [text(prompt)] + [
+        {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
     if turn.harness == "grok":
         parts.insert(
             0,
@@ -395,7 +532,7 @@ async def muse(rpc, turn):
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
-        "input": [text(turn.instructions + "\n\n"), text(turn.prompt)],
+        "input": [text(turn.instructions + "\n\n"), text(with_images(turn, False)[0])],
         "displayText": turn.prompt,
     }
     if turn.effort:

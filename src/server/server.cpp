@@ -909,6 +909,26 @@ void Server::control(int fd) {
             writeAll(fd, "OK\n");
         return;
     }
+    // `nexus-server reply-image`'s question (replyImageCommand): where session N's reply images may come from. The
+    // server answers with the places alone; the command, a process of its own, reads the file, off this loop.
+    if (request.starts_with("reply-image-scope ")) {
+        const std::string digits = request.substr(18);
+        if (digits.empty() || digits.size() > 20 || digits.find_first_not_of("0123456789") != std::string::npos) {
+            writeAll(fd, "ERROR the session is not a number\n");
+            return;
+        }
+        ImageScope scope;
+        std::string why;
+        if (!drivers_ || !drivers_->imageScope(std::stoull(digits), &scope, &why)) {
+            writeAll(fd, "ERROR " + (why.empty() ? std::string("the server runs no drivers") : why) + "\n");
+            return;
+        }
+        std::string reply = "OK\n";
+        for (const auto& r : scope.roots) reply += "root " + r + "\n";
+        for (const auto& d : scope.denied) reply += "deny " + d + "\n";
+        writeAll(fd, reply + "END\n");
+        return;
+    }
     if (request.starts_with("history-page ")) {
         std::istringstream fields(request.substr(13));
         std::uint64_t id, epoch, first;
@@ -2053,6 +2073,50 @@ int historyCommand(const Paths& p, const std::vector<std::string>& args) {
     }
     close(fd);
     return ok && n == 0 && bytes ? 0 : 1;
+}
+
+// `nexus-server reply-image <session> <path>`, run by a window over ssh (link/client_port.h requestImage): the image a
+// reply of that session names, its bytes alone on standard output, exit 0. Refused (server/reply_image.h), the reason
+// on one line of standard error and exit 3; the window shows the reason where the image would be.
+int replyImageCommand(const Paths& p, const std::vector<std::string>& args) {
+    const auto refuse = [](const std::string& why) {
+        std::string line = why.substr(0, 400);
+        for (char& c : line) if (static_cast<unsigned char>(c) < 32) c = ' ';
+        std::fprintf(stderr, "%s\n", line.c_str());
+        return 3;
+    };
+    if (args.size() != 2 || args[0].empty() || args[0].size() > 20 ||
+            args[0].find_first_not_of("0123456789") != std::string::npos) {
+        std::fprintf(stderr, "usage: nexus-server reply-image <session> <absolute path> [--dir DIR]\n");
+        return 2;
+    }
+    std::string why;
+    if (!replyImagePathShape(args[1], &why)) return refuse(why);
+    const int fd = connectControl(p.socket);
+    if (fd < 0) return refuse("nexus-server is not running, so no image can be shown");
+    std::string reply;
+    if (writeAll(fd, "reply-image-scope " + args[0] + "\n")) {
+        char buf[4096];
+        ssize_t n = 0;
+        while (reply.size() <= 256 * 1024 && (n = read(fd, buf, sizeof buf)) > 0) reply.append(buf, static_cast<std::size_t>(n));
+    }
+    close(fd);
+    ImageScope scope;
+    std::istringstream lines(reply);
+    std::string line;
+    bool ok = false, ended = false;
+    while (std::getline(lines, line)) {
+        if (line.starts_with("ERROR ")) return refuse(line.substr(6));
+        if (line == "OK") ok = true;
+        else if (ok && line.starts_with("root ")) scope.roots.push_back(line.substr(5));
+        else if (ok && line.starts_with("deny ")) scope.denied.push_back(line.substr(5));
+        else if (ok && line == "END") { ended = true; break; }
+    }
+    if (!ok || !ended) return refuse("nexus-server did not say where the session's images may come from");
+    std::string bytes;
+    ImageFacts facts;
+    if (!readReplyImage(scope, args[1], &bytes, &facts, &why)) return refuse(why);
+    return std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size() && std::fflush(stdout) == 0 ? 0 : 1;
 }
 
 int storeCommand(const Paths& p, const std::vector<std::string>& args) {
