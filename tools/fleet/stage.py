@@ -1,4 +1,4 @@
-"""Build the self-contained fleet controller in STAGE/fleet. Build inputs are never needed at runtime."""
+"""Build the self-contained fleet controller in STAGE/drivers/fleet. Build inputs are never needed at runtime."""
 import argparse
 import hashlib
 import io
@@ -16,7 +16,8 @@ PREFIX = "cmd/nova-fleet/"
 def stage(args):
     if hashlib.sha256(args.collections.read_bytes()).hexdigest() != COLLECTIONS_SHA:
         raise ValueError("expected the pinned ansible 14.6.0 wheel")
-    args.stage.mkdir(exist_ok=True, parents=True)
+    dest_dir = args.stage/"drivers"
+    dest_dir.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.stage) as temp:
         base = Path(temp)/"fleet"
         base.mkdir()
@@ -50,7 +51,7 @@ def stage(args):
             shutil.rmtree(cache)
         (base/"ansible.cfg").write_text("[defaults]\nretry_files_enabled=False\n")
         (base/"inventory.ini").write_text("[bench]\npreview ansible_connection=local\n[runner]\npreview\n[services]\npreview\n[windows]\nwin-preview ansible_connection=local\n")
-        base.rename(args.stage/"fleet")
+        base.rename(dest_dir/"fleet")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
