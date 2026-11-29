@@ -327,6 +327,10 @@ struct View {
                                                 // server, a stop action for the server to decide); unset, nothing
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
     // (sync/mirror.h Mirror::open), shown after the transcript as it grows; null or empty for none. Unset: none.
+    // Chords the platform takes ahead of the view's keys and hands over for the next round, as if pressed then
+    // (key_forward.h: macOS never gives the view a keyDown for Command-Escape). Matched against the shortcuts like a
+    // captured key, under the same modal rules, and cleared each round.
+    std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
     std::function<const std::string*(std::size_t id)> growing;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
     std::function<CursorState(std::size_t id)> cursor;

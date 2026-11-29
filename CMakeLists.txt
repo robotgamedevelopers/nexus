@@ -589,11 +589,11 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
     # The app: on macOS a real bundle, nexus.app; on Windows a GUI program (no console window opens at launch, so
     # launch shows nothing), which still starts at main(). The system's part of the overlay is src/platform.h.
     if(APPLE)
-        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm)
+        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm src/key_forward_mac.mm)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
-        set_source_files_properties(src/platform_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/platform_mac.mm src/key_forward_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_source_files_properties(src/lock_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication")
         # The app's name is nexus: the bundle's name and display name (cmake/Info.plist.in, CMake's
