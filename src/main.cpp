@@ -318,6 +318,9 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
 #if NEXUS_MACOS
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
+#else
+        (void)hadKeyboard;
+        (void)handOff;
 #endif
         return;
     }

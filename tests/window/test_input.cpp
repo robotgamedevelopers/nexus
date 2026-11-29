@@ -1818,7 +1818,8 @@ void promptShowsLinksAsTyped() {
         const auto r = prLayoutRectToPx(box);
         const PrVec2 at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
         // As the window routes it: to the host first, and to Prax if the host leaves it.
-        for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        const PrAppEventKind kinds[] = {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp};
+        for (auto kind : kinds) {
             const auto e = pointerEvent(kind, at);
             if (!host.event(e)) h.push(e);
             h.frame();
