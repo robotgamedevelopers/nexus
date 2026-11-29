@@ -179,7 +179,7 @@ if(NOT WIN32)
                  stop_hammered account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
-                 instance_dir instance_elsewhere instance_moved
+                 instance_dir image_scope instance_elsewhere instance_moved
                  instance_default instance_removed held secret_ask secret_sign_in secret_leak_witness)
         add_test(NAME ais_functional_${case} COMMAND drivers_functional $<TARGET_FILE:nexus_fake_driver>
                  ${CMAKE_CURRENT_BINARY_DIR}/ais-${case} ${case})
@@ -361,6 +361,13 @@ foreach(group sha manifest evidence formats names prune program)
 endforeach()
 
 if(NOT WIN32)
+    # Reading the image a reply names (src/server/reply_image.h) on real files: every way out of the root refused.
+    add_executable(reply_image_functional reply_image_functional.cpp)
+    target_link_libraries(reply_image_functional PRIVATE nexus_drivers)
+    target_compile_options(reply_image_functional PRIVATE ${warnings})
+    add_test(NAME reply_image_functional COMMAND reply_image_functional ${CMAKE_CURRENT_BINARY_DIR}/reply-image)
+    set_tests_properties(reply_image_functional PROPERTIES LABELS functional TIMEOUT 60)
+
     add_executable(builds_functional builds_functional.cpp)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})

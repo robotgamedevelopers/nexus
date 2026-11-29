@@ -268,10 +268,11 @@ if(NEXUS_SERVER_PARTS)
 
     # The AIs' driver processes in nexus-server's poll loop (src/server/drivers.h), over the supervisor. POSIX
     # (poll, process ids), like the rest of nexus-server.
-    add_library(nexus_drivers STATIC src/server/drivers.cpp)
+    # With the reading of the images a reply names (src/server/reply_image.h), from where its session's AI reads.
+    add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images)
 
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
@@ -337,6 +338,12 @@ add_library(nexus_hitch STATIC src/hitch.cpp)
 target_include_directories(nexus_hitch PUBLIC src)
 target_compile_options(nexus_hitch PRIVATE ${NEXUS_WARNINGS})
 
+# The images a reply names (src/image_check.h, src/reply_images.h): what their bytes are, and the window's record of
+# each one it asked the server for, shown or refused. No OS, no time, no Prax, so the model job builds its trace alone.
+add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp)
+target_include_directories(nexus_reply_images PUBLIC src)
+target_compile_options(nexus_reply_images PRIVATE ${NEXUS_WARNINGS})
+
 # The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
 # Prax, so that the model job builds its trace walk alone.
 add_library(nexus_scroll STATIC src/scroll_glide.cpp)
@@ -381,8 +388,8 @@ if(NEXUS_WINDOW)
     add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp)
     target_include_directories(nexus_view PUBLIC src)
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch
-        prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+    target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
+        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
     add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)

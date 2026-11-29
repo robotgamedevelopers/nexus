@@ -19,6 +19,7 @@
 
 import type { VerifiedLogin } from './verified.js';
 import { randomUUID } from 'node:crypto';
+import { promptImages, promptText, type ImageBlock, type ImageFiles } from './images.js';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
@@ -142,6 +143,8 @@ export interface Host {
     startHarness(start: HarnessStart): Harness;
     newSessionId(): string;
     refreshCredential?(): Promise<'same' | 'changed' | 'sign-in' | 'unavailable'>;
+    /** Where a prompt's pasted images are read from (images.ts); absent: the real files. */
+    files?: ImageFiles;
     /** A step of the turn's state machine and the state after it (models/ClaudeDriver.tla); only tests listen. */
     step?(op: string, args: StepArgs, state: DriverState): void;
 }
@@ -298,8 +301,9 @@ class Prompts implements AsyncIterable<SDKUserMessage> {
     }
 
     /** Queues a prompt for the query; the message returned is the handle withdraw() takes. */
-    push(text: string): SDKUserMessage {
-        const m: SDKUserMessage = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null };
+    push(text: string, images: readonly ImageBlock[] = []): SDKUserMessage {
+        const content = images.length === 0 ? text : [{ type: 'text' as const, text }, ...images];
+        const m: SDKUserMessage = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null };
         this.pending.push(m);
         this.wake?.();
         return m;
@@ -1033,7 +1037,12 @@ export class Driver {
                 continue;
             }
             t.applying = false;
-            t.message = this.prompts.push(t.prompt);
+            // The images the person pasted go with the prompt as images; one Claude cannot take is said in the text
+            // to the AI, and to the person as a notice (images.ts).
+            const images = promptImages(t.prompt, this.args.cwd, this.host.files);
+            for (const why of images.refused)
+                this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path; paste a smaller image to have it seen as one', 'other');
+            t.message = this.prompts.push(promptText(t.prompt, images), images.blocks);
             t.pushed = true;
             this.record('push');
             return;

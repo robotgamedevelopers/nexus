@@ -70,6 +70,18 @@ session. It answers with `bus-result` carrying the same nonce, a `receipt` on su
 refusal. Retrying the same delivery with the original nonce returns the same receipt. A reply must
 name a receipt held by the replying conversation and address the original sender. Nexus delivers it to that sender’s original conversation.
 
+## Pasted images
+
+A prompt can name images the person pasted: the window uploads each before it sends the prompt, and the prompt holds
+its path relative to `--cwd`, `incoming/<24 lowercase hex digits>/<name>` (docs/policy.md). The protocol carries the
+path alone, never the bytes. A driver whose harness takes images reads each such path the prompt names, from inside
+the real `--cwd` only (not through a symlink, a regular file of one name), and gives each that is a PNG, JPEG, GIF or
+WebP by its magic bytes to the harness as an image with the prompt, keeping the path in the prompt's text. One it
+does not give (past its harness's size, side or count, damaged, or a harness that takes none) it names in the prompt's
+text with the reason, and tells the person with an `error` without a `turn` (code `other`), which the server shows as
+a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/nexus_rpc/backends.py`) take at most
+20 images of at most 3.75 MiB and 8000 pixels a side. Nothing in the protocol changes, and the version stays 1.
+
 ## Server to driver
 
 | kind | fields | meaning |

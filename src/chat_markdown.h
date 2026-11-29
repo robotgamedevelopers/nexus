@@ -20,6 +20,10 @@ struct ChatParagraph {
     std::vector<ChatRun> runs;
     std::string marker;
     size_t depth = 0, ancestorColumns = 0, markerColumns = 0;
+    // An image the AI named by its absolute path (`![alt](/dir/file.png)`): a paragraph of its own, drawn as the image
+    // the server sends for it (reply_images.h), or as a line saying why not. Empty for text.
+    std::string image;
+    std::string alt;
 };
 using ChatMarkdown = std::vector<ChatParagraph>;
 

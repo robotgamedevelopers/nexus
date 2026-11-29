@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import json
 import os
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime
+from nexus_rpc import account_runtime, backends
 
 HERE = Path(__file__).resolve().parent
 HARNESSES = ("codex", "antigravity", "grok", "muse")
@@ -330,6 +331,43 @@ class Protocol(unittest.TestCase):
                     pass
                 self.assertEqual(event["outcome"], "stopped")
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_pasted_images_reach_the_harness(self):
+        # A 1 x 1 PNG as the window encodes a pasted one, uploaded by nexus-receive into the session's incoming folder.
+        png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
+                            "f8cfc000000301010018dd8db00000000049454e44ae426082")
+        shown, big = "ab" * 12, "cd" * 12
+        for h in HARNESSES:
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                root = account.parents[4]
+                for folder, name, data in ((shown, "pasted-image.png", png),
+                                           (big, "huge.png", png + bytes(backends.IMAGE_BYTES)),
+                                           ("ef" * 12, "notes.txt", b"a pasted text, left as its path")):
+                    (root / "workspace" / "incoming" / folder).mkdir(parents=True)
+                    (root / "workspace" / "incoming" / folder / name).write_bytes(data)
+                (root / "workspace" / "incoming" / ("01" * 12)).symlink_to(root / "workspace" / "incoming" / shown)
+                prompt = (f"Example? incoming/{shown}/pasted-image.png incoming/{big}/huge.png "
+                          f"incoming/{'ef' * 12}/notes.txt incoming/{'01' * 12}/pasted-image.png")
+                self.send(p, "send", turn=5, prompt=prompt)
+                events = []
+                while not events or events[-1]["kind"] != "done":
+                    events.append(self.read(p))
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                seen = json.loads(next(root.rglob("images.json")).read_text())
+                b64 = base64.b64encode(png).decode("ascii")
+                notices = [e["cause"] for e in events if e["kind"] == "error"]
+                self.assertTrue(all("turn" not in e for e in events if e["kind"] == "error"))
+                self.assertTrue(any(f"incoming/{big}/huge.png is " in n for n in notices), notices)
+                self.assertIn(f"(nexus: incoming/{big}/huge.png is ", seen["text"])
+                self.assertTrue(seen["text"].startswith(prompt))
+                if h == "muse":
+                    self.assertEqual(seen["images"], [])
+                    self.assertTrue(any("takes no images" in n for n in notices), notices)
+                elif h == "codex":
+                    self.assertEqual(seen["images"], [f"data:image/png;base64,{b64}"])
+                else:
+                    self.assertEqual(seen["images"], [f"image/png;{b64}"])
+
 
 
 class AccountFiles(unittest.TestCase):

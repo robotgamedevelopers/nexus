@@ -5,6 +5,7 @@
 import { Driver, type Arguments, type DriverState, type HarnessStart, type Host, type StepArgs } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
 import { FakeHarness } from '../fake-harness.js';
+import type { ImageFiles } from '../../src/images.js';
 import { Trace, writeTraceModule } from '../trace.js';
 
 const hosts: TestHost[] = [];
@@ -22,6 +23,13 @@ export class TestHost implements Host {
     readonly logs: string[] = [];
     readonly harnesses: FakeHarness[] = [];
     exitCode: number | undefined;
+    /** The files a prompt's pasted images are read from (src/images.ts): none, unless a test gives some. */
+    files: ImageFiles = {
+        realpath: () => { throw new Error('no files in a unit test'); },
+        lstat: () => { throw new Error('no files in a unit test'); },
+        readdir: () => [],
+        read: () => { throw new Error('no files in a unit test'); },
+    };
     readonly trace = new Trace();
     /** Why this test's trace is not checked against the model: it goes where the model does not (a line the driver
      * refuses, a setting Claude refuses, a model Claude cannot run). */

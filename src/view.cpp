@@ -13,6 +13,10 @@
 #include "pr/kit_choice.h"
 #include "pr/kit_button.h"
 #include "pr/kit_icon.h"
+#include "pr/kit_image.h"
+#include "pr/image_select.h"
+#include "pr/image_texture_source.h"
+#include "pr/compress_select.h"
 #include "pr/kit_input.h"
 #include "pr/kit_menu.h"
 #include "pr/kit_text.h"
@@ -560,6 +564,14 @@ PrStringView sv(std::string_view s) {
 
 // The kit's id of the tab each strip holds but no round declares (syncTabs).
 constexpr uint64_t kNoTab = ~uint64_t(0);
+
+// The codecs reply images decode with: made once and kept for the life of the process, since the layout tree keeps each
+// picture (and so its codec) as long as it draws it, which can be past any one view.
+const PrImageCodecSet* replyImageCodecs() {
+    static const PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    static const PrImageCodecSet* images = compress ? prImageCodecSetCreateDefault(compress) : nullptr;
+    return images;
+}
 
 PrKitTextStyle textStyle(PrKitTextRole role, PrKitTone tone, PrKitTextAlign align = PrKitTextAlign_Start) {
     return PrKitTextStyle{.role = role, .tone = tone, .wrap = PrKitWrap_Auto, .align = align, .preserve = true};
@@ -1512,8 +1524,70 @@ struct Builder {
         });
     }
 
+    // An image a reply names by its path (reply_images.h): the picture the server sent, or one line in the notice's
+    // tone that says what it waits for or why it is not shown; never nothing.
+    void replyImage(PrLayoutNode parent, const Tab& tab, const ChatParagraph& paragraph, std::size_t index) {
+        auto line = [&](const std::string& text, PrKitTone tone) {
+            auto appearance = textStyle(PrKitTextRole_BodySmall, tone);
+            appearance.wrap = PrKitWrap_Wrap;
+            view.selection.paragraph(label(parent, text, appearance),
+                prColor16FromColor(faded(rgb(look.prompt.selection), 0.65f)));
+        };
+        const std::string named = paragraph.alt.empty() ? paragraph.image : paragraph.alt + " (" + paragraph.image + ")";
+        if (index >= ReplyImages::kMaxPerMessage) {
+            if (index == ReplyImages::kMaxPerMessage)
+                line("[More images not shown: one reply shows at most " +
+                    std::to_string(ReplyImages::kMaxPerMessage) + ".]", kNoticeTone);
+            return;
+        }
+        const std::uint64_t session = view.sessionOf ? view.sessionOf(tab) : 0;
+        if (session == 0) {
+            line("[Image not shown: " + named + ": this tab has no session yet.]", kNoticeTone);
+            return;
+        }
+        const ImageRef ref{session, paragraph.image};
+        const ImageSlot& slot = view.images.want(ref, view.imageFrame);
+        if (slot.state == ImageState::Wanted || slot.state == ImageState::Fetching) {
+            line("[Image " + named + ": asking the server for it.]", kStatusTone);
+            return;
+        }
+        if (slot.state == ImageState::Refused) {
+            line("[Image not shown: " + named + ": " + slot.why + ".]", kNoticeTone);
+            return;
+        }
+        auto& picture = view.pictures[ref];
+        if (picture.source == nullptr && picture.error.empty()) {
+            const PrImageCodecSet* codecs = replyImageCodecs();
+            const PrTextureSource* source = nullptr;
+            const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
+                {reinterpret_cast<const uint8_t*>(slot.bytes->data()), slot.bytes->size()}, codecs,
+                nullptr, PrImageTextureColor_Srgb, &source) : PrStatus_NotSupported;
+            if (status == PrStatus_Ok && source != nullptr) picture.source = source;
+            else picture.error = "it did not decode (" + [&] { const auto n = prStatusName(status); return std::string(n.data, n.size); }() + ")";
+        }
+        if (picture.source == nullptr) {
+            line("[Image not shown: " + named + ": " + picture.error + ".]", kNoticeTone);
+            return;
+        }
+        // At most 640 by 480 (at the text scale), its ratio kept, never wider than the reply.
+        const float s = k();
+        float w = std::min(float(slot.facts.width), 640 * s);
+        float h = w * float(slot.facts.height) / float(slot.facts.width);
+        if (h > 480 * s) {
+            h = 480 * s;
+            w = h * float(slot.facts.width) / float(slot.facts.height);
+        }
+        PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = PrKitAlign_Start};
+        style.place.width = prKitPx(std::max(w, 1.0f));
+        style.place.height = prKitPx(std::max(h, 1.0f));
+        style.place.maxWidth = prKitPercent(100);
+        style.place.flex = PrKitFlex_Fixed;
+        prKitImage(kit, parent, {.key = prHashMixKeys(std::hash<std::string>{}(paragraph.image), session),
+            .image = picture.source}, style);
+    }
+
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
-            const View::GlyphTrail* trail = nullptr) {
+            const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr) {
         const auto& style = look.transcriptStyle;
         const auto tone = speaker == EntryKind::Person ? kPersonTone : kChatTone;
         std::optional<unsigned> sourceInk;
@@ -1544,7 +1618,19 @@ struct Builder {
         const auto column = element(parent, Part::Paragraphs);
         PrLayoutNode list = kPrLayoutNodeNone;
         size_t sourceOffset = 0;
+        std::size_t images = 0;
         for (const auto& paragraph : paragraphs) {
+            if (!paragraph.image.empty()) {
+                list = kPrLayoutNodeNone;
+                if (speaker == EntryKind::AI && tab != nullptr) {
+                    replyImage(column, *tab, paragraph, images++);
+                } else {
+                    // Only an AI's own reply shows an image: anyone else's path stays words.
+                    const auto shown = (paragraph.alt.empty() ? std::string() : paragraph.alt + " ") + "(" + paragraph.image + ")";
+                    select(plainLabel(label(column, shown, body)));
+                }
+                continue;
+            }
             const auto em = kit->theme.types[PrKitTextRole_Body].size;
             auto row = column;
             if (paragraph.depth) {
@@ -1707,7 +1793,7 @@ struct Builder {
                     const bool justClosed = e.kind == EntryKind::AI && reply.tab == tab.id &&
                         reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
-                    message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr);
+                    message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, &tab);
                 }
                 return entry;
             }
@@ -1805,7 +1891,7 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
-            message(assistantMessage(element(column, Part::ReplyRow), tab), *growing, EntryKind::AI, 1, &reply);
+            message(assistantMessage(element(column, Part::ReplyRow), tab), *growing, EntryKind::AI, 1, &reply, &tab);
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (view.helpTab == tab.id)
@@ -3336,6 +3422,21 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
+}
+
+} // namespace nexus
+
+namespace nexus {
+
+void View::dropImage(const ImageRef& ref) {
+    const auto it = pictures.find(ref);
+    if (it == pictures.end()) return;
+    prTextureSourceRelease(it->second.source);
+    pictures.erase(it);
+}
+
+View::~View() {
+    for (auto& [ref, picture] : pictures) prTextureSourceRelease(picture.source);
 }
 
 } // namespace nexus

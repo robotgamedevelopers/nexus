@@ -63,6 +63,8 @@
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down
 #   GO          with TSWALK: a go command, 1.21 or newer
+#   IMAGEWALK   optional, in place of WALK: tests/model's reply_images_walk; it is run first and writes
+#               ReplyImagesTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of recheck, cap, retry
 #   NOCHECK_DEADLOCK  optional: ON passes -deadlock (TLC then does not report deadlock)
 #   WORKERS     optional: TLC's worker count (-workers), 2 unless given
 #   CAP         optional: the cap on the TLC run in seconds, 60 unless given; 0 for none (NEXUS_TLC_UNCAPPED)
@@ -443,6 +445,18 @@ elseif(DEFINED SERVICEWALK)
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "managed service trace failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED IMAGEWALK AND NOT "${IMAGEWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}" "${WORK}/ReplyImagesTraceData.tla")
+    if(FAULTY STREQUAL "recheck" OR FAULTY STREQUAL "cap" OR FAULTY STREQUAL "retry")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not recheck, cap or retry")
+    endif()
+    execute_process(COMMAND "${IMAGEWALK}" ${walk_args}
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "reply_images_walk failed (${walk_rc}): ${walk_out}")
     endif()
 elseif(DEFINED PICKERWALK)
     set(walk_args "${WORK}/AccountPickerTraceData.tla")

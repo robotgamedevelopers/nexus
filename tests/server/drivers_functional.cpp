@@ -1565,6 +1565,31 @@ void instanceDir(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(has(readFile(dir + "/starts.log"), "cwd=" + dir + "/checkout\n"));
 }
 
+// Where a session's reply images may come from (server/reply_image.h): its instance's directory, without the home's
+// credential folders, ais.json's "limit_keeps_out" and another AI's directory inside it; nowhere for a session the
+// server does not hold or whose instance is on another machine.
+void imageScope(Server& s, const std::string& dir, const std::string& fake) {
+    std::filesystem::create_directories(dir + "/checkout/bo");
+    const accounts::Instance here{"here", "testhost", dir + "/checkout"};
+    setUpInstance(s, dir, fake, kHello, here);
+    accounts::Registry r = withInstance(here);
+    r.ais.push_back({"bo", {"a1"}, "a1", {accounts::Instance{"b", "testhost", dir + "/checkout/bo"}}});
+    r.keepsOut = {dir + "/checkout/private"};
+    s.hub->useAccounts(r, nullptr);
+    ImageScope scope;
+    std::string why;
+    CHECK(s.drivers->imageScope(kAda, &scope, &why));
+    CHECK(scope.roots == std::vector<std::string>{dir + "/checkout"});
+    const auto denied = [&](const std::string& d) {
+        return std::find(scope.denied.begin(), scope.denied.end(), d) != scope.denied.end();
+    };
+    CHECK(denied(dir + "/checkout/bo") && denied(dir + "/checkout/private"));
+    CHECK(denied(dir + "/.ssh") && denied(dir + "/.nexus") && denied(dir + "/Library") && denied(dir + "/.config"));
+    CHECK(!s.drivers->imageScope(99, &scope, &why) && has(why, "holds no session 99"));
+    s.hub->useAccounts(withInstance({"here", "macbook", dir + "/checkout"}), nullptr);
+    CHECK(!s.drivers->imageScope(kAda, &scope, &why) && has(why, "another machine"));
+}
+
 // A session's instance on another machine: no driver starts here yet, and the session is told so.
 void instanceElsewhere(Server& s, const std::string& dir, const std::string& fake) {
     setUpInstance(s, dir, fake, "count-starts " + dir + "/starts\n" + std::string(kHello) + "send\n"
@@ -2009,7 +2034,7 @@ int main(int argc, char** argv) {
                 {"ai_removed_starting", aiRemovedStarting}, {"ai_back_before_stop", aiBackBeforeStop},
                 {"ai_back_limited_queue", aiBackLimitedQueue}, {"ai_back_moved", aiBackMoved},
                 {"ai_back_account", aiBackAccount},
-                {"instance_dir", instanceDir},
+                {"instance_dir", instanceDir}, {"image_scope", imageScope},
                 {"instance_elsewhere", instanceElsewhere}, {"instance_moved", instanceMoved},
                 {"instance_removed", instanceRemoved}, {"instance_default", instanceDefault}, {"held", held}};
             auto it = std::find_if(cases.begin(), cases.end(), [&](const auto& c) { return c.first == name; });

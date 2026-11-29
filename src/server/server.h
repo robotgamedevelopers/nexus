@@ -90,6 +90,8 @@ int servicesCommand(const Paths& p, const std::vector<std::string>& args);
 // has the store (it holds the lock): the store is not read under a writer.
 int vaultWindow(const Paths& paths, const std::vector<std::string>& args, const std::string& self);
 int historyCommand(const Paths& p, const std::vector<std::string>& args);
+// `nexus-server reply-image <session> <path>`: an image a reply names, for a window (server/reply_image.h).
+int replyImageCommand(const Paths& p, const std::vector<std::string>& args);
 int storeCommand(const Paths& p, const std::vector<std::string>& args);
 // Asks the running server for a session, starting one (`self` serve) if none answers; prints its CONNECT line.
 int newSession(const Paths& p, const std::string& self, const Client& client = {});

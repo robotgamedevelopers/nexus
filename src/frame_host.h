@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "pr/app.h"
@@ -62,6 +63,13 @@ struct LinkState {
     bool loopback = false;              // link connected to a numeric loopback address
 };
 
+// How one ask for a reply's image ended (reply_images.h): its bytes, the server's refusal, or no server reached.
+struct ImageFetch {
+    ImageRef ref;
+    ImageAnswer how = ImageAnswer::Refused;
+    std::string payload;        // the bytes, or the reason
+};
+
 struct LinkPort {
     virtual ~LinkPort() = default;
     // The latest state; true if it changed since the last call that returned true. Never waits.
@@ -69,6 +77,16 @@ struct LinkPort {
     virtual void requestHistory(sync::SessionId, std::uint64_t, std::uint64_t) {}
     // An action for the server, in order. Never waits.
     virtual std::uint64_t send(sync::Action action) = 0;
+    // Asks the server for an image a reply of `session` names (`nexus-server reply-image`); its end comes from
+    // takeImages, later. Never waits. A link that cannot ask refuses it, with the reason.
+    virtual void requestImage(sync::SessionId session, const std::string& path) {
+        unasked_.push_back({{session, path}, ImageAnswer::Refused, "this window's link cannot ask the server for images"});
+    }
+    // The asks that ended since the last call.
+    virtual std::vector<ImageFetch> takeImages() { return std::exchange(unasked_, {}); }
+
+private:
+    std::vector<ImageFetch> unasked_;
 };
 
 class LinkSignIn;
@@ -245,6 +263,8 @@ struct FrameHost {
     // secret requests and the status line. Never waits. main.cpp calls it before the first frame too, while a --tab
     // waits for the server's AIs.
     void pollLink();
+    // The images replies name (reply_images.h): the asks that ended taken in, the next asks made, what is not drawn let go.
+    void stepImages();
 
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.

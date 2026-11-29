@@ -5,7 +5,7 @@
 
 namespace nexus::test {
 
-struct FakeLink final : LinkPort {
+struct FakeLink : LinkPort {
     LinkState state;
     bool changed = false;
     std::vector<sync::Action> sent;

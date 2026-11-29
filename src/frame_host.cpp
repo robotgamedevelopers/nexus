@@ -1019,6 +1019,9 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     secrets.signIn = &signIn;
     view->secrets = &secrets;
     signIn.port = port;
+    view->sessionOf = [this](const Tab& tab) -> std::uint64_t {
+        return tab.kind == TabKind::AI ? mirror.session(tab.id) : 0;
+    };
     signIn.activeTab = [this]() -> std::pair<sync::SessionId, std::string> {
         if (!model->tab_count()) return {0, std::string()};
         const auto session = mirror.session(model->tab(model->active()).id);
@@ -1224,6 +1227,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     {
         HitchScope scope(hitch, Phase::SyncApply);
         pollLink();
+        stepImages();
         if (signIn.activeAccount) {
             const auto target = signInTarget();
             if (!target) signIn.activeAccount->clear();
@@ -1435,6 +1439,22 @@ void FrameHost::buildAbove(PrKit* kit, PrLayoutNode root, PrVec2 box) {
     const PrLayoutNode above = prUiElement(ui, root, prHashString(PrStringView{"above-keyboard", 14}, 0),
         pr::uiStyle(ui, *view, AboveKeyboard{view->extent.x, view->extent.y}), 0);
     build(kit, above);
+}
+
+} // namespace nexus
+
+namespace nexus {
+
+void FrameHost::stepImages() {
+    auto& images = view->images;
+    ++view->imageFrame;
+    if (link != nullptr)
+        for (auto& fetch : link->takeImages()) images.answer(fetch.ref, fetch.how, std::move(fetch.payload));
+    for (const auto& ref : images.issue()) {
+        if (link != nullptr) link->requestImage(ref.session, ref.path);
+        else images.answer(ref, ImageAnswer::Refused, "this window has no server to ask for images");
+    }
+    for (const auto& ref : images.trim(view->imageFrame - 1)) view->dropImage(ref);
 }
 
 } // namespace nexus
