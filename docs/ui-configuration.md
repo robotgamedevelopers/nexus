@@ -339,6 +339,9 @@ keyboard recovery before hide-on-blur; observed Command–Tab, clicks outside th
 requested browser/sign-in handoffs yield normally. Recovery uses public AppKit APIs and the OS can refuse it. Windows
 uses `LockSetForegroundWindow` while foreground; explicit Alt switching and clicks retain the OS escape behavior.
 Protection never opens a hidden overlay. Turn it off to restore the previous immediate hide-on-blur behavior.
+On macOS, dismissing the overlay while it has the keyboard (Escape, Command-Q, the hotkey) activates again the app
+that was frontmost when it showed, so its key window takes typing at once; a hide after Command-Tab or a click on
+another app, and a browser/sign-in handoff, leave the keyboard where it went. This is not a flag.
 Linux currently builds the server and window libraries, but has no runnable graphical client backend in this checkout;
 iOS focus belongs to UIKit. No focus-lock capability is claimed for those platforms.
 

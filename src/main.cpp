@@ -288,8 +288,10 @@ double lockNow() {
 
 // Does what the overlay's rules answered. Show covers the screen with the window, shows it and gives it the keyboard
 // (prAppWindowFocus shows a hidden window first, and gives an overlay the keyboard without activating nexus), then
-// checks after kKeyCheckSeconds that it has the keyboard.
-void carryOut(App& a, OverlayAct act) {
+// checks after kKeyCheckSeconds that it has the keyboard. Hide hides it and, on macOS, gives the keyboard back to the
+// app the person was in when the overlay showed, if the overlay held the keyboard and the hide is no `handOff` to the
+// browser (overlay.h overlayReturnsFocus, platform.h returnOverlayFocus).
+void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (act == OverlayAct::None || a.window == nullptr)
         return;
     PrAppWindow* window = prStudioWindowAppWindow(a.window);
@@ -310,7 +312,13 @@ void carryOut(App& a, OverlayAct act) {
         a.view.accountPicker.reset();
         prAppTimerCancel(app, kKeyCheckTag);
         if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
+        // Read before the hide, which takes the keyboard from the window.
+        const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
         prAppWindowSetVisible(window, false);
+#if NEXUS_MACOS
+        if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
+            returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
+#endif
         return;
     }
 #if NEXUS_MACOS
@@ -318,6 +326,9 @@ void carryOut(App& a, OverlayAct act) {
     if (a.lock && !a.lock->requestReveal(lockNow())) return;
 #endif
     PrSurface surface{};
+#if NEXUS_MACOS
+    if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
+#endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
@@ -566,7 +577,7 @@ bool open(void* context, PrStudioWindow* window) {
     const auto logLine = [](const std::string& line) { std::fprintf(stderr, "nexus: %s\n", line.c_str()); };
     const auto openExternal = [&a](const std::string& url) {
         // A requested browser/sign-in handoff deliberately releases focus before launching another app.
-        if (a.overlay) carryOut(a, OverlayAct::Hide);
+        if (a.overlay) carryOut(a, OverlayAct::Hide, true);
         a.urls->open(url);
     };
     board.open = openUnlessLocked(openExternal, lockedNow, logLine);

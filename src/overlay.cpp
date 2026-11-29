@@ -41,6 +41,10 @@ bool overlayMayRestoreFocus(bool enabled, bool visible, bool keyed, bool yielded
     return enabled && visible && keyed && !yielded;
 }
 
+bool overlayReturnsFocus(bool hadKeyboard, bool handOff) {
+    return hadKeyboard && !handOff;
+}
+
 bool overlayCloseFailed(bool opened, bool stopping) {
     return !opened && !stopping;
 }

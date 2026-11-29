@@ -2,9 +2,11 @@
 #include "platform.h"
 #include <cstdio>
 #include <cmath>
+#include <cstdlib>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 
 @interface NotchTestScreen : NSObject
 @property(nonatomic) NSRect frame;
@@ -32,6 +34,111 @@
 - (void)makeKeyAndOrderFront:(id)sender { (void)sender; ++self.focusRequests; self.pretendForeground = YES; }
 - (BOOL)isMiniaturized { return NO; }
 @end
+
+// The focus hand-back after a hide (platform.h returnOverlayFocus), with AppKit's activation replaced, so that the test
+// activates no app on the desktop it runs on: NSWorkspace's frontmost app is the test's, and each activation request is
+// recorded, not sent.
+static NSRunningApplication* testFront;
+static NSRunningApplication* activated;
+static NSRunningApplication* activatedFrom;
+static NSRunningApplication* yielded;
+static int activations, refusedActivations;
+
+static void replace(Class cls, SEL selector, id block) {
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) {
+        std::fprintf(stderr, "no %s on %s\n", sel_getName(selector), class_getName(cls));
+        std::exit(30);
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block));
+}
+
+static void fakeActivation() {
+    replace(NSWorkspace.class, @selector(frontmostApplication), ^NSRunningApplication*(id) { return testFront; });
+    replace(NSRunningApplication.class, @selector(activateFromApplication:options:),
+        ^BOOL(NSRunningApplication* app, NSRunningApplication* from, NSApplicationActivationOptions) {
+            activated = app;
+            activatedFrom = from;
+            ++activations;
+            return YES;
+        });
+    replace(NSRunningApplication.class, @selector(activateWithOptions:),
+        ^BOOL(NSRunningApplication*, NSApplicationActivationOptions) { ++refusedActivations; return NO; });
+    replace(NSApplication.class, @selector(yieldActivationToApplication:),
+        ^(NSApplication*, NSRunningApplication* app) { yielded = app; });
+}
+
+// Owner, 2026-11-29: after a dismiss of the overlay, the app from before (Safari) must have the keyboard again with no
+// click. Returns 0, or the failing check's code.
+static int focusHandBack() {
+    NSRunningApplication* me = NSRunningApplication.currentApplication;
+    NSRunningApplication* other = nil;
+    for (NSRunningApplication* app in NSWorkspace.sharedWorkspace.runningApplications)
+        if (![app isEqual:me] && !app.terminated) { other = app; break; }
+    if (!other) {
+        std::fprintf(stderr, "no other running application to stand for the app from before the overlay\n");
+        return 40;
+    }
+    fakeActivation();
+    testFront = other;
+    auto* window = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    const PrSurface surface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)window.contentView};
+    nexus::trackForegroundPriority(surface, {}, false);
+    // A dismiss: the app frontmost at the show is activated again, as if from nexus, which yields to it.
+    nexus::rememberOverlayFocusOwner(surface);
+    testFront = me;
+    nexus::returnOverlayFocus(surface, true);
+    if (activations != 1 || ![activated isEqual:other] || ![activatedFrom isEqual:me] || ![yielded isEqual:other]) {
+        std::fprintf(stderr, "hand-back: %d activations, activated %d from %d, yielded to %d, expected %d\n", activations,
+            int(activated.processIdentifier), int(activatedFrom.processIdentifier), int(yielded.processIdentifier),
+            int(other.processIdentifier));
+        return 41;
+    }
+    // A hide after a loss or a hand-off to the browser activates nothing, and forgets the app.
+    testFront = other;
+    nexus::rememberOverlayFocusOwner(surface);
+    nexus::returnOverlayFocus(surface, false);
+    if (activations != 1) return 42;
+    // A show while nexus itself is frontmost gives the keyboard back to the last other app that was activated.
+    testFront = me;
+    activated = nil;
+    [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceDidActivateApplicationNotification
+        object:NSWorkspace.sharedWorkspace userInfo:@{NSWorkspaceApplicationKey: me}];
+    nexus::rememberOverlayFocusOwner(surface);
+    nexus::returnOverlayFocus(surface, true);
+    if (activations != 2 || ![activated isEqual:other]) return 43;
+    // The hidden overlay takes no keyboard after the hide: recovery does not focus it.
+    window.pretendForeground = NO;
+    window.pretendVisible = NO;
+    nexus::protectOverlayFocus(surface, true, true);
+    if (window.focusRequests != 0) return 44;
+    // Another app activated while the overlay shows (the person chose it) hides the overlay; the hand-back of that
+    // hide goes to the app the person chose, never back to the one from before the show.
+    NSRunningApplication* chosen = nil;
+    for (NSRunningApplication* app in NSWorkspace.sharedWorkspace.runningApplications)
+        if (![app isEqual:me] && ![app isEqual:other] && !app.terminated) { chosen = app; break; }
+    if (!chosen) return 46;
+    auto* shown = [[PriorityTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    shown.releasedWhenClosed = NO;
+    shown.pretendVisible = YES;
+    const PrSurface shownSurface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)shown.contentView};
+    nexus::trackForegroundPriority(shownSurface, [&] {
+        shown.pretendVisible = NO;
+        nexus::returnOverlayFocus(shownSurface, true);
+    }, false);
+    testFront = other;
+    nexus::rememberOverlayFocusOwner(shownSurface);
+    [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceDidActivateApplicationNotification
+        object:nil userInfo:@{NSWorkspaceApplicationKey: chosen}];
+    if (activations != 3 || ![activated isEqual:chosen]) return 47;
+    if (refusedActivations != 0) return 45;
+    [shown close];
+    [window close];
+    return 0;
+}
 
 static task_role_t role() {
     task_category_policy_data_t category{};
@@ -136,6 +243,7 @@ int main() {
         window.testScreen = nil;
         if (unobstructed.bottom != 0 || nexus::displayNotch({}).bottom != 0) return 7;
         [window close];
+        if (const int failed = focusHandBack()) return failed;
     }
-    std::puts("foreground scheduling and notch coordinate conversion passed");
+    std::puts("foreground scheduling, notch coordinate conversion and the focus hand-back passed");
 }

@@ -3,7 +3,7 @@
 EXTENDS Overlay
 
 BrokenEscape ==
-    /\ UNCHANGED <<visible, active, armed, keyed>>
+    /\ UNCHANGED <<visible, active, armed, keyed, prior>>
     /\ Did("escape", "None")
 
 BrokenSpec == Init /\ [][NextWith(Hotkey, BrokenEscape, Observe, KeyCheck)]_vars
