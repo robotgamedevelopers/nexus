@@ -89,7 +89,7 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 | `audit` | pending | — | Unavailable | Inventory only |
 | `check` | pending | — | Unavailable | Inventory only |
 | `ci-rules` | pending | — | Unavailable | Inventory only |
-| `commit-guard` | pending | — | Unavailable | Inventory only |
+| `commit-guard` | adapted | nexus_config fleet commit-guard | Current project, one commit or explicit range, operator rules | tests/driver/config_package.py |
 | `github-runners` | pending | — | Unavailable | Inventory only |
 | `health` | pending | — | Unavailable | Inventory only |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |

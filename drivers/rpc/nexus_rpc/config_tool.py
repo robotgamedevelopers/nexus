@@ -2,7 +2,7 @@
 from .tool_helper import call as call_helper
 
 NAME = "nexus_config"
-TOOL = {"name": NAME, "description": "Query the fleet records or change one with an explicit capability. Actions include machine, service, friend, harness, model, provider and rented followed by list, show, add, set or remove. Also supports fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).",
+TOOL = {"name": NAME, "description": "Query the fleet records or change one with an explicit capability. Actions include machine, service, friend, harness, model, provider and rented followed by list, show, add, set or remove. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).",
     "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
         **{key: {"type": "string"} for key in ("action","kind","name","reason","since")},
         "fields": {"type":"object","additionalProperties":{"type":"string"}},
@@ -11,5 +11,5 @@ TOOL = {"name": NAME, "description": "Query the fleet records or change one with
     }}}
 
 def call(context, arguments):
-    helper, store, principal = context
-    return call_helper(helper, arguments, store, principal)
+    helper, *binding = context
+    return call_helper(helper, arguments, *binding)

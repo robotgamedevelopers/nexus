@@ -498,10 +498,10 @@
   {
     "tool": "fleet",
     "verb": "commit-guard",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_config fleet commit-guard",
+    "scope": "Current project, one commit or explicit range, operator rules",
+    "evidence": "tests/driver/config_package.py"
   },
   {
     "tool": "fleet",
