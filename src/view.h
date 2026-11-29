@@ -104,12 +104,16 @@ struct Board {
 };
 
 // The request a secret dialog shows (docs/secrets.md): never a value.
+enum class VaultPage { None, Waiting, Names, Read, Write, Message };
+
 struct SecretAsk {
     std::uint64_t id = 0;       // the request's id: a new one opens the dialog afresh
     std::string account;
     std::string what;           // the file asked for, such as oauth-token
     std::string asker;          // who asks: an AI, or empty for nexus itself
     std::string why;            // the asker's one-line reason, shown as quoted text
+    VaultPage page = VaultPage::None;
+    std::vector<std::string> names{};
 };
 
 // The secret dialog's side of the window, with a server (frame_host.h LinkSecrets over sync/secrets.h SecretPrompt).
@@ -117,6 +121,7 @@ struct SecretAsk {
 // the view.
 struct Secrets {
     virtual ~Secrets() = default;
+    virtual bool openVault(std::string_view, std::string_view) { return false; }
     virtual const SecretAsk* showing() = 0;         // the request the dialog shows, or null for none
     virtual std::string_view typed() = 0;           // the field's text, drawn masked, valid for the round
     virtual void type(std::string_view text) = 0;   // the field's text changed
@@ -374,6 +379,7 @@ struct View {
     ServerChoice* serverChoice = nullptr;       // the server dialog (iOS); unset, it never shows
     bool serverShown = false;                   // the server dialog showed last round
     std::uint64_t secretShown = 0;              // the request the dialog showed last round (0: none)
+    std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
     // Each AI's transcript scroll from the top in px, by Tab::id, kept while another shows; kAtEnd while it showed
     // its newest entry, where it follows what arrives.

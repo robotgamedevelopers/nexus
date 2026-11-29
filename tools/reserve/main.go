@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"nexus.local/capabilities"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -212,7 +213,7 @@ func call(context string, in io.Reader, out io.Writer, principal ...string) erro
 	}
 	set := r.Action == "set"
 	if set {
-		if len(principal) != 1 || !granted(filepath.Dir(dir), principal[0], "reserve.set") {
+		if len(principal) != 1 || !capabilities.Granted(filepath.Dir(dir), principal[0], "reserve.set") {
 			return errors.New("reserve.set requires an explicit grant for this AI")
 		}
 		if r.Slots == nil || *r.Slots < 1 || *r.Slots > 1024 {

@@ -513,7 +513,9 @@ bool Server::restoreAll(std::string* why) {
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-reserve",
                                                                   paths_.dir + "/reserve",
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-tools",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sandbox"});
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sandbox",
+                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-secrets",
+                                                                  paths_.dir + "/vault"});
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
     hub_->goalsWith([] {
@@ -881,6 +883,16 @@ void Server::control(int fd) {
     std::string request;
     if (!readLine(fd, &request, kControlTimeoutMs)) {
         writeAll(fd, "ERROR no request within 2 s\n");
+        return;
+    }
+    if (request.starts_with("vault-scope ")) {
+        std::istringstream fields(request.substr(12));
+        sync::SessionId id{};
+        std::string ai, slot, extra;
+        if (!(fields >> id >> ai >> slot) || fields >> extra) return;
+        const auto* row = store_.find(id);
+        if (row && !ai.empty() && !slot.empty() && row->info.aiName == ai && row->info.account == slot)
+            writeAll(fd, "OK\n");
         return;
     }
     if (request.starts_with("history-page ")) {
@@ -1985,6 +1997,29 @@ int config(const Paths& p, const std::vector<std::string>& args) {
                          "The accounts and AIs are DIR/nexus-config/accounts.json and ais.json\n"
                          "(docs/accounts.md)\n");
     return 2;
+}
+
+// This private SSH request returns only to its requesting window. The main
+// server checks the live binding; its control socket never carries the value.
+int vaultWindow(const Paths& p, const std::vector<std::string>& args, const std::string& self) {
+    if ((args.size() != 4 && args.size() != 5) || self.empty() ||
+        args[0].empty() || args[0].size() > 20 || args[0].find_first_not_of("0123456789") != std::string::npos ||
+        !accounts::isName(args[1]) || !accounts::isName(args[2])) return 1;
+    if (args.size() == 4 ? args[3] != "names" : (args[3] != "show" && args[3] != "set")) return 1;
+    const int fd = connectControl(p.socket);
+    if (fd < 0) return 1;
+    std::string reply;
+    const bool ok = writeAll(fd, "vault-scope " + args[0] + " " + args[1] + " " + args[2] + "\n") &&
+        readLine(fd, &reply, kControlTimeoutMs) && reply == "OK";
+    close(fd);
+    if (!ok) return 1;
+    const auto slash = self.rfind('/');
+    if (slash == std::string::npos) return 1;
+    const std::string helper = self.substr(0, slash + 1) + "nexus-secrets";
+    const char* key = args.size() == 5 ? args[4].c_str() : nullptr;
+    execl(helper.c_str(), helper.c_str(), "popup", p.dir.c_str(), args[1].c_str(), args[2].c_str(),
+          args[3].c_str(), key, static_cast<char*>(nullptr));
+    return 1;
 }
 
 int historyCommand(const Paths& p, const std::vector<std::string>& args) {

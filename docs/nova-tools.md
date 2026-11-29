@@ -145,12 +145,12 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `exec` | pending | — | Unavailable | Inventory only |
-| `grant` | pending | — | Unavailable | Inventory only |
+| `exec` | adapted | nexus_secrets exec | Selected AI and account; operator-installed job and explicit secrets.exec.JOB capability | tests/driver/vault_package.py |
+| `grant` | available | nexus_secrets grant | Selected AI and account; explicit secrets.grant capability | tests/driver/vault_package.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `init` | pending | — | Unavailable | Inventory only |
-| `names` | pending | — | Unavailable | Inventory only |
-| `seat add` | pending | — | Unavailable | Inventory only |
-| `seat list` | pending | — | Unavailable | Inventory only |
-| `seat remove` | pending | — | Unavailable | Inventory only |
-| `set` | partial | Native credential dialog for a bound account; general seat vault pending | Provider credential dialog | tests/server/secrets_test.cpp |
+| `init` | adapted | nexus_secrets init | Selected AI and account; explicit secrets.init capability | tests/driver/vault_package.py |
+| `names` | available | nexus_secrets names | Selected AI and account | tests/driver/vault_package.py |
+| `seat add` | available | nexus_secrets seat add | Selected AI and account; explicit secrets.seat.add capability | tests/driver/vault_package.py |
+| `seat list` | available | nexus_secrets seat list | Selected AI and account | tests/driver/vault_package.py |
+| `seat remove` | available | nexus_secrets seat remove | Selected AI and account; explicit secrets.seat.remove capability | tests/driver/vault_package.py |
+| `set` | adapted | nexus_secrets set directs the owner to the masked /secrets set NAME popup | Selected AI and account | tests/driver/vault_package.py |

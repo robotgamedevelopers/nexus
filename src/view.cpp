@@ -2587,6 +2587,25 @@ struct Builder {
     void promptKey(std::size_t active, const char* key) {
         const Tab& tab = model.tab(active);
         if (!tab.draft.empty() || !tab.held.empty()) view.followEndTab = tab.id;
+        std::istringstream words(tab.draft);
+        std::string verb;
+        words >> verb;
+        if (verb == "/secrets") {
+            std::string arg, name, extra;
+            words >> arg;
+            const std::string action = arg.empty() ? "names" : arg == "set" ? "set" : "show";
+            if (action == "set") words >> name;
+            else name = arg;
+            if (words >> extra || (action != "names" && (name.empty() || name.size() > 128 ||
+                name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") != name.npos ||
+                (name.front() >= '0' && name.front() <= '9')))) {
+                view.problem = "Use /secrets, /secrets NAME or /secrets set NAME.";
+                return;
+            }
+            if (view.secrets && view.secrets->openVault(action, name)) model.set_draft(active, {});
+            else view.problem = "Select a connected AI account to open its vault.";
+            return;
+        }
         const bool logout = tab.draft == "/logout";
         const auto first = tab.draft.find_first_not_of(" \t\r\n");
         const bool help = first != std::string::npos &&
@@ -2954,6 +2973,7 @@ struct Builder {
         if (fresh) {
             prKitSetOpen(kit, window, true);
             view.secretShown = asking->id;
+            view.vaultSelection = 0;
         }
         PrKitDialog dialog{};
         dialog.key = prHashString(sv("secret"), 0);
@@ -2969,7 +2989,35 @@ struct Builder {
             }
             return;
         }
-        label(body, asking->asker.empty() ? std::string(look.words.secret_requested_by_app) : uiFormat(look.words.secret_requested_by, {{"asker", asking->asker}}),
+        if (asking->page != VaultPage::None && asking->page != VaultPage::Write) {
+            view.secretField = kPrLayoutNodeNone;
+            if (!asking->why.empty()) label(body, asking->why, textStyle(PrKitTextRole_Body, PrKitTone_Muted));
+            if (asking->page == VaultPage::Names && !asking->names.empty()) {
+                auto& selected = view.vaultSelection;
+                const auto count = asking->names.size();
+                if (uiKey(body, "Up")) selected = (selected + count - 1) % count;
+                if (uiKey(body, "Down")) selected = (selected + 1) % count;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto& name = asking->names[i];
+                    const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
+                    if (i == selected) prUiSetFocus(ui, button);
+                    if (prKitActivated(kit, button) || (selected == i && uiKey(body, "Enter"))) {
+                        const auto picked = name;
+                        view.secrets->openVault("show", picked);
+                        break;
+                    }
+                }
+            } else if (asking->page == VaultPage::Read) {
+                const auto reveal = prKitButton(kit, body, {.key=prHashString(sv("stored-reveal"), asking->id),
+                    .text=sv(look.words.secret_reveal)}, {});
+                const bool held = !fresh && prUiIsPressed(ui, reveal, 0);
+                label(body, held ? view.secrets->typed() : std::string_view("••••••••"),
+                      textStyle(PrKitTextRole_Body, PrKitTone_Primary));
+            }
+            return;
+        }
+        if (asking->page != VaultPage::Write)
+            label(body, asking->asker.empty() ? std::string(look.words.secret_requested_by_app) : uiFormat(look.words.secret_requested_by, {{"asker", asking->asker}}),
               textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
         if (!asking->why.empty()) {
             label(body, "“" + asking->why + "”", textStyle(PrKitTextRole_Body, PrKitTone_Primary));

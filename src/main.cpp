@@ -282,6 +282,7 @@ void carryOut(App& a, OverlayAct act) {
     if ((act == OverlayAct::Hide) == bool(prAppWindowIsVisible(window))) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
 #endif
     if (act == OverlayAct::Hide) {
+        a.host.secrets.closeVault();
         PrSurface focusSurface{};
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, false, false);

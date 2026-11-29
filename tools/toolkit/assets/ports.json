@@ -786,18 +786,18 @@
   {
     "tool": "secrets",
     "verb": "exec",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_secrets exec",
+    "scope": "Selected AI and account; operator-installed job and explicit secrets.exec.JOB capability",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
     "verb": "grant",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_secrets grant",
+    "scope": "Selected AI and account; explicit secrets.grant capability",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
@@ -810,49 +810,49 @@
   {
     "tool": "secrets",
     "verb": "init",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "adapted",
+    "nexus": "nexus_secrets init",
+    "scope": "Selected AI and account; explicit secrets.init capability",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
     "verb": "names",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_secrets names",
+    "scope": "Selected AI and account",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
     "verb": "seat add",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_secrets seat add",
+    "scope": "Selected AI and account; explicit secrets.seat.add capability",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
     "verb": "seat list",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_secrets seat list",
+    "scope": "Selected AI and account",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
     "verb": "seat remove",
-    "status": "pending",
-    "nexus": "",
-    "scope": "Unavailable",
-    "evidence": "Inventory only"
+    "status": "available",
+    "nexus": "nexus_secrets seat remove",
+    "scope": "Selected AI and account; explicit secrets.seat.remove capability",
+    "evidence": "tests/driver/vault_package.py"
   },
   {
     "tool": "secrets",
     "verb": "set",
-    "status": "partial",
-    "nexus": "Native credential dialog for a bound account; general seat vault pending",
-    "scope": "Provider credential dialog",
-    "evidence": "tests/server/secrets_test.cpp"
+    "status": "adapted",
+    "nexus": "nexus_secrets set directs the owner to the masked /secrets set NAME popup",
+    "scope": "Selected AI and account",
+    "evidence": "tests/driver/vault_package.py"
   }
 ]

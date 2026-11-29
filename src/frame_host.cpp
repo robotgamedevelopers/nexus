@@ -609,7 +609,74 @@ void FrameHost::pollLink() {
     view->status = sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
 }
 
+void LinkSecrets::closeVault() {
+    if (vault_.page != VaultPage::None && port) port->cancelVault();
+    vaultValue_.clear();
+    vault_ = {};
+    operation_.clear();
+    vaultName_.clear();
+    binding_ = {};
+}
+
+bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
+    if (!activeVault || !port || (action != "show" && action != "set" && action != "names")) return false;
+    const auto binding = activeVault();
+    if (!binding.session || binding.ai.empty() || binding.account.empty()) return false;
+    closeVault();
+    binding_ = binding;
+    operation_ = action;
+    vaultName_ = name;
+    vault_.id = (std::uint64_t{1} << 62) | ++generation_;
+    vault_.account = binding.account;
+    vault_.what = name.empty() ? "Secrets" : std::string(name);
+    if (action == "set") {
+        vault_.page = VaultPage::Write;
+        vault_.why = "Enter the value, then press Return to save.";
+    } else fetchVault();
+    return true;
+}
+
+void LinkSecrets::fetchVault() {
+    if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
+                                 sync::SecretValue(vaultValue_.bytes()))) {
+        vault_.page = VaultPage::Waiting;
+        vault_.why = operation_ == "set" ? "Saving…" : "Opening…";
+    } else {
+        vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
+        vault_.why = operation_ == "set" ? "Could not save. Press Return to retry." : "The vault is unavailable. Close and try again.";
+    }
+}
+
 const SecretAsk* LinkSecrets::showing() {
+    if (vault_.page != VaultPage::None) {
+        if (!activeVault || activeVault() != binding_) closeVault();
+        else {
+            bool ok = false;
+            sync::SecretValue result;
+            if (vault_.page == VaultPage::Waiting && port->finishVault(result, ok)) {
+                vault_.page = VaultPage::Message;
+                if (!ok && operation_ == "set") {
+                    vault_.page = VaultPage::Write;
+                    vault_.why = "Could not save. Press Return to retry.";
+                } else if (!ok) vault_.why = "The vault request failed.";
+                else if (operation_ == "set") {
+                    vaultValue_.clear();
+                    vault_.why = "Saved.";
+                }
+                else if (operation_ == "show") {
+                    vaultValue_ = std::move(result);
+                    vault_.page = VaultPage::Read;
+                    vault_.why.clear();
+                } else {
+                    std::istringstream names(result.bytes());
+                    for (std::string name; std::getline(names, name);) vault_.names.push_back(std::move(name));
+                    vault_.page = VaultPage::Names;
+                    vault_.why = vault_.names.empty() ? "No stored secrets. Use /secrets set NAME to add one." : "";
+                }
+            }
+            return &vault_;
+        }
+    }
     if (const sync::SignInOffer* ask = signIn != nullptr ? signIn->codeAsk() : nullptr) {
         code_ = true;
         if (shown_.id != (ask->id | kCodeAsk)) {
@@ -632,11 +699,16 @@ const SecretAsk* LinkSecrets::showing() {
 }
 
 std::string_view LinkSecrets::typed() {
+    if (vault_.page != VaultPage::None) return vaultValue_.bytes();
     return code_ && signIn != nullptr ? std::string_view(signIn->typedCode().bytes()) :
                                         std::string_view(prompt.typed().bytes());
 }
 
 void LinkSecrets::type(std::string_view text) {
+    if (vault_.page != VaultPage::None) {
+        if (vault_.page == VaultPage::Write) vaultValue_ = sync::SecretValue(text);
+        return;
+    }
     if (code_ && signIn != nullptr) {
         signIn->typeCode(text);
     } else {
@@ -645,6 +717,10 @@ void LinkSecrets::type(std::string_view text) {
 }
 
 void LinkSecrets::submit() {
+    if (vault_.page != VaultPage::None) {
+        if (vault_.page == VaultPage::Write && !vaultValue_.empty() && activeVault && activeVault() == binding_) fetchVault();
+        return;
+    }
     if (code_ && signIn != nullptr) {
         signIn->submitCode();
         return;
@@ -657,6 +733,7 @@ void LinkSecrets::submit() {
 }
 
 void LinkSecrets::cancel() {
+    if (vault_.page != VaultPage::None) { closeVault(); return; }
     if (code_ && signIn != nullptr) {
         signIn->dismissCode();      // the flow goes on to its deadline; Sign in in the tab asks again
         return;
@@ -1168,6 +1245,15 @@ void FrameHost::wire() {
 void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     link = port;
     host = serverHost;
+    secrets.closeVault();
+    secrets.activeVault = [this]() -> LinkSecrets::Binding {
+        if (phase != sync::LinkPhase::Connected || view->lockScreen || !model->tab_count()) return {};
+        const auto& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return {};
+        const auto* s = accountState_.find(mirror.session(tab.id));
+        if (!s || accountSelections_.contains(s->id)) return {};
+        return {s->id, s->info.aiName, s->info.account};
+    };
     secrets.port = port;
     secrets.signIn = &signIn;
     view->secrets = &secrets;

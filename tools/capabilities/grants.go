@@ -1,4 +1,4 @@
-package main
+package capabilities
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ var grantIdentifier = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
 
 // The server chooses the principal. Read the operator's ACL at mutation time so
 // revocation also applies to drivers already connected.
-func granted(dir, principal, capability string) bool {
+func Granted(dir, principal, capability string) bool {
 	if !grantIdentifier.MatchString(principal) {
 		return false
 	}

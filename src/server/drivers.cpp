@@ -1196,7 +1196,13 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             }
             if (::access(options_.toolkit.c_str(), X_OK) == 0) info.toolkit = options_.toolkit;
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
-            if (!info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            const auto* binding = store_.find(id);
+            if (binding && accounts::isName(binding->info.aiName) && accounts::isName(binding->info.account) &&
+                binding->info.account == t.sup.account() && !options_.vaultRoot.empty() && ::access(options_.vault.c_str(), X_OK) == 0) {
+                info.vault = options_.vault;
+                info.vaultContext = options_.vaultRoot + "/" + binding->info.aiName + "/" + binding->info.account;
+            }
+            if (!info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }

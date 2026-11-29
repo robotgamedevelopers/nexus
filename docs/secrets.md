@@ -860,3 +860,13 @@ Any host, on our own machines or on GCP or AWS:
 
 The process-level baseline, for comparison: bubblewrap, which Claude's sandbox already uses on Linux and WSL2 (with
 Seatbelt on macOS), and nsjail, a comparable process jail.
+
+## Stored secrets in an AI tab
+
+Open `/secrets` on the desktop to list names in the selected account’s vault. Select a name and hold Reveal to see its value. Release to mask it again. Escape closes the window. Switching tabs or account slots clears the value. Use `/secrets set NAME` to store or replace a value, and `/secrets NAME` to open one directly. Type secret values only in the masked field. A failed save keeps the entered value available for retry while the dialog is open.
+
+Each AI and account slot has its own encrypted store under the server’s `vault/AI/SLOT/` directory. The first write initializes an owner seat and recovery identity. Back up this private directory with the server's protected state. Existing external nova-secrets directories are separate. The desktop opens a private request over the configured server connection, and the live server checks the tab's active AI and account binding. The vault contents never enter conversation history.
+
+The `nexus_secrets` MCP tool can list secret names and registered seats. Initializing a vault, changing seats or granting named values requires the corresponding operator capability in `tool-grants` (for example `rowan secrets.seat.add`). A grant writes an encrypted recipient file using the supplied age public key. Upstream's grant-ledger protection applies when removing seats. The MCP tool returns a human-entry command for `set`.
+
+To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. Nexus runs the installed program with the named values and returns its success or failure. Child output stays private.

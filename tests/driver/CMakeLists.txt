@@ -228,7 +228,9 @@ if(TARGET nexus_reserve_tool)
 endif()
 
 if(TARGET nexus_tools_tool)
-    foreach(helper IN ITEMS toolkit sandbox)
+    add_test(NAME driver_vault_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/vault_package.py ${CMAKE_BINARY_DIR})
+    set_tests_properties(driver_vault_package PROPERTIES LABELS functional TIMEOUT 120)
+    foreach(helper IN ITEMS toolkit sandbox secrets)
         add_test(NAME driver_${helper} COMMAND ${NEXUS_GO} test ./...)
         set_tests_properties(driver_${helper} PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/${helper}
             LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")

@@ -67,6 +67,14 @@ public:
     sync::SecretPrompt prompt;
     LinkSignIn* signIn = nullptr;       // its code ask, when it has one, shows first
 
+    struct Binding {
+        sync::SessionId session{};
+        std::string ai, account;
+        bool operator==(const Binding&) const = default;
+    };
+    std::function<Binding()> activeVault;
+    bool openVault(std::string_view action, std::string_view name) override;
+    void closeVault();
     const SecretAsk* showing() override;
     std::string_view typed() override;
     void type(std::string_view text) override;
@@ -78,6 +86,12 @@ public:
     static constexpr std::uint64_t kCodeAsk = std::uint64_t{1} << 63;
 
 private:
+    SecretAsk vault_;
+    Binding binding_;
+    sync::SecretValue vaultValue_;
+    std::string operation_, vaultName_;
+    std::uint64_t generation_ = 0;
+    void fetchVault();
     SecretAsk shown_;
     bool code_ = false;                 // what showing() last gave is the sign-in code's ask
 };
