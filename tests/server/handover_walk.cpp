@@ -8,8 +8,14 @@
 // and toggles open AI turns and drain deadlines on the simulated server. All read-only placed build folders under
 // `<work>` are made writable and removed unconditionally before exit.
 //
+// With --agent a launchd agent whose job is `supervise` runs the server (server/launch_agent.h): a1's and a2's starts
+// only kick it (StartReply::Delegated), and a third actor, `sup`, the agent's supervisor, runs `resume()` whenever the
+// handover lock is free and `handover/state` is left or no server runs (Handover.tla Sup, SupStart), forking the server
+// itself.
+//
 // Usage: handover_walk <seed> <steps> [--fault <no-lock|no-sync|in-memory-only|overwrite-prev|no-rollback|stop-cuts|
-//                                               allow-untested|serve-broken>] <out.tla>
+//                                               allow-untested|serve-broken|cut-at-deadline|agents-ignored|
+//                                               defer-stops|hold-lock-start>] [--agent] <out.tla>
 
 #include "server/builds.h"
 #include "server/handover.h"
@@ -110,10 +116,12 @@ public:
     const std::map<int, std::string>& hashById;
     const std::set<int>& broken;
     Fault fault;
+    bool throughAgent = false;  // starts kick the launch agent, whose supervisor (`sup`) forks the server
+    bool kicked = false;
 
     WalkServerPort(SimServer& s, const std::map<std::string, int>& toId, const std::map<int, std::string>& toHash,
-                   const std::set<int>& brk, Fault f)
-        : srv(s), idByHash(toId), hashById(toHash), broken(brk), fault(f) {}
+                   const std::set<int>& brk, Fault f, bool agent)
+        : srv(s), idByHash(toId), hashById(toHash), broken(brk), fault(f), throughAgent(agent) {}
 
     nexus::store::Status probe(ServerSeen* out) override {
         *out = ServerSeen{};
@@ -148,7 +156,20 @@ public:
         return nexus::store::Status::ok();
     }
 
-    StartReply stepStart(const std::string& expectedBuild, std::uint64_t, std::uint64_t, std::string* why) override {
+    StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed, std::uint64_t limit,
+                         std::string* why) override {
+        if (throughAgent) {
+            if (!kicked) {
+                kicked = true;
+                return StartReply::Delegated;
+            }
+            // Awaited under the lock (hold-lock-start): nothing can start it.
+            if (elapsed >= limit) {
+                *why = "build " + expectedBuild + " did not answer SERVING";
+                return StartReply::Failed;
+            }
+            return StartReply::Waiting;
+        }
         const auto it = idByHash.find(expectedBuild);
         const int id = (it == idByHash.end()) ? 0 : it->second;
         if (id == 0 || (broken.count(id) > 0 && fault != Fault::ServeBroken)) {
@@ -163,8 +184,8 @@ public:
         return StartReply::Waiting;
     }
 
-    void keepStarted() override {}
-    void abortStarted() override {}
+    void keepStarted() override { kicked = false; }
+    void abortStarted() override { kicked = false; }
 };
 
 std::mutex gm;
@@ -307,10 +328,13 @@ Fault parseFault(const std::string& name) {
     if (name == "defer-stops") {
         return Fault::DeferStops;
     }
+    if (name == "hold-lock-start") {
+        return Fault::HoldLockStart;
+    }
     throw std::runtime_error("unknown fault `" + name + "`");
 }
 
-int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPath, const fs::path& work) {
+int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs::path& outPath, const fs::path& work) {
     gRng = seed;
     const std::string serverDir = (work / "server").string();
     const std::string buildsDir = serverDir + "/builds";
@@ -366,16 +390,20 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
     SimServer srv;
     srv.b = startSrv;
 
-    Actor actors[2];
+    constexpr int kActors = 3;
+    const int nActors = agent ? 3 : 2;
+    Actor actors[kActors];
     actors[0].name = "a1";
     actors[1].name = "a2";
-    for (Actor& a : actors) {
+    actors[2].name = "sup";
+    for (int i = 0; i < nActors; ++i) {
+        Actor& a = actors[i];
         nexus::store::PosixOptions fsOpts;
         fsOpts.now_ms = [&a] { return a.clockMs; };
         fsOpts.sleep_ms = [&a](std::uint64_t ms) { a.clockMs += ms; };
         a.fs = nexus::store::make_posix_fs(fsOpts);
         a.placement = makeBuildsPlacement(serverDir, {});
-        a.server = std::make_unique<WalkServerPort>(srv, idOf, hashOf, broken, fault);
+        a.server = std::make_unique<WalkServerPort>(srv, idOf, hashOf, broken, fault, agent && a.name != "sup");
 
         Options hOpts;
         hOpts.fault = fault;
@@ -396,7 +424,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
     }
 
     struct StopThreads {
-        Actor (&actors)[2];
+        Actor (&actors)[kActors];
         ~StopThreads() {
             for (Actor& a : actors) {
                 if (a.thread.joinable()) {
@@ -425,7 +453,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
         if (free) {
             return "none";
         }
-        for (const Actor& a : actors) {
+        for (int i = 0; i < nActors; ++i) {
+            const Actor& a = actors[i];
             if (a.busy && a.handover->holdsLock()) {
                 return a.name;
             }
@@ -473,8 +502,11 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
             }
         }
 
-        const std::string pcs = "<<\"" + (actors[0].busy ? actors[0].at : std::string("idle")) + "\", \"" +
-                                (actors[1].busy ? actors[1].at : std::string("idle")) + "\">>";
+        std::string pcs = "<<";
+        for (int i = 0; i < nActors; ++i) {
+            pcs += std::string(i > 0 ? ", " : "") + "\"" + (actors[i].busy ? actors[i].at : std::string("idle")) + "\"";
+        }
+        pcs += ">>";
         const std::string srvRec = "[b |-> " + std::to_string(srv.b) + ", draining |-> " + boolLiteral(srv.draining) +
                                    ", turn |-> " + boolLiteral(srv.turn) + ", agents |-> " + boolLiteral(srv.agents) +
                                    ", late |-> " + boolLiteral(srv.late) + "]";
@@ -544,17 +576,32 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
             record("agents_end");
             continue;
         }
-        if ((actors[0].busy || actors[1].busy) && draw >= 96) {
-            for (Actor& a : actors) {
-                killActor(a);
+        if ((actors[0].busy || actors[1].busy || actors[2].busy) && draw >= 96) {
+            for (int i = 0; i < nActors; ++i) {
+                killActor(actors[i]);
             }
             srv = SimServer{};
             record("crash");
             continue;
         }
 
-        const int idx = static_cast<int>(below(2));
+        const int idx = static_cast<int>(below(static_cast<std::uint64_t>(nActors)));
         Actor& a = actors[idx];
+        if (!a.busy && a.name == "sup") {
+            // The agent's supervisor polls: it resumes only with the handover lock free and `handover/state` left or
+            // no server running (supervision.cpp Check; Handover.tla SupStart).
+            std::error_code ec;
+            const bool hasState = fs::exists(fs::path(handoverDir) / kStateFile, ec);
+            if (lockHolder() == "none" && (hasState || srv.b == 0)) {
+                a.clockMs = 0;
+                advanceActor(a, true, [&a] {
+                    Result r;
+                    (void)a.handover->resume(r);
+                });
+                record("sup_start", a.name);
+            }
+            continue;
+        }
         if (!a.busy) {
             const bool resumeVerb = (below(4) == 0);
             if (resumeVerb) {
@@ -602,6 +649,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
         << "TBroken == " << setLiteral(broken) << "\n"
         << "TInitial == " << initial << "\n"
         << "TStartSrv == " << startSrv << "\n"
+        << "TAgent == " << boolLiteral(agent) << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "    " << records[i] << (i + 1 < records.size() ? "," : "") << "\n";
@@ -619,28 +667,36 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, const fs::path& outPa
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4 && argc != 6) {
-        std::fprintf(stderr, "usage: handover_walk <seed> <steps> [--fault <name>] <out.tla>\n");
+    const char* const usage = "usage: handover_walk <seed> <steps> [--fault <name>] [--agent] <out.tla>\n";
+    if (argc < 4) {
+        std::fputs(usage, stderr);
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const int steps = std::atoi(argv[2]);
     Fault fault = Fault::None;
+    bool agent = false;
     std::string outArg;
-    if (argc == 4) {
-        outArg = argv[3];
-    } else {
-        if (std::strcmp(argv[3], "--fault") != 0) {
-            std::fprintf(stderr, "usage: handover_walk <seed> <steps> [--fault <name>] <out.tla>\n");
+    for (int i = 3; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--fault") == 0 && i + 1 < argc) {
+            try {
+                fault = parseFault(argv[++i]);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "handover_walk: %s\n", e.what());
+                return 2;
+            }
+        } else if (std::strcmp(argv[i], "--agent") == 0) {
+            agent = true;
+        } else if (outArg.empty() && i + 1 == argc) {
+            outArg = argv[i];
+        } else {
+            std::fputs(usage, stderr);
             return 2;
         }
-        try {
-            fault = parseFault(argv[4]);
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "handover_walk: %s\n", e.what());
-            return 2;
-        }
-        outArg = argv[5];
+    }
+    if (outArg.empty()) {
+        std::fputs(usage, stderr);
+        return 2;
     }
 
     const fs::path outPath = fs::absolute(outArg);
@@ -655,7 +711,7 @@ int main(int argc, char** argv) {
     } cleanGuard{work};
 
     try {
-        return runWalk(seed, steps, fault, outPath, work);
+        return runWalk(seed, steps, fault, agent, outPath, work);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "handover_walk: %s\n", e.what());
         return 1;

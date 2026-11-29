@@ -6,17 +6,20 @@
 (* Handover.tla with `Bug = "none"`.                                       *)
 (*                                                                         *)
 (* tests/server/handover_walk.cpp writes HandoverTraceData.tla beside this *)
-(* module: TTested, TBroken, TInitial, TStartSrv, and Trace, one record    *)
-(* per step. As in PlacementTrace.tla, the trace is accepted when a        *)
-(* behaviour reaches its last record (`TraceUnfinished` violated), and     *)
-(* rejected when none does (`pass`). Every Handover invariant is checked   *)
-(* at every step on the way.                                               *)
+(* module: TTested, TBroken, TInitial, TStartSrv, TAgent, and Trace, one  *)
+(* record per step. With TAgent (`handover_walk --agent`) the actors'     *)
+(* starts go to a simulated launch agent, and a third actor, the agent's  *)
+(* supervisor `sup`, resumes them (Handover.tla Sup, SupStart, Await).    *)
+(* As in PlacementTrace.tla, the trace is accepted when a behaviour        *)
+(* reaches its last record (`TraceUnfinished` violated), and rejected when *)
+(* none does (`pass`). Every Handover invariant is checked at every step   *)
+(* on the way.                                                             *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC, HandoverTraceData
 
 VARIABLES
     pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-    hf, hfd, hdir, hdirD, hpend, srv, ops, crashes, deaths, turns, l
+    hf, hfd, hdir, hdirD, hpend, srv, failed, ops, crashes, deaths, turns, l
 
 Unbounded == 1000000
 
@@ -31,13 +34,18 @@ S == INSTANCE Handover WITH
     MaxCrashes <- Unbounded,
     MaxDeaths <- Unbounded,
     MaxTurns <- Unbounded,
+    Agent <- TAgent,
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
+\* The processes in each record's `pcs`, in order.
+Names == IF TAgent THEN <<"a1", "a2", "sup">> ELSE <<"a1", "a2">>
+
 Matches(k) ==
     LET r == Trace[k] IN
-    /\ <<pc["a1"], pc["a2"]>> = r.pcs
+    /\ Len(r.pcs) = Len(Names)
+    /\ \A i \in 1..Len(Names) : pc[Names[i]] = r.pcs[i]
     /\ lock = r.lock
     /\ cur = r.cur
     /\ prev = r.prev
@@ -77,6 +85,8 @@ Step(r) ==
       [] r.op = "clear"      -> S!ClearState(r.p)
       [] r.op = "sclear"     -> S!SyncClear(r.p)
       [] r.op = "unlock"     -> S!Unlock(r.p)
+      [] r.op = "await"      -> S!Await(r.p)
+      [] r.op = "sup_start"  -> S!SupStart
       [] r.op = "turn_open"  -> S!TurnOpen
       [] r.op = "turn_end"   -> S!TurnEnd
       [] r.op = "agents_start" -> S!AgentsStart
@@ -89,7 +99,7 @@ Step(r) ==
       [] OTHER               -> FALSE
 
 traceVars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-               hf, hfd, hdir, hdirD, hpend, srv, ops, crashes, deaths, turns, l>>
+               hf, hfd, hdir, hdirD, hpend, srv, failed, ops, crashes, deaths, turns, l>>
 
 TraceInit == l = 1 /\ S!Init /\ TraceMatches
 

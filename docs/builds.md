@@ -312,6 +312,24 @@ and inspects `handover/state` first:
    the agent then starts again every `ThrottleInterval` and exits because the socket is held
    (`src/server/launch_agent.h`). Only the agent's own job (launchd's `XPC_SERVICE_NAME` is its label), a machine with
    no such agent loaded, and Linux fork the server themselves.
+
+   An agent whose job is `nexus-server supervise` starts the server only while `handover/`'s lock is free: its
+   supervisor waits while a handover holds the lock, then resumes `handover/state` itself (below, Supervision step 1),
+   forking the build as the agent's own job. So once `starting` is synced, `handover` kicks the agent, releases the
+   lock to that supervisor, and waits without it until `handover/state` is gone: the supervisor has started `target`,
+   or, when `target` fails, rolled back and started `previous` (step 5, done by the supervisor). `handover` then
+   reports what serves: `0` for `target`, `5` for `previous`. If it had first resumed another's interrupted handover,
+   it takes the lock again and goes on with its own. If no supervisor finishes within 150 s, `handover` exits `1` and
+   `handover/state` stays for the supervisor or `nexus-server handover resume` to finish. Until 2026-11-29 `handover`
+   held the lock while it waited, so the supervisor never started anything: the start and then the rollback's start
+   both timed out (`did not answer SERVING within 30000 ms ... rollback ... failed`), and the supervisor rolled back
+   only after `handover` had exited (`StartServes` and the `hold_lock_start` witness in
+   `models/handover/Handover.tla`). An agent whose job is `serve` starts the server at once, and `handover` waits for it
+   under the lock as before.
+
+   The `handover` that runs is the binary invoked, usually the build handing over (`current/bin`). A build from before
+   this fix holds the lock: hand over to the first build with it by running that build's own binary,
+   `<server dir>/builds/<hash>/bin/nexus-server handover <hash>`.
 5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
    ended, `rolling-back` is synced to `handover/state`, `builds/active` is switched back to `previous`, `previous` is
    started until it answers `SERVING`, and `handover/state` is removed and synced.
@@ -373,7 +391,8 @@ a stopped server stays stopped), runs `launchctl kickstart -k gui/<uid>/<label>`
 At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `supervise/`'s own descriptor:
 
 1. **Cold start and handover adoption**: checks `handover/`'s lock (waiting if an external `handover` is in flight, and
-   resuming any interrupted `handover/state` left unlocked on disk), verifies `builds/active`'s `current` build has
+   resuming any interrupted `handover/state` left unlocked on disk, which is also how a `handover` that kicked this
+   supervisor's launch agent hands it the start: Handover, step 4), verifies `builds/active`'s `current` build has
    passing test evidence, and either adopts an already-serving `current` server or spawns
    `<server dir>/current/bin/nexus-server serve --dir <server dir>`.
 2. **Drain (`exit 75`)**: when `serve` finishes draining open turns and exits `75`, the supervisor resets `crashes` to

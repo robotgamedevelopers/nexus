@@ -28,7 +28,17 @@ Variables:
 | `hf`, `hfd` | files in `handover/`, now and as last `fsync`'d |
 | `hdir`, `hdirD`, `hpend` | directory entries in `handover/`, now, as last `fsync`'d, and pending changes since |
 | `srv` | running server: `b` (`0` down, `1..3`, or `LegacyBuild`), `draining`, `turn` (open turn or starting driver), `agents` (a background agent runs), `late` (drain deadline passed; stays set after a withdrawal until the next `drain`) |
+| `failed` | each command's outcome: `TRUE` once it ended with neither its target nor its previous build serving |
 | `ops`, `crashes`, `deaths`, `turns` | bounds |
+
+With `Agent = TRUE` a launchd agent whose job is `nexus-server supervise` runs the server (`src/server/launch_agent.h`),
+and a third process, `Sup` (`"sup"`), is its supervisor: whenever the handover lock is free and `handover/state` is
+left or no server runs (`SupStart`, `supervision.cpp` Check), it runs the steps of `handover resume`, forking the server
+itself as the agent's own job. The commands (`Actors`) never fork then (`Forks`): a start is `launchctl kickstart`, so
+`StartStep` and `StartRollback` release the lock to the supervisor and go to `"await"`, and `Await` waits, taking no
+step, until `handover/state` is gone (then the command reports what serves, or, if it had resumed another's handover
+first, takes the lock again and goes on with its own). `Agent = FALSE` is a machine with no agent, Linux, the agent's
+own job, or an agent whose job is `serve` (it serves at once, while the command waits under the lock, as a fork does).
 
 Actions, one per step of `Handover::Run` (`Options::hook`):
 
@@ -38,7 +48,8 @@ Actions, one per step of `Handover::Run` (`Options::hook`):
 - stage transitions (`WriteState` through `.state-*` + `rename` -> `state`, then `SyncState` on `handover/`):
   `wswitch`/`sswitch` -> `Switch`, `wdrain`/`sdrain` -> `DrainStep` (asks) -> `DrainWait` (polls; on a withdrawal
   defers to `wrollback` or `clear`, or with `to!` stops), `wstart`/`sstart` -> `StartStep`,
-  `wrollback`/`srollback` -> `RollbackSwitch` -> `StartRollback`, and `ClearState`/`SyncClear`;
+  `wrollback`/`srollback` -> `RollbackSwitch` -> `StartRollback`, and `ClearState`/`SyncClear`; with `Agent`, `Await`
+  and `SupStart`;
 - server and environment: `TurnOpen`, `TurnEnd`, `AgentsStart`, `AgentsEnd`, `DrainLate`, `SrvDrainExit` (at a quiet
   point: `server/drain.h` `drainVerdict`), `Withdraw` (work still running past the deadline), `Die` (`SIGKILL`: OS
   lock released, disk unchanged), `Crash` (all processes end, server down, unsynced bytes/directory ops subsetted).
@@ -57,6 +68,7 @@ Properties:
 | `StopOnlyLegacy` | action | a non-draining server stops without a crash only when it is `LegacyBuild`, or one whose drain was withdrawn that `--interrupt` stops |
 | `NeverCutsWork` | action | a non-legacy server holding work (open turn, starting driver, background agent) is never stopped without a crash, except by an actor running `to!` (`--interrupt`) |
 | `HandoverEnds` | temporal | every handover or resume begun returns to `"idle"` |
+| `StartServes` | temporal | a command that reaches `"start"` (with a working target, or a previous build to roll back to) ends without `failed`: its target or its previous build serves. A command killed or cut by a crash does not fail; resume finishes it |
 | `AlwaysRecoversToServing` | temporal | cut anywhere (`Die` or `Crash`, target working or broken, turn open or not), `handover resume` brings a working tested build to `SERVING`, clears `handover/state`, and leaves `cur = srv.b`, or work keeps running on the build serving (a deferral) |
 
 ## Instances
@@ -66,6 +78,8 @@ Properties:
 | `Handover.cfg` | two actors, builds `{1, 2, 3}`, tested `{1, 2}`, broken `{2}`, death + crash + one piece of work (a turn or background agents) | per commit | pass: 22,290 distinct states, 2 s on 4 workers |
 | `HandoverCutResume.cfg` | `a1` hands over (`to` or `to!`) to any build and may die or crash anywhere; `a2` runs `resume` (`AlwaysRecoversToServing`) | per commit | pass: 2,624 distinct states, 1 s on 4 workers |
 | `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | per commit | pass: 2,408 distinct states, 1 s on 4 workers |
+| `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | per commit | pass: 153,698 distinct states, 92 s on 4 workers |
+| `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
 | `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
 
 ## Reversed witnesses
@@ -88,6 +102,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HCutAtDeadline` | the server before no-interrupt: a draining server exits at its deadline whatever work runs | `NeverCutsWork` | 196 |
 | `HIgnoresAgents` | the server before no-interrupt: the drain counts only the open turn, so background agents are killed | `NeverCutsWork` | 213 |
 | `HDeferStops` | a handover without `--interrupt` stops a server whose drain was withdrawn | `NeverCutsWork` | 201 |
+| `HHoldLockStart` | the code before 2026-11-29 (the studio, 2026-11-28): with `Agent`, the command kicks the agent and awaits `SERVING` holding the lock, so the supervisor never starts anything; the start times out, the rollback's start times out, the command fails, and only then does the supervisor roll back | `StartServes` | 65 |
 
 ## The code bound to the model
 
@@ -95,8 +110,10 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 `Builds` folders and real `PosixFs` files and `flock`s. The walk's simulated server takes its drain decision from the
 server's own `drainVerdict` (`src/server/drain.h`), and its handovers run `to` and `to!` (`--interrupt`). Accepted
 (`TraceUnfinished` violated at the final record): seeds `1`, `2`, `3`, `9` at 600 steps (`tlc_handover_trace_seed_*`;
-seed 1 has a withdrawal, seed 9 four). Rejected (`pass`, no behaviour reaches the end): all 11 C++ faults
-(`tlc_handover_trace_*_rejected`):
+seed 1 has a withdrawal, seed 9 four), and the same seeds with `--agent` (`tlc_handover_trace_agent_seed_*`, `TAgent`):
+a third thread runs the agent's supervisor `sup` (`resume()` whenever `SupStart` allows it), and a1's and a2's starts
+only kick it (`StartReply::Delegated`), so every trace has `await` and `sup_start` steps and `sup` forking target and
+rollback builds. Rejected (`pass`, no behaviour reaches the end): all 12 C++ faults (`tlc_handover_trace_*_rejected`):
 
 | fault | seed | distinct states | where the trace leaves the model |
 |---|---|---|---|
@@ -111,3 +128,4 @@ seed 1 has a withdrawal, seed 9 four). Rejected (`pass`, no behaviour reaches th
 | `cut-at-deadline` | 1 | 536 | the server exits (`srv_exit`) past its deadline with work running |
 | `agents-ignored` | 7 | 286 | the server exits (`srv_exit`) while a background agent runs |
 | `defer-stops` | 8 | 159 | `drain_wait` of a plain `to` stops the server after its `withdraw` |
+| `hold-lock-start` (`--agent`) | 1 | 179 | `start` kicks the agent but keeps the lock instead of going to `await` |

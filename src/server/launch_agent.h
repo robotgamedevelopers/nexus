@@ -38,6 +38,10 @@ std::optional<Agent> readAgentJson(std::string_view json);
 // `<home>/.nexus/server` when it gives none).
 bool runsServerFor(const Agent& a, const std::string& serverDir, const std::string& home);
 
+// Whether `a` runs `nexus-server supervise` (not `serve`): its job is a supervisor, which resumes an interrupted
+// handover (`<dir>/handover/state`) whenever the handover lock is free and forks the server itself (server/handover.h).
+bool supervises(const Agent& a);
+
 // The label of the agent among `agents` that runs the server for `serverDir`: the first by label when several do.
 std::optional<std::string> agentFor(const std::vector<Agent>& agents, const std::string& serverDir,
                                     const std::string& home);
@@ -69,7 +73,9 @@ public:
     explicit Launcher(Seam seam) : seam_(std::move(seam)) {}
 
     // The label of the agent a start for `serverDir` goes through, or nothing: then the caller forks the server.
-    std::optional<std::string> agentToStart(const std::string& serverDir, const std::string& home) const;
+    // `*supervising`, when given, says whether that agent's job is `nexus-server supervise` (supervises above).
+    std::optional<std::string> agentToStart(const std::string& serverDir, const std::string& home,
+                                            bool* supervising = nullptr) const;
     // Starts the agent's job again now (`launchctl kickstart -k`): true when launchctl did it.
     bool kickstart(const std::string& label, std::string* why) const;
 

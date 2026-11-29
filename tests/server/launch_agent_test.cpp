@@ -39,6 +39,9 @@ int main() {
         "ProgramArguments":["/Users/me/.nexus/server/current/bin/nexus-server","supervise","--launchd","--dir",
         "/Users/me/.nexus/server"]})");
     CHECK(own && runsServerFor(*own, kDir, kHome));
+    // A `supervise` job resumes an interrupted handover once the handover lock is free, so a handover hands it the
+    // lock (server/handover.h StartReply::Delegated); a `serve` job just serves.
+    CHECK(supervises(*own) && !supervises(*nova));
 
     // No --dir: the default directory under the home.
     const auto bare = readAgentJson(R"({"Label":"x.bare","ProgramArguments":["/opt/nexus-server","serve"]})");

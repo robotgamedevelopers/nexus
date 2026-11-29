@@ -16,6 +16,13 @@
 // working build) is never overwritten by a broken build that never served. If the target build fails to answer SERVING
 // within `start_wait_ms`, handover records `rolling-back`, switches `builds/active` back to `previous`, starts
 // `previous` until it answers SERVING, and only then clears `handover/state`.
+//
+// Where a launchd agent runs the server (server/launch_agent.h), a start from any other process goes through the agent
+// (`launchctl kickstart`), and the agent's supervisor resumes `handover/state` only while the handover lock is free. So
+// a run whose start the agent takes (StartReply::Delegated) leaves its stage `starting` (or `rolling-back`) durable,
+// releases the lock to that supervisor, and waits (step `await`) until `handover/state` is cleared; then it reports
+// the build serving, or, if it had resumed another's handover first, takes the lock again and goes on with its own
+// (Handover.tla Await, StartServes).
 
 #pragma once
 
@@ -47,6 +54,9 @@ constexpr std::uint64_t kLockRetryMs = 10;
 constexpr std::uint64_t kStartMs = 30'000;
 constexpr std::uint64_t kDrainWaitMs = kDrainMs + 30'000;
 constexpr std::uint64_t kPollMs = 20;
+// The most a run that handed its start to the launch agent waits for the agent's supervisor to finish it: the
+// supervisor's own wait for the lock, the target's start, and a rollback's start.
+constexpr std::uint64_t kAgentWaitMs = kLockWaitMs + 2 * kStartMs + 30'000;
 
 inline const char* const kHandoverDir = "handover";
 inline const char* const kStateFile = "state";
@@ -88,6 +98,7 @@ enum class Fault {
     CutAtDeadline,   // the walk's server exits at its deadline whatever runs (the server before no-interrupt)
     AgentsIgnored,   // the walk's server counts only the open turn (Drivers::busy before no-interrupt)
     DeferStops,      // a handover without --interrupt stops a server whose drain was withdrawn
+    HoldLockStart,   // a start the launch agent took is awaited under the handover lock (the code before 2026-11-29)
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.
@@ -108,8 +119,9 @@ enum class DrainReply {
 };
 
 enum class StartReply {
-    Waiting,  // child started (or starting); poll `probe` again
-    Failed,   // child exited non-zero, could not be spawned, or `limit_ms` elapsed without SERVING
+    Waiting,    // child started (or starting); poll `probe` again
+    Failed,     // child exited non-zero, could not be spawned, or `limit_ms` elapsed without SERVING
+    Delegated,  // the launch agent was kickstarted: its supervisor starts the server once the handover lock is free
 };
 
 // Seam over the running server's control socket and process launch so unit tests and trace walks run without real
@@ -129,7 +141,7 @@ public:
 struct Options {
     // Called before each step (matching `pc` in Handover.tla: lock, settle, clean, inspect, wswitch, sswitch, switch,
     // wdrain, sdrain, drain, drain_wait, wstart, sstart, start, wrollback, srollback, rollback, start_rb, clear, sclear,
-    // unlock),
+    // unlock, await),
     // and with "idle" when the command ends.
     std::function<void(const std::string& step)> hook;
     std::function<std::uint64_t()> now_ms;
@@ -137,6 +149,7 @@ struct Options {
     std::uint64_t lock_wait_ms = kLockWaitMs;
     std::uint64_t start_wait_ms = kStartMs;
     std::uint64_t drain_wait_ms = kDrainWaitMs;
+    std::uint64_t agent_wait_ms = kAgentWaitMs;
     std::uint64_t poll_ms = kPollMs;
     std::string test_fs_type;
     bool test_locks_ignored = false;

@@ -338,11 +338,15 @@ public:
                          std::string* why) override {
         if (!spawned_) {
             std::string spawnWhy;
-            if (!spawnServer(&spawnWhy)) {
+            bool throughAgent = false;
+            if (!spawnServer(&spawnWhy, &throughAgent)) {
                 *why = spawnWhy;
                 return StartReply::Failed;
             }
             spawned_ = true;
+            if (throughAgent) {
+                return StartReply::Delegated;
+            }
         }
         if (child_ > 0) {
             int status = 0;
@@ -393,16 +397,22 @@ public:
 
 private:
     // The server is started by its launchd agent where one runs it (server/launch_agent.h): never forked into the
-    // session that ran this command, whose keychain may be locked. The probe then sees it serve, or the start times
-    // out; there is no child to wait on or end.
-    bool spawnServer(std::string* why) {
-        if (const std::optional<std::string> label = launcher_.agentToStart(serverDir_, launcher_.seam().home)) {
+    // session that ran this command, whose keychain may be locked; there is no child to wait on or end. An agent whose
+    // job is `supervise` starts it only once the handover lock is free, resuming `handover/state` (`*throughAgent`:
+    // StartReply::Delegated). One whose job is `serve` starts it at once, and the probe sees it serve, or the start
+    // times out.
+    bool spawnServer(std::string* why, bool* throughAgent) {
+        *throughAgent = false;
+        bool supervising = false;
+        if (const std::optional<std::string> label =
+                launcher_.agentToStart(serverDir_, launcher_.seam().home, &supervising)) {
             std::string kickWhy;
             if (!launcher_.kickstart(*label, &kickWhy)) {
                 *why = "cannot start the server through its launch agent " + *label + ": " + kickWhy;
                 return false;
             }
             child_ = -1;
+            *throughAgent = supervising;
             return true;
         }
         posix_spawn_file_actions_t files;
@@ -671,18 +681,11 @@ struct Handover::Run {
         return Status::ok();
     }
 
-    int execute(bool isTo, const std::string& requestedHash, bool interrupt = false) {
-        r = Result{};
-        if (isTo && !builds::isHash(requestedHash)) {
-            return finish(Status::refused("`" + requestedHash +
-                                          "` is not a build's hash (64 hex digits; `nexus-server builds list`)"));
-        }
-        Status s = h.fs_.private_dir(h.handoverDir_);
-        if (!s.is_ok()) {
-            return finish(s);
-        }
-
+    // Takes the exclusive lock on `handover/` (waiting up to lock_wait_ms), settles it and removes `.state-*` leftovers
+    // (Handover.tla LockTry, LockGiveUp, Settle, CleanOne).
+    Status acquire() {
         at("lock");
+        Status s;
         if (h.options_.lock_already_held) {
             h.locked_ = true;
         } else if (!fault(Fault::NoLock)) {
@@ -694,13 +697,13 @@ struct Handover::Run {
                     break;
                 }
                 if (s.code() != Status::Code::Busy) {
-                    return finish(s);
+                    return s;
                 }
                 if (now() - waitBegan >= h.options_.lock_wait_ms) {
-                    return finish(Status::busy("another handover holds the lock on " + h.handoverDir_ +
-                                               " and did not finish within " +
-                                               std::to_string(h.options_.lock_wait_ms / 1000) +
-                                               " s; run `nexus-server handover status` or try again once it ends"));
+                    return Status::busy("another handover holds the lock on " + h.handoverDir_ +
+                                        " and did not finish within " +
+                                        std::to_string(h.options_.lock_wait_ms / 1000) +
+                                        " s; run `nexus-server handover status` or try again once it ends");
                 }
                 pause(kLockRetryMs);
             }
@@ -710,12 +713,12 @@ struct Handover::Run {
         at("settle");
         s = h.fs_.sync_dir(h.handoverDir_);
         if (!s.is_ok()) {
-            return finish(s);
+            return s;
         }
         std::vector<std::string> entries;
         s = h.fs_.list(h.handoverDir_, entries);
         if (!s.is_ok()) {
-            return finish(s);
+            return s;
         }
         std::vector<std::string> leftovers;
         for (const std::string& n : entries) {
@@ -728,8 +731,38 @@ struct Handover::Run {
             at("clean");
             s = h.fs_.remove(h.handoverDir_ + "/" + n);
             if (!s.is_ok() && s.code() != Status::Code::NotFound) {
-                return finish(s);
+                return s;
             }
+        }
+        return Status::ok();
+    }
+
+    // Hands the lock to the launch agent's supervisor, which resumes `handover/state` once it is free (Handover.tla
+    // StartStep and StartRollback, `~Forks(a)`).
+    void releaseToAgent() {
+        hold.reset();
+        h.locked_ = false;
+        pastLock = false;
+    }
+
+    // Whether a start the launch agent took is awaited without the lock: not when the caller holds it for us (the
+    // supervisor's own rollback, which is the agent's job and never delegates) or under the reversed fault.
+    bool awaitsAgent() const { return !h.options_.lock_already_held && !fault(Fault::HoldLockStart); }
+
+    int execute(bool isTo, const std::string& requestedHash, bool interrupt = false) {
+        r = Result{};
+        if (isTo && !builds::isHash(requestedHash)) {
+            return finish(Status::refused("`" + requestedHash +
+                                          "` is not a build's hash (64 hex digits; `nexus-server builds list`)"));
+        }
+        Status s = h.fs_.private_dir(h.handoverDir_);
+        if (!s.is_ok()) {
+            return finish(s);
+        }
+
+        s = acquire();
+        if (!s.is_ok()) {
+            return finish(s);
         }
 
         enum class Step {
@@ -744,6 +777,7 @@ struct Handover::Run {
             Rollback,
             StartRb,
             Clear,
+            Await,
             Unlock,
         };
 
@@ -1066,6 +1100,11 @@ struct Handover::Run {
                     std::string why;
                     const StartReply sr =
                         h.server_.stepStart(rtgt, now() - startBegan, h.options_.start_wait_ms, &why);
+                    if (sr == StartReply::Delegated && awaitsAgent()) {
+                        releaseToAgent();
+                        next = Step::Await;
+                        break;
+                    }
                     if (sr == StartReply::Failed) {
                         h.server_.abortStarted();
                         startFailWhy = why;
@@ -1162,6 +1201,11 @@ struct Handover::Run {
                     std::string why;
                     const StartReply sr =
                         h.server_.stepStart(rprev, now() - rbBegan, h.options_.start_wait_ms, &why);
+                    if (sr == StartReply::Delegated && awaitsAgent()) {
+                        releaseToAgent();
+                        next = Step::Await;
+                        break;
+                    }
                     if (sr == StartReply::Failed) {
                         h.server_.abortStarted();
                         outcome = Status::failed((startFailWhy.empty() ? std::string() : startFailWhy + "; and ") +
@@ -1192,6 +1236,76 @@ struct Handover::Run {
                     }
                 }
                 next = didOwn ? Step::Unlock : Step::Inspect;
+                break;
+            }
+
+            case Step::Await: {
+                // The launch agent's supervisor resumes `handover/state` under the lock this run released; the run
+                // takes no step on disk or on the server until that record is gone (Handover.tla Await).
+                const std::uint64_t awaitBegan = now();
+                for (;;) {
+                    at("await");
+                    store::Bytes raw;
+                    const Status rs = h.fs_.read_all(statePath, raw);
+                    if (!rs.is_ok() && rs.code() != Status::Code::NotFound) {
+                        outcome = rs;
+                        next = Step::Unlock;
+                        break;
+                    }
+                    if (!rs.is_ok()) {
+                        if (!didOwn) {
+                            // The handover resumed first is done: on with this run's own, under the lock again.
+                            s = acquire();
+                            if (!s.is_ok()) {
+                                outcome = s;
+                                next = Step::Unlock;
+                            } else {
+                                resumingExplicit = false;
+                                next = Step::Inspect;
+                            }
+                            break;
+                        }
+                        ServerSeen seen;
+                        const Status ps = h.server_.probe(&seen);
+                        if (!ps.is_ok()) {
+                            outcome = ps;
+                        } else if (seen.serving && !seen.legacy && !seen.draining && seen.build == rtgt) {
+                            r.out.push_back("serving " + rtgt +
+                                            (rprev.empty() ? std::string() : " (previous " + rprev + ")"));
+                        } else if (seen.serving && !seen.legacy && !seen.draining && !rprev.empty() &&
+                                   seen.build == rprev) {
+                            r.out.push_back(deferred ? "deferred: still serving " + rprev : "rolled back to " + rprev);
+                            if (isTo && !deferred) {
+                                r.err.push_back("build " + rtgt + " did not reach SERVING through the launch agent; "
+                                                "rolled back to " + rprev + ", which is serving (see " +
+                                                h.handoverDir_ + "/../server.log)");
+                                explicitExit = true;
+                                explicitCode = kExitRolledBack;
+                            }
+                        } else {
+                            outcome = Status::failed(
+                                "the launch agent finished the handover to " + rtgt + " but " +
+                                (!seen.serving ? std::string("no server answers SERVING")
+                                               : seen.legacy ? std::string("a legacy server serves")
+                                                             : "build " + (seen.build.empty() ? std::string("none")
+                                                                                              : seen.build) +
+                                                                   (seen.draining ? " is draining" : " serves")) +
+                                "; `nexus-server handover status`");
+                        }
+                        next = Step::Unlock;
+                        break;
+                    }
+                    if (now() - awaitBegan >= h.options_.agent_wait_ms) {
+                        outcome = Status::failed(
+                            "the server's launch agent did not finish the handover to " + rtgt + " within " +
+                            std::to_string(h.options_.agent_wait_ms / 1000) + " s; " + statePath +
+                            " stays for its supervisor or `nexus-server handover resume` to finish "
+                            "(`nexus-server handover status`)");
+                        next = Step::Unlock;
+                        break;
+                    }
+                    pause(h.options_.poll_ms);
+                }
                 break;
             }
 
