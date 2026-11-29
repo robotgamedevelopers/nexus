@@ -4,7 +4,11 @@ from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
+import pwd
+import re
 import signal
+import subprocess
+import sys
 import tempfile
 
 from . import bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
@@ -32,10 +36,23 @@ def permission(params, session, tools):
     return {"outcome": "cancelled"}
 
 
+# The login's private state: never the workspace, and never opened to the shell as a toolchain.
+PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok", ".local/share", "Library")
+# The PATH a shell gets when the person's own shell startup gives none.
+SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Directories the wall reads without a grant, so a PATH folder in one needs none.
+_SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/System", "/Library", "/Applications", "/opt/homebrew")))
+# An install prefix the wall reads while refusing its parent's own metadata: a tool that resolves its links (Go
+# finding its GOROOT from /opt/homebrew/bin/go) then fails, so a PATH folder in one also gets the parent read.
+_PREFIX_PARENTS = {"darwin": (Path("/opt"),)}.get(sys.platform, ())
+_MARK = "nexus-room-path:"
+_REPOSITORY = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
+
+
 def workspace_root(cwd, keep_out):
     root = Path(cwd).resolve(strict=True)
     home = Path.home()
-    protected = [home / p for p in (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", "Library")]
+    protected = [home / p for p in PROTECTED]
     if not Path(cwd).is_absolute() or not root.is_dir() or home.is_relative_to(root):
         raise ValueError("Choose a dedicated project directory")
     for path in [*protected, *map(Path, keep_out)]:
@@ -45,14 +62,255 @@ def workspace_root(cwd, keep_out):
     return root
 
 
-async def shell(wall, root, scratch, command):
+def login_path(shell=None, home=None, timeout=10):
+    """The PATH the person's own shell startup gives a command: what a Claude or Codex room's shell finds on it."""
+    entry = pwd.getpwuid(os.getuid())
+    shell = shell or entry.pw_shell
+    home = str(home or Path.home())
+    if not shell or not os.path.isabs(shell) or not os.access(shell, os.X_OK):
+        return SYSTEM_PATH
+    env = {"HOME": home, "PATH": SYSTEM_PATH, "LANG": "en_US.UTF-8", "USER": entry.pw_name,
+           "LOGNAME": entry.pw_name, "SHELL": shell}
+    try:
+        out = subprocess.run([shell, "-c", f'printf "\\n%s%s" {_MARK} "$PATH"'], env=env, cwd=home,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=timeout, start_new_session=True, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return SYSTEM_PATH
+    text = out.decode(errors="replace")
+    found = text.rsplit("\n" + _MARK, 1)[1] if "\n" + _MARK in text else ""
+    # Only absolute folders: a relative entry (".") would follow the shell's working directory.
+    folders = []
+    for folder in [*found.split(":"), *SYSTEM_PATH.split(":")]:
+        if os.path.isabs(folder) and "\n" not in folder and folder not in folders:
+            folders.append(folder)
+    return ":".join(folders)
+
+
+def _under(path, other):
+    return path == other or path.is_relative_to(other)
+
+
+def toolchain_reads(path, protected, home=None):
+    """What the shell must read to run what is on its PATH: each PATH folder, the toolchain root each link in it
+    leads to (sdk/bin/go -> sdk/go1.26.10), and an install prefix's parent the wall needs (_PREFIX_PARENTS); never a
+    protected directory, the home itself, a volume or a user's home whole."""
+    home = Path(home or Path.home()).resolve()
+    guarded = [Path(p).resolve() for p in protected]
+
+    def allowed(c):
+        if c == Path("/") or c.parent in (Path("/"), Path("/Users"), Path("/Volumes")) or _under(home, c):
+            return False
+        return c.is_dir() and not any(_under(c, g) or _under(g, c) for g in guarded)
+
+    reads = []
+
+    def add(c):
+        if c not in reads and not any(_under(c, s) for s in _SYSTEM) and allowed(c):
+            reads.append(c)
+
+    for folder in path.split(":"):
+        d = Path(folder)
+        if not d.is_absolute() or not d.is_dir():
+            continue
+        d = d.resolve()
+        for parent in _PREFIX_PARENTS:
+            if d.is_relative_to(parent) and parent not in reads:
+                reads.append(parent)
+        add(d)
+        if any(_under(d, s) for s in _SYSTEM):
+            continue
+        try:
+            links = sorted(e for e in d.iterdir() if e.is_symlink())
+        except OSError:
+            continue
+        for link in links:
+            try:
+                target = link.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            # A link into a folder beside the PATH folder (sdk/bin/dotnet -> sdk/dotnet-10/dotnet) is that
+            # toolchain; elsewhere only a program in a toolchain's own bin, the toolchain the folder above it.
+            if target.is_relative_to(d.parent) and not target.is_relative_to(d):
+                add(d.parent / target.relative_to(d.parent).parts[0])
+            elif target.parent.name == "bin":
+                add(target.parent.parent)
+    # A grant inside another adds nothing.
+    return [r for r in reads if not any(o != r and _under(r, o) for o in reads)]
+
+
+def github_route(routes):
+    """The server profile's GitHub route for this AI (work-routes.json), as the shell's GitHub CLI and Git use it:
+    the AI's own gh login directory, and its repository's GitHub SSH origin taken over HTTPS through that login."""
+    if not routes:
+        return None
+    route = json.loads(routes)
+    repository, config = route.get("repository"), route.get("ghConfig")
+    if (not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository) or ".." in repository
+            or not isinstance(config, str) or not os.path.isabs(config)):
+        raise ValueError("Invalid work routes in the server profile.")
+    directory = Path(config).resolve(strict=True)
+    home = Path.home().resolve()
+    if not directory.is_dir() or _under(home, directory) or any(
+            _under(directory, (home / p).resolve()) or _under((home / p).resolve(), directory)
+            for p in (".nexus", ".ssh")):
+        raise ValueError("The work route's ghConfig must be the AI's own GitHub CLI directory.")
+    env = {"GH_CONFIG_DIR": str(directory), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_CONFIG_COUNT": "2",
+           "GIT_CONFIG_KEY_0": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_0": "!gh auth git-credential",
+           "GIT_CONFIG_KEY_1": f"url.https://github.com/{repository}.git.insteadOf",
+           "GIT_CONFIG_VALUE_1": f"git@github.com:{repository}.git"}
+    return {"reads": [directory], "env": env}
+
+
+def room_setup(keep_out=(), account=None, routes=None, path=None):
+    """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
+    path = path or login_path()
+    # Each folder by its real path: the wall grants real paths, and cannot follow a link in a folder it does not grant.
+    path = ":".join(dict.fromkeys(str(Path(f).resolve()) if Path(f).is_dir() else f for f in path.split(":")))
+    protected = [Path.home() / p for p in PROTECTED] + [Path(p) for p in keep_out]
+    if account:
+        protected.append(Path(account))
+    reads = toolchain_reads(path, protected)
+    env = {}
+    github = github_route(routes)
+    if github:
+        reads += [r for r in github["reads"] if r not in reads]
+        env.update(github["env"])
+    return {"path": path, "reads": reads, "env": env}
+
+
+# ssh -G options a host's block keeps as they are; the file options are linked into the view, and the rest of
+# what ssh -G prints is ssh's defaults.
+_SSH_KEEP = ("hostname", "user", "port", "identitiesonly", "hostkeyalias", "proxyjump", "stricthostkeychecking",
+             "connecttimeout", "serveraliveinterval", "serveralivecountmax")
+_SSH_FILES = ("identityfile", "certificatefile", "userknownhostsfile")
+
+
+def ssh_hosts(ssh_dir):
+    """The concrete host aliases of the login's ssh config and the files it includes: no pattern or negation."""
+    hosts, seen = [], set()
+
+    def read(path, depth):
+        if depth > 8 or path in seen:
+            return
+        seen.add(path)
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            return
+        for line in lines:
+            words = line.replace("=", " ", 1).split()
+            if len(words) < 2:
+                continue
+            key = words[0].lower()
+            if key == "host":
+                hosts.extend(w for w in words[1:] if not any(c in w for c in "*?!%\"") and w not in hosts)
+            elif key == "include":
+                for pattern in words[1:]:
+                    pattern = os.path.expanduser(pattern)
+                    pattern = pattern if os.path.isabs(pattern) else str(ssh_dir / pattern)
+                    for match in sorted(Path("/").glob(pattern.lstrip("/"))):
+                        read(match, depth + 1)
+
+    read(ssh_dir / "config", 0)
+    return hosts
+
+
+def ssh_settings(host, ssh="/usr/bin/ssh", timeout=10):
+    """What the login's ssh resolves for one host (ssh -G connects nowhere), as option -> values."""
+    try:
+        out = subprocess.run([ssh, "-G", "--", host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=timeout, check=True, start_new_session=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    settings = {}
+    for line in out.decode(errors="replace").splitlines():
+        key, _, value = line.partition(" ")
+        if key in _SSH_KEEP or key in _SSH_FILES:
+            settings.setdefault(key, []).extend(value.split(" ") if key == "userknownhostsfile" else [value])
+    return settings
+
+
+def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
+    """A private copy of the login's ssh setup, as a Claude room's shell uses it, in `view`: a flattened config for
+    every host alias, and a hard link to each identity, certificate and known-hosts file it names that exists. ssh
+    scp and sftp on the shell's PATH (view/bin) use that config. The wall grants `view` read-only, never ~/.ssh: the
+    wall grants only directories, and a hard link to a file is that file. Returns the files linked (their real paths), or None with no ssh config."""
+    ssh_dir = Path(ssh_dir or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh")
+    hosts = ssh_hosts(ssh_dir)
+    if not hosts:
+        return None
+    names, linked = {}, []
+
+    def link(value):
+        source = Path(os.path.expanduser(value))
+        if not source.is_absolute() or "%" in value:
+            return None
+        try:
+            source = source.resolve(strict=True)
+            if not source.is_file():
+                return None
+            if source not in names:
+                name = source.name
+                while name in names.values() or name in ("config", "bin"):
+                    name = "_" + name
+                os.link(source, view / name)
+                names[source] = name
+                linked.append(source)
+        except OSError:
+            return None
+        return str(view / names[source])
+
+    blocks = []
+    for host in hosts:
+        settings = resolve(host)
+        if not settings:
+            continue
+        lines = [f"Host {host}"]
+        for key in _SSH_KEEP:
+            for value in settings.get(key, []):
+                if value and value != "none" and "\n" not in value:
+                    lines.append(f'  {key} "{value}"')
+        for key in _SSH_FILES:
+            files = [f for f in map(link, settings.get(key, [])) if f]
+            if key == "userknownhostsfile":
+                files = files or ["/dev/null"]
+                lines.append(f"  {key} " + " ".join(f'"{f}"' for f in files))
+            else:
+                lines += [f'  {key} "{f}"' for f in files]
+        # The wall refuses to bind a unix socket, so the room has no master of its own, and the login's are in ~/.ssh.
+        lines += ["  controlmaster no", "  controlpath none", "  updatehostkeys no"]
+        blocks.append("\n".join(lines))
+    (view / "config").write_text("\n\n".join(blocks) + "\n")
+    (view / "config").chmod(0o600)
+    (view / "bin").mkdir(mode=0o700)
+    for program in ("ssh", "scp", "sftp"):
+        wrapper = view / "bin" / program
+        wrapper.write_text(f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
+        wrapper.chmod(0o700)
+    return linked
+
+
+def shell_command(wall, root, scratch, command, setup=None):
+    setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
+    env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "en_US.UTF-8",
+           **setup["env"]}
+    argv = [str(wall)]
+    for read in setup["reads"]:
+        argv += ["--read", str(read)]
+    argv += ["--write", str(root), "--write", str(scratch)]
+    for name in ["TMPDIR", *setup["env"]]:
+        argv += ["--env", name]
+    return [*argv, "--", "/bin/sh", "-c", command], env
+
+
+async def shell(wall, root, scratch, command, setup=None):
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
-    env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-           "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "en_US.UTF-8"}
+    argv, env = shell_command(wall, root, scratch, command, setup)
     proc = await asyncio.create_subprocess_exec(
-        str(wall), "--write", str(root), "--write", str(scratch), "--env", "TMPDIR", "--",
-        "/bin/sh", "-c", command, cwd=root, env=env, start_new_session=True,
+        *argv, cwd=root, env=env, start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     output = bytearray()
     truncated = False
@@ -76,15 +334,22 @@ async def shell(wall, root, scratch, command):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
+    setup = await asyncio.to_thread(room_setup, keep_out, home, routes) if root else None
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="nxm-") as ipc, tempfile.TemporaryDirectory(
-        dir=room_base, prefix="project-") as room_name, tempfile.TemporaryDirectory(prefix="nx-work-") as scratch:
+        dir=room_base, prefix="project-") as room_name, tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
+            tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
+        # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
+        if setup:
+            view = Path(view).resolve()
+            if await asyncio.to_thread(ssh_view, view) is not None:
+                setup = {**setup, "path": f"{view}/bin:{setup['path']}", "reads": [*setup["reads"], view]}
         room = Path(room_name)
         socket = Path(ipc).resolve() / "mcp"
         clients = set()
@@ -138,7 +403,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
                             result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
                         elif method == "tools/call" and root and params.get("name") == COMMAND:
-                            result = await shell(wall, root, scratch, params["arguments"]["command"])
+                            result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
                         elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                             result = await query_bus(params.get("arguments"))
                         elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:

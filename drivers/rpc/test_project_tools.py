@@ -3,7 +3,204 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nexus_rpc.project_tools import COMMAND, permission, workspace_root
+from unittest import mock
+
+from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
+                                     shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
+
+
+def _layout(tmp):
+    """A login with an SDK whose bin links into its toolchains, and a private folder with a toolchain of its own."""
+    home = Path(tmp).resolve() / "home"
+    sdk = home / "sdk"
+    for folder in ("sdk/bin", "sdk/go1/bin", "sdk/go1/pkg/tool", "sdk/dotnet1", ".config/tool/bin", "go/bin"):
+        (home / folder).mkdir(parents=True)
+    (sdk / "go1/bin/go").write_text(f"#!/bin/sh\ncat {sdk}/go1/pkg/tool/marker\n")
+    (sdk / "go1/bin/go").chmod(0o755)
+    (sdk / "go1/pkg/tool/marker").write_text("toolchain root read\n")
+    (sdk / "dotnet1/dotnet").write_text("")
+    (home / ".config/tool/bin/private").write_text("")
+    (sdk / "bin/go").symlink_to("../go1/bin/go")
+    (sdk / "bin/dotnet").symlink_to(sdk / "dotnet1/dotnet")
+    (sdk / "bin/private").symlink_to(home / ".config/tool/bin/private")
+    (sdk / "bin/dangling").symlink_to(sdk / "missing/bin/x")
+    (home / "go/bin/go").symlink_to(sdk / "go1/bin/go")
+    return home, sdk
+
+
+class RoomEnvironment(unittest.TestCase):
+    def test_path_is_the_login_shell_startup_path_with_only_absolute_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shell = Path(tmp) / "shell"
+            # Startup files may print; only the PATH after the marker counts, and "." never does.
+            shell.write_text("#!/bin/sh\necho startup noise\nPATH=/sdk/bin:.:/home/.local/bin:$PATH\n"
+                             "export PATH\nexec /bin/sh \"$@\"\n")
+            shell.chmod(0o755)
+            path = login_path(str(shell), tmp).split(":")
+            self.assertEqual(path[:2], ["/sdk/bin", "/home/.local/bin"])
+            self.assertNotIn(".", path)
+            self.assertEqual(path[2:], SYSTEM_PATH.split(":"))
+            failing = Path(tmp) / "failing"
+            failing.write_text("#!/bin/sh\nexit 1\n")
+            failing.chmod(0o755)
+            self.assertEqual(login_path(str(failing), tmp), SYSTEM_PATH)
+            self.assertEqual(login_path(str(Path(tmp) / "missing"), tmp), SYSTEM_PATH)
+            self.assertEqual(login_path("relative/sh", tmp), SYSTEM_PATH)
+
+    def test_reads_are_each_path_folder_and_the_toolchains_its_links_lead_to(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, sdk = _layout(tmp)
+            path = ":".join([str(sdk / "bin"), str(home / "go/bin"), str(home), "relative", "/usr/bin",
+                             str(home / "absent")])
+            reads = toolchain_reads(path, [home / ".config"], home)
+            self.assertEqual(reads, [sdk / "bin", sdk / "dotnet1", sdk / "go1", home / "go/bin"])
+            # Never the protected folder a link leads into, the home itself, or a folder the wall already reads.
+            for refused in (home / ".config/tool", home / ".config", home, Path("/usr/bin")):
+                self.assertNotIn(refused, reads)
+            # A keep-out over the toolchain takes it out too.
+            self.assertNotIn(sdk / "go1", toolchain_reads(path, [home / ".config", sdk / "go1"], home))
+
+    def test_room_setup_uses_real_folders_and_adds_the_github_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, sdk = _layout(tmp)
+            (home / "link").symlink_to(sdk)
+            gh = home / "gh-review"
+            gh.mkdir()
+            route = '{"repository": "org/project", "ghConfig": "%s"}' % gh
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                setup = room_setup([], home / ".nexus/account", route, path=f"{home}/link/bin:/usr/bin")
+                plain = room_setup([], None, None, path="/usr/bin")
+            self.assertEqual(setup["path"], f"{sdk}/bin:/usr/bin")
+            self.assertEqual(setup["reads"], [sdk / "bin", sdk / "dotnet1", sdk / "go1", gh])
+            self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
+            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}})
+
+    def test_github_route_is_the_ai_gh_login_and_its_repository_over_https(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            gh = home / ".config/gh-review"
+            gh.mkdir(parents=True)
+            (home / ".ssh").mkdir()
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                self.assertIsNone(github_route(None))
+                route = github_route('{"repository": "org/project", "ghConfig": "%s", "bench": "b"}' % gh)
+                self.assertEqual(route["reads"], [gh])
+                env = route["env"]
+                self.assertEqual(env["GH_CONFIG_DIR"], str(gh))
+                self.assertEqual(env["GH_PROMPT_DISABLED"], "1")
+                self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
+                self.assertEqual((env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
+                                 ("credential.https://github.com.helper", "!gh auth git-credential"))
+                self.assertEqual((env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]),
+                                 ("url.https://github.com/org/project.git.insteadOf", "git@github.com:org/project.git"))
+                for bad in ('{"repository": "org/../x", "ghConfig": "%s"}' % gh,
+                            '{"repository": "org/project", "ghConfig": "relative"}',
+                            '{"repository": "org/project"}',
+                            '{"repository": "org/project", "ghConfig": "%s"}' % home,
+                            '{"repository": "org/project", "ghConfig": "%s"}' % (home / ".ssh"),
+                            '{"repository": "org/project", "ghConfig": "%s"}' % (home / "absent")):
+                    with self.subTest(route=bad), self.assertRaises((ValueError, OSError)):
+                        github_route(bad)
+
+    def test_shell_command_grants_reads_and_passes_the_route_environment(self):
+        setup = {"path": "/sdk/bin:/usr/bin", "reads": [Path("/sdk/bin"), Path("/sdk/go1")],
+                 "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
+        argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
+        self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
+                                "--write", "/scratch", "--env", "TMPDIR", "--env", "GH_CONFIG_DIR",
+                                "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
+        self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
+                               "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"})
+        argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
+        self.assertEqual(env["PATH"], SYSTEM_PATH)
+        self.assertNotIn("--read", argv)
+
+
+class RealWall(unittest.IsolatedAsyncioTestCase):
+    async def test_linked_toolchain_on_the_path_runs_inside_the_wall(self):
+        import asyncio
+        from nexus_rpc.project_tools import shell
+
+        wall = Path.home() / ".local/bin/nova-sandbox"
+        with tempfile.TemporaryDirectory() as tmp:
+            home, sdk = _layout(tmp)
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            setup = room_setup([], None, None, path=f"{sdk}/bin:{SYSTEM_PATH}")
+            result = await asyncio.wait_for(shell(wall, root, scratch, "go", setup), 60)
+            self.assertFalse(result["isError"], result)
+            self.assertIn("toolchain root read", result["content"][0]["text"])
+            # Without the grants the same link is outside the wall.
+            refused = await asyncio.wait_for(shell(wall, root, scratch, f"{sdk}/bin/go"), 60)
+            self.assertTrue(refused["isError"])
+
+    async def test_ssh_view_reads_its_links_and_never_the_ssh_directory(self):
+        import asyncio
+        from nexus_rpc.project_tools import shell
+
+        wall = Path.home() / ".local/bin/nova-sandbox"
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir, view, root, scratch = (Path(tmp).resolve() / name for name in ("ssh", "view", "project", "s"))
+            for folder in (ssh_dir, view, root, scratch):
+                folder.mkdir()
+            (ssh_dir / "config").write_text("Host fleet\n")
+            (ssh_dir / "key").write_text("key text\n")
+            (ssh_dir / "unnamed").write_text("not linked\n")
+            ssh_view(view, ssh_dir, lambda host: {"identityfile": [str(ssh_dir / "key")]})
+            setup = {"path": f"{view}/bin:{SYSTEM_PATH}", "reads": [view], "env": {}}
+            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key && command -v ssh", setup), 60)
+            self.assertFalse(result["isError"], result)
+            self.assertIn("key text", result["content"][0]["text"])
+            self.assertIn(f"{view}/bin/ssh", result["content"][0]["text"])
+            for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
+                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
+                self.assertTrue(refused["isError"], path)
+
+
+class SshView(unittest.TestCase):
+    def test_hosts_are_the_concrete_aliases_of_the_config_and_its_includes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = Path(tmp).resolve()
+            (ssh_dir / "config.d").mkdir()
+            (ssh_dir / "config.d/fleet").write_text("Host macbook studio\n  HostName macbook.example\n")
+            (ssh_dir / "config").write_text("Include config.d/*\nInclude ~/absent-file\nHost space space-root\n"
+                                            "Host * !bad\n  User x\nHost=b?\nMatch host other\nHost studio\n")
+            self.assertEqual(ssh_hosts(ssh_dir), ["macbook", "studio", "space", "space-root"])
+            self.assertEqual(ssh_hosts(ssh_dir / "absent"), [])
+
+    def test_view_links_each_named_file_and_flattens_each_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir, view = Path(tmp).resolve() / "ssh", Path(tmp).resolve() / "view"
+            ssh_dir.mkdir()
+            view.mkdir()
+            (ssh_dir / "config").write_text("Host macbook\nHost bare\n")
+            for name in ("rowan", "known_hosts", "fleet.known_hosts", "unnamed"):
+                (ssh_dir / name).write_text(name)
+            settings = {
+                "macbook": {"hostname": ["macbook.example"], "user": ["glenn"], "port": ["22"],
+                            "proxyjump": ["none"], "identityfile": [str(ssh_dir / "rowan"), str(ssh_dir / "id_absent")],
+                            "userknownhostsfile": [str(ssh_dir / "known_hosts"), str(ssh_dir / "fleet.known_hosts")],
+                            "controlmaster": ["auto"]},
+                "bare": {"hostname": ["bare.example"], "identityfile": [str(ssh_dir / "rowan")]}}
+            linked = ssh_view(view, ssh_dir, settings.get)
+            self.assertEqual(linked, [ssh_dir / "rowan", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
+            for source in linked:
+                self.assertTrue((view / source.name).samefile(source))
+            self.assertFalse((view / "unnamed").exists())
+            self.assertEqual((view / "config").read_text(), (
+                f'Host macbook\n  hostname "macbook.example"\n  user "glenn"\n  port "22"\n'
+                f'  identityfile "{view}/rowan"\n'
+                f'  userknownhostsfile "{view}/known_hosts" "{view}/fleet.known_hosts"\n'
+                '  controlmaster no\n  controlpath none\n  updatehostkeys no\n\n'
+                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan"\n'
+                '  userknownhostsfile "/dev/null"\n  controlmaster no\n  controlpath none\n  updatehostkeys no\n'))
+            for program in ("ssh", "scp", "sftp"):
+                self.assertEqual((view / "bin" / program).read_text(),
+                                 f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
+            empty = Path(tmp) / "empty"
+            empty.mkdir()
+            self.assertIsNone(ssh_view(view, empty, settings.get))
 
 
 class ProjectTests(unittest.TestCase):

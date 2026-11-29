@@ -676,6 +676,33 @@ and noninteractive bench commands. The API accepts a method, literal string fiel
 selection. For a server-owned bus sender, `nova-bus who` also works for CLI callers such as Sprint.
 Remove the entry and relaunch the driver to revoke the routes.
 
+### The project shell in an Antigravity session on Studio
+
+An Antigravity AI whose instance directory is its `--project-root` runs commands through the
+`project_shell` tool inside `nova-sandbox`. The shell gets the PATH that your login shell's startup
+files give a command (for example `~/sdk/env.sh` sourced from `~/.zshenv`), with each folder by its
+real path, then the system folders. It can read each PATH folder, the toolchain that each link in a
+PATH folder points to (`sdk/bin/go` grants `sdk/go1.26.10`), and `/opt` when a PATH folder is under
+it, so that Homebrew links such as `go` resolve. It never reads `~/.nexus`, `~/.ssh`, `~/.config`,
+`~/.codex`, `~/.claude`, `~/.gemini`, `~/.grok`, `~/.local/share`, `~/Library`, a kept-out directory or
+the account's home. To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
+
+The shell reaches the fleet over ssh as a Claude session does, with the same config and keys, but it
+never reads `~/.ssh`. At launch the driver reads the `Host` aliases in `~/.ssh/config` and the files it
+includes, and asks `ssh -G` what each one resolves to. It writes a private view beside the account's
+room with a flattened config and a hard link to each identity, certificate and known-hosts file those
+hosts name that exists. `ssh`, `scp` and `sftp` on the shell's PATH use that config. The shell can
+read only that view, so a key the config names is readable and a key it does not name is not. The wall
+refuses to bind a unix socket, so the shell runs without ControlMaster and each `ssh` connects on its
+own. New host keys are not saved. A host must already be in `known_hosts`. The view is removed when the
+driver ends. To change what the shell reaches, edit `~/.ssh/config`. The next driver launch picks it up.
+
+The same `work-routes.json` entry gives this shell GitHub access. Only `repository` and `ghConfig` are
+used. The shell can read the `ghConfig` directory and gets `GH_CONFIG_DIR` set to it, so `gh` uses that
+login. Git uses `gh auth git-credential` for `https://github.com`, and the repository's
+`git@github.com:` origin goes over HTTPS. The AI can read the login in that directory, so use the AI's
+own GitHub CLI config. Without an entry, the shell has no GitHub login.
+
 A Claude AI with `startup.no_sandbox: true` in nova-config runs commands with the operating-system access of the Nexus server login. This takes effect at driver launch. Omit the field or set it to false to use the sandbox. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
 
 Nexus checks the AI registry in the background (normally every 30 seconds). Changing a Claude AI’s startup.no_sandbox setting recycles that AI’s driver. Granting access lets the current turn finish. Revoking access stops the active turn. The next driver reads the current registry row and resumes the session.
