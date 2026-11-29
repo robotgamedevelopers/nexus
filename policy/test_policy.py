@@ -64,6 +64,35 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(start(), ["--effort", "low", *original])
         self.assertEqual(json.loads(self.check().stdout), {"effort": "medium"})
 
+    def test_work_route_reaches_claude_and_antigravity_drivers_only(self):
+        root = self.profile.parent
+        checkout = root / "home"
+        checkout.mkdir()
+        (checkout / "standing.md").write_text("standing instructions")
+        for git in (["init"], ["add", "standing.md"],
+                    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
+            subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
+        registry = root / "registry"
+        capture = root / "driver.py"
+        capture.write_text("import json,os\nprint(json.dumps(os.environ.get('NEXUS_WORK_ROUTES')))\n")
+        route = {"repository": "org/project", "ghConfig": "/absolute/gh-review"}
+        (self.profile / "work-routes.json").write_text(json.dumps({"review": route, "other": {"repository": "x/y"}}))
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        for harness, expected in (("claude", route), ("antigravity", route), ("codex", None)):
+            with self.subTest(harness=harness):
+                fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+                    "name": "review", "harness": harness, "enabled": True,
+                    "startup": {"home": str(checkout), "prefix": "open the home", "files": ["standing.md"]}}}]}
+                registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+                registry.chmod(0o700)
+                run = subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness,
+                                      sys.executable, str(capture), "--cwd", str(root)],
+                                     env={**os.environ, "NEXUS_WORK_ROUTES": "inherited"}, text=True,
+                                     capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                got = json.loads(run.stdout.splitlines()[-1])
+                self.assertEqual(json.loads(got) if got else got, expected)
+
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent
         checkout = root / "home"

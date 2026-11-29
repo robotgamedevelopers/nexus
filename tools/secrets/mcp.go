@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"nexus.local/capabilities"
+)
+
+type vaultRequest struct {
+	Action    string
+	Name      string
+	Seat      string
+	PublicKey string
+	Names     []string
+}
+
+// A model chooses an operator-installed job by name. Only the owner chooses its
+// binary, arguments and environment keys. The child inherits no provider login.
+type vaultJob struct {
+	Argv []string
+	Keys []string
+}
+
+func runJob(t tool, root, ai, account, name string) error {
+	if !slotName.MatchString(name) {
+		return errors.New("invalid job name")
+	}
+	if !capabilities.Granted(root, ai, "secrets.exec."+name) {
+		return errors.New("this job requires an explicit capability")
+	}
+	dir := root
+	for _, component := range []string{"vault-jobs", ai, account} {
+		dir = filepath.Join(dir, component)
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+			return errors.New("invalid job directory")
+		}
+	}
+	file := filepath.Join(dir, name+".json")
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return errors.New("job unavailable")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return errors.New("invalid job file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 16*1024+1))
+	var job vaultJob
+	if err != nil || len(raw) > 16*1024 || json.Unmarshal(raw, &job) != nil || len(job.Argv) == 0 || !filepath.IsAbs(job.Argv[0]) || len(job.Keys) == 0 {
+		return errors.New("invalid job")
+	}
+	for _, key := range job.Keys {
+		if !envName.MatchString(key) {
+			return errors.New("invalid job key")
+		}
+	}
+	lookup := t.lookPath
+	t.lookPath = func(s string) (string, error) {
+		if s == job.Argv[0] {
+			return s, nil
+		}
+		return lookup(s)
+	}
+	t.become = func(argv, env []string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = "/"
+		cmd.Env = env
+		return cmd.Run()
+	}
+	return t.exec(append([]string{"--only", strings.Join(job.Keys, ","), "--"}, job.Argv...))
+}
+
+func mcpVault(args []string, in io.Reader, out io.Writer) error {
+	if len(args) != 1 || !filepath.IsAbs(args[0]) {
+		return errors.New("missing vault binding")
+	}
+	slot := filepath.Clean(args[0])
+	aiDir, account := filepath.Split(slot)
+	aiDir = filepath.Clean(aiDir)
+	ai := filepath.Base(aiDir)
+	parent := filepath.Dir(aiDir)
+	if filepath.Base(parent) != "vault" || !slotName.MatchString(ai) || !slotName.MatchString(account) {
+		return errors.New("invalid vault binding")
+	}
+	root := filepath.Dir(parent)
+	raw, err := io.ReadAll(io.LimitReader(in, 8193))
+	var q vaultRequest
+	if err != nil || len(raw) > 8192 || !json.Valid(raw) {
+		return errors.New("invalid vault request")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&q) != nil {
+		return errors.New("invalid vault arguments")
+	}
+	var grant string
+	switch q.Action {
+	case "names", "seat list":
+	case "init", "seat add", "seat remove", "grant":
+		grant = "secrets." + strings.ReplaceAll(q.Action, " ", ".")
+	case "exec":
+		if !slotName.MatchString(q.Name) {
+			return errors.New("invalid job")
+		}
+		grant = "secrets.exec." + q.Name
+	case "set":
+		if !envName.MatchString(q.Name) || len(q.Name) > 128 {
+			return errors.New("provide a secret name")
+		}
+		_, err = fmt.Fprintf(out, "The account owner can enter the value in Nexus with /secrets set %s.", q.Name)
+		return err
+	default:
+		return errors.New("unknown vault operation")
+	}
+	if grant != "" && !capabilities.Granted(root, ai, grant) {
+		return errors.New("requires an explicit " + grant + " capability")
+	}
+	// All diagnostics returned to MCP use fixed messages. Upstream commands may
+	// write paths or recovery instructions for a human; none cross this boundary.
+	var public bytes.Buffer
+	err = lockedSlot(root, ai, account, q.Action == "init" || q.Action == "grant" || q.Action == "seat add" || q.Action == "seat remove", nil, func(t tool) error {
+		if grant != "" && !capabilities.Granted(root, ai, grant) {
+			return errors.New("permission revoked")
+		}
+		var err error
+		switch q.Action {
+		case "init":
+			var o opts
+			o, _, err = t.parse("set", []string{"NAME"}, 1, true)
+			if err == nil {
+				err = t.bootstrap(o, false)
+			}
+		case "seat add":
+			err = t.seatAdd([]string{q.Seat, q.PublicKey})
+		case "seat remove":
+			if strings.EqualFold(q.Seat, "owner") {
+				return errors.New("the active owner seat is required")
+			}
+			err = t.seatRemove([]string{q.Seat})
+		case "seat list":
+			t.stdout = &public
+			err = t.seatList(nil)
+		case "names":
+			err = popupAction(t, []string{root, ai, account, "names"}, &public)
+			if err == nil {
+				_, names, _ := strings.Cut(public.String(), "\n")
+				public.Reset()
+				public.WriteString(names)
+			}
+		case "grant":
+			if len(q.Names) == 0 || len(q.Names) > 64 || !agePub.MatchString(q.PublicKey) {
+				return errors.New("invalid grant")
+			}
+			for _, name := range q.Names {
+				if !envName.MatchString(name) {
+					return errors.New("invalid secret name")
+				}
+			}
+			err = t.grant([]string{strings.Join(q.Names, ","), "--to", q.Seat, "--pub", q.PublicKey})
+		case "exec":
+			err = runJob(t, root, ai, account, q.Name)
+		}
+		return err
+	})
+	if errors.Is(err, os.ErrNotExist) && (q.Action == "names" || q.Action == "seat list") {
+		err = nil
+	}
+	if err != nil {
+		return errors.New("vault operation failed")
+	}
+	if public.Len() == 0 {
+		if q.Action == "names" || q.Action == "seat list" {
+			public.WriteString("None.")
+		} else {
+			public.WriteString("Done.")
+		}
+	}
+	_, err = out.Write(public.Bytes())
+	return err
+}

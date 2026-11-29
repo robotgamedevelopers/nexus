@@ -24,12 +24,25 @@ native permission profile on both start and resume. Antigravity, Grok and Muse
 use dialogue sessions in a private working directory. The deployment must use a
 vendor version and operating system supported by that adapter.
 
+On macOS, add `--project-root /absolute/project` to an Antigravity driver to
+enable project work for a session with `--limit cwd` and that exact working
+directory. Nexus bundles the sandbox executable and supplies its path to the driver at startup.
+The `project_shell` tool can read and edit project files, run Git, build, and
+test. Each command runs with the project and private scratch space as its
+writable directories. The Google login stays in the separate harness process.
+
 | Harness | Program and transport | Startup instructions | Subscription evidence before sending |
 | --- | --- | --- | --- |
 | Codex | `codex app-server --stdio` | Developer instructions on thread start and resume | ChatGPT account and plan from `account/read` |
 | Antigravity | `agy acp --stdio` | Native system-prompt append on session creation and load | Antigravity tier on the session |
 | Grok | `grok agent --no-leader stdio` | Named ACP context resource alongside the person's message | Grok account billing extension returns a subscription tier |
 | Muse | `muse serve --provider meta` | Opening text part followed by the person's text, with the original prompt as the display text | MSP `account/read` and `usage/refresh` confirm an active subscription |
+
+Antigravity's ACP session lists the effort levels (its `thought_level` option) of
+the current model only, and they differ by model. Before each prompt the adapter
+selects each offered model in turn, records the levels it reports in the model
+catalog, then selects the turn's model and sets its effort. A model with no
+levels runs at its own, and an effort it lacks is refused before sending.
 
 Each adapter resumes the specific conversation from the server. A missing conversation
 starts a fresh one with the same identity. A stop ends the provider process for the
@@ -43,12 +56,24 @@ the order the fork should offer them. A signed-out account marked
 `"sign_in_on_use": true` defers its sign-in offer until use. In the selected AI's tab,
 press **Enter** or click **Sign in to** to open that account’s browser flow. Its draft stays in the prompt.
 
-The local Nexus window opens a private page for that account. Complete the vendor's
-browser authorization there. Antigravity asks you to paste Google's return code
-into that page. A remote window can keep chatting on an enrolled account. Initial
-enrollment for these four providers needs a window connected to the server over
-loopback. The server probes the account-specific enrollment receipt on restart.
-The driver checks the actual subscription before sending the prompt.
+For Codex, Grok and Muse, the local Nexus window opens a private page for that
+account. Complete the vendor's browser authorization there. Initial enrollment
+for these three needs a window connected to the server over loopback; a remote
+window can keep chatting on an enrolled account.
+
+Antigravity signs in from any Nexus window, on the server's machine or another
+one (an iPad, an iPhone, a Mac over ssh). The window that started the sign-in
+opens Google's page in its own browser. When Google shows a code to paste into
+your application, the same tab asks for it in a masked field: paste it and press
+Enter. The code goes once, over the window's authenticated link, to the waiting
+`agy` enrollment of that account, and the field is wiped. It is never logged,
+shown in the transcript or written anywhere but where `agy` keeps its own login.
+A code sent with no sign-in waiting, a second code, or a code sent from a window
+that did not start the sign-in is refused with a plain line. A wrong code ends
+the enrollment; start it again from the account's tab (`models/SignInPaste.tla`).
+
+The server probes the account-specific enrollment receipt on restart. The driver
+checks the actual subscription before sending the prompt.
 
 Run `python3 .github/python-tests.py --tier pr --start drivers/rpc` from the repository
 root (each PR runs this), and `--tier native` on a Mac with the vendors' CLIs (the nightly

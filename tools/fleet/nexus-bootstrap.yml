@@ -1,0 +1,37 @@
+---
+- name: Install the approved Nexus server release for the target login
+  hosts: all
+  gather_facts: true
+  gather_subset: [min]
+  become: false
+  serial: 1
+  tasks:
+    - name: Support a per-login service manager
+      ansible.builtin.assert:
+        that: ansible_facts.system in ["Linux", "Darwin"]
+    - name: Create a private transfer directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: nexus-enroll-
+      register: transfer
+    - block:
+        - name: Transfer the approved release and its test evidence
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ transfer.path }}/{{ item.name }}"
+            mode: "0600"
+          loop:
+            - {src: "{{ nexus_bootstrap_archive }}", name: release.tar.gz}
+            - {src: "{{ nexus_bootstrap_evidence }}", name: release.evidence}
+            - {src: "{{ playbook_dir }}/nexus_bootstrap.py", name: install.py}
+        - name: Place the release, activate the login service and verify its build
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_facts.python.executable }}"
+              - "{{ transfer.path }}/install.py"
+              - "{{ nexus_bootstrap_digest }}"
+      always:
+        - name: Remove temporary transfer files
+          ansible.builtin.file:
+            path: "{{ transfer.path }}"
+            state: absent

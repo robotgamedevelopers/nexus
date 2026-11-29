@@ -56,6 +56,7 @@ _COMMAND_HELP = {
     "/goal clear": "Stop future goal repetitions and remove its orange bubble (same as /goal off).",
     "/goal off": "Stop future goal repetitions and remove its orange bubble. Command–Delete does this too.",
     "/compact": "Compact the current conversation context.",
+    "/usage": "Show the subscription limits left on this conversation's account.",
     "/account": "Choose this AI's account: its signed-in accounts, and signing in to another.",
     "/login": "Sign out the current account before signing in to the selected account. A failed login does not restore the old account.",
     "/logout": "Sign out of this AI's account and delete its saved login, after a confirm that names the email.",
@@ -81,7 +82,7 @@ def _bind(shortcuts, chord, command):
 
 # A fork orders groups, assigns tab types and grants each group's operations.
 _BUILTINS = [
-    {"id": "dashboards", "types": ["sprint"], "closable": False},
+    {"id": "dashboards", "types": ["dashboard"], "closable": False},
     {"id": "ais", "types": ["ai"], "closable": False},
     {"id": "terminals", "types": ["terminal"], "closable": True},
 ]
@@ -118,7 +119,7 @@ def _tab_groups(config, plugins):
 def _panels(state):
     if state["tab"] == "terminal":
         return ["terminal"]
-    if state["tab"] == "sprint":
+    if state["tab"] == "dashboard":
         return ["board"]
     if state["tab"] == "ai" and state["prompt_open"] and state.get("needs_sign_in", False):
         return ["account", "prompt"]

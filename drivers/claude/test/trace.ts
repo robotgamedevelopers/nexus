@@ -46,6 +46,9 @@ export class Trace {
             case 'ask-secret':
                 w = { k: 'ask-secret', t: m.ask };
                 break;
+            case 'bus-send':
+                w = { k: 'bus-send', t: m.turn };
+                break;
             case 'done':
                 w = { k: `done-${m.outcome}`, t: m.turn };
                 break;
@@ -85,6 +88,7 @@ export class Trace {
             secrets: state.secrets,
             asking: state.asking,
             asks: state.asks,
+            bus: state.bus,
             wrote,
         });
     }

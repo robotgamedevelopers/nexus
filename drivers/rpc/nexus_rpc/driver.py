@@ -9,7 +9,9 @@ import re
 import signal
 import subprocess
 import sys
+import uuid
 from collections import deque
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
@@ -43,6 +45,8 @@ def error(code, cause, *, account=None, **fields):
 class Rpc:
     def __init__(self, proc):
         self.proc = proc
+        self.project_methods = set()
+        self.project_session = None
         self.seq = 0
         self.interrupt = None
         self.events = deque()
@@ -61,9 +65,11 @@ class Rpc:
                 raise Failure("The harness closed its RPC stream.")
             msg = json.loads(line)
             if "id" in msg and "method" in msg:
-                # No interactive tool approval or filesystem delegation on this transport.
+                # Only the project tools registered for this turn may receive one-time approval.
                 if msg["method"] == "session/request_permission":
-                    reply = {"result": {"outcome": {"outcome": "cancelled"}}}
+                    from .project_tools import permission
+                    outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
+                    reply = {"result": {"outcome": outcome}}
                 else:
                     reply = {"error": {"code": -32601, "message": "Client capability unavailable"}}
                 await self.write({"id": msg["id"], **reply})
@@ -76,7 +82,7 @@ class Rpc:
         msg = await self.read()
         return msg.get("method"), msg.get("params") or {}
 
-    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None):
+    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False):
         self.seq += 1
         await self.write({"id": self.seq, "method": method, "params": params})
         async with asyncio.timeout(timeout):
@@ -94,6 +100,8 @@ class Rpc:
                 if msg.get("id") != self.seq:
                     raise Failure("The harness returned an unexpected response ID.")
                 if "error" in msg:
+                    if optional:
+                        return None
                     err = msg["error"]
                     detail = str(err.get("message", "")).lower()
                     # Only retry a missing session before any user input was sent.
@@ -127,6 +135,43 @@ class Turn:
         self.number = number
         self.writing = False
         self.abandoned = False
+        self.mail = {}
+
+    async def send_mail(self, args):
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        if (not isinstance(args, dict) or set(args) - {"to", "subject", "body", "reply_to"} or
+                not all(isinstance(args.get(k), str) for k in ("to", "subject", "body")) or
+                not isinstance(args.get("reply_to", ""), str) or
+                ("reply_to" in args and not re.fullmatch(r"nx-[1-9][0-9]*-[a-f0-9]{32}", args["reply_to"])) or
+                not args["subject"].strip() or len(args["subject"].encode()) > 4096 or
+                any(ord(c) < 32 for c in args["subject"]) or
+                not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args["to"])):
+            return result("Supply a recipient, a subject and a message body.", True)
+        return await self.mail_request("bus-send", args, result)
+
+    async def query_bus(self, args):
+        from .bus_tool import ACTIONS
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        if not isinstance(args, dict) or set(args) != {"action"} or args["action"] not in ACTIONS:
+            return result("Invalid status query.", True)
+        return await self.mail_request("bus-query", args, result)
+
+    async def mail_request(self, kind, args, result):
+        nonce = uuid.uuid4().hex
+        msg = {"turn": self.number, "nonce": nonce, **args}
+        if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
+            return result("The message exceeds the Nexus driver line limit.", True)
+        reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
+        try:
+            emit(kind, **msg)
+            answer = await asyncio.wait_for(reply, 30)
+            return result(answer["error"] or answer["receipt"], bool(answer["error"]))
+        except TimeoutError:
+            return result("Nexus did not confirm delivery before the timeout.", True)
+        finally:
+            self.mail.pop(nonce, None)
 
     def credential(self, plan):
         emit("credential", billing="subscription", plan=plan)
@@ -141,6 +186,11 @@ class Turn:
     def missing(self):
         self.args.resume = None
         error("session-not-found", "The harness could not find the saved conversation.", turn=self.number)
+
+    def quota(self, minutes, percent):
+        if (type(minutes) is int and 1 <= minutes <= 525600
+                and type(percent) in (int, float) and 0 <= percent <= 2147483647):
+            emit("quota", minutes=minutes, used_percent=round(percent))
 
     def child_agents(self, count):
         emit("child-agents", count=count)
@@ -164,6 +214,7 @@ class Turn:
     async def run(self):
         home = self.account_home
         env = process_env(self.harness, home)
+        resources = AsyncExitStack()
         proc = None
         rpc = None
         outcome = "error"
@@ -182,6 +233,32 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+            project = (self.harness == "antigravity" and self.limit and self.project_root
+                       and Path(self.cwd).resolve() == Path(self.project_root).resolve())
+            native = getattr(self, "native_bus", False)
+            roadmap = getattr(self, "roadmap", None)
+            fleet_config = getattr(self, "fleet_config", None)
+            vault = getattr(self, "vault", None)
+            cairn = getattr(self, "cairn", None)
+            reserve = getattr(self, "reserve", None)
+            toolkit = getattr(self, "toolkit", None)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit:
+                from .project_tools import project_tools
+                room, socket = await resources.enter_async_context(project_tools(
+                    home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
+                    native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None),
+                    routes=getattr(self, "work_routes", None) if project else None))
+                self.project_socket = socket
+                self.project_enabled = bool(project)
+                if self.harness != "muse":
+                    options["project_socket"] = socket
+                if project:
+                    self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                if self.harness == "antigravity":
+                    self.cwd = str(room)
+                if native:
+                    self.instructions += "\nUse nexus_bus_send to contact another configured Nexus AI. Include reply_to to reply to its original conversation."
             try:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
@@ -191,7 +268,7 @@ class Turn:
                     "The isolated harness could not start. Check its installed version and workspace path.",
                     "other",
                 ) from err
-            if self.harness in {"antigravity", "grok", "muse"}:
+            if self.harness in {"grok", "muse"} or (self.harness == "antigravity" and not options):
                 self.cwd = str(home / "room")
             if self.harness == "grok":
                 env["GROK_AGENT"] = "nexus-conversation"
@@ -247,6 +324,7 @@ class Turn:
                     except ProcessLookupError:
                         pass
                     await proc.communicate()
+            await resources.aclose()
             if not self.abandoned:
                 self.end()
                 emit("done", turn=self.number, outcome=outcome)
@@ -310,6 +388,10 @@ async def serve(args):
             elif kind == "stop":
                 if turn_number(msg) == last and active:
                     active.cancel()
+            elif kind == "bus-result" and turn:
+                pending = turn.mail.get(msg.get("nonce"))
+                if pending and not pending.done() and all(isinstance(msg.get(k), str) for k in ("receipt", "error")):
+                    pending.set_result(msg)
             elif kind == "settings":
                 updates = {k: msg[k] for k in ("model", "effort") if msg.get(k) is not None}
                 if not updates or not all(isinstance(v, str) and v for v in updates.values()):
@@ -322,6 +404,41 @@ async def serve(args):
                 isinstance(msg.get("features"), list) and all(isinstance(f, str) for f in msg["features"])
             ):
                 raise ValueError("Invalid server features.")
+            elif kind == "server":
+                args.roadmap = msg.get("roadmap")
+                if args.roadmap is not None and (not isinstance(args.roadmap, str) or not os.path.isabs(args.roadmap)):
+                    raise ValueError("Invalid roadmap helper path")
+                for tool, context_key in (("vault", "vaultContext"), ("cairn", "cairnStore"), ("reserve", "reserveContext")):
+                    helper, context = msg.get(tool), msg.get(context_key)
+                    if helper is None and context is None:
+                        setattr(args, tool, None)
+                    elif all(isinstance(path, str) and os.path.isabs(path) for path in (helper, context)):
+                        setattr(args, tool, (helper, context))
+                    else:
+                        raise ValueError(f"Invalid {tool} configuration")
+                principal = msg.get("toolPrincipal", "")
+                if not isinstance(principal, str):
+                    raise ValueError("Invalid tool principal")
+                config, store = msg.get("fleetConfig"), msg.get("fleetStore")
+                if config is None and store is None:
+                    args.fleet_config = None
+                elif principal and all(isinstance(p, str) and os.path.isabs(p) for p in (config, store)):
+                    args.fleet_config = (config, store, principal, args.cwd)
+                    if "fleetScope" in msg:
+                        if not isinstance(msg["fleetScope"],str):
+                            raise ValueError("Invalid fleet job scope")
+                        args.fleet_config += (msg["fleetScope"],)
+                else:
+                    raise ValueError("Invalid fleet config binding")
+                if args.reserve and principal:
+                    args.reserve += (principal, args.cwd)
+                for name in ("toolkit", "sandbox"):
+                    path = msg.get(name)
+                    if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):
+                        raise ValueError(f"Invalid {name} helper")
+                    setattr(args, name, path)
+                args.native_bus = "native-bus" in msg["features"]
+                args.bus_status = "bus-status" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)
@@ -339,12 +456,13 @@ def main():
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
     supports_limit = getattr(provider, "SUPPORTS_LIMIT", False)
-    emit("hello", protocol=1, harness=harness, features=["limit"] if supports_limit else [])
+    emit("hello", protocol=1, harness=harness, features=["native-bus", "limit"] if supports_limit else ["native-bus"])
     parser = argparse.ArgumentParser(exit_on_error=False, allow_abbrev=False)
     parser.add_argument("harness", choices=BACKENDS)
     parser.add_argument("--binary", required=True)
     parser.add_argument("--account", required=True)
     parser.add_argument("--cwd", required=True)
+    parser.add_argument("--project-root", help="Enable Antigravity project tools for a matching limited workspace")
     parser.add_argument("--limit", choices=["cwd"])
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
@@ -355,9 +473,12 @@ def main():
     context = parser.add_mutually_exclusive_group(required=True)
     context.add_argument("--startup-context-fd", type=int)
     context.add_argument("--primary-context-fd", type=int)
+    # The server profile's work routes for this AI (nexus_policy, work-routes.json): the driver's own, never the harness's.
+    work_routes = os.environ.pop("NEXUS_WORK_ROUTES", None)
     try:
         args = parser.parse_args()
         args.provider = provider
+        args.work_routes = work_routes if args.harness == "antigravity" else None
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         if args.write_dir and args.harness != "codex":

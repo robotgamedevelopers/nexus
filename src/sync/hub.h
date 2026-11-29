@@ -225,6 +225,8 @@ struct SignInHooks {
     std::function<void(const std::string& account)> stop;
     std::function<void(std::uint64_t id, const std::string& account, const SignInTarget& target,
                        const SecretValue& query)> replay;
+    // Hand a pasted code to flow `id`'s waiting process (SignInDesk::code took it): once, never logged.
+    std::function<void(std::uint64_t id, const std::string& account, const SecretValue& code)> code;
     // Whether any linked window reads sign-ins (its link of format kSignInFormat or later). Unset: taken as yes. When
     // windows that take a paste are linked but none of them reads sign-ins (each from a build before them), an
     // account is asked for by a paste instead (Hub::signInWindowsChanged).
@@ -276,6 +278,10 @@ public:
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
+    std::string busStatus(SessionId from, const std::string& action) const;
+    std::string sendBus(SessionId from, const std::string& nonce, const std::string& to,
+                        const std::string& subject, const std::string& body, const std::string& replyTo,
+                        std::string& why);
     // Includes receipts admitted in the current batch. The bus acknowledgement still waits for its flush.
     // Record an authoritative non-AI delivery as handled; it creates no session, transcript or driver turn.
     bool ignoreBus(const std::string& recipient, const std::string& id, std::string* why, const std::string& source);
@@ -361,6 +367,8 @@ public:
     // token's shape, or one the provider revoked or that ended with no way to renew it. Otherwise (the file there but
     // not usable as it lies, say its mode) nothing is asked: the account's sessions are told why and the fix. Nothing
     // is asked while a request for the account is open or its value held.
+    void setVerifiedQuota(const std::string& account, int weekly, int fable, int shortWindow, bool credits = false);
+    void reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model = {});
     void reportSignedIn(const std::string& account, bool signedIn);
     const std::set<std::string>& signedIn() const { return signedIn_; }
     // Whether a paste would fix an account's lost login, and the words for it (server/login_life.h loginAsk).
@@ -380,6 +388,9 @@ public:
     // The server retires any idle driver holding this exact login and forgets its grants under the account lock.
     void signOutWith(std::function<std::string(const accounts::Account&)> hook) { signOut_ = std::move(hook); }
     void probeSignInWith(std::function<bool(const accounts::Account&)> probe) { probe_ = std::move(probe); }
+    // Who a Claude sign-in with no email set signed in as: the email Claude reported for that login (empty: none). The
+    // hub records it as the account's email, or refuses the login when another account has it (signInEnrolled).
+    void identityWith(std::function<std::string(const accounts::Account&)> identity) { identity_ = std::move(identity); }
 
     // Pure request handlers. The server commits the returned text with the request's acknowledgement.
     using NativeService = std::function<std::string(const std::string&)>;
@@ -439,6 +450,8 @@ public:
     bool requestSignIn(const std::string& account, std::string* said);
     // The account's process handed over its URL; printed its token; ended with no token (`why`, one line).
     void signInUrl(const std::string& account, std::uint64_t id, const SecretValue& url);
+    // Flow `id`'s process waits for the vendor's code (models/SignInPaste.tla Ask).
+    void signInCodeWanted(const std::string& account, std::uint64_t id);
     void signInPrinted(const std::string& account, const SecretValue& token);
     void signInEnrolled(const std::string& account, const std::string& provider, std::uint64_t id);
     void signInExited(const std::string& account, std::uint64_t id, const std::string& why);
@@ -459,12 +472,26 @@ public:
     // The dashboards every window's state carries (Sessions::dashboards), in order.
     void setDashboards(std::vector<Dashboard> list) { dashboards_ = std::move(list); }
     const std::vector<Dashboard>& dashboards() const { return dashboards_; }
+    // A window's action as the server applies it, from a link whose claim token is `link` (src/server/server.cpp): a
+    // claim by a valid token other than the link's names the link by it (`renamed`; the old token's flows are let go
+    // of first); an opened, a callback, a cancel or a pasted code is named by the link's own token, whatever token it
+    // carries, so that only the link that claimed a flow speaks for it (sync/signin.h kSignInHeldBy;
+    // models/SignInPaste.tla CodeOnlyFromHolder). Every other action is as it came.
+    struct LinkAction {
+        Action action;
+        std::string token;      // the link's token after it
+        bool renamed = false;
+    };
+    static LinkAction fromLink(const Action& a, const std::string& link);
     const SignInDesk& signIns() const { return signIns_; }
     // The walk's faulty runs alone: SignInDesk's seams.
     void injectSignInClaimFault() { signIns_.injectClaimFault(); }
     void injectSignInCallbackFault() { signIns_.injectCallbackFault(); }
 
 private:
+    bool deliverBus(const std::string& recipient, const std::string& receipt, const std::string& sender,
+                    const std::string& displayBody, const std::string& promptBody, std::string* why,
+                    SessionId target = 0, bool native = false);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);
     void needAll();
@@ -472,6 +499,14 @@ private:
     bool pasteInstead() const;
     void askPasteLogin(const std::string& account);
     void noteAccount(const std::string& account, const std::string& text);  // a notice in each session on it
+    // A sign-in refusal as a notice in `session`, the one the window acted in, only when that session is on `account`:
+    // the session id comes from the window and is checked, never trusted. The caller passes the live flow's account,
+    // or, once the flow is gone, the account the window's own action names (then it is the window's word alone, and
+    // the check only keeps the notice in a session on the account the window said). Otherwise a log line and no
+    // notice.
+    void signInRefusal(SessionId session, const std::string& account, const std::string& text);
+    // The account and provider of live flow `id`; empty when none.
+    std::pair<std::string, std::string> signInFlowAccount(std::uint64_t id) const;
     void signInEffects(const SignInEffects& effects);
     bool signInAction(const Action& action, std::string* why, const std::string& client);
     void secretEffects(const SecretEffects& effects);
@@ -524,9 +559,20 @@ private:
     mutable policy::Host application_{"server"};
     std::function<std::string()> bundlePath_;
     bool needsVerifiedLogin(const accounts::Account& account);
+    struct QuotaSample { unsigned percent; std::uint64_t observedMs; };
+    std::map<std::string, std::map<std::pair<unsigned, std::string>, QuotaSample>> quota_;
+    std::set<std::string> creditsAvailable_;
     std::set<std::string> signedIn_;
     std::function<bool(const accounts::Account&)> probe_;
+    std::function<std::string(const accounts::Account&)> identity_;
     std::function<std::string(const accounts::Account&)> signOut_;
+    // A login switch (/login to another linked account): each account being signed in, and the sessions that move
+    // to it once it is. A session stays on its account until then; a sign-in that fails, is declined or expires moves
+    // none (switchOnSignIn).
+    std::map<std::string, std::set<SessionId>> switchOnSignIn_;
+    bool switchTo(SessionId id, const std::string& account);
+    void switchSignedIn(const std::string& account);
+    void dropSwitches(const std::string& account, const std::string& why);
     bool signOutAction(const Action& action, std::string* why, const std::string& client);
     SecretDesk desk_;
     SecretKeeper* secretKeeper_ = nullptr;

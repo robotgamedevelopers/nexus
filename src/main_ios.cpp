@@ -186,7 +186,6 @@ bool open(void* context, PrStudioWindow* window) {
         if (!a.home.empty()) board.storageDirectory = a.home + "/dashboard-storage";
         board.initialExtent = {1000, 780};
         board.open = a.urls->handle();
-        board.fromServer = true;
         a.board = std::make_unique<PraxBoard>(board);
         a.view.board = a.board.get();
         a.host.board = a.board.get();
@@ -385,7 +384,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    static Model model({}, state == nullptr);   // the sprint tab (the Dashboard) when linked, as on the desktop
+    static Model model({});   // no dashboards and no AIs yet: both are the server's, as on the desktop
     App a;
     a.model = &model;
     a.view.model = &model;

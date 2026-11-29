@@ -143,6 +143,7 @@ table SignInOffer
     opener   *string
     host     *string
     url      *bytes
+    code_wanted bool
     cancel_supported bool
 }
 
@@ -160,8 +161,8 @@ table Dashboard
 // server holding no AIs file it could read, and the window shows the AIs of the sessions it holds) and
 // AIs the list, whole, in its ais.json's order. Absent ais_sent (no change, or a server from before the
 // list) reads false: the reader keeps the AIs it held. Then, from format 5 and only on a link of 5 or later, the
-// live sign-in flows in id order, whole in every diff. Then the dashboards the server offers (its config's
-// `dashboard` lines, sync/dashboards.h), in order, whole in every diff; a window shows the first today.
+// live sign-in flows in id order, whole in every diff. Then the dashboards the server offers, in order, whole in
+// every diff.
 table SessionsDiff
 {
     sessions      []SessionChange
@@ -200,6 +201,7 @@ enum ActionKind
     SignOut,
     ResolveLimit
     SignInCancel
+    SignInCode
     Rename
 }
 
@@ -217,6 +219,7 @@ table Action
     account     *string
     request     uint64
     secret      *bytes
+    pastes_code bool
     note        *string
 }
 

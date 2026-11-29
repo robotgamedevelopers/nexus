@@ -5,7 +5,7 @@
 
 namespace nexus::test {
 
-struct FakeLink final : LinkPort {
+struct FakeLink : LinkPort {
     LinkState state;
     bool changed = false;
     std::vector<sync::Action> sent;
@@ -29,6 +29,13 @@ struct FakeLink final : LinkPort {
         }
         s.sessions.setAIs(std::move(list));
         state = std::move(s);
+        changed = true;
+    }
+
+    // The server's dashboards, the AIs as they are.
+    void dashboards(std::vector<sync::Dashboard> list) {
+        state.phase = sync::LinkPhase::Connected;
+        state.sessions.setDashboards(std::move(list));
         changed = true;
     }
 };

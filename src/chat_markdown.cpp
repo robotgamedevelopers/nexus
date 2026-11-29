@@ -19,8 +19,15 @@ struct Writer {
     bool newParagraph = true;
     unsigned cells = 0;
 
+    bool inImage = false;       // inside a path image: its description goes to its alt, not the text
+    std::string alt;
+
     void put(std::string_view text) {
         if (text.empty()) return;
+        if (inImage) {
+            alt.append(text);
+            return;
+        }
         if (newParagraph) {
             paragraphs.emplace_back();
             newParagraph = false;
@@ -100,7 +107,20 @@ struct Writer {
             break;
         }
         case PrMarkdownNodeKind_Image:
-            if (!enter && s.destination.size) {
+            // A local file by its absolute path: its own paragraph, the image itself (the server reads it).
+            if (s.destination.size && s.destination.data[0] == '/' && (enter || inImage)) {
+                if (enter) {
+                    inImage = true;
+                    alt.clear();
+                } else {
+                    inImage = false;
+                    paragraphs.emplace_back();
+                    auto& p = paragraphs.back();
+                    p.image.assign(s.destination.data, s.destination.size);
+                    p.alt.swap(alt);
+                    newParagraph = true;
+                }
+            } else if (!enter && s.destination.size) {
                 put(" ("); put({s.destination.data, s.destination.size}); put(")");
             }
             break;

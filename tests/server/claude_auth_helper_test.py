@@ -85,6 +85,16 @@ class Helper(unittest.TestCase):
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
                                "--email",email], capture_output=True, env=self.env, timeout=30)
 
+    def test_subscription_windows(self):
+        import runpy
+        windows = runpy.run_path(str(HELPER))["included_windows"]
+        scoped = {"kind": "weekly_scoped", "scope": {"model": {"display_name": "Fable"}},
+                  "is_active": False, "percent": 11}
+        self.assertEqual(windows({"seven_day": {"utilization": 27}, "limits": [scoped]}), (27, 11, -1))
+        self.assertEqual(windows({"limits": [dict(scoped, percent=0)]}), (-1, 0, -1))
+        self.assertEqual(windows({"seven_day": {"utilization": 100}}), (100, -1, -1))
+        self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, -1, -1))
+
     def test_enroll(self):
         out = self.call("enroll",email="WORK@example.test")
         self.assertEqual((out.returncode,out.stdout,out.stderr),(0,b"",b""))

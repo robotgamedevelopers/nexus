@@ -1,0 +1,291 @@
+// nexus-reserve implements cooperative host reservations for Nexus MCP sessions.
+// Its sole positional context is a server-selected path ending in the session ID.
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"nexus.local/capabilities"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type request struct {
+	Argv        []string
+	WaitSeconds *int
+	Seconds     *int
+	job         bool
+
+	Slots     *int
+	Action    string
+	Minutes   *int
+	Lease     string
+	Exclusive *bool
+}
+
+type lease struct {
+	Job       bool   `json:"job,omitempty"`
+	Token     string `json:"token"`
+	Until     int64  `json:"expires_unix"`
+	Exclusive bool   `json:"exclusive"`
+}
+
+type reply struct {
+	State     string `json:"state"`
+	Capacity  int    `json:"capacity"`
+	Available int    `json:"available"`
+	Held      *lease `json:"your_lease,omitempty"`
+}
+
+// A lost reply can be retried. A stale release or renewal cannot touch a replacement lease.
+func transition(r request, owner string, leases map[string]lease, capacity int, now time.Time) (reply, bool, error) {
+	out := reply{State: "status", Capacity: capacity}
+	minutes := 15
+	if r.Minutes != nil {
+		if r.Action != "acquire" && r.Action != "renew" {
+			return out, false, errors.New("minutes applies to acquire or renew")
+		}
+		minutes = *r.Minutes
+	}
+	if minutes < 1 || minutes > 120 {
+		return out, false, errors.New("minutes must be between 1 and 120")
+	}
+	if r.Exclusive != nil && r.Action != "acquire" {
+		return out, false, errors.New("exclusive applies to acquire")
+	}
+	if (r.Action == "renew" || r.Action == "release") != (r.Lease != "") {
+		return out, false, errors.New("supply the lease token only for renew or release")
+	}
+	used := 0
+	for key, l := range leases {
+		if l.Until <= now.Unix() {
+			delete(leases, key)
+			continue
+		}
+		used++
+		if l.Exclusive {
+			used = capacity
+		}
+	}
+	out.Available = max(0, capacity-used)
+	mine, exists := leases[owner]
+	changed := false
+	switch r.Action {
+	case "status":
+	case "acquire":
+		exclusive := r.Exclusive != nil && *r.Exclusive
+		if exists {
+			if r.job || mine.Job {
+				out.State = "busy"
+				return out, false, nil
+			}
+			if r.Exclusive != nil && exclusive != mine.Exclusive {
+				return out, false, errors.New("release your current reservation before changing its mode")
+			}
+		} else {
+			if out.Available == 0 || (exclusive && used != 0) {
+				out.State = "busy"
+				return out, false, nil
+			}
+			var token [16]byte
+			if _, err := rand.Read(token[:]); err != nil {
+				return out, false, err
+			}
+			mine = lease{Token: hex.EncodeToString(token[:]), Until: now.Unix() + int64(minutes*60), Exclusive: exclusive, Job: r.job}
+			leases[owner] = mine
+			exists, changed = true, true
+			out.Available--
+			if exclusive {
+				out.Available = 0
+			}
+		}
+		out.State = "held"
+	case "renew", "release":
+		if exists && mine.Job && !r.job {
+			return out, false, errors.New("the command owns this lease")
+		}
+		if !exists {
+			if r.Action == "release" {
+				out.State = "no_lease"
+				return out, false, nil
+			}
+			return out, false, errors.New("no active reservation to renew")
+		}
+		if mine.Token != r.Lease {
+			return out, false, errors.New("lease token does not match the active reservation")
+		}
+		changed = true
+		if r.Action == "release" {
+			delete(leases, owner)
+			exists = false
+			out.State = "released"
+			out.Available = max(0, capacity-len(leases))
+		} else {
+			mine.Until = now.Unix() + int64(minutes*60)
+			leases[owner] = mine
+			out.State = "held"
+		}
+	default:
+		return out, false, errors.New("unknown reservation action")
+	}
+	if exists {
+		out.Held = &mine
+	}
+	return out, changed, nil
+}
+
+// Rename and sync under a separate, stable lock inode. No writer exposes a partial snapshot.
+func replaceFile(dir, name string, data []byte) error {
+	f, err := os.CreateTemp(dir, ".replace-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func call(context string, in io.Reader, out io.Writer, principal ...string) error {
+	dir, owner := filepath.Dir(context), filepath.Base(context)
+	if _, err := strconv.ParseUint(owner, 10, 64); err != nil || !filepath.IsAbs(context) {
+		return errors.New("invalid reservation context")
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, 65537))
+	if err != nil || len(raw) > 65536 || !json.Valid(raw) {
+		return errors.New("invalid reservation request")
+	}
+	var r request
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err = dec.Decode(&r); err != nil {
+		return errors.New("invalid reservation arguments")
+	}
+	if r.Action == "run" || r.Action == "sandbox" {
+		if len(principal) != 2 {
+			return errors.New("missing bound project")
+		}
+		return runProject(dir, owner, principal[0], principal[1], r, out)
+	}
+	if len(r.Argv) > 0 || r.WaitSeconds != nil || r.Seconds != nil {
+		return errors.New("execution arguments apply only to a job")
+	}
+	if len(principal) > 1 {
+		principal = principal[:1]
+	}
+	return operate(dir, owner, r, out, principal...)
+}
+func operate(dir, owner string, r request, out io.Writer, principal ...string) error {
+	var err error
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	capacity := 1
+	data, err := os.ReadFile(filepath.Join(dir, "capacity"))
+	if err == nil {
+		capacity, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || capacity < 1 || capacity > 1024 {
+			return errors.New("server reservation capacity must be 1 to 1024")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	leases := map[string]lease{}
+	data, err = os.ReadFile(filepath.Join(dir, "leases.json"))
+	if err == nil {
+		if json.Unmarshal(data, &leases) != nil || leases == nil {
+			return errors.New("unreadable reservation ledger")
+		}
+		for id, l := range leases {
+			_, idErr := strconv.ParseUint(id, 10, 64)
+			token, err := hex.DecodeString(l.Token)
+			if idErr != nil || err != nil || len(token) != 16 || l.Until <= 0 {
+				return errors.New("invalid lease in reservation ledger")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	set := r.Action == "set"
+	if set {
+		if len(principal) != 1 || !capabilities.Granted(filepath.Dir(dir), principal[0], "reserve.set") {
+			return errors.New("reserve.set requires an explicit grant for this AI")
+		}
+		if r.Slots == nil || *r.Slots < 1 || *r.Slots > 1024 {
+			return errors.New("slots must be between 1 and 1024")
+		}
+		capacity = *r.Slots
+		r.Action = "status"
+	} else if r.Slots != nil && r.job {
+		if *r.Slots != capacity {
+			return errors.New("capacity differs from the requested slot count")
+		}
+	} else if r.Slots != nil {
+		return errors.New("slots applies only to set")
+	}
+	ans, changed, err := transition(r, owner, leases, capacity, time.Now())
+	if err != nil {
+		return err
+	}
+	if set {
+		if err = replaceFile(dir, "capacity", []byte(strconv.Itoa(capacity)+"\n")); err != nil {
+			return err
+		}
+		ans.State = "configured"
+	}
+	if changed {
+		data, err := json.Marshal(leases)
+		if err != nil {
+			return err
+		}
+		if err = replaceFile(dir, "leases.json", data); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(out).Encode(ans)
+}
+
+func main() {
+	if (len(os.Args) < 3 || len(os.Args) > 5) || os.Args[1] != "mcp-call" {
+		fmt.Fprintln(os.Stderr, "expected mcp-call and session context")
+		os.Exit(2)
+	}
+	if err := call(os.Args[2], os.Stdin, os.Stdout, os.Args[3:]...); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

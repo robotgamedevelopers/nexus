@@ -204,7 +204,33 @@ struct ServerEncoder {
         if (!m.effort.empty())
             w.str("effort", m.effort);
     }
-    void operator()(const ServerInfo& m) { w.str("kind", "server").strings("features", m.features); }
+    void operator()(const ServerInfo& m) {
+        w.str("kind", "server").strings("features", m.features);
+        if (!m.fleetConfig.empty() && !m.fleetStore.empty()) {
+            w.str("fleetConfig", m.fleetConfig);
+            w.str("fleetStore", m.fleetStore);
+            if (!m.fleetScope.empty()) w.str("fleetScope", m.fleetScope);
+        }
+        if (!m.vault.empty() && !m.vaultContext.empty()) {
+            w.str("vault", m.vault);
+            w.str("vaultContext", m.vaultContext);
+        }
+        if (!m.cairn.empty() && !m.cairnStore.empty()) {
+            w.str("cairn", m.cairn);
+            w.str("cairnStore", m.cairnStore);
+        }
+        if (!m.toolPrincipal.empty()) w.str("toolPrincipal", m.toolPrincipal);
+        if (!m.toolkit.empty()) w.str("toolkit", m.toolkit);
+        if (!m.sandbox.empty()) w.str("sandbox", m.sandbox);
+        if (!m.reserve.empty() && !m.reserveContext.empty()) {
+            w.str("reserve", m.reserve);
+            w.str("reserveContext", m.reserveContext);
+        }
+        if (!m.roadmap.empty()) w.str("roadmap", m.roadmap);
+    }
+    void operator()(const BusResult& m) {
+        w.str("kind", "bus-result").str("nonce", m.nonce).str("receipt", m.receipt).str("error", m.error);
+    }
     void operator()(const SecretAnswer& m) {
         w.str("kind", "secret").num("ask", double(m.ask)).str("outcome", m.stored ? "stored" : "refused");
         if (!m.stored || !m.reason.empty()) {
@@ -236,6 +262,10 @@ struct DriverEncoder {
     void operator()(const Session& m) { w.str("kind", "session").str("id", m.id); }
     void operator()(const Text& m) { w.str("kind", "text").turn(m.turn).str("delta", m.delta); }
     void operator()(const TextEnd& m) { w.str("kind", "text-end").turn(m.turn); }
+    void operator()(const Quota& m) {
+        w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
+        if (!m.model.empty()) w.str("model", m.model);
+    }
     void operator()(const ChildAgents& m) { w.str("kind", "child-agents").num("count", m.count); }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
@@ -256,6 +286,13 @@ struct DriverEncoder {
         if (m.turn)
             w.turn(*m.turn);
         w.str("code", errorCodeName(m.code));
+    }
+    void operator()(const BusQuery& m) {
+        w.str("kind", "bus-query").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+    }
+    void operator()(const BusSend& m) {
+        w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
+            .str("body", m.body).str("reply_to", m.replyTo);
     }
     void operator()(const AskSecret& m) {
         w.str("kind", "ask-secret").num("ask", double(m.ask)).str("account", m.account).str("what", m.what)
@@ -586,7 +623,12 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         return result<ServerMessage>(std::move(m), f);
     }
     if (p.kind == "server") {
-        return result<ServerMessage>(ServerInfo{f.strings("features", true)}, f);
+        return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
+            f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false)}, f);
+    }
+    if (p.kind == "bus-result") {
+        BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};
+        return result<ServerMessage>(std::move(m), f);
     }
     if (p.kind == "secret") {
         SecretAnswer m;
@@ -654,6 +696,9 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     }
     if (kind == "text-end")
         return result<DriverMessage>(TextEnd{f.turn()}, f);
+    if (kind == "quota")
+        return result<DriverMessage>(Quota{unsigned(f.integer("minutes", true, 1, 525600).value_or(0)),
+            unsigned(f.integer("used_percent", true, 0, INT32_MAX).value_or(0)), f.str("model", false, true)}, f);
     if (kind == "child-agents")
         return result<DriverMessage>(ChildAgents{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))}, f);
     if (kind == "tool") {
@@ -700,6 +745,14 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
                  ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit})
             if (code == errorCodeName(c))
                 m.code = c;
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "bus-query") {
+        return result<DriverMessage>(BusQuery{f.turn(), f.str("nonce", true, true), f.str("action", true, true)}, f);
+    }
+    if (kind == "bus-send") {
+        BusSend m{f.turn(), f.str("nonce", true, true), f.str("to", true, true), f.str("subject", true, true),
+                  f.str("body", true), f.str("reply_to", false)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ask-secret") {

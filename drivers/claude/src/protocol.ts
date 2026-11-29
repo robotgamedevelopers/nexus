@@ -33,6 +33,19 @@ export interface Settings {
 export interface ServerInfo {
     kind: 'server';
     features: string[];
+    roadmap?: string;
+    fleetConfig?: string;
+    fleetStore?: string;
+    fleetScope?: string;
+    vault?: string;
+    vaultContext?: string;
+    cairn?: string;
+    cairnStore?: string;
+    reserve?: string;
+    reserveContext?: string;
+    toolkit?: string;
+    sandbox?: string;
+    toolPrincipal?: string;
 }
 
 export interface SecretAnswer {
@@ -48,7 +61,9 @@ export interface Unknown {
     name: string;
 }
 
-export type ServerMessage = Send | Stop | Settings | ServerInfo | SecretAnswer | Unknown;
+export interface BusResult { kind: 'bus-result'; nonce: string; receipt: string; error: string }
+
+export type ServerMessage = BusResult | Send | Stop | Settings | ServerInfo | SecretAnswer | Unknown;
 
 /** A line read: the message, or why it was refused and the turn it named if that was readable. */
 export type Decoded = { message: ServerMessage } | { error: string; turn?: number };
@@ -71,11 +86,14 @@ export type DriverMessage =
     | { kind: 'credential'; billing: Billing; plan?: string }
     | { kind: 'session'; id: string }
     | { kind: 'text'; turn: number; delta: string }
+    | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
     | { kind: 'child-agents'; count: number }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode }
+    | { kind: 'bus-query'; turn: number; nonce: string; action: string }
+    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string };
 
 // ---- Reading ----
@@ -232,7 +250,47 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             if (!Array.isArray(features) || !features.every((e): e is string => typeof e === 'string')) {
                 return field('has "features" that is not an array of strings');
             }
-            return { message: { kind: 'server', features } };
+            const roadmap = member(value, 'roadmap');
+            if (roadmap !== undefined && typeof roadmap !== 'string') return field('has an invalid roadmap helper');
+            const fleetConfig = member(value, 'fleetConfig'), fleetStore = member(value, 'fleetStore');
+            const fleetScope = member(value, 'fleetScope');
+            if (fleetScope !== undefined && typeof fleetScope !== 'string') return field('has an invalid fleet scope');
+            if (fleetConfig !== undefined || fleetStore !== undefined) {
+                if (typeof fleetConfig !== 'string' || !fleetConfig.startsWith('/') || typeof fleetStore !== 'string' || !fleetStore.startsWith('/'))
+                    return field('has an invalid fleetConfig configuration');
+            }
+            const vault = member(value, 'vault'), vaultContext = member(value, 'vaultContext');
+            if (vault !== undefined || vaultContext !== undefined) {
+                if (typeof vault !== 'string' || !vault.startsWith('/') || typeof vaultContext !== 'string' || !vaultContext.startsWith('/'))
+                    return field('has an invalid vault configuration');
+            }
+            const cairn = member(value, 'cairn'), cairnStore = member(value, 'cairnStore');
+            if (cairn !== undefined || cairnStore !== undefined) {
+                if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
+                    return field('has an invalid Cairn configuration');
+            }
+            const toolkit = member(value, 'toolkit'), sandbox = member(value, 'sandbox'), toolPrincipal = member(value, 'toolPrincipal');
+            if ([toolkit, sandbox].some(path => path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))))
+                return field('has an invalid packaged tool path');
+            if (toolPrincipal !== undefined && typeof toolPrincipal !== 'string') return field('has an invalid tool principal');
+            const reserve = member(value, 'reserve'), reserveContext = member(value, 'reserveContext');
+            if (reserve !== undefined || reserveContext !== undefined) {
+                if (typeof reserve !== 'string' || !reserve.startsWith('/') || typeof reserveContext !== 'string' || !reserveContext.startsWith('/'))
+                    return field('has an invalid reservation configuration');
+            }
+            return { message: { kind: 'server', features,
+                ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
+                ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
+                ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
+                ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore, ...(typeof fleetScope === 'string' ? {fleetScope} : {})} : {}),
+                ...(typeof vault === 'string' && typeof vaultContext === 'string' ? {vault, vaultContext} : {}),
+                ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
+        }
+        case 'bus-result': {
+            const nonce = member(value, 'nonce'), receipt = member(value, 'receipt'), error = member(value, 'error');
+            if (typeof nonce !== 'string' || typeof receipt !== 'string' || typeof error !== 'string')
+                return field('has an invalid bus result');
+            return {message: {kind: 'bus-result', nonce, receipt, error}};
         }
         case 'secret': {
             const ask = member(value, 'ask');

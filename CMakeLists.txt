@@ -307,10 +307,11 @@ if(NEXUS_SERVER_PARTS)
 
     # The AIs' driver processes in nexus-server's poll loop (src/server/drivers.h), over the supervisor. POSIX
     # (poll, process ids), like the rest of nexus-server.
-    add_library(nexus_drivers STATIC src/server/drivers.cpp)
+    # With the reading of the images a reply names (src/server/reply_image.h), from where its session's AI reads.
+    add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images)
 
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
@@ -345,10 +346,11 @@ if(NEXUS_SERVER_PARTS)
 
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
-    add_library(nexus_handover STATIC src/server/drain.cpp src/server/supervise_state.cpp src/server/handover.cpp)
+    add_library(nexus_handover STATIC src/server/drain.cpp src/server/supervise_state.cpp src/server/handover.cpp
+                src/server/launch_agent.cpp)
     target_include_directories(nexus_handover PUBLIC src)
     target_compile_options(nexus_handover PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_handover PUBLIC nexus_builds nexus_store)
+    target_link_libraries(nexus_handover PUBLIC nexus_builds nexus_store PRIVATE prax::json)
 
     # Supervision (src/server/supervision.h, docs/builds.md): keeps the current placed build serving across boots,
     # drain handovers (exit 75), intentional stops (exit 0), and post-start crashes, and generates OS unit files.
@@ -374,6 +376,12 @@ endif()
 add_library(nexus_hitch STATIC src/hitch.cpp)
 target_include_directories(nexus_hitch PUBLIC src)
 target_compile_options(nexus_hitch PRIVATE ${NEXUS_WARNINGS})
+
+# The images a reply names (src/image_check.h, src/reply_images.h): what their bytes are, and the window's record of
+# each one it asked the server for, shown or refused. No OS, no time, no Prax, so the model job builds its trace alone.
+add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp)
+target_include_directories(nexus_reply_images PUBLIC src)
+target_compile_options(nexus_reply_images PRIVATE ${NEXUS_WARNINGS})
 
 # The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
 # Prax, so that the model job builds its trace walk alone.
@@ -430,8 +438,8 @@ if(NEXUS_WINDOW)
     add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch
-        prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+    target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
+        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
     add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)
@@ -478,7 +486,65 @@ if(NEXUS_LINK)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services)
+    find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
+    set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
+        WORKING_DIRECTORY ${roadmap_src}
+        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
+        VERBATIM)
+    add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
+    set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn .
+        WORKING_DIRECTORY ${cairn_src}
+        DEPENDS ${cairn_src}/go.mod ${cairn_src}/main.go ${cairn_src}/call.go ${cairn_src}/store.go
+                ${cairn_src}/inspect.go ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
+        VERBATIM)
+    add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
+    set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
+        WORKING_DIRECTORY ${reserve_src}
+        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
+        VERBATIM)
+    add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
+
+    foreach(helper IN ITEMS tools sandbox secrets config)
+        if(helper STREQUAL "tools")
+            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
+        else()
+            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
+        endif()
+        file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS ${helper_src}/*.go ${helper_src}/go.mod ${helper_src}/go.sum ${helper_src}/*.sql ${helper_src}/*.tmpl ${helper_src}/assets/*)
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper}
+            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                    ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper} .
+            WORKING_DIRECTORY ${helper_src}
+            DEPENDS ${helper_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
+            VERBATIM)
+        add_custom_target(nexus_${helper}_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper})
+    endforeach()
+    foreach(dep IN ITEMS sops age-keygen)
+        if(dep STREQUAL "sops")
+            set(package github.com/getsops/sops/v3/cmd/sops)
+        else()
+            set(package filippo.io/age/cmd/age-keygen)
+        endif()
+        set(vault_deps ${CMAKE_CURRENT_SOURCE_DIR}/tools/secrets/deps)
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep}
+            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -mod=readonly -trimpath -ldflags=-s\ -w -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep} ${package}
+            WORKING_DIRECTORY ${vault_deps}
+            DEPENDS ${vault_deps}/go.mod ${vault_deps}/go.sum VERBATIM)
+        add_custom_target(nexus_${dep}_bin DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep})
+        add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
+    endforeach()
     add_executable(nexus-server src/server/main.cpp)
+    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool nexus_secrets_tool nexus_config_tool)
     target_compile_options(nexus-server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server PRIVATE nexus_server)
     if(NEXUS_SANDBOX_TOOLS)
@@ -635,6 +701,10 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_reload_test>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-reload-test" -P "${PROJECT_SOURCE_DIR}/tests/policy/reload.cmake")
     set_tests_properties(policy_functional_reload PROPERTIES LABELS functional TIMEOUT 30)
+    add_test(NAME policy_functional_old_names COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
+        "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-old-names" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
+        -P "${PROJECT_SOURCE_DIR}/tests/policy/old_names.cmake")
+    set_tests_properties(policy_functional_old_names PROPERTIES LABELS functional TIMEOUT 30)
     # An applied bundle that is not the one the binary packages: the comparison, and what apply writes from this commit.
     add_executable(policy_stale_bundle_test tests/policy/stale_bundle.cpp)
     target_link_libraries(policy_stale_bundle_test PRIVATE nexus_policy)
@@ -646,10 +716,6 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_stale_bundle_test>" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-stale-bundle-applied" -P "${PROJECT_SOURCE_DIR}/tests/policy/stale_bundle_apply.cmake")
     set_tests_properties(policy_unit_stale_bundle policy_unit_stale_bundle_applied PROPERTIES LABELS unit TIMEOUT 30)
-    add_test(NAME policy_functional_old_names COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
-        "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-old-names" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
-        -P "${PROJECT_SOURCE_DIR}/tests/policy/old_names.cmake")
-    set_tests_properties(policy_functional_old_names PROPERTIES LABELS functional TIMEOUT 30)
 endif()
 add_subdirectory(tests/model)
 add_subdirectory(tests/sync)

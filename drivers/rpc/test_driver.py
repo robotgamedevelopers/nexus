@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import json
 import os
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime
+from nexus_rpc import account_runtime, backends
 
 HERE = Path(__file__).resolve().parent
 HARNESSES = ("codex", "antigravity", "grok", "muse")
@@ -34,6 +35,20 @@ def run_fixture():
 
 
 class Protocol(unittest.TestCase):
+    def test_quota_without_opening_a_thread(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            slot = home / ".nexus/server/harness/codex/sample"
+            slot.mkdir(parents=True, mode=0o700)
+            account_runtime.store_receipt(slot, "codex")
+            fake = home / "codex"
+            fake.write_text("#!" + sys.executable + "\n" + (HERE / "fake_harness.py").read_text())
+            fake.chmod(0o700)
+            reply = subprocess.run([sys.executable, "-m", "nexus_rpc.usage", "--binary", str(fake),
+                                    "--account", "sample"], cwd=HERE, env={**os.environ, "HOME": str(home)},
+                                   capture_output=True, text=True, timeout=15)
+            self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37 1"))
+
     @contextlib.contextmanager
     def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False):
         directory = contextlib.nullcontext(root) if root else tempfile.TemporaryDirectory()
@@ -124,6 +139,9 @@ class Protocol(unittest.TestCase):
                     for n in (10, 11):
                         events = self.reply(p, n)
                         self.assertEqual(events[-1]["outcome"], "ok", events)
+                        if h in ("codex", "muse"):
+                            minutes, percent = (300, 37) if h == "codex" else (10080, 112)
+                            self.assertIn({"kind": "quota", "minutes": minutes, "used_percent": percent}, events)
                         self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], ["Reply ✅"])
                         self.assertEqual(
                             [e["id"] for e in events if e["kind"] == "session"], ["provider-session"]
@@ -272,6 +290,42 @@ class Protocol(unittest.TestCase):
                     self.assertEqual(reply[-1]["outcome"], "error")
                     self.assertEqual(reply[-2]["code"], "usage-limit" if turn == 1 else "harness")
 
+    def test_antigravity_reports_and_applies_effort_per_model(self):
+        def calls(account):
+            lines = (account / "config-calls.jsonl").read_text().splitlines()
+            (account / "config-calls.jsonl").unlink()
+            return [json.loads(line) for line in lines]
+
+        with self.driver("antigravity", "--model", "gemini-4-carbon", "--effort", "high") as (p, account):
+            events = self.reply(p, 1)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            catalog = json.loads((account.parents[2] / "catalogs/antigravity.json").read_text())
+            self.assertEqual(catalog["models"], {"gemini-4-neon": ["low", "medium", "high", "xhigh"],
+                                                 "gemini-4-carbon": ["low", "medium", "high"],
+                                                 "gemini-pro-orchestrator": []})
+            self.assertEqual(calls(account), [
+                {"on": "gemini-4-neon", "model": "gemini-4-carbon"},
+                {"on": "gemini-4-carbon", "model": "gemini-pro-orchestrator"},
+                {"on": "gemini-pro-orchestrator", "model": "gemini-4-neon"},
+                {"on": "gemini-4-neon", "model": "gemini-4-carbon"},
+                {"on": "gemini-4-carbon", "thought_level": "high"},
+                {"prompt": "gemini-4-carbon", "effort": "high"},
+            ])
+            # An effort the model does not have, and a model with no effort levels, are refused before the prompt.
+            for turn, model, effort in ((2, "gemini-4-carbon", "xhigh"), (3, "gemini-pro-orchestrator", "high")):
+                self.send(p, "settings", model=model, effort=effort)
+                events = self.reply(p, turn)
+                self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["other"], events)
+                self.assertIn(model, events[-2]["cause"])
+                self.assertNotIn({"prompt": model, "effort": effort}, calls(account))
+            self.send(p, "settings", model="gemini-4-neon", effort="xhigh")
+            self.assertEqual(self.reply(p, 4)[-1]["outcome"], "ok")
+            self.assertEqual(calls(account)[-2:], [{"on": "gemini-4-neon", "thought_level": "xhigh"},
+                                                   {"prompt": "gemini-4-neon", "effort": "xhigh"}])
+        with self.driver("antigravity", "--model", "gemini-pro-orchestrator") as (p, account):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            self.assertEqual(calls(account)[-1], {"prompt": "gemini-pro-orchestrator", "effort": None})
+
     def test_two_accounts_of_same_provider(self):
         for provider in HARNESSES:
             with self.subTest(provider=provider), tempfile.TemporaryDirectory() as root:
@@ -313,6 +367,43 @@ class Protocol(unittest.TestCase):
                     pass
                 self.assertEqual(event["outcome"], "stopped")
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_pasted_images_reach_the_harness(self):
+        # A 1 x 1 PNG as the window encodes a pasted one, uploaded by nexus-receive into the session's incoming folder.
+        png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
+                            "f8cfc000000301010018dd8db00000000049454e44ae426082")
+        shown, big = "ab" * 12, "cd" * 12
+        for h in HARNESSES:
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                root = account.parents[4]
+                for folder, name, data in ((shown, "pasted-image.png", png),
+                                           (big, "huge.png", png + bytes(backends.IMAGE_BYTES)),
+                                           ("ef" * 12, "notes.txt", b"a pasted text, left as its path")):
+                    (root / "workspace" / "incoming" / folder).mkdir(parents=True)
+                    (root / "workspace" / "incoming" / folder / name).write_bytes(data)
+                (root / "workspace" / "incoming" / ("01" * 12)).symlink_to(root / "workspace" / "incoming" / shown)
+                prompt = (f"Example? incoming/{shown}/pasted-image.png incoming/{big}/huge.png "
+                          f"incoming/{'ef' * 12}/notes.txt incoming/{'01' * 12}/pasted-image.png")
+                self.send(p, "send", turn=5, prompt=prompt)
+                events = []
+                while not events or events[-1]["kind"] != "done":
+                    events.append(self.read(p))
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                seen = json.loads(next(root.rglob("images.json")).read_text())
+                b64 = base64.b64encode(png).decode("ascii")
+                notices = [e["cause"] for e in events if e["kind"] == "error"]
+                self.assertTrue(all("turn" not in e for e in events if e["kind"] == "error"))
+                self.assertTrue(any(f"incoming/{big}/huge.png is " in n for n in notices), notices)
+                self.assertIn(f"(nexus: incoming/{big}/huge.png is ", seen["text"])
+                self.assertTrue(seen["text"].startswith(prompt))
+                if h == "muse":
+                    self.assertEqual(seen["images"], [])
+                    self.assertTrue(any("takes no images" in n for n in notices), notices)
+                elif h == "codex":
+                    self.assertEqual(seen["images"], [f"data:image/png;base64,{b64}"])
+                else:
+                    self.assertEqual(seen["images"], [f"image/png;{b64}"])
+
 
 
 class AccountFiles(unittest.TestCase):

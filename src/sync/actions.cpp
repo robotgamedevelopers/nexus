@@ -14,7 +14,8 @@ bool isSecret(ActionKind kind) {
 }
 
 bool isSignIn(ActionKind kind) {
-    return kind == ActionKind::SignInClaim || kind == ActionKind::SignInOpened || kind == ActionKind::SignInCallback || kind == ActionKind::SignInCancel;
+    return kind == ActionKind::SignInClaim || kind == ActionKind::SignInOpened || kind == ActionKind::SignInCallback ||
+        kind == ActionKind::SignInCancel || kind == ActionKind::SignInCode;
 }
 
 // A diff: the number of its first action and the actions from there, one unbroken run, in the link's format
@@ -51,6 +52,7 @@ const char* kindName(ActionKind kind) {
         case ActionKind::SignInCallback: return "sign-in-callback";
         case ActionKind::SignInCancel: return "sign-in-cancel";
         case ActionKind::ResolveLimit: return "resolve-limit";
+        case ActionKind::SignInCode: return "sign-in-code";
     }
     return "unknown";
 }

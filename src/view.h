@@ -9,13 +9,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "pr/compress.h"
 #include "pr/font_set.h"
+#include "pr/image.h"
+#include "pr/texture.h"
 #include "pr/text_font.h"
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
@@ -27,6 +31,7 @@
 #include "account_picker.h"
 #include "chat_markdown.h"
 #include "chat_selection.h"
+#include "reply_images.h"
 #include "cursor.h"
 #include "hitch.h"
 #include "model.h"
@@ -232,6 +237,16 @@ struct View {
     double lastInput = -100;
     std::function<void(bool)> setQuiet;
     ChatMarkdownCache markdown;
+    // The images AI replies name by path (reply_images.h): asked of the server by the host (frame_host.cpp), drawn here.
+    ReplyImages images;
+    std::uint64_t imageFrame = 0;               // the host counts its frames for images.trim
+    // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
+    std::function<std::uint64_t(const Tab&)> sessionOf;
+    // Each shown image's picture, made when first drawn and let go with its slot (dropImage).
+    struct Picture { const PrTextureSource* source = nullptr; std::string error; };
+    std::map<ImageRef, Picture> pictures;
+    void dropImage(const ImageRef& ref);
+    ~View();
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
     ChatSelection selection;
@@ -371,6 +386,7 @@ struct View {
     std::vector<TranscriptItems> items;         // each AI's transcript as laid out, by Tab::id
     std::size_t shown = ~std::size_t(0);        // the AI (Tab::id) the transcript showed last round
     std::size_t prompted = ~std::size_t(0);     // the AI (Tab::id) whose draft the prompt edited last round
+    std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the plus and the text area

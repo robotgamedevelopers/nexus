@@ -20,6 +20,7 @@
 #include "server/builds.h"
 #include "server/drain.h"
 #include "server/handover.h"
+#include "server/launch_agent.h"
 #include "server/supervise_state.h"
 #include "store/fs.h"
 
@@ -143,6 +144,8 @@ struct Options {
     std::string test_fs_type;
     bool test_locks_ignored = false;
     Fault fault = Fault::None;
+    // How a start reaches launchd (server/launch_agent.h); unset: the real one for the home given.
+    std::optional<launch::Seam> launch;
 };
 
 struct Result {

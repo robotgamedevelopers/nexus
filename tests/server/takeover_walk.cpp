@@ -1325,7 +1325,7 @@ int main(int argc, char** argv) {
         hoActor.running = true;
         hoActor.paused = false;
         hoActor.killNow = false;
-        hoActor.stopSteps = {"drain"};
+        hoActor.stopSteps = {"drain", "drain_wait"};
         hoActor.worker = std::thread([&, targetHash]() {
             try {
                 handover::Result r;
@@ -1389,12 +1389,13 @@ int main(int argc, char** argv) {
     auto stepHoDrain = [&]() {
         const std::set<std::string> drainStops =
             (liveSrv.turn && fault != WalkFault::DrainCutsTurn)
-                ? std::set<std::string>{"drain", "start"}
+                ? std::set<std::string>{"drain_wait", "start"}
                 : std::set<std::string>{"start"};
         if (hoActor.atStep == "inspect") {
-            hoActor.stepTo({"drain", "start", "rollback"});
+            hoActor.stepTo({"drain", "drain_wait", "start", "rollback"});
         }
-        if (hoActor.running && hoActor.atStep == "drain") {
+        // "drain" asks, each poll after is "drain_wait" (handover.cpp): parked at either while a turn holds the drain.
+        if (hoActor.running && (hoActor.atStep == "drain" || hoActor.atStep == "drain_wait")) {
             hoActor.stepTo(drainStops);
         }
         joinHoIfDone();

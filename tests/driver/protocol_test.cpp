@@ -58,7 +58,10 @@ const std::vector<std::string> kTexts = {"", "hi", "two\nlines\r\n", "\"q\" \\ /
 std::vector<ServerMessage> serverMessages() {
     std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"},
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
-        ServerInfo{{"secrets"}}, ServerInfo{{}}, ServerInfo{{"secrets", "a feature from the future"}},
+        ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
+        ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
+        ServerInfo{{}, "", "", "", "", "", "", "", "", "/build/bin/nexus-secrets", "/store/vault/ai/slot", "/build/bin/nexus-config", "/store/fleet-config"},
+        ServerInfo{{}, "", "", "", "/build/bin/nexus-reserve", "/store/reserve/42"}, ServerInfo{{}}, ServerInfo{{"secrets", "a feature from the future"}},
         SecretAnswer{1, true, ""}, SecretAnswer{kMaxInteger, false, "busy"}, SecretAnswer{3, false, "no-client"},
         SecretAnswer{5, true, "unconfirmed"}};
     std::uint64_t turn = 1;
