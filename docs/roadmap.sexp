@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
   (:id "watch" :type :roadmap :title "Apple Watch: talk to your AIs, and they talk back (docs/watch.md)"
    :rows (
      ("watch-turn" "1. The voice turn: hold to talk, the AI named first (\"Hey Rowan, ...\") or with no name the first AI in the server's list, the reply spoken; every refusal said and shown; locked (not on the wrist since the passcode), it neither listens nor reads a reply")
@@ -58,6 +58,27 @@
    :evidence ("models/migration/Migration.tla: ctest -L model tlc_migration_spec tlc_migration_conflict tlc_migration_rollback tlc_migration_witness_*; -L model_nightly tlc_migration_wide" "tests/server/migration_walk.cpp, models/migration/MigrationTrace.tla: ctest -L model tlc_migration_trace_*" "tests/server/migration_test.cpp, tests/store/store_test.cpp: ctest -L unit migration_unit_* store_unit_formats" "tests/server/migration_functional.cpp: ctest -L functional migration_functional_*" "docs/builds.md, docs/formats.md"))
   (:id "t-takeover-binding" :type :task :title "The takeover's model bound to the real steps by trace checks in CI" :state :done
    :evidence ("models/takeover/Takeover.tla: ctest -L model tlc_takeover_spec tlc_takeover_format_rollback tlc_takeover_witness_*; -L model_nightly tlc_takeover_large" "tests/server/takeover_walk.cpp, models/takeover/TakeoverTrace.tla: ctest -L model tlc_takeover_trace_*" "tests/server/takeover_test.cpp: ctest -L unit takeover_unit_*" "tests/server/takeover_functional.cpp: ctest -L functional takeover_functional_*" "docs/builds.md, models/takeover/README.md"))
+  (:id "install" :type :roadmap :title "Install: one robust way to put a new server and client in place, on top of takeover"
+   :rows (
+     ("install-agent-handover" "7. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock")
+     ("install-command" "8. One install command: `nexus-server install <build>` checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager")
+     ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
+     ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
+     ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("install-agent-handover" "done" "t-install-agent-handover")
+     ("install-command" "done" "t-install-command")
+     ("install-from-ci" "done" "t-install-from-ci")
+     ("install-client" "done" "t-install-client")
+     ("install-functional" "done" "t-install-functional")
+     ))
+  (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :doing :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29.")
+  (:id "t-install-command" :type :task :title "One install command, safe from any session" :state :todo)
+  (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
+  (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
+  (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input (in progress)")

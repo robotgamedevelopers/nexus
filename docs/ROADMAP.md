@@ -49,6 +49,25 @@
 
 <!-- nova-work:takeover:end -->
 
+## Install
+
+One robust way to put a new server and client in place, built on the takeover layers above.
+
+<!-- nova-work:install:start -->
+
+| feature | done |
+|---|:---:|
+| 7. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock | ❌ |
+| 8. One install command: `nexus-server install <build>` checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager | ❌ |
+| 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
+| 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
+| 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:install:end -->
+
 ## Window features
 
 <!-- nova-work:window-features:start -->
