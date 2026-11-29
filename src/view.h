@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "pr/font_set.h"
@@ -244,6 +245,11 @@ struct View {
     };
     std::deque<TableFrame> tableFrames; // column descriptors stay alive for the entire Prax round
 
+    // The prompt's Markdown placed in its text (chatSourceRuns), parsed again only when the text the prompt shows changes.
+    std::string promptMarkdownText;
+    std::vector<ChatSourceRun> promptRuns;
+    // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
+    std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
     ChatSelection selection;

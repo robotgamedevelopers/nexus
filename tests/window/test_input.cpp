@@ -2,6 +2,7 @@
 // fed events as the window would feed them, with the model checked after each. Frames carry a
 // made-up clock (from 1000 s), never the real one. Text is set in the system's fonts, so these are functional tests.
 
+#include <algorithm>
 #include <cstdio>
 #include <chrono>
 #include <cmath>
@@ -1564,6 +1565,288 @@ void markdownListsAndLinks() {
     CHECK(pointer(PrAppEventKind_PointerUp, at));
     CHECK(opened.size() == 1);
     checkTextPaint(h, "web link", h.look.tabs.selectedFill, *h.look.transcriptStyle.panelFill);
+}
+
+// The prompt's text leaf and its highlights at the last layout.
+struct PromptPaint { std::string text; std::vector<PrLayoutHighlight> highlights; PrRect bounds; };
+PromptPaint promptPaint(const Harness& h) {
+    PromptPaint out{};
+    PrLayoutNode leaf = kPrLayoutNodeNone;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
+    CHECK(leaf != kPrLayoutNodeNone);
+    if (!leaf) return out;
+    const auto raw = prLayoutNodeText(h.tree, leaf);
+    out.text.assign(raw.data, raw.size);
+    out.highlights.resize(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0));
+    prLayoutNodeHighlights(h.tree, leaf, out.highlights.data(), uint32_t(out.highlights.size()));
+    out.bounds = h.bounds(leaf);
+    return out;
+}
+
+// The prompt's ranges shown in `ink` (glyph color only: no background, no underline), as "text" lines.
+std::vector<std::string> inkedRanges(const PromptPaint& p, unsigned ink) {
+    std::vector<std::string> out;
+    for (const auto& h : p.highlights) {
+        if (h.color.a == 0 || !colorMatches(prColorFromColor16(h.color), ink)) continue;
+        CHECK(h.background.a == 0 && h.underline.a == 0);
+        if (h.end <= p.text.size() && h.start <= h.end) out.push_back(p.text.substr(h.start, h.end - h.start));
+    }
+    return out;
+}
+
+// A URL in the prompt shows in the bubbles' link ink as it is typed or pasted, by the bubbles' rule, and only while it
+// is one; the text, the caret, the selection and the layout are the edit's as before.
+void promptShowsLinksAsTyped() {
+    Harness h;
+    h.frame();
+    h.frame();
+    // The shipped link ink (transcript_style.link_ink unset: the selected tab's fill), which the bubbles use.
+    CHECK(!h.look.transcriptStyle.linkInk);
+    const unsigned green = h.look.tabs.selectedFill;
+    CHECK(green != h.look.prompt.ink);
+    using List = std::vector<std::string>;
+    const std::string url = "https://github.com/google-antigravity/antigravity-cli/issues/1890";
+    // Typed, it is a link as soon as it is one, with no space after it yet.
+    h.type("see https:");
+    CHECK(inkedRanges(promptPaint(h), green).empty());
+    h.type("//example.com/a");
+    CHECK(h.active().draft == "see https://example.com/a");
+    CHECK(inkedRanges(promptPaint(h), green) == List{"https://example.com/a"});
+    // Trailing sentence punctuation is not the link's, as in the bubble.
+    h.type("?");
+    CHECK(inkedRanges(promptPaint(h), green) == List{"https://example.com/a"});
+    // Pasted alone (the host's paste, one event).
+    h.model.set_draft(0, "");
+    h.frame();
+    CHECK(promptPaint(h).highlights.empty());
+    PrAppEvent paste{};
+    paste.kind = PrAppEventKind_Paste;
+    paste.input.text = PrStringView{url.data(), url.size()};
+    h.push(paste);
+    h.frame();
+    h.frame();
+    CHECK(h.active().draft == url);
+    CHECK(inkedRanges(promptPaint(h), green) == List{url});
+    // Mid-sentence and two of them.
+    h.model.set_draft(0, "first " + url + " then www.example.org/b, done");
+    h.frame();
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green) == (List{url, "www.example.org/b"}));
+    // Broken by an edit (the scheme's colon deleted): no longer a link.
+    h.model.set_draft(0, "https//example.com/a");
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green).empty());
+    h.model.set_draft(0, "https://example.com/a");
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green) == List{"https://example.com/a"});
+    // A control: prose with no link.
+    h.model.set_draft(0, "Note: nothing here is a link.");
+    h.frame();
+    CHECK(promptPaint(h).highlights.empty());
+    // The same text lays out the same with and without the links' ink.
+    h.model.set_draft(0, "first " + url + " then more words");
+    h.frame();
+    h.frame();
+    const auto inked = promptPaint(h);
+    CHECK(inkedRanges(inked, green) == List{url});
+    for (int i = 0; i < 2; ++i) {
+        h.view.windowApp.transcriptStyle.markdown = false;
+        h.frame();
+    }
+    const auto plain = promptPaint(h);
+    CHECK(plain.highlights.empty() && plain.text == inked.text);
+    CHECK(near(plain.bounds.left, inked.bounds.left) && near(plain.bounds.right, inked.bounds.right) &&
+          near(plain.bounds.top, inked.bounds.top) && near(plain.bounds.bottom, inked.bounds.bottom));
+    h.view.windowApp.transcriptStyle.markdown = true;
+    h.frame();
+    h.frame();
+    CHECK(inkedRanges(promptPaint(h), green) == List{url});
+    // Selecting all keeps the links' ink under the selection, and the selection goes when it collapses.
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    h.frame();
+    auto selected = promptPaint(h);
+    const auto backgrounds = [](const PromptPaint& p) {
+        return std::count_if(p.highlights.begin(), p.highlights.end(), [](const auto& x) { return x.background.a != 0; });
+    };
+    CHECK(backgrounds(selected) == 1 && inkedRanges(selected, green) == List{url});
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    h.frame();
+    h.frame();
+    selected = promptPaint(h);
+    CHECK(backgrounds(selected) == 0 && inkedRanges(selected, green) == List{url});
+    const auto caret = prUiTextEditSelection(h.ui, h.view.prompt);
+    CHECK(caret.anchor == caret.caret && caret.caret == h.active().draft.size());
+    // Typing goes on at the caret, and deleting takes it back, the links following the text.
+    h.type(" https://b.example");
+    CHECK(inkedRanges(promptPaint(h), green) == (List{url, "https://b.example"}));
+    for (int i = 0; i < 8; ++i) h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    CHECK(h.active().draft == "first " + url + " then more words https://b");
+    CHECK(inkedRanges(promptPaint(h), green) == (List{url, "https://b"}));
+    for (int i = 0; i < 10; ++i) h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    CHECK(h.active().draft == "first " + url + " then more words");
+    CHECK(inkedRanges(promptPaint(h), green) == List{url});
+    // A press on the link places the caret, opening nothing.
+    std::vector<std::string> opened;
+    h.view.openLink = [&](const std::string& link) { opened.push_back(link); };
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    PrLayoutNode leaf = kPrLayoutNodeNone;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
+    PrLayoutRect box{};
+    if (leaf && prLayoutNodeTextRangeBoxes(h.tree, leaf, 10, 11, PrLayoutCoordinates_Viewport, &box, 1) == 1) {
+        const auto r = prLayoutRectToPx(box);
+        const PrVec2 at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        // As the window routes it: to the host first, and to Prax if the host leaves it.
+        for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+            const auto e = pointerEvent(kind, at);
+            if (!host.event(e)) h.push(e);
+            h.frame();
+        }
+        CHECK(opened.empty());
+        const auto placed = prUiTextEditSelection(h.ui, h.view.prompt);
+        CHECK(placed.anchor == placed.caret && placed.caret >= 10 && placed.caret <= 11);
+    } else {
+        CHECK(false);
+    }
+}
+
+// The prompt's ranges in the dimmed markup ink, and those on the code fill, as their text.
+std::vector<std::string> markupRanges(const Harness& h, const PromptPaint& p) {
+    std::vector<std::string> out;
+    auto want = style::rgb(h.look.prompt.ink);
+    want.a = float(h.look.ui.prompt_markup_opacity);
+    for (const auto& x : p.highlights) {
+        const auto c = prColorFromColor16(x.color);
+        if (x.color.a == 0 || std::abs(c.a - want.a) > 0.001f || std::abs(c.r - want.r) > 0.001f) continue;
+        CHECK(x.background.a == 0 && x.underline.a == 0);
+        out.push_back(p.text.substr(x.start, x.end - x.start));
+    }
+    return out;
+}
+std::vector<std::string> codeRanges(const Harness& h, const PromptPaint& p) {
+    std::vector<std::string> out;
+    for (const auto& x : p.highlights)
+        if (x.background.a != 0 && colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill))
+            out.push_back(p.text.substr(x.start, x.end - x.start));
+    return out;
+}
+
+// Markdown in the prompt reads as the bubble will read it: the markup the bubble does not show dimmed (never hidden,
+// so the text is the text sent), inline code on the code fill, and a marker that does not pair yet left as text.
+void promptShowsMarkdownAsTyped() {
+    Harness h;
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    CHECK(h.look.transcriptStyle.markdown && h.look.ui.prompt_markup_opacity > 0 && h.look.ui.prompt_markup_opacity < 1);
+    CHECK(h.look.transcriptStyle.codeBackground);
+    const auto paint = [&](const std::string& text) {
+        h.model.set_draft(0, text);
+        h.frame();
+        prUiTextEditSetSelection(h.ui, h.view.prompt, PrUiTextSelection{uint32_t(text.size()), uint32_t(text.size())});
+        h.frame();
+        CHECK(h.active().draft == text);
+        const auto p = promptPaint(h);
+        CHECK(p.text.starts_with(text));
+        return p;
+    };
+    // Each construct: emphasis both ways, strong, code, a heading, list markers, a quote, a fence.
+    CHECK(markupRanges(h, paint("an *italic* word")) == (List{"*", "*"}));
+    CHECK(markupRanges(h, paint("an _italic_ word")) == (List{"_", "_"}));
+    CHECK(markupRanges(h, paint("a **bold** word")) == (List{"**", "**"}));
+    auto code = paint("run `ls -la` now");
+    CHECK(markupRanges(h, code) == (List{"`", "`"}));
+    CHECK(codeRanges(h, code) == List{"ls -la"});
+    CHECK(markupRanges(h, paint("# Heading")) == List{"#"});
+    CHECK(markupRanges(h, paint("- one\n- two")) == (List{"-", "-"}));
+    CHECK(markupRanges(h, paint("1. one\n2. two")) == (List{"1.", "2."}));
+    CHECK(markupRanges(h, paint("> quoted\n> more")) == (List{">", ">"}));
+    auto fenced = paint("```\nlet a = *b*;\n```");
+    CHECK(markupRanges(h, fenced) == (List{"```", "```"}));
+    CHECK(codeRanges(h, fenced).empty());
+    // Strikethrough is not one of the bubble's extensions: the tildes stay text there and here.
+    CHECK(markupRanges(h, paint("~~strike~~")).empty());
+    // Bold and italic nested.
+    CHECK(markupRanges(h, paint("***both*** and **bold _in_ it**")) == (List{"***", "***", "**", "_", "_", "**"}));
+    // Unclosed while being typed: text, until it pairs.
+    CHECK(markupRanges(h, paint("a *half")).empty());
+    CHECK(markupRanges(h, paint("a `half")).empty());
+    CHECK(codeRanges(h, paint("a `half")).empty());
+    h.type("`");
+    CHECK(h.active().draft == "a `half`");
+    CHECK(markupRanges(h, promptPaint(h)) == (List{"`", "`"}));
+    CHECK(codeRanges(h, promptPaint(h)) == List{"half"});
+    // A code span holding `*`: code, not emphasis.
+    auto starred = paint("`a*b*c` and *d*");
+    CHECK(markupRanges(h, starred) == (List{"`", "`", "*", "*"}));
+    CHECK(codeRanges(h, starred) == List{"a*b*c"});
+    // An escape's backslash is markup; the character it escapes is text.
+    CHECK(markupRanges(h, paint("not \\*italic\\*")) == (List{"\\", "\\"}));
+    // A link with markup around it: both.
+    auto mixed = paint("**see** https://example.com/a");
+    CHECK(markupRanges(h, mixed) == (List{"**", "**"}));
+    CHECK(inkedRanges(mixed, h.look.tabs.selectedFill) == List{"https://example.com/a"});
+    // Prose: nothing.
+    CHECK(paint("Note: plain words, 2 * 3 = 6").highlights.empty());
+}
+
+// A tool line's URLs are links as a bubble's are: the bubbles' finder, the link ink, and a press opens the whole URL
+// through the same path (View::openLink), even when the line is cut to fit.
+void toolLinesShowLinks() {
+    Harness h;
+    h.extent = h.view.extent = {2525, 1400};
+    const unsigned green = 0x00ff00;
+    const std::string url = "https://github.com/google-antigravity/antigravity-cli/issues/1890";
+    const std::string longUrl = "https://example.com/" + std::string(600, 'x');
+    h.model.append(0, Entry{EntryKind::AI, "Let me look."});
+    h.model.append(0, Entry{EntryKind::Tool, "WebFetch: " + url});
+    h.model.append(0, Entry{EntryKind::Tool, "Bash: curl -s https://a.example/x | diff - https://b.example/y"});
+    h.model.append(0, Entry{EntryKind::Tool, "WebSearch: prax markdown autolinks"});
+    h.model.append(0, Entry{EntryKind::Tool, "WebFetch: " + longUrl});
+    h.model.append(0, Entry{EntryKind::AI, "Done."});
+    for (int i = 0; i < 2; ++i) {
+        h.view.windowApp.transcriptStyle.linkInk = green;
+        h.frame();
+    }
+    const TranscriptStyle& shipped = h.look.transcriptStyle;
+    const unsigned command = *shipped.commandInk;
+    const auto line = checkTextPaint(h, url, green, shipped.fill);
+    CHECK(line == checkTextPaint(h, "WebFetch: ", command, shipped.fill));
+    checkTextPaint(h, "https://a.example/x", green, shipped.fill);
+    checkTextPaint(h, "https://b.example/y", green, shipped.fill);
+    checkTextPaint(h, "$ curl -s ", command, shipped.fill);
+    checkTextPaint(h, " | diff - ", command, shipped.fill);
+    checkTextPaint(h, "WebSearch: prax markdown autolinks", command, shipped.fill);
+    CHECK(near(h.bounds(h.findText(h.window(), "WebFetch: ")).top, h.bounds(h.findText(h.window(), url)).top));
+    // The cut line: its link runs to the cut.
+    PrLayoutNode cut = kPrLayoutNodeNone;
+    textNodes(h.tree, h.window(), [&](PrLayoutNode node) {
+        const auto t = prLayoutNodeText(h.tree, node);
+        if (!cut && std::string_view(t.data, t.size).starts_with("https://example.com/xx")) cut = node;
+    });
+    CHECK(cut && !h.hasText(h.window(), "WebFetch: " + longUrl));
+    if (cut) CHECK(prLayoutNodeText(h.tree, cut).size < longUrl.size());
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    std::vector<std::string> opened;
+    h.view.openLink = [&](const std::string& link) { opened.push_back(link); };
+    const auto click = [&](PrLayoutNode leaf) {
+        const auto b = h.bounds(leaf);
+        const PrVec2 at{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+        CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, at)));
+        h.frame();
+        CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, at)));
+        h.frame();
+    };
+    click(h.findText(h.window(), url));
+    click(h.findText(h.window(), "https://b.example/y"));
+    if (cut) click(cut);
+    CHECK((opened == std::vector<std::string>{url, "https://b.example/y", longUrl}));
+    // Not a link: the line's other text opens nothing.
+    click(h.findText(h.window(), "WebSearch: prax markdown autolinks"));
+    CHECK(opened.size() == 3);
 }
 
 void longInlineCommandWrapsInTheReply() {
@@ -4287,6 +4570,9 @@ int main(int argc, char** argv) {
     markdownTableRowsMeetAndWrap();
     usageReportBubble();
     markdownListsAndLinks();
+    promptShowsLinksAsTyped();
+    promptShowsMarkdownAsTyped();
+    toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
     workLinesClipAtReplyWidth();

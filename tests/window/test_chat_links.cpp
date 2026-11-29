@@ -1,0 +1,199 @@
+// The links the prompt and the tool lines show (chatLinks, chat_markdown.h): found as a bubble finds them, the bytes
+// of the text they cover, and where each goes. Pure logic: no window, no fonts, no clock, no network.
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "chat_markdown.h"
+
+namespace {
+
+using namespace nexus;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+// The covered text of each link, and its destination, as "text -> href" lines.
+std::vector<std::string> links(const std::string& text, bool preserveBreaks = true) {
+    std::vector<std::string> out;
+    for (const auto& link : chatLinks(text, preserveBreaks)) {
+        if (link.start > link.end || link.end > text.size()) {
+            out.push_back("bad range");
+            continue;
+        }
+        out.push_back(text.substr(link.start, link.end - link.start) + " -> " + link.href);
+    }
+    return out;
+}
+
+using List = std::vector<std::string>;
+
+// What the bubble calls a link (its runs with an href), for the same text: the prompt and the bubble agree.
+List bubbleLinks(const std::string& text) {
+    List out;
+    const auto take = [&](const std::vector<ChatRun>& runs) {
+        for (const auto& run : runs)
+            if (!run.href.empty()) out.push_back(run.text + " -> " + run.href);
+    };
+    for (const auto& paragraph : parseChatMarkdown(text, true)) {
+        take(paragraph.runs);
+        for (const auto& row : paragraph.tableRows)
+            for (const auto& cell : row) take(cell.runs);
+    }
+    return out;
+}
+
+void prompt() {
+    const std::string url = "https://github.com/google-antigravity/antigravity-cli/issues/1890";
+    // Pasted alone.
+    CHECK(links(url) == List{url + " -> " + url});
+    // Mid-sentence, with the byte range exactly the URL's.
+    const std::string mid = "see " + url + " for the bug";
+    CHECK(links(mid) == List{url + " -> " + url});
+    CHECK((chatLinks(mid, true) == std::vector<ChatLink>{{4, 4 + url.size(), url}}));
+    // At the end with no space after it, as it is while being typed.
+    CHECK(links("look at " + url) == List{url + " -> " + url});
+    // Sentence punctuation after it is not the link's, as in the bubble (GFM's extended autolink path validation).
+    CHECK(links("Is it " + url + "?") == List{url + " -> " + url});
+    CHECK(links("It is " + url + ".") == List{url + " -> " + url});
+    CHECK(links("(see " + url + ")") == List{url + " -> " + url});
+    CHECK(links("Read https://example.com/a, then stop.") == List{"https://example.com/a -> https://example.com/a"});
+    // Two of them, and a www link, which goes to http as the bubble's does.
+    CHECK(links("https://a.example/x and www.b.example/y\nhttp://c.example") ==
+        (List{"https://a.example/x -> https://a.example/x", "www.b.example/y -> http://www.b.example/y",
+              "http://c.example -> http://c.example"}));
+    // Broken by an edit: a space typed into the host leaves the start a link to what is before it.
+    CHECK(links("https://exam ple.com/path") == List{"https://exam -> https://exam"});
+    // The scheme broken: no link at all.
+    CHECK(links("htps://example.com/path").empty());
+    CHECK(links("https//example.com/path").empty());
+    // Controls: prose, a scheme a bubble does not open, an address, a URL in code.
+    CHECK(links("Note: nothing here is a link").empty());
+    CHECK(links("ftp://example.com/file").empty());
+    CHECK(links("mail me at someone@example.com").empty());
+    CHECK(links("run `curl https://example.com` now").empty());
+    CHECK(links("").empty());
+    // A written-out link colors its text, as the bubble shows it.
+    CHECK(links("the [logs](https://example.test/log) are in") == List{"logs -> https://example.test/log"});
+    // The same answer as the bubble's for each of the texts above, and for Markdown around a link.
+    for (const std::string& text : {mid, "Is it " + url + "?", std::string("**bold** https://a.example/x _it_"),
+            std::string("- item https://a.example/x\n- item two www.b.example"),
+            std::string("# Heading https://a.example/x\n> quoted https://b.example/y"),
+            std::string("| a | b |\n|---|---|\n| https://a.example/x | www.b.example |\n")}) {
+        List covered;
+        for (const auto& line : links(text)) covered.push_back(line);
+        CHECK(covered == bubbleLinks(text));
+    }
+    // After Markdown the bubble drops (list markers, a quote's bar, emphasis), the range is still the URL's own bytes.
+    const std::string listed = "- item https://a.example/x\n> quoted https://b.example/y";
+    const auto found = chatLinks(listed, true);
+    CHECK(found.size() == 2);
+    if (found.size() == 2) {
+        CHECK(listed.substr(found[0].start, found[0].end - found[0].start) == "https://a.example/x");
+        CHECK(listed.substr(found[1].start, found[1].end - found[1].start) == "https://b.example/y");
+    }
+    // A long prompt: every link found, each at its place.
+    std::string longText;
+    for (int i = 0; i < 2000; ++i) longText += "word https://example.com/" + std::to_string(i) + " more\n";
+    const auto many = chatLinks(longText, true);
+    CHECK(many.size() == 2000);
+    if (many.size() == 2000)
+        CHECK(longText.substr(many[1999].start, many[1999].end - many[1999].start) == "https://example.com/1999");
+}
+
+// Tool lines are "<name>: <summary>" (supervisor.cpp), or the summary after a tool prompt such as Bash's "$ ".
+void toolLines() {
+    const std::string url = "https://github.com/google-antigravity/antigravity-cli/issues/1890";
+    CHECK(links("WebFetch: " + url) == List{url + " -> " + url});
+    CHECK((chatLinks("WebFetch: " + url, true) == std::vector<ChatLink>{{10, 10 + url.size(), url}}));
+    CHECK(links("$ curl -s https://a.example/x | diff - https://b.example/y") ==
+        (List{"https://a.example/x -> https://a.example/x", "https://b.example/y -> https://b.example/y"}));
+    CHECK(links("WebSearch: prax markdown autolinks").empty());
+    CHECK(links("Read: /Volumes/nova/ai/rowan/working/nexus/src/view.cpp").empty());
+    CHECK(links("$ cmake --build build -j 8 && ctest -L unit").empty());
+    CHECK(links("Grep: https?://").empty());
+    // Each tool line Claude's driver writes ("<name>: <summary>", drivers/claude/src/driver.ts toolSummary): a link
+    // only where the summary holds one.
+    for (const std::string line : {"Bash: cd build &&   ctest -L unit", "Read: /w/src/view.cpp", "Edit: /w/a.cpp",
+            "MultiEdit: /w/a.cpp", "Write: /w/b.cpp", "NotebookEdit: /w/n.ipynb", "Glob: /w", "Grep: /w/src", "LS: /w",
+            "WebSearch: prax markdown autolinks", "Agent: Find the link colour", "Task: Find the link colour",
+            "ToolSearch: select:WebFetch", "TodoWrite: {\"todos\":[]}", "mcp__nexus__nexus_cairn: links",
+            "Note: something"})
+        CHECK(links(line).empty());
+    CHECK(links("Bash: curl -s \\ " + url + " | head") == List{url + " -> " + url});
+    CHECK(links("WebSearch: see https://a.example/x") == List{"https://a.example/x -> https://a.example/x"});
+}
+
+// The source's bytes no run covers, as words: the markup the bubble does not show.
+List markup(const std::string& text) {
+    std::vector<bool> covered(text.size(), false);
+    for (const auto& run : chatSourceRuns(text, true)) {
+        CHECK(run.start < run.end && run.end <= text.size());
+        for (size_t i = run.start; i < run.end && i < text.size(); ++i) covered[i] = true;
+    }
+    List out;
+    for (size_t i = 0; i < text.size();) {
+        if (covered[i] || text[i] == ' ' || text[i] == '\n') { ++i; continue; }
+        size_t j = i;
+        while (j < text.size() && !covered[j] && text[j] != ' ' && text[j] != '\n') ++j;
+        out.push_back(text.substr(i, j - i));
+        i = j;
+    }
+    return out;
+}
+
+// The source's text in runs of `role`, or of inline code.
+List inRole(const std::string& text, PrKitTextRole role, bool code = false) {
+    List out;
+    for (const auto& run : chatSourceRuns(text, true))
+        if (code ? run.inlineCode : run.role == role && !run.inlineCode) out.push_back(text.substr(run.start, run.end - run.start));
+    return out;
+}
+
+void markdownInTheSource() {
+    CHECK(markup("an *italic* word") == (List{"*", "*"}));
+    CHECK(inRole("an *italic* word", PrKitTextRole_BodyItalic) == List{"italic"});
+    CHECK(markup("an _italic_ word") == (List{"_", "_"}));
+    CHECK(markup("a **bold** word") == (List{"**", "**"}));
+    CHECK(inRole("a **bold** word", PrKitTextRole_Strong) == List{"bold"});
+    CHECK(markup("run `ls -la` now") == (List{"`", "`"}));
+    CHECK(inRole("run `ls -la` now", PrKitTextRole_Mono, true) == List{"ls -la"});
+    CHECK(markup("# Heading") == List{"#"});
+    CHECK(inRole("# Heading", PrKitTextRole_Title) == List{"Heading"});
+    CHECK(markup("- one\n- two") == (List{"-", "-"}));
+    CHECK(markup("1. one\n2. two") == (List{"1.", "2."}));
+    CHECK(markup("> quoted\n> more") == (List{">", ">"}));
+    CHECK(markup("```\nlet a = *b*;\n```") == (List{"```", "```"}));
+    CHECK(markup("~~strike~~").empty());                      // not one of the bubble's extensions
+    CHECK(markup("***both*** and **bold _in_ it**") == (List{"***", "***", "**", "_", "_", "**"}));
+    CHECK(markup("a *half").empty());                         // unclosed: text
+    CHECK(markup("a **half*").size() <= 2);
+    CHECK(markup("a `half").empty());
+    CHECK(markup("`a*b*c` and *d*") == (List{"`", "`", "*", "*"}));
+    CHECK(inRole("`a*b*c` and *d*", PrKitTextRole_Mono, true) == List{"a*b*c"});
+    CHECK(markup("not \\*italic\\*") == (List{"\\", "\\"}));
+    CHECK(markup("Note: plain words, 2 * 3 = 6").empty());
+    CHECK(markup("[logs](https://example.test/log) here") == (List{"[", "](https://example.test/log)"}));
+    // A long quoted prompt: every line placed, and in time (the quote's bar is no text of the source).
+    std::string quoted;
+    for (int i = 0; i < 5000; ++i) quoted += "> line " + std::to_string(i) + "\n";
+    CHECK(markup(quoted).size() == 5000);
+}
+
+} // namespace
+
+int main() {
+    prompt();
+    toolLines();
+    markdownInTheSource();
+    if (failures == 0) std::printf("chat links: all passed\n");
+    return failures == 0 ? 0 : 1;
+}

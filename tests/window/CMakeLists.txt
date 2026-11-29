@@ -17,6 +17,13 @@ if(NEXUS_WINDOW_LOGIC)
         target_link_libraries(nexus_stock_window_tests PRIVATE nexus_view)
         add_test(NAME stock_window_unit COMMAND nexus_stock_window_tests)
         set_tests_properties(stock_window_unit PROPERTIES LABELS unit)
+
+        # The links the prompt and the tool lines show, found as the bubbles find them (chat_markdown.h chatLinks).
+        add_executable(nexus_chat_links_tests test_chat_links.cpp)
+        target_compile_options(nexus_chat_links_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_chat_links_tests PRIVATE nexus_view)
+        add_test(NAME chat_links_unit COMMAND nexus_chat_links_tests)
+        set_tests_properties(chat_links_unit PROPERTIES LABELS unit)
     endif()
 
     # The server a window asks for where nothing names one (src/server_choice.h): the address's checks, server.txt and

@@ -307,7 +307,7 @@ The Starlark `window` result accepts these color settings, also available in the
 | `transcript_style.fill` | Sent message bubbles and tool blocks |
 | `transcript_style.panel_fill` | Output panel (defaults to the tab strip fill) |
 | `transcript_style.command_ink` | AI tool activity, including shell commands |
-| `transcript_style.link_ink` | HTTP and HTTPS links (defaults to the selected tab fill) |
+| `transcript_style.link_ink` | HTTP and HTTPS links in the bubbles, the tool lines and the prompt as it is typed (defaults to the selected tab fill) |
 | `transcript_style.code_fill` | Rounded background behind inline code |
 | `transcript_style.code_ink` | Inline code text (defaults to the speaker’s color) |
 | `prompt_style.fill` | Prompt input background |
