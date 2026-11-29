@@ -6,7 +6,7 @@ EXTENDS Overlay
 BrokenKeyCheck ==
     /\ armed
     /\ armed' = FALSE
-    /\ UNCHANGED <<visible, active>>
+    /\ UNCHANGED <<visible, active, prior>>
     /\ keyed' = IF visible THEN active ELSE keyed
     /\ Did("keycheck", "None")
 

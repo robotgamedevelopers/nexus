@@ -50,6 +50,18 @@ PrRect displayNotch(const PrSurface& surface);
 void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 #endif
 
+// Desktop overlay on macOS only: the keyboard goes back to the app the person was in. The overlay is a non-activating
+// panel, and its hide (Prax's setVisible, orderOut) asks nothing of the app from before: the keyboard was left to the
+// window server, and after a dismiss Safari had no keyboard until clicked (owner, 2026-11-29).
+// rememberOverlayFocusOwner, at each show, notes the app that has the keyboard: the frontmost app, or when nexus itself
+// is frontmost the last other app that was. returnOverlayFocus, after the window is hidden, activates that app again
+// when `giveBack` (overlay.h overlayReturnsFocus), and in any case forgets it. Nothing here shows or focuses the
+// overlay, so no focus recovery can follow a hide.
+#if NEXUS_MACOS
+void rememberOverlayFocusOwner(const PrSurface& surface);
+void returnOverlayFocus(const PrSurface& surface, bool giveBack);
+#endif
+
 bool coverScreen(const PrSurface& surface);
 
 #if !NEXUS_PROCESSES

@@ -20,6 +20,11 @@
 @property(nonatomic, weak) NSWindow* overlay;
 @property(nonatomic, copy) void (^hideOverlay)(void);
 - (void)otherApplicationActivated:(NSNotification*)notification;
+// The app to give the keyboard back to after a hide (rememberOverlayFocusOwner), and the last app other than nexus that
+// was activated, for a show while nexus itself is frontmost.
+@property(nonatomic, strong) NSRunningApplication* focusOwner;
+@property(nonatomic, strong) NSRunningApplication* lastOtherApp;
+- (void)otherAppActivated:(NSNotification*)notification;
 - (void)suspendFocus:(NSNotification*)notification;
 - (void)update:(NSNotification*)notification;
 @end
@@ -84,11 +89,17 @@
     if (!other || other.processIdentifier == NSRunningApplication.currentApplication.processIdentifier) return;
     if (!self.overlay.isVisible || self.overlay.alphaValue <= 0) return;
     self.yieldFocus = YES;
+    // The person went to this app: a hand-back after this hide goes to it, never to the app from before the show.
+    self.focusOwner = other;
     if (self.hideOverlay) self.hideOverlay();
 }
 - (void)suspendFocus:(NSNotification*)notification {
     (void)notification;
     self.yieldFocus = YES;
+}
+- (void)otherAppActivated:(NSNotification*)notification {
+    NSRunningApplication* app = notification.userInfo[NSWorkspaceApplicationKey];
+    if (app && ![app isEqual:NSRunningApplication.currentApplication]) self.lastOtherApp = app;
 }
 - (void)dealloc {
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
@@ -157,6 +168,10 @@ void trackForegroundPriority(const PrSurface& surface, const std::function<void(
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:observer selector:@selector(suspendFocus:)
             name:name object:nil];
     }
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:observer selector:@selector(otherAppActivated:)
+        name:NSWorkspaceDidActivateApplicationNotification object:nil];
+    NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front && ![front isEqual:NSRunningApplication.currentApplication]) observer.lastOtherApp = front;
     [observer update:[NSNotification notificationWithName:NSWindowDidUpdateNotification object:window]];
 }
 
@@ -183,6 +198,48 @@ void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore) {
     [window makeKeyAndOrderFront:nil];
     std::fprintf(stderr, "nexus: focus recovery time=%.3f other_pid=%d restored=%d\n",
         NSDate.date.timeIntervalSince1970, int(other), int(window.isKeyWindow));
+}
+
+namespace {
+NexusForegroundActivity* overlayObserver(const PrSurface& surface) {
+    if (surface.kind != PrSurfaceKind_NsView || !surface.handle) return nil;
+    NSWindow* window = ((__bridge NSView*)surface.handle).window;
+    return window ? objc_getAssociatedObject(window, &priorityObserverKey) : nil;
+}
+} // namespace
+
+void rememberOverlayFocusOwner(const PrSurface& surface) {
+    NexusForegroundActivity* observer = overlayObserver(surface);
+    if (!observer) return;
+    NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front && ![front isEqual:NSRunningApplication.currentApplication]) observer.focusOwner = front;
+    else if (!observer.focusOwner) observer.focusOwner = observer.lastOtherApp;
+}
+
+void returnOverlayFocus(const PrSurface& surface, bool giveBack) {
+    NexusForegroundActivity* observer = overlayObserver(surface);
+    if (!observer) return;
+    NSRunningApplication* owner = observer.focusOwner;
+    observer.focusOwner = nil;
+    if (!giveBack) return;
+    NSRunningApplication* me = NSRunningApplication.currentApplication;
+    if (!owner || owner.terminated) {
+        owner = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!owner || [owner isEqual:me]) owner = observer.lastOtherApp;
+    }
+    if (!owner || owner.terminated || [owner isEqual:me]) {
+        std::fprintf(stderr, "nexus: the overlay hid with no other app to give the keyboard back to\n");
+        return;
+    }
+    // Cooperative activation (macOS 14 and later): nexus, which has the keyboard, yields it to the app, then asks
+    // for that app as if from itself. Asked of the app that is already frontmost, this gives its key window the
+    // keyboard again, which is what the panel's orderOut left undone.
+    [NSApp yieldActivationToApplication:owner];
+    if (![owner activateFromApplication:me options:0]) {
+        const char* name = owner.localizedName ? owner.localizedName.UTF8String : "the previous app";
+        std::fprintf(stderr, "nexus: the keyboard could not be given back to %s (pid %d) after the overlay hid; "
+            "click its window to type\n", name, int(owner.processIdentifier));
+    }
 }
 
 PrRect displayNotch(const PrSurface& surface) {

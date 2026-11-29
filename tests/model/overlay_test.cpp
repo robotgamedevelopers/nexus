@@ -186,6 +186,35 @@ void closeBeforeOpenFails() {
     CHECK(!nexus::overlayCloseFailed(true, true));
 }
 
+// The keyboard goes back to the app from before only after a dismiss of the overlay that held it (Escape, Command-Q,
+// the hotkey): never after a hide that follows a loss (Command-Tab, a click on another app), nor a hand-off to the
+// browser. Owner, 2026-11-29: Safari had no keyboard after a dismiss.
+void dismissGivesTheKeyboardBack() {
+    CHECK(nexus::overlayReturnsFocus(true, false));
+    CHECK(!nexus::overlayReturnsFocus(false, false));
+    CHECK(!nexus::overlayReturnsFocus(true, true));
+    CHECK(!nexus::overlayReturnsFocus(false, true));
+    // The hides the rules answer: the hotkey and Escape with the keyboard give it back; the frame after a loss and
+    // the key check after a refused show do not.
+    Overlay o;
+    o.hotkey();
+    o.frame();
+    bool had = o.visible && o.active;
+    CHECK(o.hotkey() == OverlayAct::Hide && nexus::overlayReturnsFocus(had, false));
+    o.hotkey();
+    had = o.visible && o.active;
+    CHECK(o.escape() == OverlayAct::Hide && nexus::overlayReturnsFocus(had, false));
+    o.hotkey();
+    o.frame();
+    o.active = false;
+    had = o.visible && o.active;
+    CHECK(o.frame() == OverlayAct::Hide && !nexus::overlayReturnsFocus(had, false));
+    o.grant = false;
+    o.hotkey();
+    had = o.visible && o.active;
+    CHECK(o.keyCheck() == OverlayAct::Hide && !nexus::overlayReturnsFocus(had, false));
+}
+
 int main() {
     for (int bits = 0; bits < 16; ++bits) {
         CHECK(nexus::overlayMayRestoreFocus(bits & 1, bits & 2, bits & 4, bits & 8) == (bits == 7));
@@ -202,6 +231,7 @@ int main() {
     lossBeforeAnyFrameIsCaughtByTheKeyCheck();
     showStartsAgain();
     hiddenFramesDoNothing();
+    dismissGivesTheKeyboardBack();
     if (failures != 0) {
         std::fprintf(stderr, "overlay_test: %d failures\n", failures);
         return 1;
