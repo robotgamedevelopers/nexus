@@ -285,7 +285,8 @@ leaves the existing stored grant intact. The person can select the correct brows
 On a match, the helper writes the confirmed email and the grant together in the account's private
 `verified-claude.json`. The trusted driver obtains an access token through the helper before submitting a
 prompt. The helper checks the stored email against the configured email and uses the Claude CLI to renew
-an expiring access token from that grant. A slot with a configured email cannot be authorized by pasting
+an expiring access token from that grant. One renewal runs at a time per account; while it runs, another caller
+whose stored access token is still good for over a minute is given that token at once rather than waiting. A slot with a configured email cannot be authorized by pasting
 a token or using a legacy `oauth-token` file. Use a window with browser sign-in support to enroll it.
 
 For Codex, Grok, Muse and Antigravity, `/logout` removes the named harness login and enrollment receipt.
