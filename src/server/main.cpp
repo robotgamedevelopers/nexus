@@ -68,6 +68,7 @@
 #include "server/bus_listener.h"
 #include "server/handover.h"
 #include "server/home.h"
+#include "server/install.h"
 #include "server/server.h"
 #include "server/service_process.h"
 #include "server/supervision.h"
@@ -81,6 +82,7 @@ int usage() {
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
+                         "       nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]   (`install help`)\n"
                          "       nexus-server supervise [--start|status|unit ...|help] [--dir DIR]\n"
                          "       nexus-server services check|reload|status [--dir DIR]\n"
                          "       nexus-server config path|check|reload|history [--dir DIR]\n"
@@ -212,7 +214,7 @@ int main(int argc, char** argv) {
             if (end == argv[i] || *end != 0 || client.next == 0)
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
-                   command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
+                   command == "install" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
                    command == "vault-window" || command == "stop-turn") {
             configArgs.push_back(argv[i]);
         } else {
@@ -325,6 +327,18 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         for (const std::string& line : r.err) {
             std::fprintf(stderr, "nexus-server: handover: %s\n", line.c_str());
+        }
+        return code;
+    }
+    if (command == "install") {
+        nexus::server::install::Result r;
+        const int code = nexus::server::install::command(paths.dir, paths.home, configArgs, r);
+        for (const std::string& line : r.out) {
+            std::printf("%s\n", line.c_str());
+        }
+        std::fflush(stdout);
+        for (const std::string& line : r.err) {
+            std::fprintf(stderr, "nexus-server: install: %s\n", line.c_str());
         }
         return code;
     }

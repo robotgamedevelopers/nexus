@@ -68,6 +68,13 @@ struct Seam {
 // macOS.
 Seam defaultSeam(const std::string& home);
 
+// The `pid = <n>` line of `launchctl print gui/<uid>/<label>`: the job's process while it runs, else 0.
+pid_t parsePrintPid(const std::string& text);
+
+// Runs `args` (args[0] a path) with no input; its standard output into `*out` when given (at most 1 MiB), its
+// standard error dropped. The exit status, or -1 when it could not run or ended on a signal.
+int runTool(const std::vector<std::string>& args, std::string* out);
+
 class Launcher {
 public:
     explicit Launcher(Seam seam) : seam_(std::move(seam)) {}
@@ -80,6 +87,12 @@ public:
     // job first; a handover never restarts a supervising agent's job, whose SIGTERM would stop the server it watches,
     // and a running supervisor resumes `handover/state` by itself once the lock is free.
     bool kickstart(const std::string& label, std::string* why, bool restart = true) const;
+    // The agent that runs the server for `serverDir`, whatever this process is (`nexus-server install` asks it from any
+    // session): its label, whether it is loaded in the gui domain, and whether its job is `supervise`.
+    std::optional<std::string> agentOf(const std::string& serverDir, const std::string& home, bool* loaded,
+                                       bool* supervising) const;
+    // The process of the agent `label`'s job while it runs (`launchctl print`), else 0.
+    pid_t jobPid(const std::string& label) const;
 
     const Seam& seam() const { return seam_; }
 

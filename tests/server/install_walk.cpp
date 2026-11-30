@@ -1,0 +1,289 @@
+// The install's trace walk (models/InstallTrace.tla): the real install engine (src/server/install.h Engine::run)
+// driven over a world of the walk's own, and each step's state written for TLC to check against Install.tla.
+//
+//   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm]
+//
+// The seed picks the world's start (1 to 14 go through every one: the server under the job, outside it under a
+// supervisor of its own, outside it alone, or none; work running or not; a target that passes the confirm or not) and
+// the walk's choices (work starting and ending between the engine's steps, and whether a handover the engine lets
+// swap does, or drains). The handover is the walk's: it swaps where the engine allows a swap, else drains at a quiet
+// point (and calls back the engine's start, as the real handover's wrapped port does) or defers while work runs.
+// <steps> bounds the records. Writes InstallTraceData.tla: one record per step, the state after it. Each --faulty-*
+// runs the engine with that reversed fault (install.h Fault), and TLC must reject its trace.
+
+#include "server/install.h"
+
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace nexus;
+using namespace nexus::server;
+
+namespace {
+
+const std::string kOld(64, 'a');
+const std::string kNew(64, 'b');
+constexpr pid_t kJob = 10;
+constexpr pid_t kSup = 20;
+constexpr pid_t kDriver = 300;
+
+struct World {
+    std::string pc = "idle";
+    std::string where = "manager";
+    std::string build = "old";
+    bool sup = false;
+    bool work = false;
+    bool repair = false;
+    bool healthy = true;
+    bool forked = false;
+    bool cut = false;
+    std::string result = "none";
+    pid_t serverPid = 100;
+    std::string pending;   // the build a start brings up
+};
+
+std::string boolean(bool b) { return b ? "TRUE" : "FALSE"; }
+
+std::string record(const World& w) {
+    return "[pc |-> \"" + w.pc + "\", where |-> \"" + w.where + "\", build |-> \"" + w.build + "\", sup |-> " +
+           boolean(w.sup) + ", work |-> " + boolean(w.work) + ", repair |-> " + boolean(w.repair) + ", healthy |-> " +
+           boolean(w.healthy) + ", forked |-> " + boolean(w.forked) + ", cut |-> " + boolean(w.cut) +
+           ", result |-> \"" + w.result + "\"]";
+}
+
+class Walk;
+
+class FakeManager final : public install::Manager {
+public:
+    explicit FakeManager(World& w) : w_(w) {}
+    std::optional<install::Job> find(std::string*) override {
+        return install::Job{"launchd", "gui/501/walk", true, true, kJob};
+    }
+    bool start(std::string*) override {
+        if (w_.where == "none") {
+            w_.where = "manager";
+            w_.serverPid += 100;
+            w_.build = w_.pending;
+        }
+        return true;
+    }
+
+private:
+    World& w_;
+};
+
+class FakeOs final : public install::Os {
+public:
+    explicit FakeOs(World& w) : w_(w) {}
+    pid_t parent(pid_t pid) override {
+        if (pid == w_.serverPid && w_.where != "none") {
+            return w_.where == "manager" ? kJob : (w_.sup ? kSup : 1);
+        }
+        return pid == kSup && w_.sup ? 1 : 0;
+    }
+    bool alive(pid_t pid) override {
+        return (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
+    }
+    std::vector<std::string> args(pid_t pid) override {
+        if (pid == kSup && w_.sup) {
+            return {"/walk/builds/x/bin/nexus-server", "supervise", "--dir", "/walk"};
+        }
+        return {};
+    }
+    bool signal(pid_t pid, int) override {
+        if (pid != kSup || !w_.sup) {
+            return false;
+        }
+        // The outside supervisor ends, and with it the server it watches, if one still runs (its SIGTERM stops it).
+        w_.sup = false;
+        if (w_.where != "none") {
+            w_.cut = w_.cut || w_.work;
+            w_.work = false;
+            w_.where = "none";
+            w_.build = "none";
+        }
+        return true;
+    }
+
+private:
+    World& w_;
+};
+
+class FakeControl final : public install::Control {
+public:
+    explicit FakeControl(World& w) : w_(w) {}
+    store::Status status(ServerSeen* out) override {
+        *out = ServerSeen{};
+        if (w_.where != "none") {
+            out->serving = true;
+            out->build = w_.build == "new" ? kNew : kOld;
+            out->pid = w_.serverPid;
+        }
+        return store::Status::ok();
+    }
+    bool processes(install::Processes* out, bool* known, std::string*) override {
+        *known = true;
+        *out = install::Processes{};
+        out->pid = w_.serverPid;
+        out->session = (w_.build == "new" && !w_.healthy) ? "background" : "login";
+        if (w_.serverPid == 100) {
+            out->drivers[1] = kDriver;   // the first process's driver, which a swap keeps
+        }
+        return true;
+    }
+
+private:
+    World& w_;
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    install::Fault fault = install::Fault::None;
+    std::vector<std::string> args;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--faulty-swap-outside") == 0) fault = install::Fault::SwapOutside;
+        else if (std::strcmp(argv[i], "--faulty-early-stop") == 0) fault = install::Fault::EarlyStop;
+        else if (std::strcmp(argv[i], "--faulty-no-confirm") == 0) fault = install::Fault::NoConfirm;
+        else args.push_back(argv[i]);
+    }
+    if (args.size() != 3) {
+        std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
+                             "| --faulty-no-confirm]\n");
+        return 2;
+    }
+    const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
+    const std::size_t steps = std::stoul(args[1]);
+    std::mt19937 rng(seed);
+    auto coin = [&](unsigned in) { return rng() % in == 0; };
+
+    // The start: the seed's place among the fourteen.
+    World w;
+    {
+        struct Start { const char* where; bool sup; bool work; bool healthy; };
+        std::vector<Start> starts;
+        for (const auto& [where, sup] : std::vector<std::pair<const char*, bool>>{
+                 {"manager", false}, {"outside", true}, {"outside", false}, {"none", false}}) {
+            for (bool work : {false, true}) {
+                if (work && std::strcmp(where, "none") == 0) continue;
+                for (bool healthy : {true, false}) starts.push_back({where, sup, work, healthy});
+            }
+        }
+        const Start& s = starts[(seed + starts.size() - 1) % starts.size()];
+        w.where = s.where;
+        w.build = w.where == "none" ? "none" : "old";
+        w.sup = s.sup;
+        w.work = s.work;
+        w.healthy = s.healthy;
+    }
+
+    std::vector<std::string> trace{record(w)};
+    bool quiet = false;   // inside the rollback's handover: the model's Rollback is one step
+    auto snap = [&] {
+        if (!quiet && trace.size() < steps && record(w) != trace.back()) trace.push_back(record(w));
+    };
+    // The person's work, between the engine's steps.
+    auto toggle = [&] {
+        for (int i = 0; i < 2; ++i) {
+            if (!coin(3)) continue;
+            if (w.work) w.work = false;
+            else if (w.where != "none") w.work = true;
+            snap();
+        }
+    };
+
+    FakeManager manager(w);
+    FakeOs os(w);
+    FakeControl control(w);
+    install::Engine* engine = nullptr;
+    install::HandoverRun handover = [&](const std::string& hash, bool allowSwap, std::vector<std::string>*,
+                                        std::vector<std::string>*) {
+        const std::string to = hash == kNew ? "new" : "old";
+        w.pending = to;
+        if (w.where != "none") {
+            // Asked to swap and taking it (the rollback always does: it swaps back where it can), else a drain.
+            if (allowSwap && (quiet || !coin(4))) {
+                w.build = to;
+                return handover::kExitOk;
+            }
+            if (w.work) {
+                return handover::kExitDeferred;
+            }
+            w.where = "none";
+            w.build = "none";
+        }
+        std::string why;
+        return engine->startThroughManager(&why) ? handover::kExitOk : handover::kExitFailed;
+    };
+    install::Options options;
+    options.now_ms = [] { return std::uint64_t{0}; };
+    options.sleep_ms = [](std::uint64_t) {};
+    options.fault = fault;
+    options.hook = [&](const std::string& e) {
+        if (e == "rolled-back") {
+            quiet = false;
+            w.pc = "done";
+            w.result = "rolledback";
+        } else if (quiet) {
+            return;
+        } else if (e == "inspected") {
+            w.pc = "handover";
+            w.repair = engine->before().outside;
+        } else if (e == "drained") {
+            w.pc = w.sup ? "stopsup" : "start";
+        } else if (e == "sup-ended") {
+            w.pc = "start";
+        } else if (e == "started" || e == "handed") {
+            w.pc = "confirm";
+        } else if (e == "confirmed") {
+            w.pc = "done";
+            w.result = "ok";
+        } else if (e == "rollback") {
+            w.pc = "rollback";
+            snap();
+            quiet = true;
+            return;
+        } else if (e == "deferred") {
+            w.pc = "done";
+            w.result = "deferred";
+        } else {
+            std::fprintf(stderr, "install_walk: the engine ended %s; the walk's world never refuses or fails\n", e.c_str());
+            std::exit(1);
+        }
+        snap();
+        toggle();
+    };
+    install::Engine e("/walk", "/home", manager, os, control, handover, options);
+    engine = &e;
+    toggle();
+    install::Result r;
+    e.run(kNew, r);
+    while (trace.size() < steps && coin(2)) {
+        toggle();
+    }
+
+    std::ofstream out(args[2]);
+    if (!out) {
+        std::fprintf(stderr, "install_walk: cannot write %s\n", args[2].c_str());
+        return 1;
+    }
+    out << "---- MODULE InstallTraceData ----\n";
+    out << "\\* install_walk seed " << seed << ", " << trace.size() << " records, install exit " << r.exit
+        << (fault == install::Fault::SwapOutside ? ", faulty-swap-outside"
+            : fault == install::Fault::EarlyStop  ? ", faulty-early-stop"
+            : fault == install::Fault::NoConfirm  ? ", faulty-no-confirm"
+                                                  : "")
+        << ".\n";
+    out << "Trace == <<\n";
+    for (std::size_t i = 0; i < trace.size(); ++i) {
+        out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
+    }
+    out << ">>\n====\n";
+    std::printf("install_walk: seed %u, %zu records, exit %d\n", seed, trace.size(), r.exit);
+    return 0;
+}

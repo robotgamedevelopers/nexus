@@ -365,6 +365,16 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_supervision PUBLIC src)
     target_compile_options(nexus_supervision PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervision PUBLIC nexus_handover nexus_builds nexus_store)
+
+    # Install (src/server/install.h, docs/builds.md "Install"): a tested build put in place of the running server through
+    # the service manager, confirmed or rolled back; never a server forked by the command.
+    add_library(nexus_install STATIC src/server/install.cpp)
+    target_include_directories(nexus_install PUBLIC src)
+    target_compile_options(nexus_install PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_install PUBLIC nexus_supervision nexus_handover nexus_builds nexus_store)
+    if(APPLE)
+        target_link_libraries(nexus_install PUBLIC "-framework Security")
+    endif()
 endif()
 
 # The window's gate for in-app sign-in with the server on another machine (src/signin_gate.h): one loopback listener
@@ -499,7 +509,7 @@ if(NEXUS_LINK)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
-        nexus_signin_runner nexus_handover nexus_supervision nexus_services)
+        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -584,7 +594,7 @@ if(NEXUS_LINK)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
-        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services)
+        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_leaky)

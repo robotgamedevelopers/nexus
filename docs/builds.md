@@ -417,6 +417,87 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   by the build the child reports on `status`, never by the build it spawned, so it never drains a swapped child that
   serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).
 
+## Install
+
+`nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
+`src/server/install.h`; `models/Install.tla`) puts a tested build in place of the running server and leaves it serving
+under the service manager. It replaces the old deploy's `builds current`, `stop` and `supervise --start`, which ended
+every driver, turn and background agent. It is safe to run from ssh or an AI's room: it never starts a server itself.
+The server is always the service manager's child, or the same process after a swap. A server forked from such a
+session would run in a Background session, whose login keychain is locked, so every AI's gh and keychain reads would
+fail (Handover, step 4).
+
+The steps:
+
+1. **check.** A build directory is placed (`builds place`) with its `--evidence`. Without evidence it is refused (exit
+   3): an untested build is never installed. A hash must be placed and tested.
+2. **find.** The service manager's job for DIR: on macOS the launch agent in `gui/<uid>` whose program is
+   `nexus-server supervise` for DIR (found as Handover finds it, whatever its label); on Linux the systemd user unit
+   `supervise unit` names (`nexus-server.service`, or with the directory's suffix). No job, a job not loaded, or one
+   whose program is `serve` is refused (exit 3) with what to do: install does not write or load units.
+3. **inspect.** The running server's `status` (its build and process) and `processes`, a control request that answers
+   the server's process, its session and the process of each driver and service:
+
+   ```
+   pid 4242
+   session login
+   driver 1 4301
+   service sprint-board 4310
+   OK
+   ```
+
+   The server runs under the job when its process is the job's or the job's child (`launchctl print` names the job's
+   process, `systemctl --user show -p MainPID` the unit's). Otherwise it runs outside the job (a `serve` forked from
+   ssh, or a `supervise` run by hand), and install repairs that. Its parent is that outside supervisor when the
+   parent's command line is `nexus-server supervise` for DIR.
+4. **handover.** `handover <target>` (above) with two of its ports wrapped:
+   - A swap is asked only of a server under the job. A swap keeps the process, so a server outside the job would stay
+     outside. A server outside the job drains instead. The handover waits for a quiet point (no turn open, no driver
+     starting, no background agent). Work that outlasts the drain's deadline is never cut: the handover defers, and
+     install exits 6 with nothing changed. Install again at a quiet point.
+   - A start never forks. When the server has gone (drained, or none ran), an outside supervisor is ended first:
+     SIGTERM, then SIGKILL after 10 s. It has no server then, so nothing it ran ends. A supervisor that outlived its
+     server would otherwise restart it outside again. Then the job is started (`launchctl kickstart` without `-k`, or
+     `systemctl --user start`), and its supervisor finishes the handover. It resumes `handover/state` once the lock is
+     free and starts the target, or rolls back (Handover, steps 4 and 5).
+5. **confirm.** The server answers SERVING with the target's build, not draining. Its process runs under the job,
+   and `processes` says `session login`. On macOS that is a security session with graphic access, the person's
+   login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
+   the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
+   before and after), every driver and every service that was up before is still up under the same process.
+6. **rollback.** When the confirm fails, install hands over back to the build that served before, through the same
+   ports: a swap back where the server runs under the job, else a drain and the job's start. It exits 5 and says why
+   (`not confirmed: ...`). When the rollback does not finish, it exits 1 and says to run `nexus-server handover
+   status`. The rollback is a handover to the old build, so `builds/active` afterwards holds the old build current and
+   the failed build previous.
+
+Exit statuses: `0` installed; `1` failed; `2` usage; `3` refused (untested, not placed, formats, no job); `4` another
+handover held the lock; `5` rolled back (the target did not serve, or failed the confirm), and the build before serves;
+`6` deferred: work outlasted the drain, nothing was cut, and the old build serves on.
+
+**With an AI mid-turn.** Under the job, the server swaps at its swap point. The AI's driver keeps its process and pipes,
+and its turn reads on from where the old image stopped. Its background agents never notice. No prompt is written
+again, and no settings line or "please continue" is sent. The confirm checks the driver's process is the same.
+Outside the job, the server drains: install waits up to the drain's deadline for the turn and its agents to end. It
+then hands over at that quiet point, or it defers and cuts nothing.
+
+**With the sprint board service** (a `services.json` service, such as nova-sprint's board): a swap adopts its helper
+and its lifetime socket, so the board keeps its process and its port, and the confirm checks its helper's process is
+the same. A drain stops every service as the server exits at its quiet point, and the target starts them again once it
+serves: the board is down for the moment between, and comes back on the same address.
+
+Install does not place the client (`nexus.app`), the PATH link or the policy bundle. Those stay with the deploy
+(`docs/roadmap.sexp`, `install-client`). It does not write, load or change a service unit.
+
+The model (`models/Install.tla`) states install's own decisions above the handover, whose steps are
+`models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork`, `OkIsConfirmed` (installed means the
+target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is installed or deferred:
+a server outside the job is repaired), and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended
+before its server drained, a swap of a server outside the job, and an install taken as done without the confirm.
+`install_walk` drives the real engine (`Engine::run`) over a world of its own from every start (seeds 1 to 14). TLC
+checks each trace against `InstallTrace.tla`, and rejects the walks of three faulty engines. The tests:
+`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks).
+
 ## Supervision
 
 Layer 4 (`docs/roadmap.sexp`, `takeover-supervision`; `src/server/supervision.h`, `src/server/supervise_state.h`,

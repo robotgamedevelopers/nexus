@@ -49,6 +49,7 @@
 #include "server/start_order.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
+#include "server/install.h"
 #include "server/swap_record.h"
 #include "store/fs.h"
 #include "store/store.h"
@@ -1137,6 +1138,30 @@ void Server::control(int fd) {
                          statusPidLine(getpid(), swapTarget_) + "\n");
         return;
     }
+    // `nexus-server install`'s question (server/install.h): this process, its session (the login session, whose keychain
+    // is readable, or a background one), and the process of each driver and service it runs. Before and after a swap,
+    // the same processes say that nothing it ran ended.
+    if (request == "processes") {
+        install::Processes p;
+        p.pid = getpid();
+        p.session = install::thisSession();
+        if (drivers_) {
+            for (const SwapSession& s : drivers_->swapSessions()) {
+                if (s.process && s.process->pid > 0) {
+                    p.drivers[static_cast<std::uint64_t>(s.id)] = s.process->pid;
+                }
+            }
+        }
+        if (services_) {
+            for (const SwapService& s : services_->snapshot()) {
+                if (s.helper > 0) {
+                    p.services[s.name] = s.helper;
+                }
+            }
+        }
+        writeAll(fd, install::formatProcesses(p));
+        return;
+    }
     constexpr std::string_view workspaceRequest = "primary-workspace ";
     if (request.starts_with(workspaceRequest)) {
         const auto primary = hub_->primarySession();
@@ -1181,7 +1206,7 @@ void Server::control(int fd) {
     if (!parseNewRequest(request, &client)) {
         // The reply's start is what a `new` that states a format reads as a server from before formats: keep it.
         writeAll(fd, "ERROR unknown request; the requests are `new`, `new <client> <next>`, either with "
-            "` format <n>` and then ` hello <hello>`, `status`, `drain`, `swap <build>`, `stop`, `config reload`, "
+            "` format <n>` and then ` hello <hello>`, `status`, `processes`, `drain`, `swap <build>`, `stop`, `config reload`, "
             "`config restore <commit>`, `config sign-in <account>`, `services reload` and `services status`\n");
         return;
     }
