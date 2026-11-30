@@ -26,7 +26,9 @@
 \* changes, a rise before a count it writes in the same step, a fall after, and both before the turn's done. A stop with
 \* no turn open stops every counted task and interrupts a turn of Claude's own. On a new harness (a changed credential,
 \* a lost --resume id) it stops the old one's background commands, drops its tasks and writes zero. The driver can
-\* crash; its harness ends with it, and the server resets the count, busy and the open turn when it sees the exit.
+\* end (its input's end, a failure, a refusal): it stops each background command first, since one outlives Claude's
+\* process (recorded), and its harness ends with it; the server resets the count, busy and the open turn when it sees
+\* the exit.
 \*
 \* Not modelled: a turn Claude begins with no task's end before it (a Monitor event, ScheduleWakeup, a cron); the
 \* driver says busy from that turn's first "requesting", so the server may show grey for the moments before it.
@@ -78,8 +80,9 @@ Held(k) == Cardinality({t \in Tasks : k[t] # 0})
 \* The faults a witness or a faulty walk runs: a mode is a record of switches, all FALSE for the driver as written.
 \*   all: counts every task (ambient ones and foreground shells too); anyRun: ends a task on any run's notification;
 \*   noClear: keeps its tasks across a new harness; noShells: counts no shell, even in the background (main before
-\*   busy); noBusy: never writes busy (main before busy).
-Good == [all |-> FALSE, anyRun |-> FALSE, noClear |-> FALSE, noShells |-> FALSE, noBusy |-> FALSE]
+\*   busy); noBusy: never writes busy (main before busy). keepCommands: ends without stopping its background
+\*   commands, which outlive Claude's process.
+Good == [all |-> FALSE, anyRun |-> FALSE, noClear |-> FALSE, noShells |-> FALSE, noBusy |-> FALSE, keepCommands |-> FALSE]
 
 \* Whether the driver counts task t, in the background or not.
 Counts(t, inBg, mode) ==
@@ -246,10 +249,12 @@ Serve ==
     /\ dq' = Tail(dq) /\ wrote' = <<>>
     /\ UNCHANGED <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, up>>
 
-\* The driver crashes; its harness and every task end with it. What it wrote before is still read.
-Crash ==
+\* The driver ends: it stops each background command, then its harness and every other task end with it. What it wrote
+\* before is still read.
+CrashWith(mode) ==
     /\ up
-    /\ up' = FALSE /\ turn' = FALSE /\ nexus' = FALSE /\ prompt' = FALSE /\ pend' = FALSE /\ live' = {} /\ bg' = {}
+    /\ LET left == IF mode.keepCommands THEN live \cap bg \cap Shells ELSE {}
+       IN up' = FALSE /\ turn' = FALSE /\ nexus' = FALSE /\ prompt' = FALSE /\ pend' = FALSE /\ live' = left /\ bg' = left
     /\ known' = [t \in Tasks |-> 0] /\ queued' = FALSE /\ reported' = 0 /\ dbusy' = FALSE /\ wrote' = <<>>
     /\ UNCHANGED <<run, work, late, dq, sCount, sBusy, sOpen>>
 
@@ -261,7 +266,7 @@ Restart ==
 
 NextWith(mode, stop) ==
     \/ SendWith(mode) \/ BeginWith(mode) \/ RequestWith(mode) \/ TurnEndWith(mode) \/ InterruptWith(mode)
-    \/ StopIdleWith(stop, mode) \/ RelaunchWith(mode) \/ Serve \/ Crash \/ Restart
+    \/ StopIdleWith(stop, mode) \/ RelaunchWith(mode) \/ Serve \/ CrashWith(mode) \/ Restart
     \/ \E t \in Tasks : \/ \E b \in BOOLEAN : SpawnWith(t, b, mode) \/ FinishWith(t, b, mode)
                         \/ \E b \in BOOLEAN : ResumeWith(t, b, mode)
                         \/ BackgroundWith(t, mode) \/ LateWith(t, mode)
@@ -311,6 +316,9 @@ Grey == up /\ dq = <<>> /\ ~sOpen /\ sCount = 0 /\ ~sBusy
 \* Grey means Claude is stopped and waiting for input.
 GreyMeansStopped == Grey => ~Working
 
+\* Nothing Claude ran outlives the driver: once it has ended, no task of its harness runs.
+EndStopsCommands == ~up => live = {}
+
 \* With no agent running, the count goes back to zero (or an agent starts again).
 ReturnsToZero == [](Counted = {} => <>(sCount = 0 \/ Counted # {}))
 
@@ -322,4 +330,5 @@ AnyRunSpec == Init /\ [][NextWith([Good EXCEPT !.anyRun = TRUE], TRUE)]_vars
 NoClearSpec == Init /\ [][NextWith([Good EXCEPT !.noClear = TRUE], TRUE)]_vars
 MainSpec == Init /\ [][NextWith([Good EXCEPT !.noShells = TRUE, !.noBusy = TRUE], FALSE)]_vars
 NoBusySpec == Init /\ [][NextWith([Good EXCEPT !.noBusy = TRUE], TRUE)]_vars
+KeepCommandsSpec == Init /\ [][NextWith([Good EXCEPT !.keepCommands = TRUE], TRUE)]_vars
 =============================================================================

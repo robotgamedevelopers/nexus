@@ -625,9 +625,21 @@ export class Driver {
         this.ended = true;
         this.cancelAsk();
         this.cancelMail('The Nexus driver ended.');
-        this.prompts.close();
-        this.harness?.close();
-        this.host.exit(code);
+        const harness = this.harness;
+        const close = (): void => {
+            this.prompts.close();
+            harness?.close();
+            this.host.exit(code);
+        };
+        // A background command outlives Claude's process (recorded): each is stopped first, so that none runs on
+        // uncounted after the driver. Its agents end with the process.
+        const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
+        const stopTask = harness?.stopTask?.bind(harness);
+        if (stopTask === undefined || commands.length === 0) {
+            close();
+            return;
+        }
+        void Promise.allSettled(commands.map((id) => stopTask(id))).then(close);
     }
 
     /**
