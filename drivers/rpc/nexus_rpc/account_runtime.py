@@ -84,6 +84,9 @@ def process_env(provider, home):
         env["TBH_CREDENTIAL_BACKEND"] = "file"
     if provider == "grok":
         env["GROK_HOME"] = str(home / ".grok")
+        # Grok binds each session's local toolset (search_tool and use_tool among it) to a private session folder
+        # it makes under the temporary directory. Its sandbox lets it write only its own data directory.
+        env["TMPDIR"] = str(home / ".grok/tmp")
     return env
 
 

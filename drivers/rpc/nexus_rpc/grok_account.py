@@ -60,10 +60,17 @@ _SANDBOX = """(version 1)
 """
 
 
+# With the driver's MCP server: Grok exposes MCP tools only through its search_tool and use_tool meta-tools, which
+# the profile must declare for the served tools to reach the model.
+_BUS_AGENT = (_AGENT.replace("mcpInheritance: none", "mcpInheritance:\n  named: [nexus_project]")
+              .replace("    - id: GrokBuild:read_file\n",
+                       "    - id: GrokBuild:read_file\n    - id: GrokBuild:search_tool\n    - id: GrokBuild:use_tool\n", 1))
+
+
 def _prepare(home: Path, *, bus=False):
     fd = os.open(home, DIRECTORY)
     try:
-        for name in (".grok", "room"):
+        for name in (".grok", ".grok/tmp", "room"):
             try:
                 os.mkdir(name, 0o700, dir_fd=fd)
             except FileExistsError:
@@ -74,7 +81,7 @@ def _prepare(home: Path, *, bus=False):
         writer = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
         try:
             with os.fdopen(writer, "w") as f:
-                f.write(_AGENT.replace("mcpInheritance: none", "mcpInheritance:\n  named: [nexus_project]") if bus else _AGENT)
+                f.write(_BUS_AGENT if bus else _AGENT)
             os.replace(name, "nexus-bus-agent.md" if bus else "nexus-agent.md", src_dir_fd=fd, dst_dir_fd=fd)
         finally:
             try:
@@ -97,7 +104,8 @@ def _command(binary, home, project_socket=None):
     profile = _SANDBOX
     if project_socket:
         paths["SOCKET"] = project_socket
-        profile += '\n(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
+        # Grok forks before it execs /usr/bin/nc for the driver's MCP server.
+        profile += '\n(allow process-fork)\n(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
         profile += '(allow network-outbound (literal (param "SOCKET")))\n'
     cmd = [str(sandbox)]
     for key, path in paths.items():

@@ -29,11 +29,34 @@ def permission(params, session, tools):
     if name == "call_mcp_tool":
         registered = (args.get("ServerName") == "nexus_project" and args.get("ToolName") in tools
                       and call.get("rawInput") == args)
+    # Grok reaches MCP tools only through its use_tool meta-tool, and names the catalog key server__tool.
+    raw = call.get("rawInput")
+    meta = call.get("_meta")
+    if name is None and isinstance(raw, dict) and raw.get("variant") == "UseTool" and isinstance(meta, dict):
+        registered = (isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "use_tool"
+                      and raw.get("tool_name") in {f"nexus_project__{tool}" for tool in tools})
     if session and params.get("sessionId") == session and registered:
         for option in params.get("options", []):
             if option.get("kind") == "allow_once" and isinstance(option.get("optionId"), str):
                 return {"outcome": "selected", "optionId": option["optionId"]}
     return {"outcome": "cancelled"}
+
+
+def muse_choice(params, session, tools):
+    """The choiceId a Muse `approval/request` gets: allow once for a tool this driver serves to this session (the
+    session MCP server is named "nexus", so Muse names its tools mcp__nexus__<tool>), else the choice that rejects."""
+    choices = [c for c in params.get("availableChoices") or [] if isinstance(c, dict) and isinstance(c.get("choiceId"), str)]
+    subject = params.get("subject")
+    if (session and params.get("sessionId") == session and isinstance(subject, dict) and subject.get("kind") == "tool"
+            and subject.get("toolName") == params.get("toolName")
+            and params.get("toolName") in {f"mcp__nexus__{tool}" for tool in tools}):
+        for choice in choices:
+            if choice.get("decision") == "approved" and choice.get("scope") == "once":
+                return choice["choiceId"]
+    rejects = [c for c in choices if c.get("decision") in ("abort", "denied")]
+    for choice in sorted(rejects, key=lambda c: c.get("scope") != "once"):
+        return choice["choiceId"]
+    return None
 
 
 # The login's private state: never the workspace, and never opened to the shell as a toolchain.
