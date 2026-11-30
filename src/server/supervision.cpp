@@ -289,6 +289,9 @@ Status probeControlSocket(const std::string& socketPath, ServerSeen* out) {
     if (ok && first == "SERVING") {
         hasSecond = reader.readLine(fd, &second, kSocketTimeoutMs);
     }
+    // A server that takes a swap says its process third (statusPidLine); one from before closes after two lines.
+    std::string third;
+    const bool hasThird = hasSecond && reader.readLine(fd, &third, kSocketTimeoutMs);
     ::close(fd);
     if (!ok || first != "SERVING") {
         return Status::ok();
@@ -296,6 +299,10 @@ Status probeControlSocket(const std::string& socketPath, ServerSeen* out) {
     if (!parseStatusLines(first, second, hasSecond, out)) {
         return Status::failed("the server on " + socketPath + " answered `status` with malformed build line `" +
                               second + "`");
+    }
+    if (hasThird && !parseStatusPid(third, out)) {
+        return Status::failed("the server on " + socketPath + " answered `status` with malformed process line `" + third +
+                              "`");
     }
     return Status::ok();
 }
@@ -439,6 +446,18 @@ public:
             int status = 0;
             const pid_t done = ::waitpid(directPid_, &status, WNOHANG);
             if (done == 0) {
+                // The build the child serves is the one it reports, never the one it was spawned as: a swap execs
+                // another build in the same process (docs/builds.md "The swap"), and a child judged by its spawn
+                // would be drained while it serves current (Supervision.tla NeverDrainsCurrent, SSwapDrainsCurrent).
+                // While its socket is away (an exec in progress) it is judged as it last reported.
+                ServerSeen seen;
+                const Status ps = probeControlSocket(socketPath_, &seen);
+                if (!ps.is_ok()) {
+                    return ps;
+                }
+                if (seen.serving && !seen.legacy && !seen.build.empty()) {
+                    activeBuild_ = seen.build;
+                }
                 *out = ChildObs{ChildState::Serving, activeBuild_, 0};
                 return Status::ok();
             }

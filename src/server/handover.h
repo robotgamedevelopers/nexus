@@ -123,6 +123,14 @@ enum class DrainReply {
     Failed,          // an unexpected socket or protocol failure
 };
 
+enum class SwapReply {
+    Accepted,        // the server answered `OK` to `swap <hash>`: it swaps at its swap point (and drains until then)
+    Refused,         // it answered `ERROR <why>; draining instead`: the target is not one it swaps to, and it drains
+    UnknownRequest,  // a server from before the swap answered `ERROR unknown request;...`
+    Closed,          // the server closed or vanished before answering
+    Failed,          // an unexpected socket or protocol failure
+};
+
 enum class StartReply {
     Waiting,    // child started (or starting); poll `probe` again
     Failed,     // child exited non-zero, could not be spawned, or `limit_ms` elapsed without SERVING
@@ -136,6 +144,18 @@ public:
     virtual ~ServerPort() = default;
     virtual store::Status probe(ServerSeen* out) = 0;
     virtual DrainReply requestDrain(std::string* why) = 0;
+    // `swap <hash>` (docs/builds.md "The swap"). A port with no swap (the walks' and tests' older fakes) answers as a
+    // server from before it.
+    virtual SwapReply requestSwap(const std::string& hash, std::string* why) {
+        (void)hash;
+        (void)why;
+        return SwapReply::UnknownRequest;
+    }
+    // Whether the process `pid` still runs: a swapping server's, while its socket is away for the exec.
+    virtual bool alive(pid_t pid) {
+        (void)pid;
+        return false;
+    }
     virtual store::Status stop() = 0;
     virtual StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
                                  std::string* why) = 0;

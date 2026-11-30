@@ -371,6 +371,16 @@ int main(int argc, char** argv) {
     bool crashed = false;
     bool turnOpen = false;
     const bool legacy = (mode == "legacy");
+    // `swap`: a build that takes a swap (docs/builds.md "The swap"), standing in for the real one where only the process
+    // matters: its status says its pid, and `swap <hash>` to a build placed in this mode execs that build's program in
+    // this same process at once, carrying an open turn on (`--turn-open`); to any other it answers ERROR and drains.
+    const bool swaps = (mode == "swap");
+    for (const std::string& a : extraArgs) {
+        if (swaps && a == "--turn-open") {
+            turnOpen = true;
+        }
+    }
+    std::string swapExec;
     const bool crashAfterServe = (mode == "crash-after-serve");
     const std::uint64_t crashDeadline = nowMs() + 150;
 
@@ -402,7 +412,8 @@ int main(int argc, char** argv) {
                         if (legacy) {
                             sendAll(cfd, "SERVING\n");
                         } else {
-                            sendAll(cfd, "SERVING\n" + server::statusBuildLine(hold.hash(), drain.draining()) + "\n");
+                            sendAll(cfd, "SERVING\n" + server::statusBuildLine(hold.hash(), drain.draining()) + "\n" +
+                                             (swaps ? server::statusPidLine(::getpid(), "") + "\n" : std::string()));
                         }
                     } else if (req == "stop") {
                         server::supervision::noteIntentionalStop(dir);
@@ -417,6 +428,17 @@ int main(int argc, char** argv) {
                         sendAll(cfd, "OK\n");
                         crashed = true;
                         stopping = true;
+                    } else if (swaps && req.rfind("swap ", 0) == 0) {
+                        const std::string target = req.substr(5);
+                        const std::string program = dir + "/builds/" + target + "/bin/nexus-server";
+                        if (server::builds::isHash(target) && target != hold.hash() && readMode(program) == "swap") {
+                            sendAll(cfd, "OK\n");
+                            swapExec = program;
+                            stopping = true;
+                        } else {
+                            drain.request(nowMs());
+                            sendAll(cfd, "ERROR build " + target + " does not take a swap; draining instead\n");
+                        }
                     } else if (req == "drain") {
                         if (legacy) {
                             sendAll(cfd, "ERROR unknown request; legacy server\n");
@@ -497,6 +519,22 @@ int main(int argc, char** argv) {
     ::close(listenFd);
     ::unlink(sockPath.c_str());
     st.reset();
+    if (!swapExec.empty()) {
+        // The exec: the store's lock and the build's hold go with their close-on-exec descriptors here (the real
+        // server hands the store's on); the process, its pid and its parent stay.
+        std::vector<std::string> args{swapExec, "serve", "--dir", dir};
+        if (turnOpen) {
+            args.emplace_back("--turn-open");
+        }
+        std::vector<char*> execArgs;
+        for (std::string& a : args) {
+            execArgs.push_back(a.data());
+        }
+        execArgs.push_back(nullptr);
+        ::execv(execArgs[0], execArgs.data());
+        std::fprintf(stderr, "fake_build_server: exec %s: %s\n", swapExec.c_str(), std::strerror(errno));
+        return 1;
+    }
     if (crashed) {
         return 1;
     }

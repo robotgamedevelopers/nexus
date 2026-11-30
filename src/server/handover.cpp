@@ -259,6 +259,9 @@ public:
         if (ok && first == "SERVING") {
             hasSecond = reader.readLine(fd, &second, kSocketTimeoutMs);
         }
+        // A server that takes a swap says its process third (statusPidLine); one from before closes after two lines.
+        std::string third;
+        const bool hasThird = hasSecond && reader.readLine(fd, &third, kSocketTimeoutMs);
         ::close(fd);
         if (!ok) {
             // A server closing its socket (stopping or ended) drops queued connections unanswered.
@@ -270,6 +273,10 @@ public:
         if (!parseStatusLines(first, second, hasSecond, out)) {
             return Status::failed("the server on " + socketPath_ + " answered `status` with malformed build line `" +
                                   second + "`");
+        }
+        if (hasThird && !parseStatusPid(third, out)) {
+            return Status::failed("the server on " + socketPath_ + " answered `status` with malformed process line `" +
+                                  third + "`");
         }
         return Status::ok();
     }
@@ -298,6 +305,40 @@ public:
         }
         *why = "the server on " + socketPath_ + " answered `drain` with: " + reply;
         return DrainReply::Failed;
+    }
+
+    SwapReply requestSwap(const std::string& hash, std::string* why) override {
+        const int fd = connectUnix(socketPath_);
+        if (fd < 0) {
+            if (errno == ENOENT || errno == ECONNREFUSED || errno == ECONNRESET) {
+                return SwapReply::Closed;
+            }
+            *why = std::string("connect ") + socketPath_ + ": " + std::strerror(errno);
+            return SwapReply::Failed;
+        }
+        LineReader reader;
+        std::string reply;
+        const bool ok = sendAll(fd, "swap " + hash + "\n") && reader.readLine(fd, &reply, kSocketTimeoutMs);
+        ::close(fd);
+        if (!ok) {
+            return SwapReply::Closed;
+        }
+        if (reply == "OK") {
+            return SwapReply::Accepted;
+        }
+        if (reply.rfind("ERROR unknown request;", 0) == 0) {
+            return SwapReply::UnknownRequest;
+        }
+        if (reply.rfind("ERROR ", 0) == 0) {
+            *why = reply.substr(6);
+            return SwapReply::Refused;
+        }
+        *why = "the server on " + socketPath_ + " answered `swap` with: " + reply;
+        return SwapReply::Failed;
+    }
+
+    bool alive(pid_t pid) override {
+        return pid > 0 && (::kill(pid, 0) == 0 || errno == EPERM);
     }
 
     // A handover's stop is `handover-stop`: the server exits as a drained one does (kDrainExit) and leaves
@@ -973,8 +1014,15 @@ struct Handover::Run {
             case Step::Drain: {
                 // "drain" asks (Handover.tla DrainStep), then each poll is "drain_wait" (DrainWait). Having asked, a
                 // server serving on without draining has withdrawn the drain: its work outlasted the deadline.
+                // A server that takes a swap (its `status` says its pid) is asked `swap <hash>` instead of `drain`
+                // (Swappable, SrvSwap; docs/builds.md "The swap"): it drains until its swap point, then execs the
+                // target in the same process, and nothing it runs ends. While it execs its socket is away: the process
+                // still running, that is the swap, never a server gone, and the target is never started beside it.
                 const std::uint64_t drainBegan = now();
                 bool asked = false;
+                pid_t swapPid = 0;          // the process swapping (asked, or seen saying `swapping`), 0 for none
+                std::uint64_t gapBegan = 0; // when its socket went away
+                bool inGap = false;
                 for (;;) {
                     at(asked ? "drain_wait" : "drain");
                     ServerSeen seen;
@@ -984,9 +1032,34 @@ struct Handover::Run {
                         next = Step::Unlock;
                         break;
                     }
+                    if (!seen.serving && swapPid > 0 && h.server_.alive(swapPid)) {
+                        if (!inGap) {
+                            inGap = true;
+                            gapBegan = now();
+                        }
+                        if (now() - gapBegan < h.options_.start_wait_ms) {
+                            pause(h.options_.poll_ms);
+                            continue;
+                        }
+                        outcome = Status::failed(
+                            "the server (process " + std::to_string(swapPid) + ") swapping to " + rtgt +
+                            " has not answered on its socket for " + std::to_string(h.options_.start_wait_ms / 1000) +
+                            " s; it still runs, so nothing was started beside it. See its log, server.log");
+                        next = Step::Unlock;
+                        break;
+                    }
                     if (!seen.serving) {
                         next = Step::WStart;
                         break;
+                    }
+                    inGap = false;
+                    // A swap it took and has not carried out (asked by this command or one before it that ended) is
+                    // waited for (Handover.tla DrainStep, DrainWait: srv.to # 0). A server that took one says so on every
+                    // `status` until it execs, so serving without saying it, the swap is over: carried out, given up
+                    // with a withdrawn drain, or refused by the target (the image exec'd back drains).
+                    swapPid = seen.swapping.empty() ? 0 : seen.pid;
+                    if (!seen.swapping.empty()) {
+                        asked = true;
                     }
                     if (!seen.legacy && seen.build == rtgt && !seen.draining) {
                         if (didOwn) {
@@ -1022,7 +1095,9 @@ struct Handover::Run {
                         const std::string why =
                             (seen.draining ? "the server was still draining after " +
                                                  std::to_string(h.options_.drain_wait_ms / 1000) +
-                                                 " s; it hands over by itself once its work ends"
+                                                 (seen.swapping.empty() ? " s; it hands over by itself once its work ends"
+                                                                        : " s; it swaps to " + seen.swapping +
+                                                                              " by itself at its swap point")
                                            : std::string("work was still running when the drain's deadline passed (an "
                                                          "open turn or a background agent), so the server withdrew "
                                                          "the drain and serves on")) +
@@ -1050,7 +1125,27 @@ struct Handover::Run {
                             break;
                         }
                         asked = true;
-                        if (!seen.draining) {
+                        bool drainAsked = false;
+                        if (seen.pid > 0 && seen.build != rtgt) {
+                            std::string why;
+                            const SwapReply sr = h.server_.requestSwap(rtgt, &why);
+                            if (sr == SwapReply::Accepted) {
+                                swapPid = seen.pid;
+                                drainAsked = true;
+                            } else if (sr == SwapReply::Refused) {
+                                // It drains instead, as it was asked to: the handover goes on as a drain's.
+                                r.err.push_back("the server did not swap to " + rtgt + " (" + why + ")");
+                                drainAsked = true;
+                            } else if (sr == SwapReply::Failed) {
+                                outcome = Status::failed(why);
+                                next = Step::Unlock;
+                                break;
+                            } else if (sr == SwapReply::Closed) {
+                                asked = false;  // it is going or gone: the next probe says which
+                                drainAsked = true;
+                            }
+                        }
+                        if (!drainAsked && !seen.draining) {
                             std::string why;
                             const DrainReply dr = h.server_.requestDrain(&why);
                             if (dr == DrainReply::UnknownRequest) {

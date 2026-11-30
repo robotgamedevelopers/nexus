@@ -1127,8 +1127,10 @@ void Server::control(int fd) {
     if (request == kStatusRequest) {
         // Its third line, which no reader of the first two reads, is its process: the same across a swap, so a
         // handover tells an image exec'ing (the socket gone a moment, the process alive) from one that ended.
+        // While a swap it accepted waits for its swap point, the line says to which build (`swapping <hash>`).
         writeAll(fd, std::string(stopping_ ? "STOPPING" : kServingReply) + "\n" +
-                         statusBuildLine(paths_.build, drain_.draining()) + "\npid " + std::to_string(getpid()) + "\n");
+                         statusBuildLine(paths_.build, drain_.draining()) + "\n" +
+                         statusPidLine(getpid(), swapTarget_) + "\n");
         return;
     }
     constexpr std::string_view workspaceRequest = "primary-workspace ";
