@@ -14,13 +14,15 @@ export const kNovaTimeoutMs = 10815000;
 /** What the result keeps: the end of a long play (its recap and its failure) matters most. */
 export const kNovaKeep = 131072;
 
-export interface NovaContext {helper: string; sandbox?: string}
+/** fleet: nexus_fleet's context for the helper, from the server and never the AI: '--admin' for ais.json's admin, then the
+ * server's fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed). */
+export interface NovaContext {helper: string; sandbox?: string; fleet?: string[]}
 export type NovaName = 'nexus_fleet' | 'nexus_sandbox' | 'nexus_go_cache_clean';
 const kTool: Record<NovaName, string> = {nexus_fleet: 'fleet', nexus_sandbox: 'sandbox', nexus_go_cache_clean: 'go-cache-clean'};
 
 export function novaArgv(context: NovaContext, name: NovaName): string[] {
     const t = kTool[name];
-    return [context.helper, 'mcp-call', t, ...(t === 'sandbox' && context.sandbox ? [context.sandbox] : [])];
+    return [context.helper, 'mcp-call', t, ...(t === 'sandbox' && context.sandbox ? [context.sandbox] : []), ...(t === 'fleet' ? context.fleet ?? [] : [])];
 }
 
 /** Runs nexus-nova: each output line to `line` as it comes. Resolves to the exit and the output kept. */
@@ -85,7 +87,7 @@ export function novaTools(getContext: () => NovaContext | undefined) {
             return {isError: true, content: [{type: 'text' as const, text: 'This Nexus server has no packaged nexus-sandbox'}]};
         return callNova(context, name, args, extra as CallExtra);
     };
-    const fleet = tool('nexus_fleet', 'Run nova-fleet, the fleet\'s Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play\'s name (from plays); args are the rest of its command line, e.g. action health, args ["--check", "--", "-l", "hetzner2"]. The play\'s output streams back as it runs; the result is nova-fleet\'s exit (0 done, 1 the play failed, 2 could not run) and its output.', {
+    const fleet = tool('nexus_fleet', 'Run nova-fleet, the fleet\'s Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play\'s name (from plays); args are the rest of its command line, e.g. action health, args ["--check", "--", "-l", "hetzner2"]. The play\'s output streams back as it runs; the result is nova-fleet\'s exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI\'s; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability.', {
         action: z.string().describe('plays, show, check, rented, up, help, or a play name'),
         args: strings.describe('nova-fleet\'s arguments after the verb'),
     }, call('nexus_fleet'));

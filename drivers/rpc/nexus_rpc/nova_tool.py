@@ -22,7 +22,9 @@ FLEET = {"name": "nexus_fleet",
                         "(plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its "
                         "command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's "
                         "output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 "
-                        "could not run) and its output.",
+                        "could not run) and its output. plays, show, check, rented and help, with their own arguments, "
+                        "are every AI's; a play, up, commit-guard or other arguments need the admin mark or the "
+                        "fleet.run capability.",
          "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
              "action": {"type": "string", "description": "plays, show, check, rented, up, help, or a play name"},
              "args": {"type": "array", "items": {"type": "string"}, "description": "nova-fleet's arguments after the verb"},
@@ -67,9 +69,17 @@ def listed(sandbox):
     return [spec for name, (tool, spec) in TOOLS.items() if tool != "sandbox" or sandbox]
 
 
-def argv(helper, name, sandbox):
+def fleet_context(admin, fleet_config):
+    """nexus_fleet's context for the helper: ["--admin"] for ais.json's admin (the driver's --no-sandbox), then the
+    fleet-config directory and the AI's name from the server's fleet binding (config, store, principal, ...)."""
+    return [*(["--admin"] if admin else []), *(list(fleet_config[1:3]) if fleet_config else [])]
+
+
+def argv(helper, name, sandbox, fleet=()):
+    """fleet: nexus_fleet's context from the server, never the AI: "--admin" for ais.json's admin, then the server's
+    fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed)."""
     tool = TOOLS[name][0]
-    return [helper, "mcp-call", tool, *([sandbox] if tool == "sandbox" else [])]
+    return [helper, "mcp-call", tool, *([sandbox] if tool == "sandbox" else []), *(fleet if tool == "fleet" else [])]
 
 
 async def _run(command, body, progress):
@@ -101,13 +111,13 @@ async def _run(command, body, progress):
     return code, ("[earlier output cut]\n" + text if cut else text)
 
 
-async def call(helper, sandbox, name, arguments, progress=None, run=_run):
+async def call(helper, sandbox, name, arguments, progress=None, run=_run, fleet=()):
     """One call of a nova tool. run is the process runner (tests give a fake)."""
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
     try:
-        code, text = await run(argv(helper, name, sandbox), body, progress)
+        code, text = await run(argv(helper, name, sandbox, fleet), body, progress)
     except TimeoutError:
         code, text = "timeout", f"nexus-nova: {TOOLS[name][0]}: ended after {TIMEOUT} seconds\n"
     # The driver's standard error is the server's log: the helper, its tool and action, and the exit, never a value.

@@ -16,6 +16,9 @@ type command struct {
 	Env     []string
 	// nexus_sandbox's grants, which the process wall must hold (wall.go).
 	Reads, Writes []string
+	// nexus_fleet: the call is one of the read-only shapes every AI may run (readOnlyFleet); anything else needs the
+	// admin mark or the fleet.run capability (main.go, fleetAllowed).
+	ReadOnly bool
 }
 
 var word = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -57,7 +60,24 @@ func fleetCommand(raw []byte) (command, error) {
 	if err := clean("args", a.Args...); err != nil {
 		return command{}, err
 	}
-	return command{Program: "nova-fleet", Args: append([]string{a.Verb}, a.Args...)}, nil
+	return command{Program: "nova-fleet", Args: append([]string{a.Verb}, a.Args...), ReadOnly: readOnlyFleet(a.Verb, a.Args)}, nil
+}
+
+// readOnlyFleet is whether a nova-fleet call only reads: plays; show [<play|file>]; check [--runners <url>];
+// rented [--json]; help [<topic>]. Every other verb, every play, and any other argument runs or changes something.
+func readOnlyFleet(verb string, args []string) bool {
+	plain := func(v string) bool { return v != "" && !strings.HasPrefix(v, "-") }
+	switch n := len(args); verb {
+	case "plays":
+		return n == 0
+	case "show", "help":
+		return n == 0 || n == 1 && plain(args[0])
+	case "check":
+		return n == 0 || n == 2 && args[0] == "--runners" && strings.HasPrefix(args[1], "https://")
+	case "rented":
+		return n == 0 || n == 1 && args[0] == "--json"
+	}
+	return false
 }
 
 // nexus_sandbox → nova-sandbox check | probe | help [topic] | [--read D]... [--write D]... [--net-deny
