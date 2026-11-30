@@ -3,7 +3,8 @@ package main
 // nexus_secrets exec: nova-secrets exec for an AI inside Nexus. The command runs on the server's side, as nexus-server's
 // login, against that login's own store and seat (the defaults nova-secrets exec takes: ~/.config/nova-secrets/store,
 // the machine's seat), with only the named values added to its environment. What it prints comes back with every
-// value it was handed replaced by the value's name, so no value reaches the AI or the server log.
+// value it was handed and printed as-is replaced by the value's name: hygiene, not a wall (a command can encode or send a
+// value), so only the admin AI or one granted secrets.exec may call it (mcp.go).
 
 import (
 	"bytes"

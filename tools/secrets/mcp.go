@@ -92,7 +92,66 @@ func runJob(t tool, root, ai, account, name string) error {
 	return t.exec(append([]string{"--only", strings.Join(job.Keys, ","), "--"}, job.Argv...))
 }
 
+// execGrant is the capability that runs a command of the AI's own choosing with secrets (exec with only and command).
+// The admin AI holds it with no grant (adminAI); any other AI only by a line in tool-grants, as "stella secrets.exec".
+const execGrant = "secrets.exec"
+
+// adminAI is ais.json's admin as the server decides it (accounts::adminFor): "admin": true, not limited, on an account
+// accounts.json holds that is not API-billed. It reads the files of the server's nexus-config/ under root, owned by
+// this login and writable by no one else; anything it cannot read or does not understand is not admin.
+func adminAI(root, ai, account string) bool {
+	read := func(name string, v any) bool {
+		f, err := os.OpenFile(filepath.Join(root, "nexus-config", name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+			return false
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
+		return err == nil && len(raw) <= 4<<20 && json.Unmarshal(raw, v) == nil
+	}
+	var ais struct {
+		AIs []struct {
+			Name  string
+			Admin bool
+			Limit *bool
+		}
+	}
+	var accounts struct {
+		Accounts []struct {
+			Name    string
+			Billing string
+		}
+	}
+	if !read("ais.json", &ais) || !read("accounts.json", &accounts) {
+		return false
+	}
+	admin := false
+	for _, a := range ais.AIs {
+		if a.Name == ai {
+			admin = a.Admin && (a.Limit == nil || !*a.Limit)
+		}
+	}
+	if !admin {
+		return false
+	}
+	for _, a := range accounts.Accounts {
+		if a.Name == account {
+			return a.Billing != "api"
+		}
+	}
+	return false
+}
+
 func mcpVault(args []string, in io.Reader, out io.Writer) error {
+	return mcpVaultOn(serverHost, args, in, out)
+}
+
+// mcpVaultOn is mcpVault on a machine: serverHost, or a test's fake one.
+func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Reader, out io.Writer) error {
 	if len(args) < 1 || len(args) > 2 || !filepath.IsAbs(args[0]) {
 		return errors.New("missing vault binding")
 	}
@@ -125,7 +184,7 @@ func mcpVault(args []string, in io.Reader, out io.Writer) error {
 	case "init", "seat add", "seat remove", "grant":
 		grant = "secrets." + strings.ReplaceAll(q.Action, " ", ".")
 	case "registry":
-		host, err := serverHost()
+		host, err := machine()
 		if err != nil {
 			return err
 		}
@@ -141,7 +200,11 @@ func mcpVault(args []string, in io.Reader, out io.Writer) error {
 		return err
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
-			host, err := serverHost()
+			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
+			if !adminAI(root, ai, account) && !capabilities.Granted(root, ai, execGrant) {
+				return errors.New("requires an explicit " + execGrant + " capability")
+			}
+			host, err := machine()
 			if err != nil {
 				return err
 			}

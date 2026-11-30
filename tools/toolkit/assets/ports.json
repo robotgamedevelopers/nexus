@@ -787,9 +787,9 @@
     "tool": "secrets",
     "verb": "exec",
     "status": "adapted",
-    "nexus": "nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each value replaced by its name; or a named operator job",
-    "scope": "Every AI; runs on the server in the session's directory",
-    "evidence": "tools/secrets/store_exec_test.go"
+    "nexus": "nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each value printed as-is replaced by its name (hygiene, not a wall); or a named operator job",
+    "scope": "The admin AI, and an AI granted the explicit secrets.exec capability; runs on the server in the session's directory; a named job needs secrets.exec.JOB",
+    "evidence": "tools/secrets/mcp_exec_test.go"
   },
   {
     "tool": "secrets",
