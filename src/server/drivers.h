@@ -147,6 +147,7 @@ public:
     std::string aiInfo(const std::string&) const override;
     std::string catalog(const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> stop(sync::SessionId id) override;
+    std::vector<sync::SessionChange> takeQueue(sync::SessionId id, const std::string& join) override;
     void sent(sync::SessionId id, bool committed) override;
     // sync::Responder: what a new session with an AI is (its harness; no default account, model or effort yet), and
     // a session's settings, changed: from its next turn on.

@@ -199,6 +199,15 @@ public:
     // The person stopped the AI's work: a stop for the open turn, if one is open and no stop is out; while the
     // driver starts, the turn about to begin is cancelled. Otherwise nothing: no stop is kept for a later turn.
     Output stop(Millis now);
+    // The person pressed Enter on an empty prompt while the AI works with prompts queued, and the server policy took
+    // the queue (sync::ActionKind::TakeQueue, decide("take_queue")): with a turn open and prompts queued, the open turn
+    // is stopped as stop() stops it (none written again while one is out), and the next take is joined: at the turn's
+    // end every queued prompt, oldest first, leaves the queue as one prompt, the prompts joined by `join`, shown as
+    // the person's one entry and written as the next turn (take()). What was written into the stopped turn and not
+    // taken in still goes first, as at every done (giveBack). Otherwise nothing, and nothing is kept for later: with
+    // no turn open the queue is taken as it always is. models/TakeQueue.tla, bound by tests/server/take_queue_walk.cpp.
+    Output takeQueue(const std::string& join, Millis now);
+    bool joining() const { return joinNext_.has_value(); }  // the next take joins the whole queue
     // A message the driver wrote.
     Output message(const driver::DriverMessage& message, Millis now);
     // A line of the driver's the reader refused, with its cause: the driver is ended.
@@ -366,6 +375,9 @@ private:
     std::string gathered_;              // the open turn's text not yet in the session
     std::uint32_t childAgents_ = 0;
     bool wakeNext_ = false;             // the oldest waiting prompt is the driver's wake: its send says so
+    // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
+    // server that restarts takes its queue one prompt per turn, each once, as before.
+    std::optional<std::string> joinNext_;
     bool finished_ = false;
     int failed_ = 0;
     bool held_ = false;

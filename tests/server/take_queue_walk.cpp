@@ -1,0 +1,209 @@
+// Trace walk: drives the real driver supervisor (src/server/supervisor.h) and the shipped server policy's take_queue
+// (policy/rules/server.star, as the hub asks it: src/sync/hub.cpp Hub::takeQueueAction) with a seeded random walk, and
+// writes the trace as TakeQueueTraceData.tla, for TLC to check against models/TakeQueue.tla (models/TakeQueueTrace.tla).
+// No processes, no clock, no sockets: the walk plays the person and the driver, and keeps the time itself.
+//
+//   take_queue_walk <seed> <steps> <out.tla> [--faulty-stop]
+//
+// The steps it records, each with the supervisor's state after it (its phase, the open turn's prompts, the prompts
+// waiting and queued, by id, and whether the next take is joined):
+//   send     the person sends the next prompt ("p1", "p2", ...)
+//   queue    the person queues the next prompt for later
+//   stop     the person presses Command-Escape with a turn working
+//   take     the person presses Enter on an empty prompt: the policy decides, the supervisor takes the queue
+//   done     the driver writes the open turn's done (stopped when a stop is out)
+//   exit     the driver exits (a turn open is cut)
+//   hello    a driver started for a waiting prompt says hello
+//
+// The fault, for the test that shows the check can fail:
+//   --faulty-stop    the empty Enter is a plain stop, as a server that read it as Command-Escape would leave it: the
+//                    queue then goes one prompt per turn, and the trace is not a behaviour of the spec
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "driver/protocol.h"
+#include "fake_mosh.h"
+#include "policy/host.h"
+#include "server/supervisor.h"
+
+namespace {
+
+using namespace nexus;
+using namespace nexus::server;
+using namespace nexus::driver;
+
+constexpr std::size_t kPrompts = 60;
+constexpr std::size_t kMaxExits = 6;
+
+[[noreturn]] void fail(const std::string& why) {
+    std::fprintf(stderr, "take_queue_walk: %s\n", why.c_str());
+    std::exit(1);
+}
+
+Config config() {
+    Config c;
+    c.name = "ada";
+    c.command = {"drv"};
+    c.cwd = "/w";
+    c.configured = "the walk";
+    c.limited = false;
+    c.maxFailedStarts = 1000;           // the walk's exits never hold starting back: the model has no hold
+    c.maxEntryBytes = 32 * 1024;        // the hub's text limit: the walk's queues always fit one prompt
+    return c;
+}
+
+// A prompt's text, or several joined by `join`, as the ids the model names them by.
+std::string ids(const std::string& text, const std::string& join) {
+    std::string out = "<<";
+    std::size_t at = 0;
+    bool first = true;
+    while (true) {
+        const std::size_t end = join.empty() ? std::string::npos : text.find(join, at);
+        const std::string part = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        if (part.size() < 2 || part[0] != 'p') fail("a prompt that is not the walk's: " + part);
+        out += (first ? "" : ", ") + part.substr(1);
+        first = false;
+        if (end == std::string::npos) break;
+        at = end + join.size();
+    }
+    return out + ">>";
+}
+
+class Walk {
+public:
+    Walk(std::uint64_t seed, bool faulty) : rng_{seed}, faulty_(faulty), host_("server") {
+        Output first;
+        sup_.emplace(config(), sync::DriverState{}, now_, &first);
+    }
+
+    void run(std::size_t steps) {
+        for (std::size_t i = 0; i < steps; ++i) {
+            const auto ops = enabled();
+            if (ops.empty()) break;
+            step(ops[rng_.below(ops.size())]);
+        }
+    }
+
+    bool fired() const { return fired_; }
+
+    void write(const std::string& path, std::uint64_t seed) const {
+        std::ofstream out(path);
+        out << "---- MODULE TakeQueueTraceData ----\n"
+            << "\\* Written by tests/server/take_queue_walk.cpp, seed " << seed << (faulty_ ? ", --faulty-stop" : "")
+            << ".\nEXTENDS Naturals, Sequences\nTracePrompts == " << kPrompts << "\nTraceMaxExits == " << kMaxExits
+            << "\nTrace == <<\n";
+        for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
+        out << ">>\n====\n";
+        if (!out) fail("cannot write " + path);
+    }
+
+private:
+    std::vector<const char*> enabled() const {
+        std::vector<const char*> ops = {"take"};
+        const Phase p = sup_->phase();
+        if (next_ <= kPrompts) ops.insert(ops.end(), {"send", "queue", "queue"});
+        if (p == Phase::Working) ops.push_back("stop");
+        if (p == Phase::Working || p == Phase::Stopping) ops.insert(ops.end(), {"done", "done"});
+        if ((p == Phase::Idle || p == Phase::Working || p == Phase::Stopping) && exits_ < kMaxExits) ops.push_back("exit");
+        if (p == Phase::Starting) ops.push_back("hello");
+        return ops;
+    }
+
+    void step(const std::string& op) {
+        ++now_;
+        Supervisor& s = *sup_;
+        if (op == "send") {
+            s.prompt("p" + std::to_string(next_++), now_);
+        } else if (op == "queue") {
+            s.queued("p" + std::to_string(next_++), now_);
+        } else if (op == "stop") {
+            s.stop(now_);
+        } else if (op == "take") {
+            std::string join, why;
+            const bool take = policy::takeQueue(host_, {}, s.state().openTurn != 0, s.queue().size(), join, why);
+            if (!why.empty()) fail("the server policy's take_queue failed: " + why);
+            if (take) {
+                join_ = join;
+                fired_ = true;
+                if (faulty_) s.stop(now_);
+                else s.takeQueue(join, now_);
+            }
+        } else if (op == "done") {
+            const auto turn = s.state().openTurn;
+            s.message(Done{turn, s.phase() == Phase::Stopping ? Outcome::Stopped : Outcome::Ok, std::nullopt,
+                           std::nullopt}, now_);
+        } else if (op == "exit") {
+            ++exits_;
+            s.exited("exited with status 1", now_);
+        } else if (op == "hello") {
+            s.message(Hello{1, "h"}, now_);
+        }
+        record(op);
+    }
+
+    void record(const std::string& op) {
+        const Supervisor& s = *sup_;
+        std::string phase;
+        switch (s.phase()) {
+            case Phase::None:
+            case Phase::Starting: phase = "none"; break;
+            case Phase::Idle: phase = "idle"; break;
+            case Phase::Working: phase = "working"; break;
+            case Phase::Stopping: phase = "stopping"; break;
+            case Phase::Ending: fail("the driver is being ended, which the walk never asks for");
+        }
+        const auto list = [&](const std::vector<std::string>& texts) {
+            std::string out = "<<";
+            for (std::size_t i = 0; i < texts.size(); ++i) out += (i ? ", " : "") + ids(texts[i], join_);
+            return out + ">>";
+        };
+        std::ostringstream r;
+        r << "[op |-> \"" << op << "\", phase |-> \"" << phase << "\", turns |-> "
+          << (s.state().openTurn != 0 ? "<<" + ids(s.openPrompt(), join_) + ">>" : std::string("<<>>"))
+          << ", waiting |-> " << list(s.state().waiting) << ", queue |-> <<";
+        for (std::size_t i = 0; i < s.queue().size(); ++i) r << (i ? ", " : "") << s.queue()[i].substr(1);
+        r << ">>, join |-> " << (s.joining() ? "TRUE" : "FALSE") << ", exits |-> " << exits_ << "]";
+        trace_.push_back(r.str());
+    }
+
+    test::Rng rng_;
+    bool faulty_;
+    policy::Host host_;
+    Millis now_ = 1000;
+    std::optional<Supervisor> sup_;
+    std::size_t next_ = 1;
+    std::size_t exits_ = 0;
+    std::string join_;
+    bool fired_ = false;
+    std::vector<std::string> trace_;
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4 || argc > 5 || (argc == 5 && std::strcmp(argv[4], "--faulty-stop") != 0)) {
+        std::fprintf(stderr, "usage: take_queue_walk <seed> <steps> <out.tla> [--faulty-stop]\n");
+        return 2;
+    }
+    const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
+    const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
+    const bool faulty = argc == 5;
+    // A walk whose empty Enter never took the queue would pass the faulty check for the wrong reason: try the seed's
+    // next attempts until one does.
+    for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
+        Walk walk(seed * 1000 + attempt, faulty);
+        walk.run(steps);
+        if (walk.fired()) {
+            walk.write(argv[3], seed);
+            return 0;
+        }
+    }
+    fail("no walk from seed " + std::to_string(seed) + " took the queue in 1000 attempts");
+}

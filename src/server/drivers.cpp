@@ -835,6 +835,27 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
     return changes(pendingOut_, *pendingSup_);
 }
 
+// An empty Enter the server policy took: the open turn stopped, the queue the next turn's one prompt. Logged like a
+// stop, with what it did.
+std::vector<sync::SessionChange> Drivers::takeQueue(sync::SessionId id, const std::string& join) {
+    pendingSup_.reset();
+    pendingOut_ = Output{};
+    auto it = slots_.find(id);
+    if (it == slots_.end()) {
+        log(id, "take-queue: no driver runs, nothing to stop");
+        return {};
+    }
+    const Phase before = it->second.sup.phase();
+    const std::uint64_t turn = it->second.sup.state().openTurn;
+    const std::size_t queued = it->second.sup.queue().size();
+    pendingSup_ = it->second.sup;
+    append(pendingOut_, pendingSup_->takeQueue(join, options_.clock()));
+    log(id, pendingSup_->joining() ? "take-queue: turn " + std::to_string(turn) + (before == Phase::Working ?
+        " is being stopped" : " is already being stopped") + "; the " + std::to_string(queued) +
+        " queued go as the next turn's one prompt" : "take-queue: no turn open or nothing queued, nothing taken");
+    return changes(pendingOut_, *pendingSup_);
+}
+
 void Drivers::sent(sync::SessionId id, bool committed) {
     if (!committed) {
         pendingSup_.reset();

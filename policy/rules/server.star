@@ -9,6 +9,14 @@ def decide(event, context, config):
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)
+    if event == "take_queue":
+        # Enter on an empty prompt while the AI works with prompts queued (Glenn, 2026-11-30: "stop what you are doing
+        # and read any queued up prompts that you aren't reading yet"): with a turn open and something queued, the turn
+        # stops as by Command-Escape and the next turn carries every queued prompt, in order, joined by the join text.
+        # None leaves the AI as it is: idle, or working with nothing queued.
+        if context["turn_open"] and context["queued"] > 0:
+            return {"join": config.get("take_queue", {}).get("join", "\n\n")}
+        return None
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
     if event == "account_command":

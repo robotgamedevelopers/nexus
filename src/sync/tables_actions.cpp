@@ -38,6 +38,7 @@ wire::ActionKind actionOut(ActionKind k) {
         case ActionKind::Close: return wire::ActionKind::Close;
         case ActionKind::SetFold: return wire::ActionKind::SetFold;
         case ActionKind::View: return wire::ActionKind::View;
+        case ActionKind::TakeQueue: return wire::ActionKind::TakeQueue;
     }
     return wire::ActionKind::None;
 }
@@ -77,6 +78,7 @@ ActionKind actionIn(wire::ActionKind k) {
         case wire::ActionKind::Close: return ActionKind::Close;
         case wire::ActionKind::SetFold: return ActionKind::SetFold;
         case wire::ActionKind::View: return ActionKind::View;
+        case wire::ActionKind::TakeQueue: return ActionKind::TakeQueue;
         default: return ActionKind::Unknown;
     }
 }
