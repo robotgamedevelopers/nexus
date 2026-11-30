@@ -128,7 +128,10 @@ class RoomEnvironment(unittest.TestCase):
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
                                "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
                                "GIT_CONFIG_COUNT": "0"})
-        argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
+        # The driver's own environment (the server's) never reaches a walled command, whatever it holds.
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x", "SSH_AUTH_SOCK": "/agent"}):
+            argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
+        self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "TMPPREFIX", "LANG"})
         self.assertEqual(env["PATH"], SYSTEM_PATH)
         self.assertNotIn("--read", argv)
 

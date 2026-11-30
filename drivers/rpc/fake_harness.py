@@ -11,8 +11,11 @@ from pathlib import Path
 mode = Path(sys.argv[0]).name
 home = Path(os.environ["HOME"])
 assert home.name in {"sample", "second"} and home.parent.name == mode
+# The server's environment never reaches a harness: the driver gives it its own (account_runtime.process_env).
 assert not {"META_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "SSH_AUTH_SOCK",
-            "OPENAI_BASE_URL", "NEXUS_SIGNIN_SOCKET", "NEXUS_TEST_SECRET"}.intersection(os.environ)
+            "OPENAI_BASE_URL", "NEXUS_SIGNIN_SOCKET", "NEXUS_TEST_SECRET", "ANTHROPIC_API_KEY", "GH_TOKEN",
+            "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "NOVA_SECRETS_PASSPHRASE",
+            "DATABASE_PASSWORD", "NEXUS_SERVER_ONLY"}.intersection(os.environ)
 assert os.environ["XDG_CONFIG_HOME"] == str(home / ".config")
 if sys.argv[1:] == ["--version"]:
     # The driver's --check starts the harness this way only. The account home's version-mode file, written by the
