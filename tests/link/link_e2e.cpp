@@ -272,6 +272,14 @@ bool writeFile(const std::string& path, const std::string& text) {
     return static_cast<bool>(out.flush());
 }
 
+// The directory an AI works in, made: `dir`/work, beside the test's HOME (`dir`/home), never `dir`, which holds that
+// HOME (no AI but the admin works in the home directory or a folder holding it, policy::workDirRefusal).
+std::string aiDir(const std::string& dir) {
+    const std::string work = dir + "/work";
+    std::filesystem::create_directories(work);
+    return work;
+}
+
 // ---- roundtrip: the window's own link thread ----
 
 int roundtrip(const std::string& binary, const std::string& dir, const std::string& host, const std::string& fake) {
@@ -285,7 +293,7 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
     CHECK(writeFile(dir + "/ada.script", "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply + reply));
-    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir +
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
     // A window of this build, then one that states no state format, as a window from before formats: the server
     // answers it in format 1, which carries no activity and no tool line, so it reads the tool line as the AI's
@@ -917,7 +925,7 @@ int flush(const std::string& binary, const std::string& dir, const std::string& 
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
     CHECK(writeFile(dir + "/ada.script", "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply + reply));
-    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir +
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
     const std::string gate = dir + "/gate";
     ::setenv("NEXUS_TEST_FLUSH_GATE", gate.c_str(), 1);
@@ -1088,7 +1096,7 @@ int secret(const std::string& binary, const std::string& dir, const std::string&
         "emit {\"kind\":\"text\",\"delta\":\"signed in again\"}\nemit {\"kind\":\"text-end\"}\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
     CHECK(writeFile(dir + "/drivers", "driver claude " + fake + " --script " + dir + "/ada.script --account a1\n"
-        "ai ada claude " + dir + "\n"));
+        "ai ada claude " + aiDir(dir) + "\n"));
     pid_t pid = startServe(binary, dir);
     CHECK(pid > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
@@ -1228,7 +1236,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
     CHECK(writeFile(dir + "/ada.script", "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\"}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply));
-    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir +
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
     pid_t pid = startServe(binary, dir);
     CHECK(pid > 0);
@@ -1454,7 +1462,7 @@ int signin(const std::string& binary, const std::string& dir, const std::string&
     CHECK(writeFile(dir + "/config", "claude " + abs + "/bin/claude-helper\n"));
     // a1 from the drivers file's --account (the first start takes the accounts from it); no session is made, so no
     // driver starts.
-    CHECK(writeFile(dir + "/drivers", "driver claude /usr/bin/false --account a1\nai ada claude " + abs + "\n"));
+    CHECK(writeFile(dir + "/drivers", "driver claude /usr/bin/false --account a1\nai ada claude " + aiDir(abs) + "\n"));
     pid_t pid = startServe(binary, dir);
     CHECK(pid > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
@@ -1652,7 +1660,7 @@ umask 077
 printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}' > "$CODEX_HOME/auth.json"
 )"));
     CHECK(::chmod(provider.c_str(), 0700) == 0);
-    CHECK(writeFile(dir + "/drivers", "ai fixture-ai codex " + dir + "\nsignin codex " + dir + "/python -IB " + dir + "/enroll.py codex --binary " +
+    CHECK(writeFile(dir + "/drivers", "ai fixture-ai codex " + aiDir(dir) + "\nsignin codex " + dir + "/python -IB " + dir + "/enroll.py codex --binary " +
                     provider + "\n"));
     for (int start = 0; start < 2; ++start) {
         const pid_t pid = startServe(binary, dir);
@@ -1758,7 +1766,7 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
     CHECK(writeFile(config + "/ais.json", accounts::aisText(registry)));
     CHECK(writeFile(dir + "/config", "claude " + fakeClaude + "\n"));
     CHECK(writeFile(dir + "/drivers", "driver claude /usr/bin/false --account work\nai fixture-ai claude " +
-                    dir + "\nai fixture-other claude " + dir + "\n"));
+                    aiDir(dir) + "\nai fixture-other claude " + aiDir(dir) + "\n"));
     const pid_t pid = startServe(binary, dir);
     CHECK(pid > 0 && waitFor([&] { return answering(dir); }, kStallSeconds));
     Window w;
@@ -1916,7 +1924,7 @@ int accountSwitch(const std::string& binary, const std::string& dir, const std::
     }
     CHECK(writeFile(abs + "/ada.script", script));
     CHECK(writeFile(abs + "/drivers", "driver claude " + fakeDriver + " --script " + abs + "/ada.script --account a1\n"
-                    "ai ada claude " + abs + "\n"));
+                    "ai ada claude " + aiDir(abs) + "\n"));
     const pid_t pid = startServe(binary, dir);
     CHECK(pid > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
@@ -2495,7 +2503,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
         "send\nrecord-send " + sent + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + firstHalf + "\"\nawait-file " +
         goOn + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
-    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir + "\n"));
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) + "\n"));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
         "{\"version\": 1, \"services\": [{\"name\": \"board\", \"owner\": \"nexus-server\", \"enabled\": true, "

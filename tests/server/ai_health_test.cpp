@@ -286,6 +286,22 @@ void before() {
     CHECK(v && v->check == "cwd" && has(v->fix, "\"dir\": \"/Users/me/NexusWorkspaces/juno\""));
     CHECK(v && !has(v->fix, "\"limit\": false"));
 
+    // Limited or not, an AI that is not the admin never works in the home directory or a folder above it; the admin may.
+    accounts::Registry wide = r;
+    wide.ais[1].instances[0].dir = "/Users";
+    health::World ww = world(wide, kDrivers);
+    ww.signedIn = w.signedIn;
+    v = health::before(health::subjects(ww)[1], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "cwd" && has(v->reason, "directory of its own") &&
+          has(v->fix, "\"dir\": \"/Users/me/NexusWorkspaces/rowan\""));
+    wide.ais[1].instances[0].dir = "/Users/me";
+    v = health::before(health::subjects(world(wide, kDrivers))[1], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "cwd" && has(v->reason, "directory of its own"));
+    wide.ais[1].admin = true;
+    health::World aw = world(wide, kDrivers);
+    aw.signedIn = w.signedIn;
+    CHECK(!health::before(health::subjects(aw)[1], files, "/Users/me", w.tablePath, ""));
+
     // No account, no harness, no driver line, another machine.
     accounts::Registry bare = r;
     bare.ais[0].accounts.clear();

@@ -1354,6 +1354,11 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 log(id, "a driver start while one runs was ignored: a bug in the supervisor");
                 return;
             }
+            if (const std::string refused = policy::workDirRefusal(c.argv, options_.home); !refused.empty()) {
+                log(id, "the driver was not started: " + refused);
+                more.push_back(t.sup.exited("could not be started: " + refused, now));
+                return;
+            }
             auto proc = std::make_unique<Process>();
             std::string why;
             proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
