@@ -308,6 +308,11 @@ struct FrameHost {
     // the selection it replaces) is cut to fit and pushed to `ui` in one event in its place, the transcript saying how
     // much was left out (View::cut).
     bool event(const PrAppEvent& e);
+    // The input the "Disconnected" card lets past while it holds the tab that shows (view.h disconnectedHolds): the tab
+    // strip's presses and the gestures begun there, and the keys bound to choosing a tab, Command-T, Command-W and
+    // Command-Escape, and Escape. Everything else is taken and goes nowhere.
+    bool disconnectedPasses(const PrAppEvent& e);
+    bool stripPress_ = false;               // the press under way began in the tab strip, while the card held the tab
     PrUi* ui = nullptr;                     // the window's tree's context, while the window is open; null cuts nothing
     // One round of the window under `root`.
     void build(PrKit* kit, PrLayoutNode root);

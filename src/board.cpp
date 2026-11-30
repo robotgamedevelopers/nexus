@@ -292,7 +292,8 @@ bool PraxBoard::showPage(PrLayoutNode parent, PrVec2 extent, std::string* proble
         retryAt = out_.retryAt;
         busy = out_.busy;
         nextTask = out_.nextTask;
-        if (out_.recorded != showing_) {
+        // Held (Board::hold), the pane keeps the page it showed: nothing changes under the "Disconnected" card.
+        if (out_.recorded != showing_ && !(held_ && showing_ != nullptr)) {
             prDrawListRelease(showing_);
             showing_ = out_.recorded;
             if (showing_ != nullptr) {
@@ -301,13 +302,16 @@ bool PraxBoard::showPage(PrLayoutNode parent, PrVec2 extent, std::string* proble
         }
     }
     wake_.notify_one();
-    if (!opened) {
+    // Held with a page drawn, that page shows whatever the page's thread has come to since (a load failed, a page
+    // not yet made again).
+    const bool keep = held_ && showing_ != nullptr;
+    if (!opened && !keep) {
         if (onScreen) {
             prUiRequestFrame(ui);
         }
         return false;
     }
-    if (failed) {
+    if (failed && !keep) {
         if (onScreen) {
             prUiRequestFrameAt(ui, retryAt);
         }
@@ -336,7 +340,7 @@ bool PraxBoard::showPage(PrLayoutNode parent, PrVec2 extent, std::string* proble
     }
     // The next frame: now if the page has work due (its thread wakes the app when a new paint is ready), at its next
     // timer, or none.
-    if (onScreen) {
+    if (onScreen && !held_) {
         if (busy) {
             prUiRequestFrame(ui);
         } else if (nextTask > 0) {
