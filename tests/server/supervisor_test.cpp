@@ -230,14 +230,16 @@ void testWaitingUnbounded() {
             text.resize(400, 'x');
             bytes += text.size();
             const Output o = queue ? s.queued(text, kStart + 2) : s.prompt(text, kStart + 2);
-            CHECK(o.commands.empty() && !noticeHas(o, ""));
+            const std::vector<What> w = whats(o);
+            CHECK(o.commands.empty() && std::count(w.begin(), w.end(), What::Notice) == 0);
             texts.push_back(std::move(text));
         }
         CHECK(bytes > 32 * 1024);
         CHECK((queue ? s.queue().size() : s.state().waiting.size()) == kCount);
         for (std::uint64_t i = 0; i < kCount; ++i) {
             const Output o = s.message(Done{i + 1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3 + i);
-            CHECK(sends(o, i + 2, texts[i]) && !noticeHas(o, ""));
+            const std::vector<What> w = whats(o);
+            CHECK(sends(o, i + 2, texts[i]) && std::count(w.begin(), w.end(), What::Notice) == 0);
         }
         CHECK(s.state().waiting.empty() && s.queue().empty() && s.state().openTurn == kCount + 1);
     }
