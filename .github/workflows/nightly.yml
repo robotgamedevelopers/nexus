@@ -467,7 +467,11 @@ jobs:
   # refused with its reason; with its planted twin, which must fail. nexus-watch-relay links the link, so this is the
   # full configure (macos-debug's: hosted-caches and nexus-build, which bring Ninja, protobuf and the pinned Rust) on the
   # fleet Mac with Xcode (the macbook's nexus-nightly runner). Never the studio (Glenn's screen).
+  # PARKED (Glenn, 2026-11-30: "Do not wait on visual studio. ... MacOS only for now."): every Windows, WSL2, iOS and watch
+  # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows, ios-nightly) runs by
+  # hand only (workflow_dispatch) until Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch-speech:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -497,6 +501,7 @@ jobs:
   # and socat), all but the window. The first step refuses to run anywhere but WSL2.
   # Caches as ci.yml's build-linux's, under ~/.cache/nexus-ci inside the distro.
   wsl2-functional:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     env:
@@ -582,6 +587,7 @@ jobs:
   # The Claude driver's token wall inside captain's WSL2 (claude-driver-wall-linux below runs it on the fleet's Ubuntu
   # benches).
   claude-driver-wall-wsl2:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -686,6 +692,7 @@ jobs:
   # (captain's Windows side) as ci.yml's windows job builds them (.github/actions/windows-build, the runner's own build
   # directory; no limit here).
   windows-wsl2-test:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
@@ -721,6 +728,7 @@ jobs:
   # WSL2 runners, through WSL interop, which starts it on Windows as the user whose WSL2 distribution that is. It cannot
   # run in the windows job: those runners run as NETWORK SERVICE, which has no WSL2 distribution.
   wsl2-terminal:
+    if: github.event_name == 'workflow_dispatch'
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -758,6 +766,7 @@ jobs:
   # under /tmp (--local, no ssh) and keeps mosh's session to it; the test ensures ada's session, sends a prompt and
   # reads it and ada's reply back from the server's state, then queues six and finds each once.
   wsl2-link:
+    if: github.event_name == 'workflow_dispatch'
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -855,6 +864,7 @@ jobs:
   # The Tailscale shim on Windows (tailscale-windows.yml), with no time limit, on captain's Windows runners: no
   # per-commit workflow calls it (docs/tailscale.md), so it runs here, in the runner's own key directory.
   tailscale-windows:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/tailscale-windows.yml
     permissions:
       contents: read
@@ -1372,6 +1382,7 @@ jobs:
   # iOS, the simulator build whole (ios.yml's builds only what its tier_pr tests run), on the fleet Mac: the shots,
   # their reversed witnesses and the in-app ssh end to end, on a simulator device.
   ios-nightly:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -1399,6 +1410,7 @@ jobs:
   # Windows, as ci.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
