@@ -393,13 +393,8 @@ class Turn:
     async def send_mail(self, args):
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        if (not isinstance(args, dict) or set(args) - {"to", "subject", "body", "reply_to"} or
-                not all(isinstance(args.get(k), str) for k in ("to", "subject", "body")) or
-                not isinstance(args.get("reply_to", ""), str) or
-                ("reply_to" in args and not re.fullmatch(r"nx-[1-9][0-9]*-[a-f0-9]{32}", args["reply_to"])) or
-                not args["subject"].strip() or len(args["subject"].encode()) > 4096 or
-                any(ord(c) < 32 for c in args["subject"]) or
-                not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args["to"])):
+        from .bus_tool import native_message
+        if not native_message(args):
             return result("Supply a recipient, a subject and a message body.", True)
         return await self.mail_request("bus-send", args, result)
 

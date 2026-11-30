@@ -24,6 +24,20 @@ NATIVE_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"],
     "reply_to": {"type": "string", "pattern": "^(?:nx-[1-9][0-9]*-[0-9a-f]{32}|" + BUS_ID + ")$"}}}
 
 
+def native_message(args):
+    """Whether args are a native send the driver hands the server: a recipient as NATIVE_SCHEMA names one (an AI of this
+    Nexus, also as nexus/<name>, or an AI outside Nexus, names through 128 bytes), a subject of one line through 4096
+    bytes, a body, and a Nexus message id to reply to, if any (native_args has put a nova-bus id in the text). The
+    server decides who the recipient is, and refuses any other."""
+    if not isinstance(args, dict) or set(args) - {"to", "subject", "body", "reply_to"}:
+        return False
+    to, subject, body, reply = args.get("to"), args.get("subject"), args.get("body"), args.get("reply_to", "")
+    return (isinstance(to, str) and re.fullmatch(NATIVE_TO, to) is not None and isinstance(body, str) and
+            isinstance(subject, str) and bool(subject.strip()) and len(subject.encode()) <= 4096 and
+            not any(ord(c) < 32 for c in subject) and isinstance(reply, str) and
+            ("reply_to" not in args or re.fullmatch(r"nx-[1-9][0-9]*-[a-f0-9]{32}", reply) is not None))
+
+
 def bus_reply(args):
     """True when the reply answers a message that came over the nova-bus, not a Nexus-native one."""
     return isinstance(args, dict) and isinstance(args.get("reply_to"), str) and re.fullmatch(BUS_ID, args["reply_to"]) is not None
