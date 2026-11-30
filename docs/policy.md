@@ -462,6 +462,23 @@ The shipped Claude adapter appends the text to the Claude Code system prompt on 
 Codex, Antigravity, Grok and Muse consume the same descriptor through the [RPC adapters](../drivers/rpc/README.md).
 An identity profile alone does not install a driver or add an AI to the roster.
 
+<a id="nothing-depends-on-remembering"></a>
+
+## Nothing depends on remembering
+
+Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (Glenn, 2026-11-29:
+"yes this is very good because nobody has to remember", "Everybody should have this."). Work an AI starts that
+outlives its turn (a sub-agent, a background program) keeps running after the turn ends, the AI shows working while
+it runs, and when it finishes its results open a turn of their own (docs/driver-protocol.md, "Waking the AI"). A
+driver, a tool or a policy that would leave a result for someone to come back for is a defect: it holds the result and
+wakes them instead.
+
+What the wake keeps, and its TLA+ model checks (models/RpcWake.tla, bound to the rpc driver by its trace check): never
+two turns open, so a wake that crosses a person's prompt is dropped and that prompt's turn carries the results; every
+finished result reaches the AI in exactly one turn, unless a stop, the harness failing or a crash ended it; the count
+of child agents is above zero exactly while one runs; and finished results always open a turn. A host that runs
+nothing and holds nothing is ended after its grace period; a stop with no turn open ends the sub-agents still running.
+
 <a id="names-before-ai"></a>
 
 ## Names before AI

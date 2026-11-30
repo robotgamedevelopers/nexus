@@ -452,6 +452,67 @@ class Protocol(unittest.TestCase):
             methods = (home / "methods.log").read_text().split()
             self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 2))
 
+    def codex_in_turn(self, waited):
+        """Codex 0.167.2's sub-agent of fixtures/codex-0.167.2-subagent-after-turn.json, its thread's turn completing
+        inside the AI's turn instead of after it (the AI went on working past it), and, when `waited`, the AI's
+        wait_agent call completing after that (fixtures/codex-0.167.2-subagent-interrupt-wait.json's
+        collabAgentToolCall item). Returns the session's path and result, and the driver and its home, open."""
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-subagent-after-turn.json").read_text())
+        messages = json.loads(json.dumps(recorded["messages"]).replace(recorded["session"], "provider-session"))
+        first = next(i for i, (m, p) in enumerate(messages)
+                     if m == "turn/completed" and p.get("threadId") == "provider-session")
+        done = next(i for i in range(first, len(messages)) if messages[i][0] == "item/completed"
+                    and messages[i][1].get("item", {}).get("kind") == "completed")
+        child = next(p for m, p in messages[first + 1:done] if m == "turn/completed")
+        result, = [i["text"] for i in child["turn"]["items"] if i.get("type") == "agentMessage"]
+        path, = {p["item"]["agentPath"] for _, p in messages if p.get("item", {}).get("type") == "subAgentActivity"}
+        inside = messages[:first] + messages[first + 1:done + 1]
+        if waited:
+            inside.append(("item/completed", {"threadId": "provider-session", "turnId": "t", "item": {
+                "type": "collabAgentToolCall", "tool": "wait", "id": "call_9", "status": "completed",
+                "agentsStates": {}, "receiverThreadIds": [], "senderThreadId": "provider-session"}}))
+        return path, result, [{"method": m, "params": p} for m, p in inside]
+
+    def test_codex_result_of_an_agent_ended_in_the_turn_wakes_the_ai(self):
+        # An agent that ends inside the AI's turn, which the AI did not wait for: its result is the AI's only through
+        # wait_agent on the same app server, so the driver keeps the host, holds the result and wakes the AI with it
+        # (models/RpcWake.tla, Keeps("fixed"); witnesses/WWakeRunningOnly is the driver before, which reaped it).
+        path, result, script = self.codex_in_turn(waited=False)
+        with self.driver("codex") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "codex-events.json").write_text(json.dumps(script))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            # The person's next prompt, sent at once: the driver's wake comes before it, or the prompt crosses it, and
+            # either way that turn gives the AI the result ahead of the prompt, on the same app server.
+            events = self.reply(p, 2)
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            wakes = [e for e in events if e["kind"] == "wake"]
+            self.assertIn(wakes, ([], [{"kind": "wake", "prompt": f"1 sub-agent finished:\n- {path}: {result}"}]))
+            given = json.loads((home / "images.json").read_text())["text"]
+            self.assertIn(f"Sub-agent {path} finished. Its result:\n{result}", given)
+            methods = (home / "methods.log").read_text().split()
+            self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 2))
+
+    def test_codex_result_the_ai_waited_for_in_the_turn_is_not_given_again(self):
+        # The same agent, and the AI's wait_agent completing after its end: the AI has the result, so the turn's end
+        # reaps the app server as before, with no wake, and the next turn is a new one without it.
+        path, result, script = self.codex_in_turn(waited=True)
+        with self.driver("codex") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "codex-events.json").write_text(json.dumps(script))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            events = self.reply(p, 2)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            self.assertNotIn("wake", [e["kind"] for e in events])
+            given = json.loads((home / "images.json").read_text())["text"]
+            self.assertNotIn(result, given)
+            methods = (home / "methods.log").read_text().split()
+            self.assertEqual(methods.count("initialize"), 2)
+
     def test_antigravity_reports_its_sub_agents(self):
         # Antigravity 1.5.16's own notifications during the prompt (fixtures/antigravity-1.5.16-subagent-*.json), on
         # the fake's session: a nexus-worker it started, counted until the prompt ends (agy keeps the prompt open

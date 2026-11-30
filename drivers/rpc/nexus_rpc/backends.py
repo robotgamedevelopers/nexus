@@ -464,7 +464,10 @@ async def codex(rpc, turn):
 async def codex_prompt(rpc, turn):
     """One Nexus turn on a Codex app server that is up. Codex begins no turn of its own when sub-agents end
     (fixtures/codex-0.167.2-subagent-after-turn.json), and its model sees their results only through wait_agent, so
-    the results codex_idle gathered go to the AI in full ahead of the prompt; a wake's turn has them alone."""
+    the results codex_idle gathered go to the AI in full ahead of the prompt; a wake's turn has them alone. An agent
+    that ends during the turn has its result gathered too (codex_gather), and held for a wake after the turn unless the
+    AI waits for it: a wait_agent call that completes takes what was gathered before it, the agents' final answers in
+    its mailbox (fixtures/codex-0.167.2-subagent-interrupt-wait.json); models/RpcWake.tla, Finish and Taken."""
     sid, agents = turn.sid, turn.agents
     prompt, images = with_images(turn, True)
     results, turn.results = turn.results, {}
@@ -487,12 +490,15 @@ async def codex_prompt(rpc, turn):
             continue
         codex_programs(turn, agents, method, params)
         turn.child_agents(agents.update(method, params))
+        codex_gather(turn, agents, method, params)
         if params.get("threadId") != sid:
             continue
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
                 turn.block(item["text"])
+            elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "wait":
+                turn.results.clear()
         if method == "error" and params.get("turnId") == tid and params.get("willRetry") is False:
             failure_notice = params.get("error")
         if method == "turn/completed" and params["turn"]["id"] == tid:
@@ -505,30 +511,34 @@ async def codex_prompt(rpc, turn):
             return
 
 
+def codex_gather(turn, agents, method, params):
+    """Gathers each sub-agent's result from its own thread's turn/completed (its agentMessage items: Codex puts no text
+    in the parent's subAgentActivity completed) into turn.results, by the agent's path."""
+    thread, item = params.get("threadId"), params.get("item")
+    if isinstance(item, dict) and item.get("type") == "subAgentActivity" and isinstance(item.get("agentThreadId"), str):
+        turn.paths[item["agentThreadId"]] = item.get("agentPath") or item["agentThreadId"]
+    completed = params.get("turn") if method == "turn/completed" else None
+    if isinstance(completed, dict) and isinstance(thread, str) and thread != agents.root and thread in agents.family:
+        said = [i.get("text") for i in completed.get("items") or [] if isinstance(i, dict)
+                and i.get("type") == "agentMessage" and isinstance(i.get("text"), str)]
+        turn.results[turn.paths.get(thread, thread)] = "\n".join(said) or f"no result text (status {completed.get('status')})"
+
+
 async def codex_idle(rpc, turn):
-    """The app server between turns while sub-agents or programs outlive the last turn (driver.Turn.idle): reads it,
-    counting each one's end, and gathers each sub-agent's result from its own thread's turn/completed (its
-    agentMessage items: Codex puts no text in the parent's subAgentActivity completed). Once none runs and there are
-    results, returns the wake's prompt; the results themselves go to the AI with the next turn (codex_prompt)."""
-    sid, agents = turn.sid, turn.agents
-    paths = {}
-    while True:
+    """The app server between turns while sub-agents or programs outlive the last turn, or their results wait for the
+    AI (driver.Turn.idle): reads it, counting each one's end and gathering its result (codex_gather). Once none runs
+    and there are results, returns the wake's prompt; the results themselves go to the AI with the next turn
+    (codex_prompt). models/RpcWake.tla, Wake."""
+    agents = turn.agents
+    while not (turn.children == 0 and turn.results):
         method, params = await rpc.event()
         if method == "account/rateLimits/updated":
             codex_quota(turn, params.get("rateLimits"))
             continue
         codex_programs(turn, agents, method, params)
         turn.child_agents(agents.update(method, params))
-        thread, item = params.get("threadId"), params.get("item")
-        if isinstance(item, dict) and item.get("type") == "subAgentActivity" and isinstance(item.get("agentThreadId"), str):
-            paths[item["agentThreadId"]] = item.get("agentPath") or item["agentThreadId"]
-        completed = params.get("turn") if method == "turn/completed" else None
-        if isinstance(completed, dict) and isinstance(thread, str) and thread != sid and thread in agents.family:
-            said = [i.get("text") for i in completed.get("items") or [] if isinstance(i, dict)
-                    and i.get("type") == "agentMessage" and isinstance(i.get("text"), str)]
-            turn.results[paths.get(thread, thread)] = "\n".join(said) or f"no result text (status {completed.get('status')})"
-        if turn.children == 0 and turn.results:
-            return woke([f"{path}: {result}" for path, result in turn.results.items()])
+        codex_gather(turn, agents, method, params)
+    return woke([f"{path}: {result}" for path, result in turn.results.items()])
 
 
 async def acp_efforts(rpc, sid, configs):

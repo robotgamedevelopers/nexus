@@ -220,7 +220,8 @@ class Turn:
         self.resources = None
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
-        self.results = {}       # sub-agents' results gathered between turns, for the next turn (backends.codex_idle)
+        self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
+        self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
 
     def renew(self, prompt, number, wake):
         """The next Nexus turn on the host this one kept."""
@@ -231,7 +232,8 @@ class Turn:
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
         returns the wake's prompt; the host is ended, and None returned, when it closes, or when nothing runs on it
-        and no such work comes within IDLE_GRACE."""
+        and no such work comes within IDLE_GRACE. models/RpcWake.tla: Wake, Timeout, HostCloses; docs/policy.md,
+        "Nothing depends on remembering"."""
         proc, rpc = self.host
         reader = asyncio.ensure_future(IDLE[self.harness](rpc, self))
         try:
@@ -522,9 +524,11 @@ class Turn:
                 turn=self.number,
             )
         finally:
-            # A turn that ends well while sub-agents it started still run keeps the host for them: they go on, and
-            # their results wake the AI (Turn.idle, docs/driver-protocol.md "Waking the AI"). Any other end reaps it.
-            keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE and self.children > 0
+            # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
+            # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
+            # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
+            keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
+                    and (self.children > 0 or bool(self.results))
                     and proc is not None and proc.returncode is None)
             if not keep:
                 self.host = None
@@ -602,12 +606,15 @@ def turn_number(msg):
     return int(n)
 
 
-async def serve(args):
+async def serve(args, reader=None):
+    """The driver's loop over the server's lines: stdin's, or `reader`'s (wake_walk.py drives it in one process)."""
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=LIMIT + 1)
-    transport, _ = await loop.connect_read_pipe(
-        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
-    )
+    transport = None
+    if reader is None:
+        reader = asyncio.StreamReader(limit=LIMIT + 1)
+        transport, _ = await loop.connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
+        )
     line = asyncio.create_task(reader.readline())
     active = None
     watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
@@ -630,6 +637,7 @@ async def serve(args):
                 if prompt:
                     # The harness has work for the AI: the server opens a turn for it (docs/driver-protocol.md,
                     # "Waking the AI"); the host is read again once that turn, or a send that crossed this, runs.
+                    # models/RpcWake.tla, Wake and DRead; bound by drivers/rpc/wake_walk.py (RpcWakeTrace.tla).
                     emit("wake", prompt=prompt)
             if not line.done():
                 continue
@@ -761,7 +769,8 @@ async def serve(args):
         if turn and turn.host:
             turn.abandoned = True
             await turn.release()
-        transport.close()
+        if transport is not None:
+            transport.close()
 
 
 def ai_name(turn):

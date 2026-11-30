@@ -289,6 +289,11 @@ finish their results reach the AI as a new turn of their own.
   a driver that keeps no host skips it (rule 7).
 - **Restart.** A driver that exits ends its host; the server resets the count (above).
 
+A host is kept, too, after a turn in which an agent ended with a result the AI has not had: Codex shows its model a
+result only through wait_agent, so the driver gathers it from the agent's thread and holds it for a wake, unless the AI
+waits in that turn (its wait takes what was gathered before it). models/RpcWake.tla models all of this, and
+drivers/rpc/wake_walk.py binds the driver to it by a trace check.
+
 `wake`, and `send`'s `wake`, came into version 1 as a kind and a field an older reader skips (rule 8): an older server
 skips a wake, and the AI then has the results with its next prompt; an older driver never writes one, so it is never
 sent a `wake` send. The rpc driver (drivers/rpc) keeps the host for Muse, Grok and Codex. Codex begins no turn of its own and shows its model a sub-agent's result only through wait_agent, so the driver gathers each result from the sub-agent's own thread (its `turn/completed` items) and gives them in full as the wake turn's prompt, or ahead of the prompt of a send that crossed the wake (fixtures/codex-0.167.2-subagent-after-turn.json). Muse and Grok each begin a turn of their own with the results (Grok's is the prompt a `_x.ai/queue/changed` names, ended by its `turn_completed`, fixtures/grok-1.0.88-subagent-after-turn.json).

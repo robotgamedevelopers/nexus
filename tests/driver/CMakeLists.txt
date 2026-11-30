@@ -213,6 +213,34 @@ tlc_test(tlc_rpc_child_agents_wide RpcChildAgents RpcChildAgentsWide.cfg pass WO
 tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
          PROPERTY ZeroWhenIdle)
 tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PROPERTY NeverUnder)
+# The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
+# batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
+# instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
+# the result of an agent that ended inside the turn (runningonly), a server that opens a turn for every wake
+# (intoturn), and one that skips them (nevertaken); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
+# over Codex's app server, with each fault shown rejected.
+tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass)
+tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
+foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
+                NeverTaken:liveness:)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 expect)
+    list(GET parts 2 property)
+    string(TOLOWER "${fault}" lower)
+    if(property)
+        tlc_test(tlc_rpc_wake_witness_${lower} WWake${fault} WWake${fault}.cfg ${expect} PROPERTY ${property})
+    else()
+        tlc_test(tlc_rpc_wake_witness_${lower} WWake${fault} WWake${fault}.cfg ${expect})
+    endif()
+endforeach()
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_rpc_wake_trace_seed_${seed} RpcWakeTrace RpcWakeTrace.cfg pass PYWALK SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault running-only reap)
+    tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
+             PYWALK SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 # The child agents the Claude driver counts (models/ClaudeChildAgents.tla, Driver.children): the spec per commit, a
 # reversed witness each for a driver that counts every task, one that ends a run on any run's notification, and one
 # that keeps its tasks across a new harness; and the binding, the driver's own walk (test/agents-walk.ts), with each
