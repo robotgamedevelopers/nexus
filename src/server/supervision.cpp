@@ -1578,6 +1578,15 @@ struct SupervisorLoop::Run {
                             }
                             break;
                         }
+                        if (!fault(Fault::SwapNotAdopted) && !curNow.empty() && obs.state == ChildState::Serving &&
+                            obs.build == curNow && curNow != sbuild) {
+                            // A swap made the child serve `current` in place, a build this supervisor did not start:
+                            // Check takes it as the build it watches (its crash count, the handover's pick), so a
+                            // crash of it is counted against it, not against the build it was spawned as
+                            // (Supervision.tla SupWatch, SwapAdopted).
+                            next = Step::Check;
+                            break;
+                        }
                     }
                     if (!sup.handoverGate_.isLockedByOther() && obs.state == ChildState::Serving && scrashes > 0 &&
                         now() - servingSince >= sup.options_.stable_ms) {

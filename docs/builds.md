@@ -522,6 +522,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   read or verify `current` (a build newer than it reads, or one damaged on disk) while its child answers SERVING keeps
   the child, says why once, and looks again at each poll; it halts only when no child serves, since its exit ends its
   child (witness `SHaltStopsServing`).
+  A child swapped in place to `current` is taken by its supervisor as the build it watches (its crash count, the
+  handover's pick), so a crash of it is counted against the build that crashed and a rollback shuns that build; until
+  2026-11-30 it was counted against the build first spawned and forgiven once (`SwapAdopted`, witness
+  `SSwapNotAdopted`).
   A supervisor from before (the studio's on 2026-11-30, build 89af07c1) drained a swapped server as stale and killed
   it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
   swap back that never came, and ten minutes later the kill cut three AIs' turns.

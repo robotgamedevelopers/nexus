@@ -742,6 +742,50 @@ void testUnreadable() {
     CHECK(kept == 1);
 }
 
+// A child swapped in place to `current` (a build this supervisor did not start) is taken as the build it watches: its
+// crash is counted against it, not against the build it was spawned as, which Check would then forgive because
+// `current` moved (Supervision.tla SwapAdopted, witness SSwapNotAdopted).
+void testSwapAdopted() {
+    store::MemFs fs;
+    FakePlacement placement;
+    FakeHandoverGate gate(fs);
+    FakeChildPort child;
+    std::uint64_t clockMs = 1'000;
+    int watches = 0;
+    int backoffs = 0;
+    bool stopSig = false;
+    Options opts;
+    opts.now_ms = [&] { return clockMs; };
+    opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
+    opts.stop_requested = [&] { return stopSig; };
+    opts.hook = [&](const std::string& step) {
+        if (step == "watch") {
+            ++watches;
+            if (watches == 1) {
+                CHECK(child.current.build == kB1);
+                // The handover swaps the child in place to kB2, makes kB2 current and picks it, and lets the lock go.
+                child.current = ChildObs{ChildState::Serving, kB2, 0};
+                placement.prev = kB1;
+                placement.cur = kB2;
+                gate.picks.insert(kB2);
+            } else if (watches == 3) {
+                // Then kB2 crashes, serving.
+                child.current = ChildObs{ChildState::Exited, kB2, 139};
+            }
+        } else if (step == "backoff" && ++backoffs == 1) {
+            const SuperviseState st = loadStateFromMem(fs);
+            CHECK(st.build == kB2);
+            CHECK(st.crashes == 1);
+            stopSig = true;
+        }
+    };
+    SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
+    Result r;
+    CHECK(loop.run(r) == kExitOk);
+    CHECK(backoffs == 1);
+    CHECK((child.spawned == std::vector<std::string>{kB1}));
+}
+
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "all";
     if (group == "all" || group == "state") {
@@ -767,6 +811,9 @@ int main(int argc, char** argv) {
     }
     if (group == "all" || group == "unreadable") {
         testUnreadable();
+    }
+    if (group == "all" || group == "swap_adopted") {
+        testSwapAdopted();
     }
     std::printf("supervision_test (%s): %d checks passed\n", group.c_str(), gChecks);
     return 0;
