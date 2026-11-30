@@ -31,7 +31,7 @@
 (*           the stopped turn's done                                        *)
 (*   single  the take after it takes one prompt, as before, not the queue   *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences
+EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Prompts,      \* how many prompts the person writes, each sent or queued, ids 1..Prompts
           MaxExits,     \* how many times the driver exits
@@ -141,7 +141,7 @@ QueuedOnceInOrder ==
     SelectSeq(Flat(written) \o Flat(s.waiting) \o s.queue, LAMBDA i : i \in Range(queued)) = queued
 
 \* No prompt is written twice.
-WrittenOnce == \A i, j \in 1 .. Len(Flat(written)) : i # j => Flat(written)[i] # Flat(written)[j]
+WrittenOnce == LET w == Flat(written) IN Cardinality(Range(w)) = Len(w)
 
 \* A joined take is the whole queue, as one waiting prompt.
 JoinTakesAll == [][s.join /\ s'.queue # s.queue /\ Len(s'.queue) < Len(s.queue) => s'.queue = <<>>]_vars
