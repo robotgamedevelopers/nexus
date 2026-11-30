@@ -376,13 +376,13 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
 `models/handover/Handover.tla`): the running server replaces its own build in place, and nothing it runs ends.
 
 - **When.** In the `draining` stage, when the running server is of a build that takes a swap and the target's
-  `formats` file lists `server-swap=1`, the handover asks the server `swap <hash>` instead of `drain`. A server from
+  `formats` file states `server-swap` at version 1 or later (the line `format server-swap 1 1`), the handover asks the server `swap <hash>` instead of `drain`. A server from
   before the swap answers the request as unknown, and is drained as before. A target without `server-swap` is never
   swapped to: its image would leave the drivers it was handed running with nothing holding them and start new ones
   beside them (`NoOrphanDriver`, witness `HSwapToOlder`).
 - **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
-  for a driver unwritten) with no driver starting (its hello not yet read), no secret request open and no sign-in
-  running (its swap point; it waits for one up to the drain's deadline), it closes and removes its control socket, ends
+  for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no sign-in or usage refresh
+  running and no `stop-turn` waiting (its swap point; it waits for one up to the drain's deadline), it closes and removes its control socket, ends
   its bus listeners (delivery retries through nova-bus, as at any stop), writes the swap record to an unlinked file,
   clears close-on-exec on what it carries, and execs `<server dir>/builds/<hash>/bin/nexus-server serve --dir <dir>
   --swap <fd>`. The process stays the same process: its pid, its store lock (the open descriptor of the store's
@@ -409,6 +409,9 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is
   the one exemption from `NeverCutsWork`). Placed builds carry test evidence, so this is a broken build, not a deploy's
   ordinary path.
+- **`status`.** A server that takes a swap answers `status` with a third line, `pid <n>`, which a swap leaves the same:
+  while the control socket is gone during the exec, the handover waits on that pid rather than concluding the server
+  is down.
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
   by the build the child reports on `status`, never by the build it spawned, so it never drains a swapped child that
   serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).

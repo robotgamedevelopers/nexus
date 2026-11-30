@@ -1,0 +1,78 @@
+// The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap, Swappable): a running nexus-server
+// replaces its own build in place by exec, at a swap point, so that nothing it runs ends. The server's loop
+// (server.cpp) does the steps; these are its decisions and its few OS calls, apart so the unit tests reach them.
+//
+// `swap <hash>` on the control socket: the target is checked at once (placed, whole, tested, and its formats file
+// states server-swap at a version that reads what this build writes: takesSwap), and refused with ERROR and the
+// reason otherwise; accepted or refused, the server drains, exactly as `drain` would have it (a swap refused drains as
+// before). Accepted, at the end of each round of its loop the server asks swapVerdict: at a swap point (swapPoint
+// says none of its blocks holds) it execs the target; while the drain is withdrawn (its work outlasted the deadline
+// with no swap point) the swap is given up with it.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "server/build_manifest.h"
+#include "server/swap_format.h"
+
+namespace nexus::server {
+
+struct SwapRecord;
+
+// Whether a build stating `formats` adopts the swap record this build writes (kSwapRecordVersion): it states
+// server-swap at kSwapRecordVersion or later (a build reads every version of a format up to the one it writes:
+// build_manifest.h Format). A build that states none was
+// made before the swap: its image would leave the drivers it was handed running unowned beside new ones
+// (NoOrphanDriver, witness HSwapToOlder), so it is never swapped to.
+bool takesSwap(const builds::Formats& formats);
+
+// The build `hash` under `serverDir`/builds, checked for a swap to it from `runningBuild`: a build's hash, placed
+// and whole (builds::checkBuild), tested, not the build running, and taking a swap (takesSwap). True with the path of
+// its nexus-server in `binary`; false with why.
+bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                std::string* binary, std::string* why);
+
+// What the server is at the end of a round of its loop, for its swap point.
+struct SwapPoint {
+    std::string drivers;        // Drivers::swappable's why: empty at a swap point for the drivers
+    bool secretOpen = false;    // a secret request is open (its asker waits on the dialog)
+    bool signInRunning = false; // a sign-in's process runs
+    bool usageRunning = false;  // a usage refresh's command runs on a thread of this process
+    bool stopsQueued = false;   // a `stop-turn` taken and not yet applied
+    bool lockHeld = true;       // the store's lock is held on a descriptor that can be handed on
+};
+// Why this is not a swap point (empty when it is).
+std::string swapPointRefusal(const SwapPoint& point);
+
+enum class SwapVerdict {
+    None,       // no swap asked
+    Wait,       // asked, and no swap point yet
+    Swap,       // asked, at a swap point: exec the target
+    Abandon,    // asked, but the drain was withdrawn: the swap goes with it
+};
+SwapVerdict swapVerdict(bool asked, bool draining, bool atPoint);
+
+// The descriptors a record names, each checked open and of its kind: the store's lock and the server's directory
+// directories, each driver's pipes FIFOs, each service's lifetime socket a socket. False, with which and why.
+bool checkSwapDescriptors(const SwapRecord& record, std::string* why);
+
+// Close-on-exec set (`on`) or cleared on each of `fds`. False, with which and why, at the first that fails.
+bool closeOnExec(const std::vector<int>& fds, bool on, std::string* why);
+
+// The record's text in a file of its own, made in `dir` and removed from it at once (only the descriptor names it),
+// read from its start: its descriptor, not close-on-exec, or -1 with why.
+int writeSwapFile(const std::string& dir, const std::string& text, std::string* why);
+
+// The whole of the file at `fd`, from its start. False, with why.
+bool readSwapFile(int fd, std::string* text, std::string* why);
+
+// The command line a swap execs: `<binary> serve --dir <dir> --swap <fd>`, and `--swap-back` for the image exec'd back.
+std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd, bool back);
+
+// Execs `argv` with this process's environment. Returns only when the exec failed, with why.
+void execSwap(const std::vector<std::string>& argv, std::string* why);
+
+} // namespace nexus::server

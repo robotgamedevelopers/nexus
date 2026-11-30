@@ -1080,6 +1080,95 @@ bool Drivers::busy() const {
         [](const auto& t) { return t.second.sup.holdsWork(); });
 }
 
+bool Drivers::swappable(std::string* why) const {
+    if (holding_ || !held_.empty()) {
+        *why = "a batch is held";
+        return false;
+    }
+    if (pendingSup_) {
+        *why = "a send is between its step and its commit";
+        return false;
+    }
+    if (!asks_.empty() || !mail_.empty()) {
+        *why = "a driver's ask or message is read and not yet handed on";
+        return false;
+    }
+    for (const auto& [id, t] : slots_) {
+        if (t.sup.phase() == Phase::Starting) {
+            *why = "session " + std::to_string(id) + "'s driver is starting";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<SwapSession> Drivers::swapSessions() const {
+    std::vector<SwapSession> out;
+    for (const auto& [id, t] : slots_) {
+        SwapSession s;
+        s.id = id;
+        s.sup = t.sup.snapshot();
+        if (t.proc) {
+            const Process& p = *t.proc;
+            s.process = SwapProcess{p.pid, p.in, p.out, p.nativeBus, p.pending, p.closeInput, p.reader.state(),
+                                    p.brokenSince, p.broken, p.brokenTold};
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why) {
+    std::map<sync::SessionId, Slot> slots;
+    for (const SwapSession& s : sessions) {
+        if (store_.find(s.id) == nullptr) {
+            *why = "the swap record names session " + std::to_string(s.id) + ", which the store does not hold";
+            return false;
+        }
+        Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
+        if (s.process) {
+            auto p = std::make_unique<Process>();
+            p->pid = s.process->pid;
+            p->nativeBus = s.process->nativeBus;
+            p->in = s.process->in;
+            p->out = s.process->out;
+            p->pending = s.process->pending;
+            p->closeInput = s.process->closeInput;
+            if (!p->reader.restore(s.process->reader)) {
+                *why = "session " + std::to_string(s.id) + "'s driver output reader cannot be where the record says";
+                return false;
+            }
+            p->brokenSince = s.process->brokenSince;
+            p->broken = s.process->broken;
+            p->brokenTold = s.process->brokenTold;
+            slot.proc = std::move(p);
+        }
+        slots.emplace(s.id, std::move(slot));
+    }
+    slots_ = std::move(slots);
+    started_ = true;
+    for (sync::SessionId id : store_.ids()) {
+        auto it = slots_.find(id);
+        if (it != slots_.end()) {
+            showOpen(id, it->second);
+            continue;
+        }
+        const ResolvedDriver r = resolve(id);
+        if (r.problem.empty()) {
+            unresolved_.erase(id);
+        } else {
+            unresolved_.insert(id);
+        }
+        hub_->setActivity(id, r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down);
+    }
+    for (const auto& [id, t] : slots_) {
+        if (t.proc) {
+            log(id, "driver " + std::to_string(t.proc->pid) + " adopted from the build swapped from");
+        }
+    }
+    return true;
+}
+
 const Supervisor* Drivers::supervisor(sync::SessionId id) const {
     auto it = slots_.find(id);
     return it == slots_.end() ? nullptr : &it->second.sup;

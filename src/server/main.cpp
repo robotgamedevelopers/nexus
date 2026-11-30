@@ -11,6 +11,11 @@
 //                                         when another server answers that it is serving; 3 when the store's lock is
 //                                         held for the whole wait by a server neither serving nor ending; 1 when it
 //                                         could not start (readers that did not let go among the reasons)
+//        nexus-server serve --dir DIR --swap FD [--swap-back]
+//                                         a server exec'd in place of a running one (docs/builds.md, "The swap"):
+//                                         FD is the swap record the image before wrote; it adopts every driver and
+//                                         service named there, or, refusing it, execs that image back (--swap-back)
+//                                         with the record, which adopts it all again and drains. Only a server runs this
 //        nexus-server store check [--dir DIR]
 //                                         reads the store without changing it; refused while a server has it
 //        nexus-server stop [--dir DIR]    stops the running server
@@ -183,10 +188,21 @@ int main(int argc, char** argv) {
     std::string dir;
     nexus::server::Client client;
     bool haveNext = false;
+    int swapFd = -1;
+    bool swapBack = false;
     std::vector<std::string> configArgs;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
             dir = argv[++i];
+        } else if (command == "serve" && std::strcmp(argv[i], "--swap") == 0 && i + 1 < argc) {
+            // The swap (docs/builds.md, "The swap"): the descriptor of the swap record the image before this one wrote.
+            char* end = nullptr;
+            const long fd = std::strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != 0 || fd < 0 || fd > 1000000)
+                return usage();
+            swapFd = static_cast<int>(fd);
+        } else if (command == "serve" && std::strcmp(argv[i], "--swap-back") == 0) {
+            swapBack = true;
         } else if (command == "new" && std::strcmp(argv[i], "--client") == 0 && i + 1 < argc) {
             client.id = argv[++i];
         } else if (command == "new" && std::strcmp(argv[i], "--next") == 0 && i + 1 < argc) {
@@ -260,11 +276,20 @@ int main(int argc, char** argv) {
         const std::string self = selfPath();
         const nexus::store::Status held = nexus::server::builds::holdBuild(self, hold);
         if (!held.is_ok()) {
+            if (swapFd >= 0) {
+                paths.swap = swapFd;
+                paths.swapBack = swapBack;
+                return nexus::server::goBackFromSwap(paths, held.message());
+            }
             std::fprintf(stderr, "nexus-server: %s\n", held.message().c_str());
             return 1;
         }
         paths.build = hold.hash();
         paths.self = self;
+        if (swapBack && swapFd < 0)
+            return usage();
+        paths.swap = swapFd;
+        paths.swapBack = swapBack;
         return nexus::server::serve(paths);
     }
     if (command == "stop") {

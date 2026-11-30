@@ -306,7 +306,12 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
     if (!st.is_ok()) {
         return st;
     }
-    if (!options.test_unlocked) {
+    if (options.inherited_lock >= 0) {
+        st = fs.adopt_lock(dir, options.inherited_lock, s->lock_);
+        if (!st.is_ok()) {
+            return Status::failed("store " + dir + ": its lock was not taken back from the exec: " + st.message());
+        }
+    } else if (!options.test_unlocked) {
         st = fs.lock(dir, LockMode::Exclusive, s->lock_);
         if (st.code() == Status::Code::Busy) {
             return Status::busy("store " + dir + " is open in another process, which holds its lock (on the directory "

@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -427,7 +428,79 @@ void locks() {
 
 } // namespace
 
-int main() {
+// The swap (docs/builds.md, "The swap"): the store's lock taken back from a descriptor handed across an exec. The exec
+// is stood in for by dup: the descriptor shares the held one's open file description, so the lock is held through it
+// once the store that took it is gone, as it is across an exec.
+void adopt_lock() {
+    std::filesystem::remove_all("adopted");
+    std::filesystem::remove_all("other");
+    std::filesystem::create_directory("other");
+    std::unique_ptr<Fs> fs = make_posix_fs();
+    std::unique_ptr<Store> a;
+    CHECK_OK(Store::open(*fs, "adopted", {}, a));
+    if (!a) {
+        return;
+    }
+    CHECK_OK(a->commit(1, made()));
+    CHECK(a->lock_descriptor() >= 0);
+    const int handed = ::dup(a->lock_descriptor());
+    CHECK(handed >= 0);
+    a.reset();
+    // Still held, through the descriptor handed on: a store opened as always is Busy.
+    std::unique_ptr<Fs> fs2 = make_posix_fs();
+    std::unique_ptr<Store> b;
+    CHECK(Store::open(*fs2, "adopted", {}, b).code() == Status::Code::Busy && b == nullptr);
+    // Taken back from it: the store replayed, steps taken, and the descriptor the lock's, close-on-exec again.
+    StoreOptions take;
+    take.inherited_lock = handed;
+    std::unique_ptr<Store> c;
+    CHECK_OK(Store::open(*fs2, "adopted", take, c));
+    CHECK(c != nullptr && c->sessions().size() == 1 && c->lock_descriptor() == handed);
+    CHECK((::fcntl(handed, F_GETFD) & FD_CLOEXEC) != 0);
+    if (c) CHECK_OK(c->commit(1, prompt("after")));
+    const std::size_t entries = c && c->session(1) ? c->session(1)->transcript.size() : 0;
+    CHECK(entries == 1);  // the entry written after the lock was taken back
+    std::unique_ptr<Fs> fs3 = make_posix_fs();
+    std::unique_ptr<Store> d;
+    CHECK(Store::open(*fs3, "adopted", {}, d).code() == Status::Code::Busy && d == nullptr);
+    // While one holds it, a descriptor of the same directory with no lock on it is refused, and stays open.
+    const int unlocked = ::open("adopted", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    take.inherited_lock = unlocked;
+    Status held = Store::open(*fs3, "adopted", take, d);
+    CHECK(!held.is_ok() && d == nullptr && held.message().find("held by another process") != std::string::npos);
+    CHECK(::fcntl(unlocked, F_GETFD) >= 0);
+    // A descriptor of another directory, of a file, or not open: refused, saying which.
+    const int other = ::open("other", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    take.inherited_lock = other;
+    Status wrong = Store::open(*fs3, "adopted", take, d);
+    CHECK(!wrong.is_ok() && wrong.message().find("another directory") != std::string::npos);
+    const int file = ::open("adopted/log", O_RDONLY | O_CLOEXEC);
+    take.inherited_lock = file;
+    Status notDir = Store::open(*fs3, "adopted", take, d);
+    CHECK(!notDir.is_ok() && notDir.message().find("not a directory") != std::string::npos);
+    ::close(file);
+    take.inherited_lock = file;
+    Status closed = Store::open(*fs3, "adopted", take, d);
+    CHECK(!closed.is_ok() && closed.message().find("is not open") != std::string::npos);
+    ::close(other);
+    // The store taken back let go: the lock goes with it, and a store opens as always, with every step.
+    c.reset();
+    CHECK_OK(Store::open(*fs3, "adopted", {}, d));
+    CHECK(d != nullptr && d->sessions().size() == 1 && d->session(1)->transcript.size() == entries);
+    ::close(unlocked);
+}
+
+int main(int argc, char** argv) {
+    // `adopt_lock` alone: the swap's lock taken back (store_functional_adopt_lock, on every pull request).
+    if (argc > 1 && std::string(argv[1]) == "adopt_lock") {
+        adopt_lock();
+        if (failures != 0) {
+            std::fprintf(stderr, "store_functional_test: %d check(s) failed\n", failures);
+            return 1;
+        }
+        std::printf("store_functional_test: ok\n");
+        return 0;
+    }
     std::filesystem::remove_all("basic");
     std::filesystem::remove_all("killed");
     std::filesystem::remove_all("locked");
@@ -435,6 +508,7 @@ int main() {
     basic(*fs);
     kill_and_reopen();
     locks();
+    adopt_lock();
     if (failures != 0) {
         std::fprintf(stderr, "store_functional_test: %d check(s) failed\n", failures);
         return 1;
