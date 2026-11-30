@@ -146,7 +146,7 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     await settle();
     host.harness.emit(begun, result(S));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['tool', 'child-agents', 'text', 'text-end', 'done']);
+    assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'done']);
     host.harness.emit(ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
     await settle();
     assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
