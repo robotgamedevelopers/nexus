@@ -32,6 +32,40 @@ tools:
 Reply to the conversation using the AI's supplied standing instructions.
 """
 
+# The agent of a room with the served tools, and the one sub-agent type it may start. agy finds both among the room's
+# agents (.agents/agents/<name>/agent.md) and lists a sub-agent type only to an agent with inheritCustomizations: the
+# room holds nothing else of the kind but the driver's MCP config. invoke_subagent starts a sub-agent of a listed type
+# only (agy 1.5.16 refuses its built-in self and research types here: "not found or not allowed to be invoked"), and
+# agy asks nothing first; define_subagent would make a type with agy's read tools, so it is never offered. The worker
+# has the parent's served tools and send_message, no command, file or sub-agent tool; its served calls are asked for
+# on the parent's session (project_tools.permission). agy keeps the prompt open while a sub-agent runs.
+WORKER = "nexus-worker"
+_PROJECT_AGENT = (_AGENT.replace("nexus-dialogue", "nexus-project").replace("inheritMcp: false", "inheritMcp: true")
+                  .replace("inheritCustomizations: false", "inheritCustomizations: true")
+                  .replace("  - send_message\n", "  - send_message\n  - invoke_subagent\n  - manage_subagents\n"))
+_WORKER_AGENT = f"""---
+name: {WORKER}
+description: A sub-agent with the same Nexus tools as you, for work you hand it
+mainAgent: false
+subagent: true
+commandExecutionPolicy: "off"
+inheritMcp: true
+inheritCustomizations: false
+tools:
+  - send_message
+---
+Do the work you are given with your Nexus tools, then report what you found.
+"""
+
+
+def write_project_agents(config):
+    """Writes the agents of a room with the served tools into its .agents directory."""
+    for name, text in (("nexus-project", _PROJECT_AGENT), (WORKER, _WORKER_AGENT)):
+        agent = config / "agents" / name
+        agent.mkdir(parents=True, mode=0o700)
+        (agent / "agent.md").write_text(text)
+
+
 # This private CLI settings file also guards file access if a saved session used another agent.
 _SETTINGS = json.dumps({"permissions": {"deny": [
     "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)",
