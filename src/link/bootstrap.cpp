@@ -187,12 +187,32 @@ Command bootstrapCommand(const Bootstrap& b) {
         return c;
     }
     c.program = b.ssh;
-    c.arguments = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", b.host, "--", line};
+    c.arguments = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", b.host, line};
     c.shown = b.ssh + " " + b.host + " " + line;
     return c;
 }
 
+bool sshHostUsable(std::string_view host, std::string* why) {
+    if (host.empty()) {
+        *why = "there is no server host";
+        return false;
+    }
+    if (host.front() == '-') {
+        *why = "the server host cannot start with -";
+        return false;
+    }
+    for (const char ch : host) {
+        if (static_cast<unsigned char>(ch) <= 0x20 || ch == 0x7f) {
+            *why = "the server host is one word, with no spaces or control characters";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::string* why) {
+    if (!b.local && !sshHostUsable(b.host, why))
+        return false;
     const Command c = bootstrapCommand(b);
     const CommandResult r = run(c, b.timeoutSeconds);
     std::istringstream lines(r.out);
@@ -218,9 +238,11 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
 }
 
 bool resolveHost(const Bootstrap& b, const CommandRunner& run, std::string* ip, std::string* why) {
+    if (!sshHostUsable(b.host, why))
+        return false;
     Command c;
     c.program = b.ssh;
-    c.arguments = {"-G", b.host};
+    c.arguments = {"-G", "--", b.host};
     c.shown = b.ssh + " -G " + b.host;
     const CommandResult r = run(c, 10);
     std::string name;

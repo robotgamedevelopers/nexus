@@ -52,17 +52,19 @@ void reads_the_links_commands() {
     CHECK(call.line == run.arguments.back());
     CHECK(call.line.find("nexus-server") != std::string::npos);
 
-    CHECK(parseSshCall(Command{"/usr/bin/ssh", {"-G", "me@mac"}, "ssh -G me@mac"}, &call, &why));
+    CHECK(parseSshCall(Command{"/usr/bin/ssh", {"-G", "--", "me@mac"}, "ssh -G -- me@mac"}, &call, &why));
     CHECK(call.kind == SshCall::Kind::Resolve && call.user == "me" && call.host == "mac");
-    CHECK(parseSshCall(Command{"/usr/bin/ssh", {"-G", "mac"}, "ssh -G mac"}, &call, &why));
+    CHECK(parseSshCall(Command{"/usr/bin/ssh", {"-G", "--", "mac"}, "ssh -G -- mac"}, &call, &why));
     CHECK(call.user.empty() && call.host == "mac");
 
     // Anything else is refused, not guessed at.
     CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"-L", "1:2:3", "mac"}, "ssh -L"}, &call, &why));
     CHECK(why.find("only the link's own commands") != std::string::npos);
     CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"--", "ls"}, "ssh -- ls"}, &call, &why));
-    CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"mac", "--", "a", "b"}, "ssh mac -- a b"}, &call, &why));
-    CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"-G", "me@"}, "ssh -G me@"}, &call, &why));
+    CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"-T", "--", "mac", "a", "b"}, "ssh -T -- mac a b"}, &call, &why));
+    CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"-T", "--", "-oX", "a"}, "ssh -T -- -oX a"}, &call, &why));
+    CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"-G", "mac"}, "ssh -G mac"}, &call, &why));
+    CHECK(!parseSshCall(Command{"/usr/bin/ssh", {"-G", "--", "me@"}, "ssh -G -- me@"}, &call, &why));
 }
 
 void public_line_matches_openssh() {

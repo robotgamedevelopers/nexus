@@ -1798,6 +1798,10 @@ int nexusClientMain(int argc, char** argv) {
     if (server != nullptr) {
 #if NEXUS_LINK
         link::ClientLink::Options options;
+        if (std::string why; !link::sshHostUsable(server, &why)) {
+            std::fprintf(stderr, "nexus: the server: %s\n", why.c_str());
+            return 2;
+        }
         options.bootstrap.host = server;
         // --server-command, else the config's server-command: run in place of nexus-server new (the mock, docs/mock.md).
         const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;

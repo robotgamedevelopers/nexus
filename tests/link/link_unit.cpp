@@ -141,7 +141,7 @@ void bootstrap_command_shape() {
     CHECK(c.program == "/usr/bin/ssh");
     // The window states the state format it reads and its Hello in nexus-server new's environment, which a server
     // before formats ignores, and one before Hello reads the format alone.
-    const std::vector<std::string> want = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "studio", "--",
+    const std::vector<std::string> want = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "studio",
         remoteLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
                     "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new"})};
     CHECK(c.arguments == want);
@@ -275,10 +275,34 @@ void resolve_host_uses_ssh_hostname() {
     std::string why;
     CHECK(resolveHost(b, run, &ip, &why));
     CHECK(ip == "127.0.0.1");
-    CHECK((args == std::vector<std::string>{"-G", "studio"}));
+    CHECK((args == std::vector<std::string>{"-G", "--", "studio"}));
     auto broken = [](const Command&, int) { return result(CommandResult::End::Exited, 255, "", "bad config\n"); };
     CHECK(!resolveHost(b, broken, &ip, &why));
     CHECK(why.find("bad config") != std::string::npos);
+}
+
+// A host ssh would read as one of its own options, or that is not one word, is refused before ssh runs; the host
+// always follows ssh's "--", so nothing after it is read as an option either.
+void a_host_is_never_an_ssh_option() {
+    std::string why;
+    CHECK(sshHostUsable("studio", &why) && sshHostUsable("me@mac.tail-net.ts.net", &why) && sshHostUsable("[::1]", &why));
+    for (const char* bad : {"", "-oProxyCommand=x", "-G", "a b", "a\tb", "a\nb", "a\x7f"}) {
+        CHECK(!sshHostUsable(bad, &why));
+        CHECK(!why.empty());
+    }
+    int runs = 0;
+    auto run = [&](const Command&, int) {
+        ++runs;
+        return result(CommandResult::End::Exited, 0, "hostname 127.0.0.1\n", "");
+    };
+    Bootstrap b;
+    b.host = "-oProxyCommand=x";
+    std::string ip;
+    Connect connect;
+    CHECK(!resolveHost(b, run, &ip, &why));
+    CHECK(!bootstrap(b, run, &connect, &why));
+    CHECK(runs == 0);
+    CHECK(why.find("cannot start with -") != std::string::npos);
 }
 
 // The server's paths: --dir moves its own files, never the logins, which stay under HOME where the drivers read them
@@ -310,6 +334,7 @@ const Case kCases[] = {
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
+    {"a_host_is_never_an_ssh_option", a_host_is_never_an_ssh_option},
     {"server_logins_stay_under_home", server_logins_stay_under_home},
 };
 
