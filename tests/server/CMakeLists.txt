@@ -14,6 +14,11 @@
 
 set(warnings ${NEXUS_WARNINGS})
 
+# The state cursor's walk (models/GreyCursorTrace.tla): the supervisor, what the window holds and how it draws it.
+add_executable(grey_cursor_walk grey_cursor_walk.cpp)
+target_link_libraries(grey_cursor_walk PRIVATE nexus_supervisor)
+target_compile_options(grey_cursor_walk PRIVATE ${warnings})
+
 add_executable(supervisor_walk supervisor_walk.cpp)
 target_link_libraries(supervisor_walk PRIVATE nexus_supervisor)
 target_include_directories(supervisor_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
@@ -100,7 +105,7 @@ if(NOT WIN32)
     add_dependencies(drivers_functional nexus_fake_driver)
 endif()
 
-add_dependencies(model_checks supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
+add_dependencies(model_checks grey_cursor_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
 foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue shutdown restart continuation settings account place limit activity
@@ -1008,3 +1013,15 @@ target_compile_options(goals_test PRIVATE ${warnings})
 add_test(NAME server_unit_goals COMMAND goals_test)
 set_tests_properties(server_unit_goals PROPERTIES LABELS unit TIMEOUT 30)
 add_dependencies(model_checks goals_test)
+
+# GreyCursorTrace.tla: the real state cursor (Supervisor::shownActivity, sync::cursorFrom, cursorLook) checked against
+# GreyCursor.tla on four seeds, and the walks of the two ways it was broken rejected (a deadlock: no step of the spec,
+# or an activity or look not the spec's): held work shown idle after a restart, and Lost drawn as the idle grey.
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_grey_cursor_trace_seed_${seed} GreyCursorTrace GreyCursorTrace.cfg pass
+             SIMPLEWALK grey_cursor_walk DATA GreyCursorTraceData SEED ${seed} STEPS 1000)
+endforeach()
+tlc_test(tlc_grey_cursor_trace_faulty_limit_idle_rejected GreyCursorTrace GreyCursorTrace.cfg deadlock
+         SIMPLEWALK grey_cursor_walk DATA GreyCursorTraceData SEED 1 STEPS 1000 FAULTY limit-idle)
+tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCursorTrace.cfg deadlock
+         SIMPLEWALK grey_cursor_walk DATA GreyCursorTraceData SEED 1 STEPS 1000 FAULTY lost-solid)

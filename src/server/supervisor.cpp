@@ -364,6 +364,11 @@ sync::Activity Supervisor::activity() const {
     return sync::Activity::Idle;
 }
 
+sync::Activity Supervisor::shownActivity() const {
+    const sync::Activity a = activity();
+    return a == sync::Activity::Idle && turnErrored_ ? sync::Activity::Down : a;
+}
+
 std::optional<Millis> Supervisor::deadline() const {
     return deadline_;
 }

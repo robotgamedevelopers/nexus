@@ -322,6 +322,10 @@ public:
     // nothing running, nothing waiting and nothing queued that will be taken: the AI is waiting for the person.
     sync::Activity activity() const;
 
+    // What the window shows (Drivers::showOpen): activity(), but Down while idle after a turn that ended in an error the
+    // driver reported (turnErrored), until the next turn opens (models/GreyCursor.tla ActivityIn).
+    sync::Activity shownActivity() const;
+
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has
     // settled, and which kinds the driver alive named.
