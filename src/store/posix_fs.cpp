@@ -470,11 +470,24 @@ public:
         if (d == nullptr) {
             return os_error("opendir", dir);
         }
-        while (dirent* e = ::readdir(d)) {
+        // readdir ends the list with null both at its end and on an error, told apart only by errno: a list cut short
+        // by an error is refused, never taken for the whole directory.
+        for (;;) {
+            errno = 0;
+            dirent* e = ::readdir(d);
+            if (e == nullptr) {
+                break;
+            }
             std::string n = e->d_name;
             if (n != "." && n != "..") {
                 names.push_back(n);
             }
+        }
+        if (errno != 0) {
+            const Status failed = os_error("readdir", dir);
+            ::closedir(d);
+            names.clear();
+            return failed;
         }
         ::closedir(d);
         return Status::ok();

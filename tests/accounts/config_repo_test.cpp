@@ -474,6 +474,22 @@ int main(int argc, char** argv) {
         CHECK(!lost.committed(&got, &said, false) && has(said, "looking for accounts.json at HEAD failed"));
     }
 
+    // A file is written through a temporary file made new beside it: one left at that name, here a symbolic link to a
+    // file elsewhere, is removed, never written through or put in the file's place.
+    {
+        const std::string ldir = work + "/linked-config";
+        const std::string victim = work + "/victim";
+        std::filesystem::create_directories(ldir);
+        spit(victim, "kept as it is\n");
+        std::filesystem::create_symlink(victim, ldir + "/.gitignore.tmp");
+        ConfigRepo linked(ldir);
+        CHECK(linked.open(&why));
+        CHECK(slurp(victim) == "kept as it is\n");
+        CHECK(!std::filesystem::is_symlink(ldir + "/.gitignore"));
+        CHECK(slurp(ldir + "/.gitignore").find("!accounts.json") != std::string::npos);
+        CHECK(!std::filesystem::exists(std::filesystem::symlink_status(ldir + "/.gitignore.tmp")));
+    }
+
     // Durable: every object, ref and index git writes for the repository is synced before git returns.
     CHECK(runGit(dir, {"config", "core.fsync"}).out == "all\n");
     CHECK(runGit(dir, {"config", "core.fsyncMethod"}).out == "fsync\n");

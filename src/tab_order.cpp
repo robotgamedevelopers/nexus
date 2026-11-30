@@ -908,7 +908,22 @@ bool readWhole(const std::string& path, std::string* text, bool* exists, std::st
     return true;
 }
 
-// `text` into `path` whole: a file beside it, 0600, written and synced, then renamed over it.
+// fsync, and on macOS F_FULLFSYNC, which also flushes the drive's cache (plain fsync there does not); a filesystem
+// without it gets fsync, the most it offers.
+bool syncToDisk(int fd) {
+#ifdef F_FULLFSYNC
+    if (::fcntl(fd, F_FULLFSYNC) == 0) {
+        return true;
+    }
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY) {
+        return false;
+    }
+#endif
+    return ::fsync(fd) == 0;
+}
+
+// `text` into `path` whole: a file beside it, 0600, written and synced, renamed over it, then its directory synced,
+// so that the new name survives a power loss as the bytes do.
 bool writeWhole(const std::string& path, const std::string& text, std::string* error) {
     const std::string temp = path + "." + std::to_string(static_cast<long>(::getpid())) + ".tmp";
     const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -930,7 +945,7 @@ bool writeWhole(const std::string& path, const std::string& text, std::string* e
         }
         done += static_cast<std::size_t>(n);
     }
-    if (::fchmod(fd, 0600) != 0 || ::fsync(fd) != 0) {
+    if (::fchmod(fd, 0600) != 0 || !syncToDisk(fd)) {
         *error = std::strerror(errno);
         ::close(fd);
         ::unlink(temp.c_str());
@@ -942,6 +957,18 @@ bool writeWhole(const std::string& path, const std::string& text, std::string* e
         ::unlink(temp.c_str());
         return false;
     }
+    const std::size_t slash = path.rfind('/');
+    const std::string parent = slash == std::string::npos ? std::string(".") :
+        slash == 0 ? std::string("/") : path.substr(0, slash);
+    const int dir = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0 || !syncToDisk(dir)) {
+        *error = "its directory " + parent + " cannot be synced (" + std::strerror(errno) + ")";
+        if (dir >= 0) {
+            ::close(dir);
+        }
+        return false;
+    }
+    ::close(dir);
     return true;
 }
 

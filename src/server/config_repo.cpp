@@ -45,7 +45,7 @@ std::string errnoText(const std::string& what) {
 bool readFile(const std::string& path, std::string* out, bool* exists, std::string* why) {
     out->clear();
     *exists = false;
-    const int fd = ::open(path.c_str(), O_RDONLY);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             return true;
@@ -96,10 +96,16 @@ bool syncToDisk(int fd) {
 }
 
 // Writes `text` to `path` atomically and durably, mode 0600: a temporary file beside it, synced to the disk, renamed
-// over it, and the directory synced so that the new name survives a power loss.
+// over it, and the directory synced so that the new name survives a power loss. The temporary file is always made new:
+// whatever stands at its name (one left by a crash, or a symbolic link) is removed first, never written through, and
+// git, started after, never inherits it.
 bool writeAtomic(const std::string& path, const std::string& text, std::string* why) {
     const std::string tmp = path + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (::unlink(tmp.c_str()) != 0 && errno != ENOENT) {
+        *why = errnoText("cannot remove " + tmp);
+        return false;
+    }
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         *why = errnoText("cannot write " + tmp);
         return false;
@@ -129,7 +135,7 @@ bool writeAtomic(const std::string& path, const std::string& text, std::string* 
         return false;
     }
     const std::string parent = parentOf(path);
-    const int dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
+    const int dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0 || !syncToDisk(dfd)) {
         *why = errnoText("cannot sync " + parent + " after writing " + path);
         if (dfd >= 0) {
