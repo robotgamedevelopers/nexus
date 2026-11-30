@@ -2049,6 +2049,20 @@ void testContinuation() {
     limit.code = ErrorCode::ModelLimit;
     CHECK(!choice.message(limit, kStart).usageLimit);
     CHECK(choice.state().modelLimitPending && !choice.awaitingRotation());
+    // Interrupted work waiting on the person's choice is never grey (Idle: stopped, nothing pending), with a prompt
+    // waiting behind it or not, and after a restart, when the turn's error is no longer held (GreyCursor.tla
+    // IdleMeansStopped).
+    CHECK(choice.activity() == sync::Activity::Down);
+    {
+        Supervisor probe = choice;
+        probe.prompt("and then this", kStart);
+        CHECK(probe.state().waiting.size() == 1 && probe.activity() == sync::Activity::Down);
+        Supervisor after(c, probe.state(), kStart, &o);
+        CHECK(!after.turnErrored() && after.state().modelLimitPending && after.activity() == sync::Activity::Down);
+        // The person's stop ends the interrupted work: the prompt behind it goes on, so it is busy, never grey.
+        probe.stop(kStart);
+        CHECK(!probe.state().modelLimitPending && probe.activity() == sync::Activity::Busy);
+    }
     auto selected = choice.state();
     selected.modelLimitPending = false;
     selected.exhaustedAccounts.clear();
