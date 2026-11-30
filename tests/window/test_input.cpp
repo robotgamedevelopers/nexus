@@ -5186,11 +5186,75 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     CHECK(uiFormat("{account} / {value}", {{"account", "{value}"}, {"value", "safe"}}) == "{value} / safe");
 }
 
+// The header's separator is one line, the same across the window's whole width: under the tabs, under the clock and
+// over the conversation panel once its history overflows and it meets the divider (Glenn, 2026-11-29: "There appears
+// to be some extra line thickness under the time. Not wanted."). The window is drawn at 2x as the window draws it
+// (offscreen.h) and the rows around the divider are read back: each whole row of the divider
+// is one colour from edge to edge, and each whole row just below the divider matches, at every column, the
+// row a little further down (the panel's sides run through both; no rule runs across). With `png`, the drawing is
+// written there to look at.
+void headerSeparatorIsOneUniformLine(const char* png) {
+    Harness h({AIInfo{"alex", "m1"}});
+    h.view.calendar = {0, 29, 11, 2026, 22, 34, 0, true};
+    for (int i = 0; i < 80; ++i)
+        h.model.append(0, Entry{EntryKind::AI, "line " + std::to_string(i)});
+    h.frame();
+    const float ratio = 2;
+    OffscreenFrame shot(h.view, h.fonts, h.extent, ratio, false);
+    for (int i = 0; i < 2; ++i) shot.frame();
+    // History from its top, so that no text stands by the divider.
+    prLayoutNodeSetScroll(prUiTree(shot.ui()), h.view.transcript, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(0)});
+    for (int i = 0; i < 3; ++i) shot.frame();
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    const auto bounds = [&](PrLayoutNode node) {
+        return prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+    };
+    CHECK(h.view.headerHeight > 0);
+    // History overflows: the panel meets the divider, its top edge under the divider's last row.
+    CHECK(std::abs(bounds(h.view.transcript).top - (h.view.headerHeight - h.look.ui.output_border_width)) < 0.01f);
+    std::vector<uint8_t> bytes;
+    CHECK(shot.pixels(bytes, false));
+    if (png != nullptr) CHECK(shot.write(png, false));
+    const PrUVec2 size{uint32_t(h.extent.x * ratio), uint32_t(h.extent.y * ratio)};
+    if (bytes.size() != size_t(size.x) * size.y * 4) return;
+    const auto pixel = [&](uint32_t x, uint32_t y) {
+        const uint8_t* p = &bytes[(size_t(y) * size.x + x) * 4];
+        return uint32_t(p[0]) << 16 | uint32_t(p[1]) << 8 | p[2];
+    };
+    // The divider's whole rows, where the tab strip's own rule lies too.
+    const auto first = uint32_t(std::ceil((h.view.headerHeight - h.look.ui.tab_divider_height) * ratio));
+    const auto last = uint32_t(std::floor(h.view.headerHeight * ratio));
+    for (uint32_t y = first; y < last; ++y) {
+        uint32_t odd = size.x;
+        for (uint32_t x = 1; x < size.x && odd == size.x; ++x)
+            if (pixel(x, y) != pixel(0, y)) odd = x;
+        if (odd != size.x)
+            std::fprintf(stderr, "header row %u: #%06x at x 0 but #%06x at x %u\n", y, pixel(0, y), pixel(odd, y), odd);
+        CHECK(odd == size.x);
+    }
+    // Below the divider: no rule across, only what the rows further down show at the same column.
+    const uint32_t below = uint32_t(6 * ratio);
+    const auto under = uint32_t(std::ceil(h.view.headerHeight * ratio));
+    for (uint32_t y = under; y < under + uint32_t(3 * ratio); ++y) {
+        uint32_t odd = size.x;
+        for (uint32_t x = 0; x < size.x && odd == size.x; ++x)
+            if (pixel(x, y) != pixel(x, y + below)) odd = x;
+        if (odd != size.x)
+            std::fprintf(stderr, "row %u under the divider: #%06x at x %u but #%06x %u rows lower\n", y, pixel(odd, y), odd,
+                pixel(odd, y + below), below);
+        CHECK(odd == size.x);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
+    if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
+        headerSeparatorIsOneUniformLine(argc == 3 ? argv[2] : nullptr);
+        return failures ? 1 : 0;
+    }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }

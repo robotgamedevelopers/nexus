@@ -112,6 +112,11 @@ void OffscreenFrame::frame(const std::function<void(double, const PrAppDisplay&)
 }
 
 bool OffscreenFrame::write(const char* path, bool stripes) {
+    std::vector<uint8_t> bytes;
+    return pixels(bytes, stripes) && writePng(bytes, {uint32_t(extent_.x * ratio_), uint32_t(extent_.y * ratio_)}, path);
+}
+
+bool OffscreenFrame::pixels(std::vector<uint8_t>& bytes, bool stripes) {
     const PrLayoutScene* scene = prLayoutTreeScene(tree_);
     std::vector<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(tree_, scene, nullptr, 0));
     prLayoutSceneScrolls(tree_, scene, scrolls.data(), uint32_t(scrolls.size()));
@@ -134,25 +139,25 @@ bool OffscreenFrame::write(const char* path, bool stripes) {
     prDrawListPopTransform(list);
     prLayoutSceneRelease(scene);
 
-    bool written = false;
+    bool rendered = false;
     PrGpuDevice* device = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
     PrDrawRenderer* renderer = nullptr;
     if (!device || prDrawRendererCreate(PrDrawRendererBackend_Cpu, device, nullptr, &renderer) != PrStatus_Ok) {
         std::fprintf(stderr, "nexus: no GPU device or renderer for the screenshot\n");
     } else {
         PrUVec2 size{uint32_t(extent_.x * ratio_), uint32_t(extent_.y * ratio_)};
-        std::vector<uint8_t> bytes(size_t(size.x) * size.y * 4, 0);
+        bytes.assign(size_t(size.x) * size.y * 4, 0);
         PrPixels pixels{bytes.data(), size_t(size.x) * 4, size};
         PrStatus status = prDrawRendererRenderPixels(renderer, list, pixels, PrPixelFormat_Rgba8);
         if (status != PrStatus_Ok)
             std::fprintf(stderr, "nexus: rendering the screenshot failed (status %d)\n", int(status));
         else
-            written = writePng(bytes, size, path);
+            rendered = true;
     }
     prDrawRendererDestroy(renderer);
     prGpuDeviceDestroy(device);
     prDrawListRelease(list);
-    return written;
+    return rendered;
 }
 
 } // namespace nexus
