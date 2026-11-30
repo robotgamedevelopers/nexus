@@ -286,6 +286,12 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     if (action.kind == ActionKind::View)
         return viewAction(action, why, client);
+    if (action.kind == ActionKind::TakeQueue) {
+        const StoredSession* session = store_.find(action.session);
+        if (session == nullptr)
+            return counted(action, "no session " + std::to_string(action.session) + ": nothing is taken", why, client);
+        return takeQueueAction(action, *session, why, client);
+    }
     if (action.kind >= ActionKind::AddAccount) {
         return accountAction(action, why, client);
     }
@@ -301,8 +307,6 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     if (isSet(action.kind)) {
         return set(action, why, client);
     }
-    if (action.kind == ActionKind::TakeQueue)
-        return takeQueueAction(action, *session, why, client);
     return applyMessage(action, *session, why, client);
 }
 

@@ -357,11 +357,11 @@ tlc_test(tlc_supervisor_trace_faulty_remove_rejected SupervisorTrace SupervisorT
 tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY unknown)
 
-# An empty Enter with prompts queued (models/TakeQueue.tla): the spec on four prompts and one driver exit, every
-# property; a reversed witness each for an Enter that drops the queue, one that opens the joined turn before the stopped
-# turn's done (two turns open), and a take after it that takes one prompt, not the queue; the code's walks
-# (take_queue_walk: the supervisor and the shipped server policy) checked against the spec, and a walk that reads the
-# Enter as a plain stop rejected.
+# An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts and two driver exits (25,167
+# states, 1 s), every property; a reversed witness each for an Enter that drops the queue, one that opens the joined
+# turn before the stopped turn's done (two turns open), and a take after it that takes one prompt, not the queue; the
+# code's walks (take_queue_walk: the supervisor and the shipped server policy) checked against the spec, and a walk
+# that reads the Enter as a plain stop rejected.
 tlc_test(tlc_take_queue TakeQueue TakeQueue.cfg pass)
 foreach(witness Drop:invariant:QueuedOnceInOrder NoStop:invariant:OneTurn Single:action:JoinTakesAll)
     string(REPLACE ":" ";" parts "${witness}")
