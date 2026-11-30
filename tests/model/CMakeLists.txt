@@ -26,8 +26,13 @@ add_executable(attachments_test attachments_test.cpp)
 target_link_libraries(attachments_test PRIVATE nexus_model)
 target_compile_options(attachments_test PRIVATE ${warnings})
 
+# The prompt's rendered quotes (src/prompt_quotes.h): what shows, and edits, arrows and copies treating a quote as one unit.
+add_executable(prompt_quotes_test prompt_quotes_test.cpp)
+target_link_libraries(prompt_quotes_test PRIVATE nexus_model)
+target_compile_options(prompt_quotes_test PRIVATE ${warnings})
+
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
-add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test)
+add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
 # (tlc_test below) and so no walks (NEXUS_SERVER_PARTS in CMakeLists.txt).
@@ -123,6 +128,8 @@ add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
 set_tests_properties(attachments_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME prompt_quotes_unit COMMAND prompt_quotes_test)
+set_tests_properties(prompt_quotes_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 # What an image's bytes are, and the window's record of the images replies name (src/image_check.h, src/reply_images.h).
 add_executable(reply_images_test reply_images_test.cpp)

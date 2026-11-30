@@ -242,6 +242,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `submit` | `"Enter"` |
 | `queue` | `"Command+Enter"` |
 | `paste` | `"Command+V"` |
+| `copy` | `"Command+C"`: in the prompt, a selection holding a quote copies as its Markdown (`> ` lines) |
+| `cut` | `"Command+X"`: the same, and the quote goes whole |
 | `remove_attachment` | `"Backspace"` |
 | `confirm` | `"Enter"` |
 | `dismiss` | `"Escape"` |
@@ -366,7 +368,7 @@ lists them. Every one uses Command, as the overlay's keys do.
 
 | Config | Shipped keys | What it does |
 |---|---|---|
-| `output_selection_keys` | `Shift+ArrowUp` / `Shift+ArrowDown` / `Escape` / `Enter` | With an AI output selection: extend, dismiss, and `quote`: the selection goes into the prompt at its caret as a Markdown quote (`> ` lines) followed by two line feeds, the prompt takes the focus with the caret after it, and nothing is sent. A double-click no longer makes this selection: it quotes the double-clicked paragraph straight to the end of the draft the same way (Glenn, 2026-11-29; AGENTS.md, AI tabs). The sent message draws the quote in its own outlined box (`quote_style`). |
+| `output_selection_keys` | `Shift+ArrowUp` / `Shift+ArrowDown` / `Escape` / `Enter` | With an AI output selection: extend, dismiss, and `quote`: the selection goes into the prompt at its caret as a Markdown quote (`> ` lines) followed by two line feeds, the prompt takes the focus with the caret after it, and nothing is sent. A double-click no longer makes this selection: it quotes the double-clicked paragraph straight to the end of the draft the same way (Glenn, 2026-11-29; AGENTS.md, AI tabs). The prompt shows each quote rendered, its lines muted beside a bar in the quote box's ink and width (`quote_style`), and treats it as one unit: Backspace or Delete beside it removes all of it, the arrows step over it, a selection holds it whole or not at all, and a copy or cut of it is its Markdown (`ui_keys` `copy`, `cut`); what is sent is the Markdown. The sent message draws the quote in its own outlined box (`quote_style`). |
 | `copy_message_keys` | `Command+Shift+C` | Copies the message holding the output selection, or the newest reply, as its Markdown source (a bus message's body without its sender line). |
 | `find_keys` | `Command+F` (`open`), `Command+G` (`next`), `Command+Shift+G` (`previous`) | Opens the find bar over this tab's transcript and focuses its field; the stepping keys are taken only while it is open. |
 | `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
