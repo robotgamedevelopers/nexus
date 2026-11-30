@@ -52,6 +52,10 @@ int main() {
     if (window.surface.ui.scanner_decay_seconds != 0.7f)
         std::fprintf(stderr, "scanner_decay_seconds: %.2f, expected 0.70\n", double(window.surface.ui.scanner_decay_seconds));
     CHECK(window.surface.ui.scanner_decay_seconds == 0.7f);
+    // The compact header (t-compact-header): the strip is six points shorter than 3.1 body sizes (86.8), the pills'
+    // own height (1.75 tab sizes) unchanged.
+    CHECK(window.surface.tabs.height == 80.8f);
+    CHECK(window.surface.tabs.tabHeight == 1.75f * 26);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

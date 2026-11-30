@@ -159,6 +159,7 @@
   },
   "tab_style": {
     "fill": "#000000",
+    "height": 80.8,
     "ink": "#999999",
     "opacity": 1,
     "reserve_width": true,

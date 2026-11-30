@@ -26,7 +26,8 @@ constexpr float kTerminalSize = 21;    // a terminal tab's monospaced cells (not
 constexpr float kU = kBodySize;
 constexpr float kLinePitch = 1.42f * kU;      // 31 capture px between body lines
 constexpr float kGap = 1.6f * kU;             // between transcript entries
-constexpr float kStripHeight = 3.1f * kU;     // the tab row, where the reference has its title bar
+constexpr float kStripHeight = 3.1f * kU - 6;  // the tab row, where the reference has its title bar; six points
+                                               // shorter than 3.1 u (t-compact-header), the tabs' own height unchanged
 constexpr float kBubblePadX = 1.07f * kU;
 constexpr float kBubblePadY = 0.75f * kU;
 constexpr float kBubbleRadius = 0.9f * kU;
