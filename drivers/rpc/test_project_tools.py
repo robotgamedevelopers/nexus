@@ -269,6 +269,39 @@ class ProjectTests(unittest.TestCase):
 
 
 class NativeBus(unittest.IsolatedAsyncioTestCase):
+    async def test_a_native_send_takes_every_recipient_its_schema_names(self):
+        # The driver's own check (Turn.send_mail) takes the recipients the tool's schema names: an AI of this Nexus,
+        # also as nexus/<name>, and an AI outside Nexus, names through 128 bytes; the server decides which it is.
+        import re
+        from nexus_rpc import bus_tool
+        from nexus_rpc.driver import Turn
+
+        sent = []
+
+        class Fake:
+            async def mail_request(self, kind, args, result):
+                sent.append((kind, args))
+                return result("receipt")
+
+        message = {"to": "rowan", "subject": "Review", "body": "Ready?"}
+        for to in ("rowan", "nexus/rowan", "a" * 128, "nexus/" + "a" * 128, "Emma.G_2-x"):
+            sent.clear()
+            answer = await Turn.send_mail(Fake(), {**message, "to": to})
+            self.assertFalse(answer["isError"], to)
+            self.assertEqual(sent, [("bus-send", {**message, "to": to})])
+            self.assertIsNotNone(re.fullmatch(bus_tool.NATIVE_SCHEMA["properties"]["to"]["pattern"], to), to)
+        for bad in ({"to": "a/b"}, {"to": "nexus/"}, {"to": "nexus/a/b"}, {"to": "/rowan"}, {"to": "rowan/"},
+                    {"to": "a" * 129}, {"to": "-rowan"}, {"to": ""}, {"to": 3}, {"reply_to": "1796003958742-0"},
+                    {"subject": "two\nlines"}, {"subject": " "}, {"subject": "x" * 4097}, {"body": None}, {"extra": "x"}):
+            sent.clear()
+            answer = await Turn.send_mail(Fake(), {**message, **bad})
+            self.assertTrue(answer["isError"], bad)
+            self.assertEqual(sent, [])
+        native = {**message, "reply_to": "nx-2-" + "a" * 32}
+        sent.clear()
+        self.assertFalse((await Turn.send_mail(Fake(), native))["isError"])
+        self.assertEqual(sent, [("bus-send", native)])
+
     async def test_conversation_mcp_lists_only_its_mail_tool_and_returns_the_receipt(self):
         import asyncio
         import json
