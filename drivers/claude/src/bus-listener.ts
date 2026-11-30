@@ -4,12 +4,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { kSocketRoot } from './git-grant.js';
 
 export function busListener(ai: string, address: string) {
     if (process.platform !== 'darwin' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(ai) ||
         !/^127\.0\.0\.1:[1-9][0-9]{0,4}$/u.test(address) || Number(address.split(':')[1]) > 65535)
         throw new Error('Invalid message bus listener grant');
-    const directory = mkdtempSync('/private/tmp/nexus-bus-');
+    const directory = mkdtempSync(kSocketRoot + '/nexus-bus-');
     const path = join(directory, 'listen');
     let occupied = false;
     const listener = createServer(socket => {

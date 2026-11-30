@@ -151,7 +151,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             raise ValueError("Choose a temporary directory separate from the protected directories.")
         access[str(tmp)] = "write"
     # The person's temporary directory, as Codex's own workspace-write grants it: macOS mktemp writes there whatever
-    # TMPDIR says (measured 2026-11-29), and scripts call it. /tmp, where the drivers' sockets live, stays read-only.
+    # TMPDIR says (measured 2026-11-29), and scripts call it. /tmp stays read-only.
     user_tmp = user_temp_dir()
     # A protected directory inside it stays unreachable: the more specific "none" below wins.
     if user_tmp and not any(user_tmp.is_relative_to(p) for p in resolved):

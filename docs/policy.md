@@ -294,6 +294,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
   fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it.
 
+The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
+MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
+session's socket or reach it through a grant, and each sandbox is allowed its own sockets by name.
+
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
   (the whole disk). A limited AI keeps `:minimal` and its own directory.
