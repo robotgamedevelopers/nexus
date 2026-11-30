@@ -478,13 +478,18 @@ bool BusListeners::serve(const Accept& accept) {
         std::string failure;
         if (hook->pid > 0) {
             hook->drainStatus(name, report_);
-            if (!hook->started() && hook->refused) {
+            // One look at the hook's process per pass. Two looks let the hook exit between them: a hook told Retry
+            // exits by design, and its exit, seen by the second look but not the first, was reported as a failure
+            // ("hook exited") and restarted on the failure's 2 s, not the refusal's backoff (CI, 2026-11-30: three
+            // runs of bus_listener_functional, macOS and Linux).
+            const bool running = runningCheck_ ? runningCheck_(hook->pid, hook->started()) : hook->started();
+            if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;
                 hook->retryAt = Clock::now() + refusedRetry(++hook->refusals);
                 continue;
             }
-            if (!hook->started()) failure = "hook exited; check the Redis endpoint, bus credentials and inbox ownership";
+            if (!running) failure = "hook exited; check the Redis endpoint, bus credentials and inbox ownership";
         } else if (Clock::now() >= hook->retryAt) {
             failure = hook->start(home_, self_, name, launcher_);
         }

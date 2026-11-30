@@ -8,6 +8,7 @@
 #include <memory>
 #include <poll.h>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 namespace nexus::server {
@@ -44,6 +45,9 @@ public:
     void release();
     // A test seam: the release wait (5 s unless set).
     void setReleaseWait(std::chrono::steady_clock::duration wait) { releaseWait_ = wait; }
+    // A test seam: serve's look at whether a hook's process still runs, given waitid's answer, which the check may
+    // replace (a test's: an exit seen a moment late, as when the hook exits just after a look).
+    void setRunningCheck(std::function<bool(pid_t, bool)> check) { runningCheck_ = std::move(check); }
 
 private:
     struct Hook;
@@ -52,6 +56,7 @@ private:
     std::map<std::string, std::unique_ptr<Hook>> hooks_;
     std::vector<std::unique_ptr<Hook>> stopping_;
     std::chrono::steady_clock::duration releaseWait_;
+    std::function<bool(pid_t, bool)> runningCheck_;
     void reapStopped();
 };
 
