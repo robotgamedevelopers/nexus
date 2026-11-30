@@ -217,7 +217,7 @@ func (s *scratch) coordinator() {
 	s.must("hook", "--as", "carol", "--role", "coordinator")
 	s.must("start", "--reason", "scratch", "--as", "carol")
 	s.must("identity", "--name", "scratch", "--email", "scratch@sprint.test", "--reason", "scratch", "--as", "carol")
-	body := s.must("policy", "show", "--as", "carol")
+	body := s.must("policy", "show", "default", "--as", "carol")
 	bench := `return {"bench": {"flash": "m/m", "pro": "m/m", "heavy": "m/m", "frontier": "m/m"}`
 	if edited := strings.Replace(body, `return {"bench": {}`, bench, 1); edited != body {
 		body = edited
