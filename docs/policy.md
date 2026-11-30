@@ -367,6 +367,44 @@ aligns left." and "All stuff from the human aligns right!").
 The window tests check both edges for every entry kind, at two zooms, and that the edges do not move from one frame to
 the next (`transcriptEdgesAreShared`, tests/window/test_input.cpp).
 
+#### Hide mode
+
+Command-H toggles hide mode (Glenn, 2026-11-30: "Can you please implement a mode where I can toggle hide for all
+non-AI responses", "if I go cmd-h", "Hide all the AI notes from other AIs", "Make hide the default."). With it on, an
+AI's transcript shows only what that AI wrote as prose and what the person wrote. Everything else is hidden:
+
+- tool lines: command blocks (`$ ssh ...`), every other tool call and what it shows;
+- notices: wakes when the AI's agents finish, and every other line nexus or the server writes;
+- messages from other AIs: bus messages (cards, notes and replies relayed into the conversation, shown as "message
+  from <sender>"), whoever sent them.
+
+The working strip and the prompt stay. With it off, every entry shows as it always has, under `show_tools`,
+`show_notices` and `hidden_notice_fragments` above.
+
+- **One setting for every AI's tab,** on by default: a window with nothing saved starts with it on. Each change is
+  saved at once to `hide-mode.txt` in the window's home, `~/.nexus/client` ("nexus hide mode 1", then `hide` or
+  `show`), and a launch starts in the mode last chosen. A file that cannot be read is named in a warning and leaves the
+  mode on. `nexus --screenshot --state` draws every entry.
+- **One reply reads as one.** Where only hidden entries stand between two of the AI's texts, the second stands a
+  paragraph's gap under the first (the gap between paragraphs of one message, `ui_style.line_pitch`), not an entry's,
+  so the two read as one reply, with no empty box between them; the AI's text still growing follows on the same way.
+- **The view stays put.** A transcript scrolled up keeps the entry at the top of its view where it was, as far into
+  it as it was; where that entry is hidden in the new mode, the first entry after it that shows takes its place at the
+  top. A transcript at its end stays at its end. Every AI's tab changes at once, each keeping its own place. The first
+  frame after the key is already the settled frame: nothing flickers or settles in the frames after it.
+- **The edges, quoting and selection hold in both modes.** The AI's text keeps the one left edge and the person's
+  messages the right edge (above); a double-click quotes, and the find bar finds only what shows.
+- **The key.** `hide_mode_keys` in the client's config lists its chords (default `["Command+H"]`; `[]` unbinds it),
+  on every tab. On macOS the application menu's Hide loses its Command-H, so the key toggles the mode and never hides
+  nexus; Hide stays in the menu with no key, and Hide Others keeps Command-Option-H (`releaseHideKey`,
+  src/key_forward.h). `/help` lists the key.
+
+The window tests check the kinds kept (`hideModeKeepsOnlyProseKinds`), the key, both modes' edges, quoting and the
+one-reply gap (`commandHTogglesHideMode`), the place kept (`hideModeKeepsTheTopEntryInPlace`), still frames drawn
+offscreen at the end and scrolled up (`hideModeChangesWithoutFlicker`), the saved file (`hideModeIsKeptAndDefaultsOn`)
+and the key through AppKit (`window_functional_key_forward`). `nexus_input_tests --hide-shot DIR` draws one transcript
+in both modes to DIR/hide-off.png and DIR/hide-on.png.
+
 `tool_inks` maps exact tool names to `#RRGGBB` colors, overriding `command_ink` for those tools. The shipped profile
 uses dark purple (`#aa79dd`) for Edit, MultiEdit, Write, apply_patch and ApplyPatch; shell commands remain orange.
 

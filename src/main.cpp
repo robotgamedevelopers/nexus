@@ -650,6 +650,8 @@ bool open(void* context, PrStudioWindow* window) {
             a.view.forwardedChords.emplace_back(PrAppKey_Escape, modifiers);
             if (a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
         });
+    // Command-H is hide mode's key, never the app's Hide (key_forward.h releaseHideKey).
+    releaseHideKey();
 #endif
     const auto power = prAppPower(prStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;
@@ -1446,6 +1448,7 @@ int main(int argc, char** argv) {
     static TabOrderStore terminalStore;
     static TabOrderStore selection;
     static TabOrderStore scale;
+    static TabOrderStore hideStore;
     static KeptDraftsStore keptDrafts;
     std::vector<std::string> savedOrder;
     sync::KeptDrafts kept;
@@ -1455,6 +1458,7 @@ int main(int argc, char** argv) {
         terminalStore = writer.wrap(fileTerminalsStore());
         selection = writer.wrap(fileSelectedTabStore());
         scale = writer.wrap(fileTextScaleStore());
+        hideStore = writer.wrap(fileHideModeStore());
         keptDrafts = writer.wrap(fileKeptDraftsStore());
         std::string orderWarning;
         savedOrder = loadTabOrderNames(order, &orderWarning);
@@ -1669,6 +1673,17 @@ int main(int argc, char** argv) {
         a.view.scaled = [&a] {
             std::string error;
             if (!saveTextScale(scale, a.look.textSteps, &error))
+                std::fprintf(stderr, "nexus: %s\n", error.c_str());
+        };
+        // Hide mode (Command-H, docs/policy.md "Hide mode"): on unless the person last turned it off, and each change
+        // saved as it is made. A screenshot shows every entry and saves nothing.
+        std::string hideWarning;
+        a.view.hideMode = loadHideMode(hideStore, &hideWarning);
+        if (!hideWarning.empty())
+            std::fprintf(stderr, "nexus: %s\n", hideWarning.c_str());
+        a.view.hideModeChanged = [&a] {
+            std::string error;
+            if (!saveHideMode(hideStore, a.view.hideMode, &error))
                 std::fprintf(stderr, "nexus: %s\n", error.c_str());
         };
     }

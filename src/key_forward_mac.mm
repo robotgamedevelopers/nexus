@@ -27,6 +27,27 @@ void* forwardCommandEscape(void* view, std::function<void(unsigned modifiers)> d
     return (__bridge_retained void*)monitor;
 }
 
+namespace {
+
+int releaseHideKey(NSMenu* menu) {
+    int changed = 0;
+    for (NSMenuItem* item in menu.itemArray) {
+        if (item.action == @selector(hide:) && item.keyEquivalent.length != 0) {
+            item.keyEquivalent = @"";
+            item.keyEquivalentModifierMask = 0;
+            ++changed;
+        }
+        if (item.submenu != nil) changed += releaseHideKey(item.submenu);
+    }
+    return changed;
+}
+
+} // namespace
+
+int releaseHideKey() {
+    return NSApp.mainMenu != nil ? releaseHideKey(NSApp.mainMenu) : 0;
+}
+
 void stopForwarding(void* monitor) {
     if (monitor == nullptr) return;
     id held = (__bridge_transfer id)monitor;
