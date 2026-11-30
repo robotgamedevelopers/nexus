@@ -57,6 +57,41 @@ class GrokPermission(unittest.TestCase):
         self.assertEqual(permission(params, "s", {COMMAND}), cancelled)
 
 
+    @staticmethod
+    def grok_task(session, subagent_type=None):
+        """Grok 1.0.88's session/request_permission before its task tool starts a sub-agent, as it sends it."""
+        raw = {"variant": "Task", "prompt": "Run hostname with project_shell and report it.",
+               "description": "hostname probe", "run_in_background": False, "task_id": None}
+        if subagent_type is not None:
+            raw["subagent_type"] = subagent_type
+        return {"sessionId": session, "options": OPTIONS[1:], "toolCall": {
+            "toolCallId": "call-5", "kind": "other", "title": "hostname probe", "rawInput": raw,
+            "_meta": {"x.ai/tool": {"version": 1, "name": "task", "kind": "task", "namespace": "grok_build",
+                                    "label": "Subagent", "read_only": False}, "x.ai/requestingSessionId": session}}}
+
+    def test_a_worker_sub_agent_is_allowed_once(self):
+        self.assertEqual(permission(self.grok_task("s", grok_account.WORKER), "s", {COMMAND}),
+                         {"outcome": "selected", "optionId": "allow-once"})
+
+    def test_a_sub_agent_of_any_other_type_is_rejected(self):
+        # An omitted type starts Grok's general-purpose agent, which has every built-in tool.
+        rejected = {"outcome": "selected", "optionId": "reject-once"}
+        for params, session, tools in ((self.grok_task("s"), "s", {COMMAND}),
+                                       (self.grok_task("s", "general-purpose"), "s", {COMMAND}),
+                                       (self.grok_task("s", "explore"), "s", {COMMAND}),
+                                       (self.grok_task("s", grok_account.WORKER), "other", {COMMAND}),
+                                       (self.grok_task("s", grok_account.WORKER), "s", set())):
+            self.assertEqual(permission(params, session, tools), rejected)
+        params = self.grok_task("s", grok_account.WORKER)
+        params["toolCall"]["_meta"]["x.ai/tool"]["name"] = "run_terminal_cmd"
+        self.assertEqual(permission(params, "s", {COMMAND}), rejected)
+
+    def test_a_sub_agents_served_tool_call_comes_on_the_parents_session(self):
+        # Grok asks for the child's call on the parent's session and names the child in x.ai/requestingSessionId.
+        params = grok_use_tool("s", "nexus_project__project_shell")
+        params["toolCall"]["_meta"]["x.ai/requestingSessionId"] = "child"
+        self.assertEqual(permission(params, "s", {COMMAND}), {"outcome": "selected", "optionId": "allow-once"})
+
     def test_without_a_reject_option_the_prompt_is_cancelled(self):
         params = grok_use_tool("s", "bind_local_session")
         params["options"] = OPTIONS[:2]
@@ -152,6 +187,30 @@ class LaunchSettings(unittest.TestCase):
             self.assertIn("named: [nexus_project]", agent)
             grok_account._prepare(home)
             self.assertNotIn("search_tool", (home / "nexus-agent.md").read_text())
+
+    def test_grok_may_start_worker_sub_agents_with_its_own_tools_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "account"
+            home.mkdir(mode=0o700)
+            grok_account._prepare(home, bus=True)
+            agent = (home / "nexus-bus-agent.md").read_text()
+            # Grok refuses task without get_task_output and kill_task.
+            for tool in ("task", "get_task_output", "wait_tasks", "kill_task"):
+                self.assertIn(f"    - id: GrokBuild:{tool}\n", agent)
+            # The worker type, among the user's agents in GROK_HOME: the parent's served tools, no spawn tool.
+            worker = home / ".grok/agents" / (grok_account.WORKER + ".md")
+            self.assertEqual(worker.stat().st_mode & 0o777, 0o600)
+            text = worker.read_text()
+            self.assertIn(f"name: {grok_account.WORKER}\n", text)
+            self.assertIn("injectDefaultTools: false\n", text)
+            self.assertIn("named: [nexus_project]", text)
+            self.assertEqual(text.split("toolConfig:\n")[1].split("disallowedTools")[0].split(),
+                             ["tools:", "-", "id:", "GrokBuild:read_file", "-", "id:", "GrokBuild:search_tool",
+                              "-", "id:", "GrokBuild:use_tool"])
+            self.assertIn("disallowedTools:\n  - GrokBuild:read_file\n", text)
+            # The dialogue profile, without the served tools, has no spawn tool either.
+            grok_account._prepare(home)
+            self.assertNotIn("GrokBuild:task", (home / "nexus-agent.md").read_text())
 
     def test_grok_may_fork_for_the_tool_socket(self):
         # The profile text only: the sandbox itself is never run here, so the platform check is stood in for.

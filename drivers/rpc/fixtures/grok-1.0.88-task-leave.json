@@ -1,0 +1,220 @@
+{
+  "source": "grok 1.0.88 agent stdio: a nexus-bus profile with GrokBuild:task spawning a nexus-worker child; its _x.ai/session_notification notifications in order",
+  "session": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+  "notifications": [
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "session_summary_generated",
+          "session_summary": "Start a sub-agent to run hostname."
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "tool_call_delta_chunk",
+          "tool_call_id": "call_5",
+          "tool_index": 0,
+          "name": "task",
+          "arguments_delta": "{\"prompt\":\"Run hostname with project_shell and report it.\",\"description\":\"hostname probe\",\"subagent_type\":\"nexus-worker\"}"
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "response_completed",
+          "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "reasoning_tokens": 0
+          }
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "pending_interaction",
+          "tool_call_id": "call_5",
+          "kind": "permission"
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "interaction_resolved",
+          "tool_call_id": "call_5"
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "subagent_spawned",
+          "subagent_id": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+          "attempt_id": "at1.b7cd9a8efb04498d83efde78a7eece7b",
+          "parent_session_id": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+          "parent_prompt_id": "798b5d6b-150d-4b1a-abfe-ecd7c44f5750",
+          "child_session_id": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+          "subagent_type": "nexus-worker",
+          "description": "hostname probe",
+          "effective_context_source": "new",
+          "model": "grok-fake",
+          "agentAddress": "aa1.f3d1ae08664e4bcc89a3ef6da2705300"
+        },
+        "_meta": {
+          "eventId": "01a22a6f-3db3-7b32-91b9-43fd7c236144-10",
+          "agentTimestampMs": 1796008263410
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "response_completed",
+          "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "reasoning_tokens": 0
+          }
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "turn_completed",
+          "prompt_id": "798b5d6b-150d-4b1a-abfe-ecd7c44f5750",
+          "stop_reason": "end_turn",
+          "usage": {
+            "inputTokens": 20,
+            "outputTokens": 10,
+            "totalTokens": 30,
+            "cachedReadTokens": 0,
+            "cacheCreationTokens": 0,
+            "reasoningTokens": 0,
+            "modelCalls": 2,
+            "apiDurationMs": 9,
+            "modelUsage": {
+              "grok-fake": {
+                "inputTokens": 20,
+                "outputTokens": 10,
+                "totalTokens": 30,
+                "cachedReadTokens": 0,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 0,
+                "modelCalls": 2,
+                "apiDurationMs": 9
+              }
+            },
+            "numTurns": 2,
+            "usageIsIncomplete": true
+          },
+          "elapsed_ms": 462
+        },
+        "_meta": {
+          "eventId": "01a22a6f-3db3-7b32-91b9-43fd7c236144-15",
+          "agentTimestampMs": 1796008263666
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "last_turn_summary",
+          "summary": "done 8",
+          "prompt_id": "798b5d6b-150d-4b1a-abfe-ecd7c44f5750"
+        },
+        "_meta": {
+          "agentTimestampMs": 1796008263671
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+        "update": {
+          "sessionUpdate": "tool_call_delta_chunk",
+          "tool_call_id": "call_9",
+          "tool_index": 0,
+          "name": "use_tool",
+          "arguments_delta": "{\"tool_name\":\"nexus_project__project_shell\",\"tool_input\":{\"command\":\"hostname\"}}"
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+        "update": {
+          "sessionUpdate": "response_completed",
+          "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "reasoning_tokens": 0
+          }
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+        "update": {
+          "sessionUpdate": "pending_interaction",
+          "tool_call_id": "call_9",
+          "kind": "permission"
+        }
+      }
+    ],
+    [
+      "_x.ai/session_notification",
+      {
+        "sessionId": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+        "update": {
+          "sessionUpdate": "subagent_progress",
+          "subagent_id": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+          "attempt_id": "at1.b7cd9a8efb04498d83efde78a7eece7b",
+          "parent_session_id": "01a22a6f-3db3-7b32-91b9-43fd7c236144",
+          "child_session_id": "01a22a6f-3ee1-7f21-90b1-7afb034f620b",
+          "duration_ms": 2177,
+          "turn_count": 1,
+          "tool_call_count": 0,
+          "tokens_used": 882,
+          "context_window_tokens": 256000,
+          "context_usage_pct": 0,
+          "tools_used": [],
+          "error_count": 0
+        }
+      }
+    ]
+  ]
+}
