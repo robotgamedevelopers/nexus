@@ -717,7 +717,9 @@ What it costs:
   way back today; that is the fleet's configuration, not the wall. An option that closes it: deny the sandbox reading
   the person's private keys in `~/.ssh` (a deny-read rule beside the accounts'). Its cost: the AI cannot ssh, or use git
   over ssh, with the person's keys at all, only with keys of its own. A limited AI (below) has exactly that: it
-  reads nothing in `~/.ssh`. An unlimited one keeps the route open.
+  reads nothing in `~/.ssh`, and nor does any AI nexus-server starts but the admin: the server names a process wall
+  to every driver, and an AI held to it gets a limited AI's reads, widened to the wall's directories, which never hold
+  `~/.ssh`. Only a driver started by hand with no wall (the functional test's whole-wall run) keeps the route open.
 - *Every OS: the server's environment.* nexus-server's environment reaches every driver. The Claude driver gives a
   walled AI's commands none of its credentials: every name that looks like a token, secret, password, passphrase, API,
   access or private key or credential, every `AWS_` name and the ssh agent's socket (`env.ts` `isCredentialVariable`;
@@ -841,7 +843,9 @@ read another project, a package cache or a toolchain kept under HOME but off the
 cache, `~/.cargo`'s registry, `~/.npm`, a language version manager's installs beyond the PATH folder), nor write
 caches there: point such a tool's cache into the working directory or the temporary directory (`GOCACHE`,
 `GOMODCACHE`, `npm_config_cache`). On macOS a program that keeps a cache in the user's temporary folder (`cc`'s
-xcrun cache) warns and runs. Claude's own state is the account's, outside the sandbox, so its memory and transcripts work.
+xcrun cache) warns and runs. Claude's own state is the account's, outside the sandbox, so its transcripts work; the
+project's memory folder is read, never written, by its file tools (the hook keeps their writes to its directory), so a
+walled AI does not add to Claude's memory of the project.
 
 **What stays open to a limited AI.** The limit is best effort like the wall: the AI's own user account is the
 person's, and a sandboxed VM or container (`real-isolation`, the roadmap; candidates below) is the real isolation. Open:

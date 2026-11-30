@@ -305,7 +305,10 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
   (the whole disk). A limited AI keeps `:minimal` and its own directory.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
-  get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory.
+  get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory. A wall
+  directory that holds or is inside a path the driver protects (the session's own `.claude` settings, `~/.nexus`, a
+  keep-out) is left out, so the work root itself is never writable to a Claude AI working inside it: its own directory
+  and each other AI's are, as their own entries of the wall.
 - Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
   shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.

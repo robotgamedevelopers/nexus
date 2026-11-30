@@ -802,3 +802,26 @@ void test('the hook judges a list of paths and nested ones, of any tool, and ref
     assert.equal(decided.permissionDecision, 'deny');
     assert.match(decided.permissionDecisionReason ?? '', /could not check this call \(no such device\)/);
 });
+
+// The wall as the server builds it in production: the AIs under the work root, the AI working in one of them. Its own
+// directory and each other AI's are writable, the work root itself is not (it holds the session's own settings files),
+// and nothing in ~/.ssh is read.
+void test('the production layout: an AI under the work root writes its directory and the other AIs\', never the root or ~/.ssh', () => {
+    const home = realpathSync(mkdtempSync(join(scratch, 'home-')));
+    const root = join(home, 'NexusWorkspaces');
+    for (const d of ['emma', 'johnny']) mkdirSync(join(root, d), { recursive: true });
+    mkdirSync(join(home, '.ssh'));
+    writeFileSync(join(home, '.ssh/id_ed25519'), 'made up');
+    const emma = join(root, 'emma');
+    const johnny = join(root, 'johnny');
+    const list = [root, emma, johnny].join(':');
+    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
+        token: 'not-a-token' };
+    const o = wallOptions(account, home, emma, () => undefined, 1, { NEXUS_WALL_READ: list, NEXUS_WALL_WRITE: list, PATH: '/usr/bin:/bin' });
+    const fsys = o.sandbox.filesystem;
+    assert.ok(fsys?.allowWrite?.includes(emma) && fsys.allowWrite.includes(johnny), 'its directory and the other AI\'s');
+    assert.ok(!fsys?.allowWrite?.includes(root), 'never the work root');
+    assert.ok(fsys?.denyRead?.includes(home), 'HOME is not read');
+    assert.ok(!(fsys?.allowRead ?? []).some((p) => p === home || p.startsWith(join(home, '.ssh'))), 'nothing in ~/.ssh is read again');
+    assert.ok(JSON.stringify(o.settings).includes(`Read(/${join(home, '.ssh')}/**)`), 'nor by the file tools');
+});
