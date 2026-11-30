@@ -74,6 +74,13 @@ public:
     public:
         virtual ~Host() = default;
         virtual pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) = 0;
+        // With `env` (NAME=VALUE) over this process's environment: the process wall (wallEnv). A host that keeps
+        // no environment (the walks' fakes) starts it as above.
+        virtual pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in,
+            int* out, std::string* why) {
+            (void)env;
+            return spawn(argv, in, out, why);
+        }
         virtual ssize_t write(int fd, const char* data, std::size_t size, int* err) = 0;
         virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
         virtual void close(int fd) = 0;
@@ -229,6 +236,9 @@ private:
     bool limitedOf(const sync::SessionInfo& info) const;
     bool adminOf(const sync::SessionInfo& info) const;
     std::vector<std::string> keepsOut() const;
+    // The process wall's variables for a driver started now (policy/host.h kWallReadVariable, kWallWriteVariable):
+    // the server policy's lists for this machine's AIs. Empty lists, never wider ones, when the policy fails.
+    std::vector<std::string> wallEnv() const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr) const;
     Config config(sync::SessionId id, const ResolvedDriver& driver) const;

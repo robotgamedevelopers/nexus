@@ -344,3 +344,103 @@ std::string accountAfterLimit(Host& host, const std::string& path, const std::st
 }
 
 } // namespace nexus::policy
+
+namespace nexus::policy {
+namespace {
+bool under(const std::string& path, const std::string& root) {
+    return path == root || (path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
+        (root == "/" || path[root.size()] == '/'));
+}
+bool plain(const std::string& path) {
+    if (path.size() < 2 || path[0] != '/' || path.back() == '/') return false;
+    std::size_t start = 1;
+    while (start <= path.size()) {
+        const auto end = std::min(path.find('/', start), path.size());
+        const auto part = std::string_view(path).substr(start, end - start);
+        if (part.empty() || part == "." || part == "..") return false;
+        start = end + 1;
+    }
+    return true;
+}
+} // namespace
+
+std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
+    std::vector<std::string>* dropped) {
+    std::vector<std::string> kept;
+    const bool homeOK = plain(home);
+    for (const auto& path : paths) {
+        const bool nexus = homeOK && under(path, home + "/.nexus");
+        const std::string builds = home + "/.nexus/server/builds";
+        const bool allowedNexus = homeOK && ((under(path, builds) && path != builds) ||
+            under(path, home + "/.nexus/server/harness"));
+        const bool bad = !homeOK || !plain(path) || path.find(':') != std::string::npos || under(home, path) ||
+            under(path, home + "/.ssh") || (nexus && !allowedNexus);
+        if (bad) {
+            if (dropped) dropped->push_back(path);
+        } else if (std::find(kept.begin(), kept.end(), path) == kept.end()) {
+            kept.push_back(path);
+        }
+    }
+    return kept;
+}
+
+std::string joinWall(const std::vector<std::string>& paths) {
+    std::string out;
+    for (const auto& path : paths) {
+        if (!out.empty()) out += ':';
+        out += path;
+    }
+    return out;
+}
+
+ProcessWall processWall(Host& host, const std::string& path, const WallContext& context, std::string& why) {
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    prJsonWriterKey(w.get(), pr("home"));
+    prJsonWriterString(w.get(), pr(context.home));
+    strings(w.get(), "ai_dirs", context.aiDirs);
+    strings(w.get(), "temp", context.temp);
+    strings(w.get(), "install", context.install);
+    strings(w.get(), "harness_state", context.harnessState);
+    prJsonWriterEndObject(w.get());
+    const auto ctx = prJsonWriterText(w.get());
+    const auto answer = host.decide(path, "process_wall", std::string(ctx.data, ctx.size), why);
+    if (!why.empty()) return {};
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Object) {
+        why = "process_wall must return {read, write, harness}: lists of absolute directories";
+        return {};
+    }
+    ProcessWall wall;
+    const std::pair<const char*, std::vector<std::string>*> lists[] = {
+        {"read", &wall.read}, {"write", &wall.write}, {"harness", &wall.harness}};
+    for (const auto& [key, out] : lists) {
+        const auto list = prJsonMember(d, 0, pr(key));
+        if (list == kPrJsonMissing || prJsonKind(d, list) != PrJsonKind_Array) {
+            why = std::string("process_wall must return a list of directories as ") + key;
+            return {};
+        }
+        std::vector<std::string> raw;
+        for (uint32_t i = 0; i < prJsonCount(d, list); ++i) {
+            const auto item = prJsonElement(d, list, i);
+            const auto text = prJsonString(d, item);
+            if (prJsonKind(d, item) != PrJsonKind_String) {
+                why = std::string("process_wall's ") + key + " must hold strings only";
+                return {};
+            }
+            raw.emplace_back(text.data, text.size);
+        }
+        std::vector<std::string> dropped;
+        *out = wallFloor(raw, context.home, &dropped);
+        for (const auto& p : dropped)
+            std::fprintf(stderr, "nexus-server: the process wall leaves out %s (%s): no policy grants the root, the "
+                "home directory or above it, ~/.ssh, or ~/.nexus but its builds and harness state\n", p.c_str(), key);
+    }
+    // Every write is readable.
+    for (const auto& p : wall.write)
+        if (std::find(wall.read.begin(), wall.read.end(), p) == wall.read.end()) wall.read.push_back(p);
+    return wall;
+}
+
+} // namespace nexus::policy

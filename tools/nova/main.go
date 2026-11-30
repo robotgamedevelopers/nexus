@@ -135,6 +135,9 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 			return refuse(errors.New("this server has no packaged nexus-sandbox"))
 		}
 		path = context[0]
+		if err := wallHolds(cmd.Reads, cmd.Writes, env); err != nil {
+			return refuse(err)
+		}
 	} else if len(context) != 0 {
 		return refuse(errors.New("takes no context"))
 	} else if path, err = resolve(cmd.Program, self, env); err != nil {
