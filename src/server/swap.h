@@ -35,6 +35,12 @@ bool takesSwap(const builds::Formats& formats);
 // never exec'd: a record names only the build it came from, never a program of its own choosing. False with why.
 bool swapBackBinary(const std::string& serverDir, const std::string& from, const std::string& binary, std::string* why);
 
+// The target of a swap taken earlier, checked again at its swap point just before the exec: swapTarget still holds
+// for it (placed, whole by its hashes, tested, taking a swap) and its binary is the one the swap was asked with. A
+// build pruned or changed since the request is found here, before anything is closed. False with why.
+bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                     const std::string& binary, std::string* why);
+
 // The build `hash` under `serverDir`/builds, checked for a swap to it from `runningBuild`: a build's hash, placed
 // and whole (builds::checkBuild), tested, not the build running, and taking a swap (takesSwap). True with the path of
 // its nexus-server in `binary`; false with why.

@@ -786,6 +786,19 @@ SwapPoint Server::swapPoint() const {
 void Server::swapNow() {
     const std::string target = std::exchange(swapTarget_, std::string());
     const std::string binary = std::exchange(swapBinary_, std::string());
+    // The target checked again now, as it was when the swap was asked (placed, whole, tested, taking a swap): a prune
+    // or a damaged file since then is found here, with nothing closed yet, and the swap given up as an exec that fails
+    // is: this server serves on and drains.
+    {
+        std::string why;
+        if (!swapTargetStill(paths_.dir, paths_.build, target, binary, &why)) {
+            std::fprintf(stderr, "nexus-server: the swap to build %s is given up at its swap point: %s; this server "
+                "serves on and drains, and nothing it runs has ended\n", target.c_str(),
+                why.c_str());
+            drain_.renew(static_cast<std::uint64_t>(nowMs()));
+            return;
+        }
+    }
     std::fprintf(stderr, "nexus-server: swapping to build %s at a swap point\n", target.c_str());
     // The control socket first, closed and removed: no window or command reaches an image going away. The handover
     // waits through the gap for the process it saw (`status`'s pid) to serve again.
