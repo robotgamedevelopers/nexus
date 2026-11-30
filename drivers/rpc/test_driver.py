@@ -357,9 +357,9 @@ class Protocol(unittest.TestCase):
 
     def test_grok_reports_its_sub_agents(self):
         # Grok 1.0.88's own notifications during the prompt (fixtures/grok-1.0.88-task-*.json), on the fake's
-        # session: one worker waited for, one left running when the prompt ends; the driver reaps the harness and
-        # writes zero before the turn's done.
-        for name, counts in (("wait", [1, 0]), ("leave", [1, 0])):
+        # session: one worker waited for, its end before the turn's done; one left running when the prompt ends,
+        # kept counted: the driver keeps the harness for it.
+        for name, counts in (("wait", [1, 0]), ("leave", [1])):
             recorded = json.loads((HERE / "fixtures" / f"grok-1.0.88-task-{name}.json").read_text())
             script = json.loads(json.dumps(
                 [{"method": method, "params": params} for method, params in recorded["notifications"]])
@@ -371,6 +371,46 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(events[-1]["outcome"], "ok", events)
                 kinds = [e["kind"] for e in events]
                 self.assertLess(len(kinds) - 1 - kinds[::-1].index("child-agents"), kinds.index("done"))
+
+    def test_grok_subagents_outlive_the_turn_and_wake_the_ai(self):
+        # Grok 1.0.88 kept alive after the AI's prompt ended with a background worker running (fixtures/grok-1.0.88-
+        # subagent-after-turn.json): subagent_finished comes after the turn's done, then Grok begins a turn of its own
+        # with the result. The driver keeps the host, writes a wake naming the result, and the server's wake send takes
+        # Grok's own turn: its reply is the turn's text, and no prompt goes to Grok for it.
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.88-subagent-after-turn.json").read_text())
+        messages = json.loads(json.dumps(recorded["messages"]).replace(recorded["session"], "provider-session"))
+        def turn_end(i):
+            update = messages[i][1].get("update") or {}
+            return update.get("sessionUpdate") == "turn_completed" and str(update.get("prompt_id")).startswith("subagent-")
+        first = next(i for i, (method, _) in enumerate(messages) if method == "_x.ai/session/prompt_complete")
+        wake_end = next(i for i in range(len(messages)) if turn_end(i))
+        def script(part):
+            # Grok's own requests, and its setup progress (whose params name a method), are not the turn's.
+            return [{"method": method, "params": params} for method, params in part
+                    if method not in ("session/request_permission", "_x.ai/session/setup")]
+        with self.driver("grok") as (p, home):
+            (home / "acp-events.json").write_text(json.dumps(script(messages[:first])))
+            (home / "after-turn.json").write_text(json.dumps(script(messages[first:wake_end + 1])))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            after = [self.read(p), self.read(p)]
+            self.assertEqual(after[0], {"kind": "child-agents", "count": 0})
+            self.assertEqual(after[1]["kind"], "wake")
+            finished, = [u["update"] for _, u in messages if (u.get("update") or {}).get("sessionUpdate") == "subagent_finished"]
+            self.assertEqual(after[1]["prompt"], f"1 sub-agent finished:\n- {finished['subagent_id']}: {finished['output']}")
+            self.send(p, "send", turn=2, prompt=after[1]["prompt"], wake=True)
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read(p))
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            start = max(i for i in range(wake_end) if messages[i][0] == "_x.ai/queue/changed" and messages[i][1].get("runningPromptId"))
+            wake_reply = [pr["update"]["content"]["text"] for m, pr in messages[start:wake_end]
+                          if m == "session/update" and pr["update"].get("sessionUpdate") == "agent_message_chunk"
+                          and pr.get("sessionId") == "provider-session"]
+            self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], wake_reply)
+            methods = (home / "methods.log").read_text().split()
+            self.assertEqual((methods.count("initialize"), methods.count("session/prompt")), (1, 1))
 
     def test_antigravity_reports_its_sub_agents(self):
         # Antigravity 1.5.16's own notifications during the prompt (fixtures/antigravity-1.5.16-subagent-*.json), on

@@ -460,7 +460,9 @@ class Turn:
                 if self.harness == "grok":
                     self.instructions += ("\nYour Nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
-                                          " nexus_project__project_shell.")
+                                          " nexus_project__project_shell. A sub-agent you start in the background keeps"
+                                          " running after your reply ends, and when it finishes Nexus gives you its"
+                                          " result in a new turn.")
                 if self.harness == "antigravity":
                     self.cwd = str(room)
                     self.instructions += ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
