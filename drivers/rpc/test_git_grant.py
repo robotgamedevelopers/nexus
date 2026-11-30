@@ -338,6 +338,42 @@ class Broker(unittest.TestCase):
         self.assertFalse(result["isError"], result)
         self.assertEqual((home / "got.txt").read_text(), "fetched")
 
+    def test_every_harness_with_ssh_reads_the_fleet_through_its_registry_binding(self):
+        # nexus_ssh needs the conversation's registry binding (the vault the server sends with every driver's
+        # "server" line, whatever the harness). Each harness kind that had nexus_ssh still gets the binding and
+        # reaches a fleet machine; none that had no broker gains one.
+        from nexus_rpc.backends import BACKENDS
+        from nexus_rpc.driver import PROJECT_HARNESSES, broker_binding, project_enabled
+        cwd = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, cwd)
+        vault = ("/srv/bin/nexus-secrets", "/srv/vault/stella/work", str(cwd))
+        seen = []
+
+        def read(context, arguments):
+            seen.append(context)
+            return registry(context, arguments)
+
+        async def runner(argv, folder):
+            return 0, b"up", False
+
+        self.assertEqual(set(BACKENDS), {"codex", "antigravity", "grok", "muse"})
+        for harness in sorted(BACKENDS):
+            for limit in (True, False):
+                project = project_enabled(harness, limit, cwd, None)
+                binding = broker_binding(harness, project, "stella", str(cwd), vault)
+                had_ssh = harness == "codex" or (harness in PROJECT_HARNESSES and limit)
+                self.assertEqual(binding is not None, had_ssh, msg=(harness, limit))
+                if not binding:
+                    continue
+                seen.clear()
+                with mock.patch("sys.stderr"), mock.patch.object(broker_tools.registry_tool, "call", read), \
+                        mock.patch.object(broker_tools, "this_machine", lambda host: False):
+                    result = asyncio.run(broker_tools.call(
+                        "nexus_ssh", {"action": "run", "host": "hetzner2", "command": "uptime"}, runner=runner,
+                        **binding))
+                self.assertFalse(result["isError"], msg=(harness, limit, result))
+                self.assertEqual(seen, [vault], msg=(harness, limit))
+
     def test_ssh_reaches_only_the_fleets_other_machines(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)
