@@ -13,6 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { secretMcpServer } from '../../src/driver.js';
 import { decodeServerLine } from '../../src/protocol.js';
+import { sprintContext } from '../../src/sprint.js';
 import { line, started } from './host.js';
 
 // The fake nexus-sprint: its argv and stdin to files beside it; exit and text from the request's first arg.
@@ -55,7 +56,7 @@ void test('nexus_sprint calls nexus-sprint as the bound AI and passes a refusal 
         const ok = await take(['c1@2', '--json']);
         assert.equal(ok.isError, false);
         assert.match(JSON.stringify(ok.content), /TAKEN c1@2/);
-        assert.deepEqual((await readFile(join(dir, 'argv'), 'utf8')).trim().split('\n'), ['mcp-call', 'stella', '/srv/services.json']);
+        assert.deepEqual((await readFile(join(dir, 'argv'), 'utf8')).trim().split('\n'), ['mcp-call', 'stella', '/srv/services.json', '/work']);
         assert.deepEqual(JSON.parse(await readFile(join(dir, 'stdin'), 'utf8')), {action: 'take', args: ['c1@2', '--json']});
 
         const refused = await take(['refuse']);
@@ -66,8 +67,14 @@ void test('nexus_sprint calls nexus-sprint as the bound AI and passes a refusal 
         const multi = await client.callTool({name: 'nexus_sprint', arguments: {action: 'stream add', args: ['s', '--repo', 'o/r']}});
         assert.equal(multi.isError, false);
         assert.deepEqual(JSON.parse(await readFile(join(dir, 'stdin'), 'utf8')), {action: 'stream add', args: ['s', '--repo', 'o/r']});
-        const service = await client.callTool({name: 'nexus_sprint', arguments: {action: 'run'}});
-        assert.equal(service.isError, true);
+        for (const action of ['run', 'worker', 'dash', 'run x', 'Take', 'take --as']) {
+            const refused = await client.callTool({name: 'nexus_sprint', arguments: {action}});
+            assert.equal(refused.isError, true, action);
+        }
+        // A verb nova-sprint adds later (work add) passes with no change here.
+        const work = await client.callTool({name: 'nexus_sprint', arguments: {action: 'work add', args: ['--title', 't']}});
+        assert.equal(work.isError, false);
+        assert.deepEqual(JSON.parse(await readFile(join(dir, 'stdin'), 'utf8')), {action: 'work add', args: ['--title', 't']});
     } finally {
         await client.close();
         await mcp.instance.close();
@@ -82,4 +89,17 @@ void test('a server line with half a sprint binding, or a relative one, is refus
     }
     const good = decodeServerLine(new TextEncoder().encode(JSON.stringify({kind: 'server', features: [], sprint: '/b/nexus-sprint', sprintServices: '/s.json'})));
     assert.ok('message' in good && good.message.kind === 'server' && good.message.sprint === '/b/nexus-sprint', JSON.stringify(good));
+});
+
+void test('the context is the driver\'s: the admin mark first, then the AI, the services file and the AI\'s directory', () => {
+    assert.deepEqual(sprintContext({helper: '/h', principal: 'emma', services: '/s.json', project: '/w/emma'}), ['emma', '/s.json', '/w/emma']);
+    assert.deepEqual(sprintContext({helper: '/h', principal: 'rowan', services: '/s.json', project: '/w/rowan', admin: true}),
+        ['--admin', 'rowan', '/s.json', '/w/rowan']);
+});
+
+void test('the admin\'s driver gives nexus-sprint the admin mark', async () => {
+    const {host, driver} = await started({noSandbox: true});
+    driver.feed(line({kind: 'server', features: [], toolPrincipal: 'rowan', sprint: '/b/nexus-sprint', sprintServices: '/s.json'}));
+    const context = host.harness.start.sprint?.();
+    assert.deepEqual(context && sprintContext(context), ['--admin', 'rowan', '/s.json', '/work']);
 });

@@ -2,6 +2,7 @@
 given, nova-sprint's refusal comes back as written, and the call logs its verb and exit. The helper is a fake: the
 subprocess call is replaced, so nothing runs."""
 import io
+import re
 import subprocess
 import unittest
 from unittest import mock
@@ -38,12 +39,22 @@ class SprintTool(unittest.TestCase):
         self.assertEqual(log, "nexus-mcp: nexus-sprint stream add exit 0\n")
 
     def test_the_schema_offers_no_service_verb_and_no_acting_name(self):
-        verbs = sprint_tool.TOOL["inputSchema"]["properties"]["action"]["enum"]
-        for service in ("run", "worker", "dash"):
-            self.assertNotIn(service, verbs)
-        for verb in ("take", "finish", "next", "hook", "land", "judge", "stream add", "policy set"):
-            self.assertIn(verb, verbs)
+        verb = re.compile(sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"])
+        for refused in ("run", "worker", "dash", "run x", "Take", "take --as", "a b c d", ""):
+            self.assertIsNone(verb.match(refused), refused)
+        # Every verb nova-sprint has, and one it adds later (work add), with no change here.
+        for ok in ("take", "finish", "next", "hook", "land", "judge", "stream add", "policy set", "friend set",
+                   "work add", "runner"):
+            self.assertIsNotNone(verb.match(ok), ok)
         self.assertEqual(set(sprint_tool.TOOL["inputSchema"]["properties"]), {"action", "args", "stdin"})
+
+    def test_the_admin_mark_and_the_directory_go_as_the_driver_gave_them(self):
+        ran = subprocess.CompletedProcess([], 0, b"", b"")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ran) as run, \
+                mock.patch.object(tool_helper.sys, "stderr", io.StringIO()):
+            sprint_tool.call(("/srv/bin/nexus-sprint", "--admin", "rowan", "/srv/services.json", "/w/rowan"), {"action": "next"})
+        self.assertEqual(run.call_args.args[0],
+                         ["/srv/bin/nexus-sprint", "mcp-call", "--admin", "rowan", "/srv/services.json", "/w/rowan"])
 
 
 if __name__ == "__main__":

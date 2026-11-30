@@ -7,9 +7,12 @@
 // directory) and runs `nova-sprint <verb> <args> --as <caller>` the same way. No value from that record reaches the AI;
 // only nova-sprint's own output does.
 //
-//	nexus-sprint mcp-call <ai> <services.json>    the MCP request ({"action": the verb, "args", "stdin"}) on standard input
+//	nexus-sprint mcp-call [--admin] <ai> <services.json> [<dir>]    the MCP request ({"action": the verb, "args",
+//	                                                                 "stdin"}) on standard input
 //
-// Both context arguments are the server's: the calling AI's name and the path of its own services.json.
+// The context is the driver's, never the AI's: --admin for ais.json's admin (a driver started with --no-sandbox), the
+// calling AI's name and the server's services.json, and the AI's own directory (its --cwd). A host path an argument
+// names must be inside that directory, unless the caller is the admin (confine).
 //
 // It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. The
 // one thing it adds is the bus presence of an AI that lives in Nexus: the server keeps the AI's nova-bus hook, and when
@@ -33,15 +36,15 @@ import (
 	"time"
 )
 
-// verbs are the nova-sprint verbs an AI runs as a worker or coordinator (nova-sprint help). The three service verbs,
-// run, worker and dash, are not here: the server's services run them, never an AI's call.
-var verbs = []string{
-	"next", "check", "up", "hook", "wake", "unhook", "help", "version",
-	"take", "finish", "read", "report", "release", "beat", "show", "queue",
-	"stream add", "stream set", "stream remove", "add", "judge", "land", "hold", "unhold", "retire", "priority",
-	"drop", "relink", "replace", "policy set", "policy activate", "policy show", "policy check",
-	"stop", "start", "stats reset", "identity", "backup", "restore", "clear",
-}
+// verb is the shape of a nova-sprint verb: one to three lowercase words (take, "stream add", "work add"). Any verb
+// nova-sprint documents passes, so one it adds needs no change here; it refuses a verb it does not know itself.
+var verb = regexp.MustCompile(`^[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$`)
+
+// services are the verbs the server's own services run (nova-sprint run, worker and dash), never an AI's call.
+var serviceVerbs = []string{"run", "worker", "dash"}
+
+// actingName is every spelling of nova-sprint's acting-name flag: the helper adds the one --as, the caller's.
+var actingName = regexp.MustCompile(`(?i)^-+as(=|$)`)
 
 // cold verbs take no acting name (help and version run anywhere, before the bus).
 var cold = []string{"help", "version"}
@@ -92,14 +95,20 @@ func (l launcher) argv(ai, verb string, args []string) []string {
 // check refuses what is not a verb call as the caller: an unknown verb, an acting name of the AI's choosing, and
 // nova-sprint's internal modes.
 func (r request) check() error {
-	if !slices.Contains(verbs, r.Verb) {
-		return fmt.Errorf("unknown nova-sprint verb %q; the verbs are: %s (run, worker and dash are the server's services)", r.Verb, strings.Join(verbs, ", "))
+	if !verb.MatchString(r.Verb) {
+		return fmt.Errorf("%q is not a nova-sprint verb: one to three lowercase words, as nova-sprint help lists them", r.Verb)
+	}
+	if slices.Contains(serviceVerbs, strings.Fields(r.Verb)[0]) {
+		return fmt.Errorf("%s is the server's own service, never a call (run, worker and dash)", r.Verb)
 	}
 	for _, a := range r.Args {
-		if a == "--as" || strings.HasPrefix(a, "--as=") {
+		if actingName.MatchString(a) {
 			return errors.New("--as is the calling AI, set by Nexus; leave it out")
 		}
-		if strings.HasPrefix(a, "--internal") {
+		if a == "--" {
+			return errors.New("-- is refused: nova-sprint's flags go anywhere in the arguments")
+		}
+		if strings.HasPrefix(strings.TrimLeft(a, "-"), "internal") && strings.HasPrefix(a, "-") {
 			return fmt.Errorf("%s is nova-sprint's own internal mode, not a verb", a)
 		}
 		if strings.ContainsRune(a, 0) {
@@ -110,6 +119,146 @@ func (r request) check() error {
 		return fmt.Errorf("stdin is only for wake (the bus message it reads), not %s", r.Verb)
 	}
 	return nil
+}
+
+// caller is who the call is for, from the driver's context: the AI's name, its own directory and ais.json's admin mark.
+type caller struct {
+	Name    string
+	Project string
+	Admin   bool
+}
+
+// parseContext reads the context after mcp-call: [--admin] <ai> <services.json> [<dir>].
+func parseContext(args []string) (caller, string, error) {
+	var c caller
+	if len(args) > 0 && args[0] == "--admin" {
+		c.Admin, args = true, args[1:]
+	}
+	if len(args) < 2 || len(args) > 3 || !filepath.IsAbs(args[1]) || len(args) == 3 && !filepath.IsAbs(args[2]) {
+		return caller{}, "", errors.New("expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory")
+	}
+	c.Name = args[0]
+	if len(args) == 3 {
+		c.Project = args[2]
+	}
+	return c, args[1], nil
+}
+
+// Which arguments name a host file. nova-sprint reads or writes these on the host, outside the AI's sandbox.
+var (
+	// pathFlags take a path, and every plain argument after them up to the next flag is one too (--brief-file a b).
+	pathFlags = []string{"--brief-file", "--out"}
+	// textFlags take free text that is never read as a path: a reason, and a gate command run on a bench.
+	textFlags = []string{"--reason", "--gate"}
+	// pathVerbs take a path as their first plain argument; policy check's may be a version instead.
+	pathVerbs = []string{"policy set", "policy check", "restore"}
+)
+
+// local is whether a --repo value is a path or file URL on this host, not <org>/<repo> or a remote URL.
+func local(v string) bool {
+	return strings.HasPrefix(v, "/") || strings.HasPrefix(v, ".") || strings.HasPrefix(v, "~") || strings.HasPrefix(v, "file:")
+}
+
+// confine returns args with every host path in them resolved and checked to be inside the caller's directory, so an
+// AI's call reads and writes only its own files: the files the verbs name (pathFlags, pathVerbs, a local --repo),
+// and any other argument that starts with / or ~ or file:, for a verb added later. A relative path is taken from the
+// caller's directory. The admin's arguments go as given.
+func confine(c caller, verb string, args []string) ([]string, error) {
+	if c.Admin {
+		return args, nil
+	}
+	out := slices.Clone(args)
+	plain, inPath := 0, false
+	for i := 0; i < len(out); i++ {
+		a := out[i]
+		name, value, eq := strings.Cut(a, "=")
+		isFlag := strings.HasPrefix(a, "-")
+		isPath := false
+		switch {
+		case isFlag && slices.Contains(textFlags, name):
+			if !eq {
+				i++
+			}
+			inPath = false
+			continue
+		case isFlag && (slices.Contains(pathFlags, name) || name == "--repo"):
+			inPath = slices.Contains(pathFlags, name)
+			if !eq {
+				continue
+			}
+			if name == "--repo" && !local(value) {
+				continue
+			}
+			p, err := own(c, value)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = name + "=" + p
+			continue
+		case isFlag:
+			inPath = false
+			continue
+		case i > 0 && out[i-1] == "--repo":
+			isPath = local(a)
+		case inPath:
+			isPath = true
+		case plain == 0 && slices.Contains(pathVerbs, verb):
+			isPath = verb != "policy check" || strings.ContainsAny(a, "/~") || strings.HasPrefix(a, ".")
+		default:
+			isPath = strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~") || strings.HasPrefix(a, "file:")
+		}
+		plain++
+		if isPath {
+			p, err := own(c, a)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = p
+		}
+	}
+	return out, nil
+}
+
+// own is path p, taken from the caller's directory when relative and its links resolved, if it is inside that
+// directory; a file: URL stays one.
+func own(c caller, p string) (string, error) {
+	url := strings.HasPrefix(p, "file:")
+	if url {
+		p = strings.TrimPrefix(strings.TrimPrefix(p, "file:"), "//")
+	}
+	if c.Project == "" {
+		return "", fmt.Errorf("%s names a host file, and only a file in your own directory may be named; no directory of yours is known to this call", p)
+	}
+	if strings.HasPrefix(p, "~") {
+		return "", fmt.Errorf("%s: give the path from your own directory, %s, without ~", p, c.Project)
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(c.Project, p)
+	}
+	root, err := filepath.EvalSymlinks(c.Project)
+	if err != nil {
+		return "", fmt.Errorf("your directory %s cannot be read: %v", c.Project, err)
+	}
+	real := resolved(filepath.Clean(p))
+	if rel, err := filepath.Rel(root, real); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("%s is outside your directory, %s: nova-sprint reads and writes only files of yours", p, c.Project)
+	}
+	if url {
+		return "file://" + real, nil
+	}
+	return real, nil
+}
+
+// resolved is p with the links in its longest existing part resolved (a file still to be written keeps its name).
+func resolved(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	dir, base := filepath.Split(p)
+	if dir == "" || dir == p {
+		return p
+	}
+	return filepath.Join(resolved(filepath.Clean(dir)), base)
 }
 
 type service struct {
@@ -164,7 +313,8 @@ func hookIn(output []byte, ai string) string {
 }
 
 // call runs one request for ai. Its output is nova-sprint's; a non-zero status is nova-sprint's.
-func call(ctx context.Context, ai string, in io.Reader, l launcher, run runner) (result, error) {
+func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (result, error) {
+	ai := c.Name
 	if !aiName.MatchString(ai) {
 		return result{}, errors.New("the calling AI's name is not a nova-bus name")
 	}
@@ -181,6 +331,10 @@ func call(ctx context.Context, ai string, in io.Reader, l launcher, run runner) 
 	if err := r.check(); err != nil {
 		return result{}, err
 	}
+	args, err := confine(c, r.Verb, r.Args)
+	if err != nil {
+		return result{}, err
+	}
 	var stdin []byte
 	if r.Stdin != nil {
 		stdin = []byte(*r.Stdin)
@@ -189,7 +343,7 @@ func call(ctx context.Context, ai string, in io.Reader, l launcher, run runner) 
 	if !slices.Contains(cold, r.Verb) {
 		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai)
 	}
-	first, err := run(ctx, l.argv(ai, r.Verb, r.Args), env, l.Dir, stdin)
+	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
 	if err != nil || first.Code != 1 || r.Verb == "hook" {
 		return first, err
 	}
@@ -204,7 +358,7 @@ func call(ctx context.Context, ai string, in io.Reader, l launcher, run runner) 
 	if hooked.Code != 0 {
 		return result{Output: append(append(first.Output, "\nnexus: the hook it names was run for you, and refused:\n"...), hooked.Output...), Code: hooked.Code}, nil
 	}
-	again, err := run(ctx, l.argv(ai, r.Verb, r.Args), env, l.Dir, stdin)
+	again, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
 	if err != nil {
 		return again, err
 	}
@@ -236,11 +390,16 @@ func execRun(ctx context.Context, argv, env []string, dir string, stdin []byte) 
 }
 
 func main() {
-	if len(os.Args) != 4 || os.Args[1] != "mcp-call" || !filepath.IsAbs(os.Args[3]) {
-		fmt.Fprintln(os.Stderr, "expected mcp-call, the calling AI's name and the server's services.json")
+	if len(os.Args) < 2 || os.Args[1] != "mcp-call" {
+		fmt.Fprintln(os.Stderr, "expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory")
 		os.Exit(2)
 	}
-	data, err := os.ReadFile(os.Args[3])
+	who, servicesFile, err := parseContext(os.Args[2:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	data, err := os.ReadFile(servicesFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "the server's services file cannot be read: %v\n", err)
 		os.Exit(2)
@@ -252,7 +411,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), kDeadline)
 	defer cancel()
-	r, err := call(ctx, os.Args[2], os.Stdin, l, execRun)
+	r, err := call(ctx, who, os.Stdin, l, execRun)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
