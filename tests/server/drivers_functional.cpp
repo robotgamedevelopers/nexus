@@ -492,6 +492,7 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     writeState(s, "steer_3_after");
     // Another AI's message over the bus, taken into the turn the same way, stands below the reply so far too.
     std::string why;
+    s.hub->setBusSenders({{"ada", {"bea"}}});     // bea in ada's roster: windows show her messages
     if (!s.hub->receiveBus("ada", "100-0", "bea", "and the licence", "and the licence", &why)) {
         std::fprintf(stderr, "drivers_functional: the bus message was refused: %s\n", why.c_str());
         CHECK(false);
