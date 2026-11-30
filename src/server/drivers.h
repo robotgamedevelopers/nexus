@@ -41,6 +41,7 @@
 #include "server/driver_table.h"
 #include "server/reply_image.h"
 #include "server/supervisor.h"
+#include "server/swap_record.h"
 #include "sync/hub.h"
 
 struct pollfd;
@@ -211,6 +212,22 @@ public:
     // "limit_keeps_out" and every other AI instance's directory inside it. False, with why, for a session this server
     // does not hold or whose directory is not here.
     bool imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const;
+
+    // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap). swappable(): whether this is a swap
+    // point for the drivers: no batch held and nothing kept for one (holding), no send between send() and sent(), no
+    // secret ask or bus message read and not yet handed on, and no driver starting (its hello not yet read: what it
+    // was started with is not settled until then). False, with why, otherwise. swapSessions(): every session's
+    // supervisor (Supervisor::snapshot) and driver process, for the swap record.
+    bool swappable(std::string* why) const;
+    std::vector<SwapSession> swapSessions() const;
+    // In the image swapped to, in place of start(): each session's supervisor adopted (Supervisor::adopt, under the
+    // Config this server builds for it) and its driver process taken back with its pipes, its unwritten bytes and its
+    // reader where it was. Nothing is started, written, committed or shown as anyone's act (PromptOnce,
+    // NothingAsPerson, SwapKeepsWork): the windows are shown each session's open text and activity as they were. Every
+    // other session is shown idle or down, as start() shows one with nothing to run, and nothing is started for it.
+    // False, with why, for a session the store does not hold or a reader state that does not restore; nothing is
+    // adopted then.
+    bool adopt(const std::vector<SwapSession>& sessions, std::string* why);
 
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs

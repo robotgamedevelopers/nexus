@@ -20,6 +20,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -47,6 +48,8 @@
 #include "server/signin_runner.h"
 #include "server/start_order.h"
 #include "server/supervise_state.h"
+#include "server/swap.h"
+#include "server/swap_record.h"
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/formats.h"
@@ -454,6 +457,23 @@ private:
     // supervise/stopped alone, so the supervisor starts the build the handover switched to.
     bool handoverStop_ = false;
     Drain drain_;
+
+    // The swap (server/swap.h, docs/builds.md "The swap"). In the image before: the build `swap <hash>` asked for and
+    // accepted, exec'd at the next swap point (swapTarget_ and its binary). In the image swapped to (serve --swap): the
+    // record it adopts, read before anything else, and its text (for an exec back while the start can still go back).
+    std::string swapTarget_;
+    std::string swapBinary_;
+    std::optional<SwapRecord> adopting_;
+    std::string adoptingText_;
+    SwapPoint swapPoint() const;
+    // At a swap point: the control socket closed and removed, the bus listeners and the windows' links ended, the
+    // record written, close-on-exec cleared on what it carries, and the target exec'd. Returns only when the exec
+    // failed: then this image says why, listens again and drains, and nothing it runs has ended.
+    void swapNow();
+    // The image swapped to cannot take the record: the binary it came from is exec'd back with it (--swap-back), or,
+    // when this image is that one already, it ends. Returns the exit status when neither exec happens.
+    int refuseSwap(const std::string& why);
+    void makeBus();
 };
 
 StartOrder::Outcome Server::open(bool unlocked, std::string* why) {
@@ -474,7 +494,11 @@ StartOrder::Outcome Server::openStore(std::string* why) {
             fs_ = withFlushGate(std::move(fs_), gate);
         }
     }
-    if (!store_.open(*fs_, dirNow("store"), why)) {
+    // An image swapped to takes the lock back from the descriptor the record names, and never takes it anew: the lock
+    // was never let go of across the exec (docs/builds.md, "The swap").
+    store::StoreOptions storeOptions;
+    if (adopting_) storeOptions.inherited_lock = adopting_->storeLock;
+    if (!store_.open(*fs_, dirNow("store"), why, storeOptions)) {
         return store_.busy() ? StartOrder::Outcome::Held : StartOrder::Outcome::Failed;
     }
     const store::OpenReport& r = store_.report();
@@ -540,8 +564,7 @@ bool Server::restoreAll(std::string* why) {
     drivers_->attach(*hub_);
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
-    bus_ = std::make_unique<BusInbox>(paths_.home, paths_.self, machine, host, dirFd_);
-    bus_->listeners.setLauncher(settings_.busLauncher);
+    makeBus();
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
     // "stored" (server/secret_files.h); a request is offered to every window whose link reads requests.
     secretFs_ = store::make_posix_fs();
@@ -677,13 +700,99 @@ bool Server::restoreAll(std::string* why) {
                 std::fprintf(stderr, "nexus-server: primary chat: %s\n", problem.c_str());
         }
     }
+    services_ = std::make_unique<ServiceProcesses>(paths_.self, [this] { return dirNow("service-leases"); });
+    if (adopting_) {
+        // The swap: every driver and service taken back as the image before left them; nothing started, written or
+        // shown as anyone's act (Drivers::adopt). Services as configured go on as they are (configure keeps a slot
+        // whose service is unchanged).
+        std::string adoptWhy;
+        if (!drivers_->adopt(adopting_->sessions, &adoptWhy)) {
+            *why = "the swap record's drivers could not be adopted: " + adoptWhy;
+            return false;
+        }
+        services_->adopt(adopting_->services);
+        reloadServices();
+        return true;
+    }
     if (!drivers_->start(nowMs())) {
         *why = "the store failed while the AIs' drivers were restored; restart the server";
         return false;
     }
-    services_ = std::make_unique<ServiceProcesses>(paths_.self, [this] { return dirNow("service-leases"); });
     reloadServices();
     return true;
+}
+
+// The bus inbox and its listeners, one hook per inbox this machine is assigned (server/bus_inbox.h): made at the start,
+// and again by an image whose swap failed (its listeners were ended for the exec).
+void Server::makeBus() {
+    const std::string host = hostName();
+    bus_ = std::make_unique<BusInbox>(paths_.home, paths_.self, serverMachine(settings_.machine, host), host, dirFd_);
+    bus_->listeners.setLauncher(settings_.busLauncher);
+    nextBusRefresh_ = 0;
+}
+
+SwapPoint Server::swapPoint() const {
+    SwapPoint p;
+    std::string why;
+    if (!drivers_->swappable(&why)) p.drivers = why;
+    p.secretOpen = hub_->secretDeadline().has_value();
+    p.signInRunning = hub_->signInDeadline().has_value();
+    p.usageRunning = pendingUsage_.valid();
+    p.stopsQueued = !controlStops_.empty();
+    p.lockHeld = store_.lockDescriptor() >= 0;
+    return p;
+}
+
+void Server::swapNow() {
+    const std::string target = std::exchange(swapTarget_, std::string());
+    const std::string binary = std::exchange(swapBinary_, std::string());
+    std::fprintf(stderr, "nexus-server: swapping to build %s at a swap point\n", target.c_str());
+    // The control socket first, closed and removed: no window or command reaches an image going away. The handover
+    // waits through the gap for the process it saw (`status`'s pid) to serve again.
+    close(listen_);
+    listen_ = -1;
+    unlinkOwnSocket();
+    // The bus listeners ended (their hooks end; delivery retries through nova-bus, as at any stop), and each window
+    // told its session ended, so it makes one with the new image at once.
+    bus_.reset();
+    shutDownLinks();
+    for (Link& s : links_) {
+        hub_->signInWindowGone(s.signIn);
+        hub_->windowGone(s.client);
+    }
+    links_.clear();
+    SwapRecord record;
+    record.from = paths_.build;
+    record.binary = paths_.self;
+    record.storeLock = store_.lockDescriptor();
+    record.dir = dirFd_;
+    record.sessions = drivers_->swapSessions();
+    record.services = services_->snapshot();
+    std::string why;
+    const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
+    if (fd >= 0 && closeOnExec(record.descriptors(), false, &why)) {
+        std::fflush(stderr);
+        execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
+    }
+    // The exec failed: everything it would have carried is this image's again, as it was.
+    std::string ignored;
+    closeOnExec(record.descriptors(), true, &ignored);
+    if (fd >= 0) ::close(fd);
+    std::fprintf(stderr, "nexus-server: the swap to build %s failed: %s; this server serves on and drains, and "
+        "nothing it runs has ended\n", target.c_str(), why.c_str());
+    makeBus();
+    if (listenControl(&why) != StartOrder::Outcome::Ok) {
+        std::fprintf(stderr, "nexus-server: after the failed swap the control socket could not be made again (%s): "
+            "this server stops\n", why.c_str());
+        stopping_ = true;
+    }
+}
+
+int Server::refuseSwap(const std::string& why) {
+    // What this image made close-on-exec of the record goes back as the image before handed it.
+    std::string ignored;
+    if (adopting_) closeOnExec(adopting_->descriptors(), false, &ignored);
+    return goBackFromSwap(paths_, why);
 }
 
 bool Server::reloadServices() {
@@ -991,14 +1100,35 @@ void Server::control(int fd) {
         writeAll(fd, "OK\n");
         return;
     }
+    // A handover's swap (server/swap.h, docs/builds.md "The swap"): answered at once, and carried out at the next swap
+    // point. Accepted or refused, the server drains, as `drain` would have it: a swap refused drains as before.
+    if (request.rfind("swap ", 0) == 0) {
+        const std::string hash = request.substr(5);
+        std::string binary;
+        std::string why;
+        drain_.request(static_cast<std::uint64_t>(nowMs()));
+        if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why)) {
+            std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
+            writeAll(fd, "ERROR " + why + "; draining instead\n");
+            return;
+        }
+        swapTarget_ = hash;
+        swapBinary_ = binary;
+        std::fprintf(stderr, "nexus-server: swap to build %s asked: at the next swap point this server execs it in "
+            "place, and every driver and service goes on\n", hash.c_str());
+        writeAll(fd, "OK\n");
+        return;
+    }
     // A start's (and `new`'s) question: answered only from this loop, so SERVING is true when said. Once `stop` is
     // accepted the loop takes no more requests, and the connections still queued are closed unanswered with the socket
     // (models/store/StoreLock.tla StopAccept, then CloseSocket; RefusedServes).
     // Its second line, which a start's question does not read, is the build this server runs from (server/builds.h,
     // server/drain.h).
     if (request == kStatusRequest) {
+        // Its third line, which no reader of the first two reads, is its process: the same across a swap, so a
+        // handover tells an image exec'ing (the socket gone a moment, the process alive) from one that ended.
         writeAll(fd, std::string(stopping_ ? "STOPPING" : kServingReply) + "\n" +
-                         statusBuildLine(paths_.build, drain_.draining()) + "\n");
+                         statusBuildLine(paths_.build, drain_.draining()) + "\npid " + std::to_string(getpid()) + "\n");
         return;
     }
     constexpr std::string_view workspaceRequest = "primary-workspace ";
@@ -1045,7 +1175,7 @@ void Server::control(int fd) {
     if (!parseNewRequest(request, &client)) {
         // The reply's start is what a `new` that states a format reads as a server from before formats: keep it.
         writeAll(fd, "ERROR unknown request; the requests are `new`, `new <client> <next>`, either with "
-            "` format <n>` and then ` hello <hello>`, `status`, `drain`, `stop`, `config reload`, "
+            "` format <n>` and then ` hello <hello>`, `status`, `drain`, `swap <build>`, `stop`, `config reload`, "
             "`config restore <commit>`, `config sign-in <account>`, `services reload` and `services status`\n");
         return;
     }
@@ -1568,13 +1698,29 @@ void Server::state() {
 
 int Server::run() {
     std::string why;
+    // The swap (docs/builds.md, "The swap"): exec'd by the image before, this image reads and checks the record before
+    // anything else (its version, every descriptor open and of its kind), and goes back to the binary it came from with
+    // it when it cannot take it. Taken, its descriptors are close-on-exec again: no driver started from here on holds
+    // the store's lock or another driver's pipe.
+    if (paths_.swap >= 0) {
+        if (!readSwapFile(paths_.swap, &adoptingText_, &why)) {
+            return refuseSwap(why);
+        }
+        SwapRecord record;
+        if (!decodeSwapRecord(adoptingText_, &record, &why) || !checkSwapDescriptors(record, &why) ||
+            !closeOnExec(record.descriptors(), true, &why)) {
+            return refuseSwap(why);
+        }
+        adopting_ = std::move(record);
+    }
     if (!ensureHome(paths_, &why)) {
+        if (adopting_) return refuseSwap(why);
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return kFailedExit;
     }
     // Migrate an old ~/.nexus layout once into ~/.nexus/server before reading config or opening the store, unless a
     // live server already answers on ~/.nexus/server/server.sock (which StartOrder::Probe below refuses with exit 0).
-    if (!paths_.top.empty() && !serving(paths_.socket)) {
+    if (!adopting_ && !paths_.top.empty() && !serving(paths_.socket)) {
         std::unique_ptr<store::Fs> migFs = store::make_posix_fs();
         migration::Options migOpts;
         migOpts.old_server_live = [this] { return migration::probeOldServerSocket(paths_.top + "/" + kSocketName); };
@@ -1590,11 +1736,14 @@ int Server::run() {
         }
     }
     if (!readConfig(paths_.config, &settings_, &why)) {
+        if (adopting_) return refuseSwap(why);
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return kFailedExit;
     }
-    dirFd_ = ::open(paths_.dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    // The image swapped to holds the directory the image before held (its descriptor is close-on-exec again by now).
+    dirFd_ = adopting_ && adopting_->dir >= 0 ? adopting_->dir : ::open(paths_.dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirFd_ < 0) {
+        if (adopting_) return refuseSwap(errnoText("cannot open " + paths_.dir));
         std::fprintf(stderr, "nexus-server: %s\n", errnoText("cannot open " + paths_.dir).c_str());
         return kFailedExit;
     }
@@ -1640,6 +1789,7 @@ int Server::run() {
             break;
         }
         if (at == StartOrder::Step::Refused) {
+            if (adopting_) return refuseSwap("another server answers on " + paths_.socket + ": " + why);
             // A live server answers: said in one line, and an exit a service does not restart.
             std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
             if (listen_ >= 0) {
@@ -1648,12 +1798,21 @@ int Server::run() {
             return kRefusedExit;
         }
         if (at == StartOrder::Step::Stuck) {
+            if (adopting_) return refuseSwap(heldWhy);
             std::fprintf(stderr, "nexus-server: %s, and no server on %s said it serves in %llu ms: its holder is neither "
                 "serving nor ending; find it (lsof %s) and stop it, then start the server again\n", heldWhy.c_str(),
                 paths_.socket.c_str(), static_cast<unsigned long long>(heldWait), paths_.store.c_str());
             return kStuckExit;
         }
         if (at == StartOrder::Step::Failed) {
+            if (adopting_) {
+                if (listen_ >= 0) {
+                    close(listen_);
+                    listen_ = -1;
+                    unlinkOwnSocket();
+                }
+                return refuseSwap(why);
+            }
             std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
             if (listen_ >= 0) {
                 close(listen_);
@@ -1670,6 +1829,22 @@ int Server::run() {
         }
     }
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
+    if (adopting_) {
+        std::size_t drivers = 0;
+        for (const SwapSession& s : adopting_->sessions) drivers += s.process ? 1 : 0;
+        std::fprintf(stderr, "nexus-server: swapped from %s: %zu driver%s, %zu service%s adopted\n",
+            adopting_->from.empty() ? "no placed build" : adopting_->from.c_str(), drivers, drivers == 1 ? "" : "s",
+            adopting_->services.size(), adopting_->services.size() == 1 ? "" : "s");
+        ::close(paths_.swap);
+        adopting_.reset();
+        adoptingText_.clear();
+        if (paths_.swapBack) {
+            // Exec'd back by an image that refused the record: this one drains, as the handover would have it
+            // (docs/builds.md, "A swap refused").
+            drain_.request(static_cast<std::uint64_t>(nowMs()));
+            std::fprintf(stderr, "nexus-server: back from a swap the build swapped to refused: draining\n");
+        }
+    }
     int status = 0;
     bool drained = false;
     // A drain ends at a quiet point; work outlasting its deadline withdraws it, and nothing is cut (server/drain.h).
@@ -1713,6 +1888,22 @@ int Server::run() {
                 fcntl(fd, F_SETFL, 0);
                 control(fd);
                 close(fd);
+            }
+        }
+        // The swap, at the end of the round (server/swap.h): exec'd at a swap point, or given up with a withdrawn drain.
+        if (!swapTarget_.empty()) {
+            const std::string notYet = swapPointRefusal(swapPoint());
+            switch (swapVerdict(true, drain_.draining(), notYet.empty())) {
+                case SwapVerdict::Swap:
+                    swapNow();      // returns only when the exec failed: this image drains
+                    break;
+                case SwapVerdict::Abandon:
+                    std::fprintf(stderr, "nexus-server: the swap to %s is given up with the drain\n", swapTarget_.c_str());
+                    swapTarget_.clear();
+                    break;
+                case SwapVerdict::Wait:
+                case SwapVerdict::None:
+                    break;
             }
         }
         if (quietNow()) {
@@ -1914,6 +2105,30 @@ bool paths(const std::string& dir, Paths* out, std::string* why) {
         return false;
     }
     return true;
+}
+
+int goBackFromSwap(const Paths& p, const std::string& why) {
+    std::fprintf(stderr, "nexus-server: the swap record was refused: %s\n", why.c_str());
+    if (p.swapBack) {
+        std::fprintf(stderr, "nexus-server: this is the build swapped from, exec'd back, and it cannot take the record "
+            "either: nothing is left to go back to, so it ends, and its drivers end with it as at a crash\n");
+        return kFailedExit;
+    }
+    std::string text;
+    std::string readWhy;
+    const std::string binary = readSwapFile(p.swap, &text, &readWhy) ? swapRecordBinary(text) : std::string();
+    if (binary.empty()) {
+        std::fprintf(stderr, "nexus-server: the record names no binary to go back to%s: this image ends, and its "
+            "drivers end with it as at a crash\n", readWhy.empty() ? "" : (" (" + readWhy + ")").c_str());
+        return kFailedExit;
+    }
+    std::fprintf(stderr, "nexus-server: going back to %s, which adopts it all again and drains\n", binary.c_str());
+    std::fflush(stderr);
+    std::string execWhy;
+    execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
+    std::fprintf(stderr, "nexus-server: %s: this image ends, and its drivers end with it as at a crash\n",
+        execWhy.c_str());
+    return kFailedExit;
 }
 
 int serve(const Paths& p) {
@@ -2407,6 +2622,12 @@ int status(const Paths& p) {
     if (ok && first == kServingReply && !readLine(fd, &second, kStatusReplyMs)) {
         second = "build unknown (a server from before builds were placed)";
     }
+    // A server that takes a swap says its process too (`pid <n>`), which stays the same across a swap; one from
+    // before says only the two lines.
+    std::string third;
+    if (ok && first == kServingReply && second.rfind("build unknown", 0) != 0) {
+        readLine(fd, &third, kStatusReplyMs);
+    }
     close(fd);
     if (!ok) {
         std::fprintf(stderr, "nexus-server: the server on %s did not answer `status`; see %s\n", p.socket.c_str(),
@@ -2416,6 +2637,9 @@ int status(const Paths& p) {
     std::printf("%s\n", first.c_str());
     if (!second.empty()) {
         std::printf("%s\n", second.c_str());
+    }
+    if (!third.empty()) {
+        std::printf("%s\n", third.c_str());
     }
     if (const auto stale = policy::staleBundle("server", p.dir + "/policy.bundle.json"); !stale.empty()) {
         std::fprintf(stderr, "nexus-server: %s\n", stale.c_str());

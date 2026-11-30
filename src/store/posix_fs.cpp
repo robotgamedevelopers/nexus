@@ -150,6 +150,8 @@ public:
         return Status::ok();
     }
 
+    int descriptor() const override { return fd_.get(); }
+
 private:
     Fd fd_;
     std::shared_ptr<Roots> roots_;
@@ -374,6 +376,39 @@ public:
         }
         // The gate goes as `gate` closes: readers may start again, and are refused by the store's lock while it is held.
         out = std::make_unique<PosixLock>(fd.release(), roots_, dir);
+        return Status::ok();
+    }
+
+    Status adopt_lock(const std::string& dir, int fd, std::unique_ptr<FileLock>& out) override {
+        out.reset();
+        struct stat held;
+        struct stat named;
+        if (fd < 0 || ::fstat(fd, &held) != 0) {
+            return Status::failed("the lock on " + dir + " handed across the exec, descriptor " + std::to_string(fd) +
+                                  ", is not open");
+        }
+        if (!S_ISDIR(held.st_mode)) {
+            return Status::failed("descriptor " + std::to_string(fd) + ", handed across the exec as the lock on " + dir +
+                                  ", is not a directory");
+        }
+        if (::stat(dir.c_str(), &named) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
+            return Status::failed("descriptor " + std::to_string(fd) + ", handed across the exec as the lock on " + dir +
+                                  ", is another directory");
+        }
+        // Ours already, on this open file description, a second exclusive lock on it is granted at once; another
+        // process's is refused. Then a lock on a second description must be refused: the one held is this one.
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            return Status::busy("store " + dir + " is held by another process, not by the descriptor handed across the "
+                                "exec");
+        }
+        Status kept = locks_kept(fd, dir, "a second nexus-server", options_.test_locks_ignored);
+        if (!kept.is_ok()) {
+            return kept;
+        }
+        if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+            return os_error("fcntl F_SETFD", dir);
+        }
+        out = std::make_unique<PosixLock>(fd, roots_, dir);
         return Status::ok();
     }
 

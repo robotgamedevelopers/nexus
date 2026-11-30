@@ -1,0 +1,181 @@
+#include "server/swap.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstring>
+
+#include "server/builds.h"
+#include "server/swap_record.h"
+
+extern char** environ;
+
+namespace nexus::server {
+
+bool takesSwap(const builds::Formats& formats) {
+    const builds::Format* f = builds::findFormat(formats, kSwapFormatName);
+    return f != nullptr && kSwapRecordVersion <= f->writes;
+}
+
+bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                std::string* binary, std::string* why) {
+    if (!builds::isHash(hash)) {
+        *why = "`" + hash.substr(0, 80) + "` is not a build's hash";
+        return false;
+    }
+    if (hash == runningBuild) {
+        *why = "build " + hash + " is the build running";
+        return false;
+    }
+    builds::Manifest m;
+    const store::Status s = builds::checkBuild(serverDir + "/builds", hash, &m);
+    if (!s.is_ok()) {
+        *why = "build " + hash + " cannot be swapped to: " + s.message();
+        return false;
+    }
+    if (!m.tested) {
+        *why = "build " + hash + " is placed untested";
+        return false;
+    }
+    if (!takesSwap(m.formats)) {
+        *why = "build " + hash + " does not take a swap (its formats state no " + std::string(kSwapFormatName) +
+            " at version " + std::to_string(kSwapRecordVersion) + " or later)";
+        return false;
+    }
+    *binary = serverDir + "/builds/" + hash + "/bin/nexus-server";
+    return true;
+}
+
+std::string swapPointRefusal(const SwapPoint& p) {
+    if (!p.drivers.empty()) return p.drivers;
+    if (p.secretOpen) return "a secret request is open";
+    if (p.signInRunning) return "a sign-in is running";
+    if (p.usageRunning) return "a usage refresh is running";
+    if (p.stopsQueued) return "a stop-turn is not yet applied";
+    if (!p.lockHeld) return "the store's lock is held on no descriptor that can be handed on";
+    return std::string();
+}
+
+SwapVerdict swapVerdict(bool asked, bool draining, bool atPoint) {
+    if (!asked) return SwapVerdict::None;
+    if (!draining) return SwapVerdict::Abandon;
+    return atPoint ? SwapVerdict::Swap : SwapVerdict::Wait;
+}
+
+namespace {
+
+bool kindOf(int fd, mode_t want, const char* kind, const std::string& what, std::string* why) {
+    struct stat st;
+    if (fd < 0 || ::fstat(fd, &st) != 0) {
+        *why = what + " (descriptor " + std::to_string(fd) + ") is not open";
+        return false;
+    }
+    if ((st.st_mode & S_IFMT) != want) {
+        *why = what + " (descriptor " + std::to_string(fd) + ") is not " + kind;
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool checkSwapDescriptors(const SwapRecord& record, std::string* why) {
+    if (!kindOf(record.storeLock, S_IFDIR, "a directory", "the store's lock", why)) return false;
+    if (record.dir >= 0 && !kindOf(record.dir, S_IFDIR, "a directory", "the server's directory", why)) return false;
+    for (const SwapSession& s : record.sessions) {
+        if (!s.process) continue;
+        const std::string who = "session " + std::to_string(s.id) + "'s driver's ";
+        if (s.process->in >= 0 && !kindOf(s.process->in, S_IFIFO, "a pipe", who + "input", why)) return false;
+        if (s.process->out >= 0 && !kindOf(s.process->out, S_IFIFO, "a pipe", who + "output", why)) return false;
+    }
+    for (const SwapService& s : record.services) {
+        if (s.control >= 0 && !kindOf(s.control, S_IFSOCK, "a socket", "service " + s.name + "'s lifetime socket", why))
+            return false;
+    }
+    return true;
+}
+
+bool closeOnExec(const std::vector<int>& fds, bool on, std::string* why) {
+    for (const int fd : fds) {
+        const int flags = ::fcntl(fd, F_GETFD);
+        if (flags < 0 || ::fcntl(fd, F_SETFD, on ? (flags | FD_CLOEXEC) : (flags & ~FD_CLOEXEC)) != 0) {
+            *why = "descriptor " + std::to_string(fd) + ": close-on-exec could not be " + (on ? "set" : "cleared") +
+                ": " + std::strerror(errno);
+            return false;
+        }
+    }
+    return true;
+}
+
+int writeSwapFile(const std::string& dir, const std::string& text, std::string* why) {
+    std::string path = dir + "/.swap-XXXXXX";
+    const int fd = ::mkstemp(path.data());
+    if (fd < 0) {
+        *why = "cannot make the swap record's file in " + dir + ": " + std::strerror(errno);
+        return -1;
+    }
+    ::unlink(path.c_str());
+    std::size_t done = 0;
+    while (done < text.size()) {
+        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            *why = "cannot write the swap record: " + std::string(std::strerror(errno));
+            ::close(fd);
+            return -1;
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    if (::lseek(fd, 0, SEEK_SET) != 0) {
+        *why = "cannot rewind the swap record: " + std::string(std::strerror(errno));
+        ::close(fd);
+        return -1;
+    }
+    std::string ignored;
+    if (!closeOnExec({fd}, false, &ignored)) {
+        *why = ignored;
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool readSwapFile(int fd, std::string* text, std::string* why) {
+    text->clear();
+    if (::lseek(fd, 0, SEEK_SET) != 0) {
+        *why = "the swap record (descriptor " + std::to_string(fd) + ") cannot be read from its start: " +
+            std::strerror(errno);
+        return false;
+    }
+    char buf[64 * 1024];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            *why = "the swap record (descriptor " + std::to_string(fd) + ") cannot be read: " + std::strerror(errno);
+            return false;
+        }
+        if (n == 0) break;
+        text->append(buf, static_cast<std::size_t>(n));
+    }
+    return true;
+}
+
+std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd, bool back) {
+    std::vector<std::string> argv{binary, "serve", "--dir", dir, "--swap", std::to_string(fd)};
+    if (back) argv.push_back("--swap-back");
+    return argv;
+}
+
+void execSwap(const std::vector<std::string>& argv, std::string* why) {
+    std::vector<char*> args;
+    for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+    args.push_back(nullptr);
+    ::execve(args[0], args.data(), environ);
+    *why = "exec " + argv[0] + ": " + std::strerror(errno);
+}
+
+} // namespace nexus::server

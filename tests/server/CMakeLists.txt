@@ -1090,3 +1090,24 @@ foreach(group codec refusals reader supervisor services)
     add_test(NAME swap_unit_${group} COMMAND swap_record_test ${group})
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+
+# The swap's decisions and descriptors (src/server/swap.h): which builds take a swap and are swapped to (builds placed
+# under the test's working directory), the swap point and verdict, the command line, the descriptors' kinds and
+# close-on-exec, the record's unlinked file. No clock, sockets or exec.
+add_executable(swap_test swap_test.cpp)
+target_link_libraries(swap_test PRIVATE nexus_handover)
+target_compile_options(swap_test PRIVATE ${warnings})
+foreach(group decisions target descriptors file)
+    add_test(NAME swap_unit_${group} COMMAND swap_test ${group})
+    set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+# The drivers' side of the swap (src/server/drivers.h swappable, swapSessions, adopt): a turn cut mid-line and adopted
+# by a new Drivers over the same store and driver, in memory, then held equal to a run with no swap.
+add_executable(drivers_swap_test drivers_swap_test.cpp)
+target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
+target_compile_options(drivers_swap_test PRIVATE ${warnings})
+foreach(group midturn refusals)
+    add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
+    set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()

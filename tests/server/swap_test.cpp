@@ -1,0 +1,339 @@
+// Unit tests of the swap's decisions and its few OS calls (src/server/swap.h; docs/builds.md, "The swap";
+// models/handover/Handover.tla SrvSwap, Swappable): which builds take a swap (takesSwap) and which a server swaps to
+// (swapTarget, over builds placed under this test's working directory), the swap point (swapPointRefusal) and the
+// verdict at the end of each round (swapVerdict), the command line exec'd (swapArgv), and the descriptors handed on:
+// their kinds checked (checkSwapDescriptors), close-on-exec set and cleared (closeOnExec), and the record's unlinked
+// file (writeSwapFile, readSwapFile). No clock (the builds' clock is a constant), no sockets, no network, no exec;
+// files only under ./swap_test_work in the working directory.
+//
+//   swap_test           runs every group
+//   swap_test <group>   runs one: decisions target descriptors file
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "server/build_manifest.h"
+#include "server/builds.h"
+#include "server/swap.h"
+#include "server/swap_record.h"
+
+namespace {
+
+using namespace nexus;
+using namespace nexus::server;
+namespace fs = std::filesystem;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+bool cloexec(int fd) { return (::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0; }
+
+// Removes `p` whole: a placed build's folders are read-only (builds.h place), so each directory is made writable first.
+void removeAll(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(p, ec))) return;
+    if (fs::is_directory(fs::symlink_status(p, ec))) {
+        fs::permissions(p, fs::perms::owner_all, fs::perm_options::add, ec);
+        for (auto it = fs::recursive_directory_iterator(p, ec); !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec)) {
+            std::error_code iec;
+            if (fs::is_directory(it->symlink_status(iec)))
+                fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::add, iec);
+        }
+    }
+    fs::remove_all(p);
+}
+
+void testDecisions() {
+    // takesSwap: the format stated at this version or later; absent, or stated at an older version, is no.
+    builds::Formats none{{"store-record", 3, 1}};
+    CHECK(!takesSwap(none));
+    CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion, kSwapRecordVersion}}));
+    CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion + 1, kSwapRecordVersion + 1}}));
+    CHECK(!takesSwap({{std::string(kSwapFormatName), 0, 0}}));
+    builds::Formats mine;
+    std::string why;
+    CHECK(builds::readFormats(builds::thisBuildFormats(), &mine, &why));
+    CHECK(takesSwap(mine));  // this build is swapped to by the next
+
+    // swapPointRefusal: each block named; at a swap point, empty.
+    SwapPoint at;
+    CHECK(swapPointRefusal(at).empty());
+    SwapPoint p = at;
+    p.drivers = "session 3 is starting its driver";
+    CHECK(swapPointRefusal(p) == "session 3 is starting its driver");
+    p = at;
+    p.secretOpen = true;
+    CHECK(contains(swapPointRefusal(p), "secret"));
+    p = at;
+    p.signInRunning = true;
+    CHECK(contains(swapPointRefusal(p), "sign-in"));
+    p = at;
+    p.usageRunning = true;
+    CHECK(contains(swapPointRefusal(p), "usage"));
+    p = at;
+    p.stopsQueued = true;
+    CHECK(contains(swapPointRefusal(p), "stop-turn"));
+    p = at;
+    p.lockHeld = false;
+    CHECK(contains(swapPointRefusal(p), "lock"));
+
+    // swapVerdict: every combination.
+    for (const bool draining : {false, true})
+        for (const bool atPoint : {false, true}) CHECK(swapVerdict(false, draining, atPoint) == SwapVerdict::None);
+    CHECK(swapVerdict(true, false, false) == SwapVerdict::Abandon);
+    CHECK(swapVerdict(true, false, true) == SwapVerdict::Abandon);
+    CHECK(swapVerdict(true, true, false) == SwapVerdict::Wait);
+    CHECK(swapVerdict(true, true, true) == SwapVerdict::Swap);
+
+    // swapArgv.
+    CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
+           std::vector<std::string>{"/s/builds/h/bin/nexus-server", "serve", "--dir", "/s", "--swap", "7"}));
+    CHECK((swapArgv("/b", "/s", 12, true) ==
+           std::vector<std::string>{"/b", "serve", "--dir", "/s", "--swap", "12", "--swap-back"}));
+}
+
+void writeFile(const fs::path& p, const std::string& text, bool exec) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << text;
+    if (exec) fs::permissions(p, fs::perms::owner_all, fs::perm_options::add);
+}
+
+// A tree with `formats` as its formats file, placed under `serverDir` (tested when `tested`): its hash.
+std::string place(const fs::path& work, const std::string& serverDir, const std::string& name,
+                  const std::string& formats, bool tested) {
+    const fs::path tree = work / "src" / name;
+    writeFile(tree / "bin" / "nexus-server", "#!/bin/sh\necho " + name + "\n", true);
+    writeFile(tree / "formats", formats, false);
+    std::string hash;
+    if (!builds::hashTree(tree.string(), &hash).is_ok()) {
+        std::fprintf(stderr, "swap_test: cannot hash %s\n", tree.c_str());
+        ++failures;
+        return std::string();
+    }
+    std::string evidence;
+    if (tested) {
+        const fs::path ev = work / "ev" / name;
+        writeFile(ev, builds::evidenceText(builds::Evidence{hash, "pass", "swap_test"}), false);
+        evidence = ev.string();
+    }
+    builds::Options o;
+    o.now_ms = [] { return std::uint64_t{0}; };
+    o.sleep_ms = [](std::uint64_t) {};
+    builds::Builds b(serverDir, o);
+    builds::Result r;
+    if (b.place(tree.string(), evidence, r) != builds::kExitOk) {
+        std::fprintf(stderr, "swap_test: cannot place %s: %s\n", name.c_str(),
+                     r.err.empty() ? "?" : r.err.back().c_str());
+        ++failures;
+    }
+    return hash;
+}
+
+std::string without(const std::string& text, const std::string& name) {
+    std::string out;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t end = text.find('\n', at);
+        end = end == std::string::npos ? text.size() : end + 1;
+        const std::string line = text.substr(at, end - at);
+        if (line.rfind("format " + name + " ", 0) != 0) out += line;
+        at = end;
+    }
+    return out;
+}
+
+void testTarget() {
+    const fs::path work = fs::absolute("swap_test_work/target");
+    removeAll(work);
+    const std::string serverDir = (work / "server").string();
+    fs::create_directories(serverDir + "/builds");
+    const std::string formats = builds::thisBuildFormats();
+    const std::string good = place(work, serverDir, "good", formats, true);
+    const std::string untested = place(work, serverDir, "untested", formats + "# untested\n", false);
+    const std::string older = place(work, serverDir, "older", without(formats, kSwapFormatName), true);
+    CHECK(!good.empty() && !untested.empty() && !older.empty());
+    CHECK(good != untested && good != older);
+
+    std::string binary;
+    std::string why;
+    CHECK(swapTarget(serverDir, "", good, &binary, &why));
+    CHECK(binary == serverDir + "/builds/" + good + "/bin/nexus-server");
+
+    binary.clear();
+    CHECK(!swapTarget(serverDir, "", "not-a-hash", &binary, &why));
+    CHECK(contains(why, "is not a build's hash"));
+    CHECK(binary.empty());
+    CHECK(!swapTarget(serverDir, good, good, &binary, &why));
+    CHECK(contains(why, "is the build running"));
+    CHECK(!swapTarget(serverDir, "", untested, &binary, &why));
+    CHECK(contains(why, "untested"));
+    CHECK(!swapTarget(serverDir, "", older, &binary, &why));
+    CHECK(contains(why, "does not take a swap"));
+    const std::string absent(good.size(), 'a');
+    CHECK(!swapTarget(serverDir, "", absent, &binary, &why));
+    CHECK(contains(why, "cannot be swapped to"));
+    CHECK(binary.empty());
+    removeAll(work);
+}
+
+struct Fds {
+    std::vector<int> fds;
+    ~Fds() {
+        for (const int fd : fds) ::close(fd);
+    }
+    int add(int fd) {
+        if (fd >= 0) fds.push_back(fd);
+        return fd;
+    }
+};
+
+void testDescriptors() {
+    const fs::path work = fs::absolute("swap_test_work/descriptors");
+    removeAll(work);
+    fs::create_directories(work / "store");
+    Fds held;
+    const int store = held.add(::open((work / "store").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    const int dir = held.add(::open(work.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    writeFile(work / "plain", "x", false);
+    const int file = held.add(::open((work / "plain").c_str(), O_RDONLY | O_CLOEXEC));
+    int in[2];
+    int out[2];
+    CHECK(::pipe(in) == 0 && ::pipe(out) == 0);
+    for (const int fd : {in[0], in[1], out[0], out[1]}) held.add(fd);
+    CHECK(store >= 0 && dir >= 0 && file >= 0);
+
+    SwapRecord r;
+    r.storeLock = store;
+    r.dir = dir;
+    SwapSession s;
+    s.id = 4;
+    SwapProcess proc;
+    proc.pid = 100;
+    proc.in = in[1];
+    proc.out = out[0];
+    s.process = proc;
+    r.sessions.push_back(s);
+    r.sessions.push_back(SwapSession{});  // a session with no process names no descriptor
+    r.sessions.back().id = 5;
+    SwapService svc;
+    svc.name = "mail";
+    r.services.push_back(svc);  // no helper running: control -1
+    std::string why;
+    CHECK(checkSwapDescriptors(r, &why));
+
+    SwapRecord bad = r;
+    bad.storeLock = file;
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "the store's lock") && contains(why, "is not a directory"));
+    bad = r;
+    bad.storeLock = -1;
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "is not open"));
+    bad = r;
+    bad.dir = in[0];
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "the server's directory"));
+    bad = r;
+    bad.sessions[0].process->in = dir;
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "session 4's driver's input") && contains(why, "is not a pipe"));
+    bad = r;
+    bad.sessions[0].process->out = file;
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "session 4's driver's output"));
+    bad = r;
+    bad.services[0].control = in[0];  // a pipe where the lifetime socket should be
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "service mail's lifetime socket") && contains(why, "is not a socket"));
+    // A descriptor closed under the record.
+    const int gone = ::dup(in[0]);
+    ::close(gone);
+    bad = r;
+    bad.sessions[0].process->out = gone;
+    CHECK(!checkSwapDescriptors(bad, &why));
+    CHECK(contains(why, "is not open"));
+
+    // closeOnExec: cleared and set again on each; a closed descriptor names itself.
+    const std::vector<int> fds = r.descriptors();
+    CHECK(fds.size() == 4);
+    CHECK(closeOnExec(fds, false, &why));
+    for (const int fd : fds) CHECK(!cloexec(fd));
+    CHECK(closeOnExec(fds, true, &why));
+    for (const int fd : fds) CHECK(cloexec(fd));
+    CHECK(!closeOnExec({store, gone}, false, &why));
+    CHECK(contains(why, "descriptor " + std::to_string(gone)));
+    CHECK(!cloexec(store));  // the ones before it were done
+    removeAll(work);
+}
+
+void testFile() {
+    const fs::path work = fs::absolute("swap_test_work/file");
+    removeAll(work);
+    fs::create_directories(work);
+    std::string text = "nexus-swap 1\n";
+    for (int i = 0; i < 20000; ++i) text += "pending \\x00 line " + std::to_string(i) + "\n";  // past one read
+    text += "end\n";
+    std::string why;
+    const int fd = writeSwapFile(work.string(), text, &why);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(!cloexec(fd));               // it outlives the exec
+    CHECK(fs::is_empty(work));         // only the descriptor names it
+    CHECK(::lseek(fd, 0, SEEK_CUR) == 0);
+    std::string back;
+    CHECK(readSwapFile(fd, &back, &why));
+    CHECK(back == text);
+    CHECK(readSwapFile(fd, &back, &why));  // read again from its start (the image exec'd back reads it once more)
+    CHECK(back == text);
+    ::close(fd);
+    CHECK(!readSwapFile(fd, &back, &why));
+    CHECK(contains(why, "descriptor " + std::to_string(fd)));
+    CHECK(writeSwapFile((work / "absent").string(), text, &why) == -1);
+    CHECK(contains(why, "cannot make the swap record's file"));
+    removeAll(work);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    struct Group {
+        const char* name;
+        void (*run)();
+    };
+    const Group groups[] = {
+        {"decisions", testDecisions}, {"target", testTarget}, {"descriptors", testDescriptors}, {"file", testFile}};
+    bool ran = false;
+    for (const Group& g : groups) {
+        if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;
+        g.run();
+        ran = true;
+    }
+    if (!ran) {
+        std::fprintf(stderr, "swap_test: no group %s\n", argc > 1 ? argv[1] : "");
+        return 2;
+    }
+    if (failures != 0) {
+        std::fprintf(stderr, "swap_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("swap_test: ok\n");
+    return 0;
+}

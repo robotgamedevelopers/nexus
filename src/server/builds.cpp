@@ -10,6 +10,7 @@
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/formats.h"
+#include "server/swap_format.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1723,6 +1724,9 @@ std::string thisBuildFormats() {
         {"config", std::uint32_t(accounts::kVersion), std::uint32_t(accounts::kVersion)},
         {"link", sync::kStateFormat, sync::kMinPeer},
         {"driver-protocol", std::uint32_t(driver::kProtocolVersion), std::uint32_t(driver::kProtocolVersion)},
+        // The swap record this build writes and adopts (docs/builds.md, "The swap"): a handover swaps only to a build
+        // that states it (server/swap.h takesSwap).
+        {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
     };
     return formatsText(f);
 }

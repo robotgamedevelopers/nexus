@@ -45,6 +45,9 @@ public:
     // Ok while the held directory still has a name; Failed, saying so, once it was removed while held (writes into it
     // succeed and can never be found again). The store asks it at each durable write (Store::commit, Store::flush).
     virtual Status alive() const { return Status::ok(); }
+    // The descriptor the lock is held on: -1 where there is none (MemFs). A server that swaps its build in place
+    // (docs/builds.md, "The swap") hands it to the image it execs, which takes the lock back by it (Fs::adopt_lock).
+    virtual int descriptor() const { return -1; }
 };
 
 // The writers' gate: a file of this name in a store's directory, reached through its descriptor, locked exclusive by a
@@ -88,6 +91,15 @@ public:
     // writer holds the gate; a shared lock is Refused when a writer holds the gate. Nothing is made but the gate, by a
     // writer, and `dir` must exist.
     virtual Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) = 0;
+    // The swap (docs/builds.md, "The swap"): the exclusive lock on `dir` taken back from `fd`, a descriptor of `dir`
+    // this process was handed across an exec with the lock held on it. Never waits and makes nothing: Failed, saying
+    // why, when `fd` is not open, not a directory, not `dir`, or holds no lock that is this process's alone (another
+    // holds `dir`). Taken, `fd` is close-on-exec again, and is the hold's.
+    virtual Status adopt_lock(const std::string& dir, int fd, std::unique_ptr<FileLock>& out) {
+        (void)fd;
+        out.reset();
+        return Status::failed("this filesystem holds no descriptors, so no lock on " + dir + " can be handed to it");
+    }
     virtual Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out) = 0;  // NotFound if missing
     virtual Status make_dir(const std::string& dir) = 0;   // with its parents; nothing if it is there
     // Its files and directories, by name. NotFound if missing.

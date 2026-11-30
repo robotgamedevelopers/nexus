@@ -142,6 +142,9 @@ struct StoreOptions {
     // replay records/snapshots they wrote above kRecordFormat / kSnapshotFormat.
     std::uint8_t max_record_reader = kRecordFormat;
     std::uint8_t max_snapshot_reader = kSnapshotFormat;
+    // The swap (docs/builds.md, "The swap"): the store's lock is not taken but taken back from this descriptor, handed
+    // across an exec with the lock held on it (Fs::adopt_lock). -1: taken as always.
+    int inherited_lock = -1;
 };
 
 // What open() found.
@@ -218,6 +221,8 @@ public:
     std::uint64_t applied(const std::string& client) const;  // 0 for a client never seen
     bool failed() const { return failed_; }
     const Journal& journal() const { return journal_; }
+    // The descriptor the store's lock is held on (FileLock::descriptor): -1 where there is none.
+    int lock_descriptor() const { return lock_ ? lock_->descriptor() : -1; }
 
 private:
     Store(Fs& fs, std::string dir, const StoreOptions& options);

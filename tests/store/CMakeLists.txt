@@ -62,6 +62,10 @@ if(NOT WIN32)
     file(MAKE_DIRECTORY "${functional_dir}")
     add_test(NAME store_functional COMMAND store_functional_test WORKING_DIRECTORY "${functional_dir}")
     set_tests_properties(store_functional PROPERTIES LABELS functional TIMEOUT 60)
+    # The swap's store lock taken back from a descriptor handed across an exec (Fs::adopt_lock): on every pull request
+    # (tests/tiers.txt).
+    add_test(NAME store_functional_adopt_lock COMMAND store_functional_test adopt_lock WORKING_DIRECTORY "${functional_dir}")
+    set_tests_properties(store_functional_adopt_lock PROPERTIES LABELS functional TIMEOUT 60)
 endif()
 
 set(store_models "${PROJECT_SOURCE_DIR}/models/store")
