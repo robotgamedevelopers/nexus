@@ -24,7 +24,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { harnessEnv, scrub } from './env.js';
+import { harnessEnv, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, wallOptions, spawnWithToken } from './wall.js';
@@ -111,6 +111,14 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     }
     // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
     if (wall) childEnv = hardenedGitEnv(childEnv);
+    // A walled AI's commands get none of the credentials in nexus-server's environment (env.ts isCredentialVariable).
+    if (wall) {
+        const kept = withoutCredentials(childEnv);
+        childEnv = kept.env;
+        if (kept.removed.length > 0) {
+            process.stderr.write(`nexus-claude-driver: kept from the AI's commands: ${kept.removed.join(' ')}\n`);
+        }
+    }
     const instructions = [start.startupContext];
     if (start.busListener && wall?.sandbox.network) {
         const [ai, address] = start.busListener.split('@');
