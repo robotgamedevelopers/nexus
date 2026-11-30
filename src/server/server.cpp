@@ -594,6 +594,7 @@ bool Server::restoreAll(std::string* why) {
     hub_->attentionWith([] { return static_cast<std::uint64_t>(nowMs()); });
     drivers_->attach(*hub_);
     hub_->placeNewAIs(machine, paths_.home);
+    hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
     makeBus();

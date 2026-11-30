@@ -702,6 +702,18 @@ void hubInstances() {
     back.ais.front().instances.pop_back();
     CHECK(hub.applyAccounts(back, "reload", &report));
     CHECK(store.find(1)->info.instance == "studio" && has(report, "session 1 (ada): instance rocketnet -> studio"));
+    // An action that moves a session (ada put back by a window, with an instance of its own) tells it in the log, as
+    // a reload does: the hub's settle log, never a transcript item for the instance.
+    std::vector<std::string> logged;
+    hub.settlesLogWith([&](const std::string& l) { logged.push_back(l); });
+    hub.placeNewAIs("laptop", "/home/ada");
+    edit = back;
+    edit.ais.erase(edit.ais.begin());
+    CHECK(hub.applyAccounts(edit, "reload", &report));
+    CHECK(hub.apply(act(5, sync::ActionKind::AddAI, "ada", ""), &why, "w"));
+    CHECK(store.find(1)->info.instance == "laptop");
+    CHECK(has(logged, "session 1 (ada): instance studio -> laptop"));
+    CHECK(has(logged, "session 1 (ada): The instance studio is no longer one of ada's"));
 }
 
 // The cap on AIs: an ais.json of kMaxAIs AIs reads; one more is refused whole, in one line with the

@@ -465,6 +465,10 @@ public:
     // An account's login has ended and cannot be renewed (server/login_life.h LoginWatch): it is signed out, and nexus
     // asks for a new one in the window with `why`, unless a request for it is open or held.
     void needsSignIn(const std::string& account, const std::string& why);
+    // Where an action's settle tells what it moved (server.log): an instance moved or taken, a limit changed, an
+    // account moved, an AI removed; the lines a reload's settle hands back to its caller (applyAccounts), told the
+    // same way (Glenn, 2026-11-29: an instance moved is told in the log, never the transcript).
+    void settlesLogWith(std::function<void(const std::string&)> log) { settleLog_ = std::move(log); }
     // A notice, `text`, in every session on `account` (its login's end coming, say), and in server.log.
     void tellAccount(const std::string& account, const std::string& text);
     // What says, before any driver reports, whether an account is signed in (the server: its credential file is
@@ -681,6 +685,7 @@ private:
     std::function<std::uint64_t()> goalClock_ = [] { return std::uint64_t(0); };
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
+    std::function<void(const std::string&)> settleLog_;
     std::deque<std::pair<std::string, std::string>> reask_;     // nexus's own asks to make again: account, what
     SignInDesk signIns_;
     std::optional<SignInHooks> signInHooks_;

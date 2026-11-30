@@ -2575,7 +2575,15 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
     const accounts::Registry before = *accounts_;
     take(std::move(next));
     // Committed and taken: a store that fails now stops the server, which settles the sessions at its next start.
-    if (!count(action, why, client) || !settle(nullptr, message, &before)) {
+    // What the settle moved is told in the log (settlesLogWith), as a reload's is.
+    std::vector<std::string> settled;
+    const bool ok = count(action, why, client) && settle(&settled, message, &before);
+    if (settleLog_) {
+        for (const std::string& line : settled) {
+            settleLog_(line);
+        }
+    }
+    if (!ok) {
         if (why != nullptr) {
             *why = "the accounts were changed and committed (" + message + "), but the store failed while the "
                 "action was counted or the sessions moved; the server stops, and moves them at its next start";
