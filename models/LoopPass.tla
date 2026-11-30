@@ -34,9 +34,13 @@
 (* reverted write; 0..Len(batch) when a crash tears the batch's write      *)
 (* before sync returns, as models/store/Journal.tla and MemFs allow).      *)
 (* Recovery reopens the store from what survived on disk, cuts any open    *)
-(* turn with a notice (never resending its prompt), takes the oldest       *)
-(* queued prompt if nothing waits, and lets each window reconnect from     *)
-(* acked[c] + 1 with its Applier initialized to disk.applied[c].           *)
+(* turn with a notice (never resending its prompt), tells the AI whose     *)
+(* turn it cut to go on (the server's prompt "The session was interrupted. *)
+(* Please continue", Resume(t), first among the waiting prompts and shown  *)
+(* as the person's entry; Supervisor.tla Restarted,                        *)
+(* models/ResumeInterrupted.tla), takes the oldest queued prompt if        *)
+(* nothing waits, and lets each window reconnect from acked[c] + 1 with    *)
+(* its Applier initialized to disk.applied[c].                             *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -89,6 +93,9 @@ NoPrompt == <<0, 0>>
 EntryP(p) == [k |-> "P", t |-> 0, p |-> p]
 EntryF(t) == [k |-> "F", t |-> t, p |-> NoPrompt]
 EntryK    == [k |-> "K", t |-> 0, p |-> NoPrompt]
+\* The server's own prompt, "The session was interrupted. Please continue", written by the recovery that cut turn t
+\* (src/server/supervisor.h kInterruptedPrompt): window 0 is the server, and a turn is cut at most once.
+Resume(t) == <<0, t>>
 
 SendCmd(t, p) == [kind |-> "send", turn |-> t, prompt |-> p, by |-> NoPrompt]
 StopCmd(t, who) == [kind |-> "stop", turn |-> t, prompt |-> NoPrompt, by |-> who]
@@ -403,8 +410,13 @@ Publish(ord) ==
 RecoverStore(d0) ==
     IF d0.open = 0 /\ d0.waiting = <<>> /\ d0.queue = <<>>
     THEN [st |-> d0, ph |-> "none"]
-    ELSE LET dCut == IF d0.open # 0
-                     THEN [d0 EXCEPT !.open = 0]    \* the cut turn leaves no transcript entry (Glenn, 2026-11-29)
+    ELSE LET \* The cut turn leaves no transcript entry (Glenn, 2026-11-29). The AI was working (the code's
+             \* DriverState::working: a turn open, as this walk's driver reports no background agents and owes no
+             \* continuation), so it is told to go on, first, in the same step (Supervisor::Supervisor).
+             dCut == IF d0.open # 0
+                     THEN [d0 EXCEPT !.open = 0,
+                                     !.tr = Append(@, EntryP(Resume(d0.open))),
+                                     !.waiting = <<Resume(d0.open)>> \o @]
                      ELSE d0
              dTak == TakeStep(dCut)
              ph   == IF dTak.waiting # <<>> THEN "starting" ELSE "none"
