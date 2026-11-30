@@ -16,6 +16,7 @@ export interface Send {
     kind: 'send';
     turn: number;
     prompt: string;
+    wake?: true;                // the turn opens for the driver's own wake (docs/driver-protocol.md, "Waking the AI")
 }
 
 export interface Stop {
@@ -91,6 +92,7 @@ export type DriverMessage =
     | { kind: 'text'; turn: number; delta: string }
     | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
     | { kind: 'child-agents'; count: number }
+    | { kind: 'wake'; prompt: string }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
@@ -216,7 +218,7 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             if (typeof prompt !== 'string') {
                 return field(prompt === undefined ? 'has no "prompt"' : 'has "prompt" that is not a string');
             }
-            return { message: { kind: 'send', turn: t, prompt } };
+            return { message: member(value, 'wake') === true ? { kind: 'send', turn: t, prompt, wake: true } : { kind: 'send', turn: t, prompt } };
         }
         case 'stop': {
             const t = member(value, 'turn');

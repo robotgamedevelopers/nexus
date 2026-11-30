@@ -361,6 +361,9 @@ interface Turn {
     streamed: Set<string>;      // ids of the API messages whose text arrived as stream events
     rejectedLimit?: 'model-limit' | 'usage-limit' | 'harness';
     failure?: Failure;
+    // It runs a turn Claude began itself with background agents' results (Driver.held): for the wake it opened for,
+    // that turn is all of it; a send that crossed the wake has its own prompt pushed once that turn ends.
+    own?: 'wake' | 'first';
 }
 
 interface Failure {
@@ -453,6 +456,10 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
 
 export class Driver {
     private readonly children = new Map<string, string | undefined>();
+    private readonly described = new Map<string, string>();   // each counted agent's description, for the wake
+    private finished: string[] = [];             // the agents that ended since the last turn or wake, with results
+    // A wake was written: the turn Claude began itself, with no Nexus turn open, waits here for the next send.
+    private held: SDKMessage[] | undefined;
     private readonly host: Host;
     private readonly args: Arguments;
     private readonly reader = new LineReader();
@@ -675,6 +682,10 @@ export class Driver {
             this.children.clear();
             this.write({kind: 'child-agents', count: 0});
         }
+        // The old process ended with its agents, and with any turn it began.
+        this.described.clear();
+        this.finished = [];
+        this.held = undefined;
         this.cancelMail('The Claude harness was started again; nothing waits for this send.');
         const generation = ++this.generation;
         this.ready = false;
@@ -939,7 +950,7 @@ export class Driver {
                 } else if (m.turn <= this.lastTurn) {
                     this.refuse(`send of turn ${m.turn} does not follow turn ${this.lastTurn}`, m.turn);
                 } else {
-                    this.send(m.turn, m.prompt);
+                    this.send(m.turn, m.prompt, m.wake === true);
                 }
                 break;
             case 'stop':
@@ -994,7 +1005,7 @@ export class Driver {
     }
 
     /** The settings received so far go with this turn: a stop before it starts gives them back (finish). */
-    private send(turn: number, prompt: string): void {
+    private send(turn: number, prompt: string, wake: boolean): void {
         this.lastTurn = turn;
         const t: Turn = {
             turn, prompt, changes: this.pending, applying: false, pushed: false, taken: false, stopping: false,
@@ -1002,8 +1013,38 @@ export class Driver {
         };
         this.open = t;
         this.pending = {};
+        this.finished = [];
         this.record('send', { turn });
-        this.enqueue(() => this.begin(t));
+        const held = this.held;
+        if (held === undefined) {
+            // Nothing held (none woke, or the harness started again since): a wake's prompt is the turn's prompt.
+            this.enqueue(() => this.begin(t));
+            return;
+        }
+        // The turn Claude began itself is this turn's (docs/driver-protocol.md, "Waking the AI"): all of it for the
+        // wake's send; first, then the prompt, for a send that crossed the wake. What it held so far goes now.
+        this.held = undefined;
+        t.own = wake ? 'wake' : 'first';
+        t.pushed = true;
+        t.taken = true;
+        for (const m of held) {
+            if (this.ended) return;
+            this.take(m);
+        }
+    }
+
+    /**
+     * The start of a turn Claude began itself, with no Nexus turn open: it does so only to give the AI what its
+     * background agents returned. One wake for it, and the turn is held for the send the wake opens, or one that
+     * crossed it; until then Claude's other messages (its agents' counts among them) go on as they come.
+     */
+    private wake(m: SDKMessage): void {
+        const lines = this.finished.slice(0, 16).map((r) => `- ${cut(r, 400)}`);
+        const n = this.finished.length;
+        const head = n > 0 ? `${String(n)} sub-agent${n === 1 ? '' : 's'} finished` : 'Sub-agents finished';
+        this.finished = [];
+        this.held = [m];
+        this.write({ kind: 'wake', prompt: head + (lines.length > 0 ? `:\n${lines.join('\n')}` : '.') });
     }
 
     /**
@@ -1194,6 +1235,17 @@ export class Driver {
         if (this.ready && 'session_id' in m && typeof m.session_id === 'string') {
             this.reportSession(m.session_id);
         }
+        // A turn's own messages, with no Nexus turn open: Claude began a turn itself, to give the AI its background
+        // agents' results; it wakes the AI, once, and waits for the turn that opens (send).
+        const turnMessage = m.type === 'result' || ((m.type === 'stream_event' || m.type === 'assistant') && m.parent_tool_use_id === null);
+        if (turnMessage && this.held !== undefined) {
+            this.held.push(m);
+            return;
+        }
+        if (turnMessage && this.open === undefined && this.ready && !this.ended) {
+            this.wake(m);
+            return;
+        }
         switch (m.type) {
             case 'system': {
                 const before = this.children.size;
@@ -1201,8 +1253,14 @@ export class Driver {
                 // activity (models/ClaudeChildAgents.tla).
                 if (m.subtype === 'task_started' && m.ambient !== true && (m.task_type === 'local_agent' || m.subagent_type || m.spawn_depth)) {
                     this.children.set(m.task_id, m.run_id);
+                    this.described.set(m.task_id, oneLine(m.description));
                 } else if (m.subtype === 'task_notification' && (!m.run_id || this.children.get(m.task_id) === m.run_id)) {
-                    this.children.delete(m.task_id);
+                    if (this.children.delete(m.task_id)) {
+                        const said = this.described.get(m.task_id);
+                        const name = said === undefined || said === '' ? m.task_id : said;
+                        this.finished.push(`${name}: ${oneLine(m.summary) || m.status}`);
+                        this.described.delete(m.task_id);
+                    }
                 }
                 if (this.children.size !== before) this.write({kind: 'child-agents', count: this.children.size});
                 if (m.subtype === 'init' && m.apiKeySource !== 'none') {
@@ -1349,6 +1407,18 @@ export class Driver {
         }
         if (Number.isFinite(r.total_cost_usd) && r.total_cost_usd > 0) {
             this.cost = r.total_cost_usd;
+        }
+        if (t.own === 'first' && !t.stopping) {
+            // Claude's own turn ended inside a send that crossed the wake: now that send's prompt.
+            delete t.own;
+            delete t.failure;
+            delete t.rejectedLimit;
+            this.closeText(t);
+            t.pushed = false;
+            t.taken = false;
+            t.streamed = new Set();
+            this.enqueue(() => this.begin(t));
+            return;
         }
         const ok = r.subtype === 'success' && !r.is_error;
         const said = (r.subtype === 'success' ? [r.result] : r.errors).join('; ');
