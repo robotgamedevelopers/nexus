@@ -9,14 +9,20 @@
 // The exec is stood in for by destroying the old Drivers, Hub and store with the host frozen (an exec runs no
 // destructor: the driver is never closed, killed or reaped by the image before).
 //
+// And a native send to an AI outside Nexus (src/server/bus_relay.h, models/BusRelay.tla): read from the driver,
+// refused or handed to a fake nova-bus that records its words, and answered once nova-bus has finished; never sent
+// twice, and no swap while it runs.
+//
 //   drivers_swap_test           runs every group
-//   drivers_swap_test <group>   runs one: midturn refusals
+//   drivers_swap_test <group>   runs one: midturn refusals relay
 
 #include <errno.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
@@ -181,6 +187,8 @@ struct Image {
     // Sessions the hub tells present before the drivers adopt or start, as the server's start does for the primary
     // conversation (Hub::ensurePrimary) before Drivers::adopt.
     std::vector<sync::SessionId> presentFirst;
+    BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
+    BusRelay::Spawn busSpawn;
 
     // Opens over `fs` and `host`: the drivers started as a boot starts them, or, with `adopt`, adopting those.
     bool open(store::MemFs& fs, FakeHost& host, const std::vector<SwapSession>* adopt, std::string* why) {
@@ -198,6 +206,8 @@ struct Image {
             return true;
         };
         o.quiet = true;
+        o.busRun = busRun;
+        o.busSpawn = busSpawn;
         drivers = std::make_unique<Drivers>(*store, std::move(o));
         sync::Limits limits;
         hub = std::make_unique<sync::Hub>(*store, limits, drivers.get());
@@ -251,8 +261,9 @@ struct Run {
         CHECK(image.serve());
     }
 
-    // Boot, a session for ada, its driver's hello, and a prompt sent: the driver is in a turn.
-    void begin() {
+    // Boot, a session for ada, its driver's hello (naming native-bus, with nativeBus), and a prompt sent: the driver is
+    // in a turn.
+    void begin(bool nativeBus = false) {
         std::string why;
         CHECK(image.open(fs, host, nullptr, &why));
         sync::Action ensure;
@@ -274,7 +285,9 @@ struct Run {
         std::string starting;
         CHECK(!image.drivers->swappable(&starting));
         CHECK(contains(starting, "is starting"));
-        proc().out += driver::encode(driver::Hello{1, "claude", {"limit"}}).line;
+        std::vector<std::string> features{"limit"};
+        if (nativeBus) features.push_back("native-bus");
+        proc().out += driver::encode(driver::Hello{1, "claude", features}).line;
         proc().out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
         CHECK(image.serve());
         CHECK(image.drivers->supervisor(id)->phase() == Phase::Working);
@@ -435,6 +448,96 @@ void testPresentFirst() {
     CHECK(stored != nullptr && stored->queue.size() == 1);
 }
 
+void testRelay() {
+    std::vector<std::pair<std::string, std::string>> runs;   // nova-bus's words and input, each time it ran
+    CommandResult next;
+    next.end = CommandResult::End::Exited;
+    next.out = "outside 1730800000000-7\n";
+    std::deque<std::packaged_task<CommandResult()>> held;    // the sends started, run when the test says
+    Run r;
+    r.image.busRun = [&](const nexus::Command& c, int, std::string_view input) {
+        std::string words = c.program;
+        for (const auto& a : c.arguments) words += " " + a;
+        runs.push_back({words, std::string(input)});
+        return next;
+    };
+    r.image.busSpawn = [&](std::function<CommandResult()> job) {
+        std::packaged_task<CommandResult()> task(std::move(job));
+        auto result = task.get_future();
+        held.push_back(std::move(task));
+        return result;
+    };
+    r.begin(true);
+    (void)r.image.hub->setBusSenders({{"ada", {"outside"}}});   // ada's roster: outside, an AI of the fleet only
+    r.image.drivers->setBusRoutes({}, false, {{"ada", "127.0.0.1:6380"}});
+    const auto results = [&] {
+        std::vector<driver::BusResult> out;
+        for (const auto& m : r.proc().got)
+            if (const auto* b = std::get_if<driver::BusResult>(&m)) out.push_back(*b);
+        return out;
+    };
+    const auto busSend = [&](const std::string& nonce, const std::string& to) {
+        r.proc().out += driver::encode(driver::BusSend{r.turn, nonce, to, "Review", "Please check.", {}}).line;
+        CHECK(r.image.serve());
+    };
+    const auto runHeld = [&] {
+        CHECK(held.size() == 1);
+        if (held.empty()) return;
+        auto task = std::move(held.front());
+        held.pop_front();
+        task();
+        CHECK(r.image.serve());
+    };
+    const std::string first(32, 'a'), second(32, 'b'), third(32, 'c'), fourth(32, 'd');
+
+    // To a name in the AI's roster that is not a Nexus AI: handed to nova-bus, run once with the AI's own name, the
+    // hook's environment and nothing else, the body on its input; answered only once it has ended, and no swap
+    // while it runs.
+    busSend(first, "outside");
+    CHECK(held.size() == 1 && runs.empty() && results().empty());
+    std::string why;
+    CHECK(!r.image.drivers->swappable(&why) && contains(why, "being sent on the message bus"));
+    busSend(first, "outside");   // the same send read again: still one
+    CHECK(held.size() == 1);
+    runHeld();
+    CHECK(runs.size() == 1);
+    CHECK(!runs.empty() && runs[0].first == "/usr/bin/env -i HOME=/home PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin "
+                                            "NOVA_BUS_REDIS=127.0.0.1:6380 NOVA_BUS_USER=bus /home/.local/bin/nova-secrets "
+                                            "exec --only NOVA_BUS_PASSWORD -- /home/.local/bin/nova-bus send --as ada "
+                                            "--to outside -- Review -");
+    CHECK(!runs.empty() && runs[0].second == "Please check.\n");
+    auto told = results();
+    CHECK(told.size() == 1);
+    CHECK(!told.empty() && told[0] == (driver::BusResult{first, "Sent to outside on the message bus as ada (id 1730800000000-7).", ""}));
+    CHECK(r.image.drivers->swappable(&why));
+
+    // A name in neither list: refused at once, saying why, and nothing run.
+    busSend(second, "stranger");
+    told = results();
+    CHECK(told.size() == 2 && told.back().nonce == second && told.back().receipt.empty() &&
+          contains(told.back().error, "stranger is not an AI of this Nexus and not in your message bus roster"));
+    CHECK(held.empty() && runs.size() == 1);
+
+    // nova-bus refuses it: the AI is told why, and the message sent again (a new nonce) goes.
+    next = CommandResult{};
+    next.end = CommandResult::End::Exited;
+    next.code = 1;
+    next.err = "SEND FAILED to=outside: no such recipient\n";
+    busSend(third, "outside");
+    runHeld();
+    told = results();
+    CHECK(told.size() == 3 && told.back().nonce == third && told.back().receipt.empty() &&
+          contains(told.back().error, "Not sent to outside: SEND FAILED to=outside: no such recipient"));
+    next.code = 0;
+    next.err.clear();
+    next.out = "outside 1730800000000-9\n";
+    busSend(fourth, "outside");
+    runHeld();
+    told = results();
+    CHECK(told.size() == 4 && told.back().nonce == fourth && contains(told.back().receipt, "(id 1730800000000-9)"));
+    CHECK(runs.size() == 3);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -442,7 +545,8 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     };
-    const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals}, {"presentfirst", testPresentFirst}};
+    const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
+                            {"presentfirst", testPresentFirst}, {"relay", testRelay}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

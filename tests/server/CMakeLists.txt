@@ -1233,7 +1233,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst)
+foreach(group midturn refusals presentfirst relay)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1317,4 +1317,36 @@ if(NEXUS_LINK)
              SIMPLEWALK bus_release_walk DATA BusReleaseTraceData SEED 2 STEPS 1 FAULTY services-first)
     tlc_test(tlc_bus_release_trace_faulty_kill_early_rejected BusReleaseTrace BusReleaseTrace.cfg deadlock
              SIMPLEWALK bus_release_walk DATA BusReleaseTraceData SEED 2 STEPS 1 FAULTY kill-early)
+endif()
+
+# BusRelay.tla (models/BusRelay.tla): a Nexus AI's send to an AI outside Nexus, sent on the message bus by the server
+# (server/bus_relay.h). The spec on two nonces, its reversed witnesses (a nonce sent again, a receipt before nova-bus
+# took the message, a swap while a send runs, a send not noted in the store), the code's walks (bus_relay_walk) checked
+# against it, and its three faulty walks rejected. The unit tests (bus_relay_test) run the relay in memory with a fake
+# nova-bus that records its words; the hub's side is durable_unit_native_bus_outside, the drivers' swap_unit_drivers_relay.
+if(NOT WIN32)
+    add_executable(bus_relay_walk bus_relay_walk.cpp)
+    target_compile_options(bus_relay_walk PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_relay_walk PRIVATE nexus_drivers)
+    add_dependencies(model_checks bus_relay_walk)
+    tlc_test(tlc_bus_relay_spec BusRelay BusRelay.cfg pass)
+    tlc_test(tlc_bus_relay_witness_rerun WBusRelayRerun witnesses/WBusRelayRerun.cfg invariant PROPERTY NeverTwice)
+    tlc_test(tlc_bus_relay_witness_early WBusRelayEarly witnesses/WBusRelayEarly.cfg invariant PROPERTY NoFalseReceipt)
+    tlc_test(tlc_bus_relay_witness_no_note WBusRelayNoNote witnesses/WBusRelayNoNote.cfg invariant PROPERTY NeverTwice)
+    tlc_test(tlc_bus_relay_witness_swap_running WBusRelaySwapRunning witnesses/WBusRelaySwapRunning.cfg liveness)
+    foreach(seed 1 2 3 4)
+        tlc_test(tlc_bus_relay_trace_seed_${seed} BusRelayTrace BusRelayTrace.cfg pass
+                 SIMPLEWALK bus_relay_walk DATA BusRelayTraceData SEED ${seed} STEPS 80)
+    endforeach()
+    foreach(fault rerun early swap-running)
+        tlc_test(tlc_bus_relay_trace_faulty_${fault}_rejected BusRelayTrace BusRelayTrace.cfg deadlock
+                 SIMPLEWALK bus_relay_walk DATA BusRelayTraceData SEED 1 STEPS 20 FAULTY ${fault})
+    endforeach()
+    add_executable(bus_relay_test bus_relay_test.cpp)
+    target_compile_options(bus_relay_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_relay_test PRIVATE nexus_drivers)
+    foreach(group words answers refusals outcome names)
+        add_test(NAME bus_relay_unit_${group} COMMAND bus_relay_test ${group})
+        set_tests_properties(bus_relay_unit_${group} PROPERTIES LABELS unit)
+    endforeach()
 endif()

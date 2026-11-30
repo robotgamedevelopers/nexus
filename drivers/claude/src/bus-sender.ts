@@ -22,10 +22,15 @@ export function nativeBusStatus(query: BusStatus) {
 }
 
 const busId = /^\d+-\d+$/u;
+// A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
+// sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
+const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
-    return tool(sendName, 'Send to another Nexus AI. Use the received message ID to reply into its original chat.',
-        {to: z.string().regex(name), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
+    return tool(sendName, 'Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an AI outside Nexus ' +
+        'in your message bus roster; nexus_bus_status who lists them. Use the received message ID to reply into its ' +
+        'original chat.',
+        {to: z.string().regex(nativeTo), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
             reply_to: z.string().regex(/^(?:nx-[1-9]\d*-[a-f0-9]{32}|\d+-\d+)$/u).optional()},
         async (args, extra) => {
             if (legacy && supportsNative && !supportsNative())

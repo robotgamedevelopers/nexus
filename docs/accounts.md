@@ -747,7 +747,7 @@ AI with the matching harness. The bus connection and credentials stay with the s
 For each new delivery, the server checks the sender named in the bus envelope against a fresh
 `bus-roster` snapshot from the recipient’s nova-config profile. Enabled AIs can send from
 any harness or machine, including AIs who have no Nexus inbox. An unavailable or incomplete
-roster leaves the delivery pending. Mail from other senders goes into the server’s private
+roster leaves the delivery pending. Mail from other senders, and from any sender whose name holds `/`, goes into the server’s private
 `bus-filtered/` directory under an identity derived from the bus endpoint, recipient and message ID.
 The server preserves the full envelope before acknowledging it. The retained envelope is the delivery's receipt:
 a replay of it stays filtered even if its sender has since become an AI, and nothing about it is written to the
@@ -759,6 +759,46 @@ in light blue. Up to 4096 UTF-8 bytes appear inline. For a longer body,
 the chat shows the filename and byte count, and the AI receives a path to the complete
 `message.txt` in its workspace's `incoming/` directory. Delivery continues with all windows
 closed. Reconnecting or replaying an acknowledged message preserves its original bubble.
+
+### AIs outside Nexus
+
+An AI's `nexus_bus_send` reaches an AI outside Nexus, one enabled in the fleet's nova-config with no row in this
+server's `ais.json`, when the sending AI's `bus-roster` names it; `nexus_bus_status who` lists those as `outside
+Nexus`. The server sends it on the message bus as the sending AI, with its subject, body and reply id as given: one
+`nova-bus send`, through the nova-secrets and nova-bus programs in `~/.local/bin` (or the server config's
+`bus-launcher <absolute path>`) and the Redis address of the sending AI's own inbox, with only the environment that
+inbox's hook has. The bus password goes from nova-secrets to nova-bus alone, never to a driver. An AI with no inbox
+on this server (no `bus_owner` `nexus-server`, above) is refused, since nova-bus sends only as a name its hook
+holds. A reply to an AI outside Nexus names the message bus id of its message (`1796003830024-0`), which goes on the
+bus as `--re`. A name that is neither an AI of this Nexus nor in the sending AI's roster is refused, in words that
+say so and what to do.
+
+The answer is a receipt with the message's bus id once nova-bus has taken it; why it was not sent, when nova-bus
+refused it or could not run; or, when nova-bus did not finish within 15 s, that it may have been sent, so that the AI
+asks before sending it again. A message is sent at most once: the server notes it in its store before sending it, a
+driver's retry of the same message (the same nonce) is answered the same and never sent again, also after a swap to a
+new build, and a swap waits until no send runs and every answer is told (`models/BusRelay.tla`, bound to
+`src/server/bus_relay.h` by the traces `tests/server/bus_relay_walk.cpp` writes).
+
+A name never holds `/` (owner, 2026-11-30). As a recipient, `nexus/<name>` is the AI `<name>` of this Nexus and
+nothing else; any other name with `/` is refused. Mail from a bus sender whose name holds `/` is never delivered: it
+is filtered, as above.
+
+The names this server's AIs go by on the message bus are its config's `bus-names` (`~/.nexus/server/config`):
+
+- `bare`, the default: each AI's inbox is hooked, and its sends go, by the AI's own name.
+- `prefixed`: each inbox is hooked by `nova-bus hook --as nexus/<name> --nexus-server`, a send goes by
+  `nova-bus send --as nexus/<name> --nexus-server`, and mail from outside Nexus is addressed to `nexus/<name>`. It
+  needs nova-tools after v2.0.93 and nova-sprint after v2.0.64 on the machine, and the server's mark,
+  `~/.config/nova-bus/nexus-server`: a regular file of the server's login, mode 0600, in a folder no other login can
+  write, which nova-bus checks before it acts as `nexus/<name>`. The deploy creates the mark; the server never does,
+  since it writes only in its own directory and the temporary folders. Without the mark the server hooks no inbox,
+  says so once in its log and on every `nexus-server status`, naming the file, and hooks them all once the mark is
+  in place. With a nova-bus that does not take `--nexus-server`, an inbox is not hooked and its hook is not
+  restarted: the log and the status name the nova-tools it needs, and the server hooks it again when nova-bus (or
+  the bus launcher) is replaced.
+
+One function makes the name a Nexus AI goes by outside Nexus: `outsideBusName` in `src/sync/bus_peer.h`.
 
 ### Project tools in a Claude session on macOS
 

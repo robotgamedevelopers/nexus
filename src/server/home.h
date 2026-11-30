@@ -31,8 +31,14 @@ namespace nexus::server {
 
 // The keys the server's config takes: machine, the name this machine has in the fleet, which an AI's instance
 // here names (accounts/registry.h; by default the short form of its host name); and claude, the absolute path of the
-// `claude` program in-app sign-in runs; and bus-launcher, the absolute path of a local authenticated bus wrapper.
-inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher"};
+// `claude` program in-app sign-in runs; and bus-launcher, the absolute path of a local authenticated bus wrapper;
+// and bus-names, bare or prefixed, the names this server's AIs go by on the message bus (kPrefixedBusNamesDefault).
+inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher", "bus-names"};
+
+// The bus-names default: bare (each AI on the message bus by its own name, as before), until nova-tools after v2.0.93
+// and nova-sprint after v2.0.64 are on the fleet; then a later change makes it prefixed, nexus/<name> (owner,
+// 2026-11-30; sync/bus_peer.h outsideBusName, docs/accounts.md "AIs outside Nexus").
+inline constexpr bool kPrefixedBusNamesDefault = false;
 
 // The list keys: dashboard, `dashboard <url> <name>` on as many lines as there are dashboards, in the order of the
 // windows' tabs (sync/dashboards.h). None is the default: the windows then show no dashboard tab.
@@ -43,6 +49,7 @@ struct ServerSettings {
     std::string machine;
     std::string claude;
     std::string busLauncher;
+    bool prefixedBusNames = kPrefixedBusNamesDefault;
     std::vector<sync::Dashboard> dashboards;
 };
 

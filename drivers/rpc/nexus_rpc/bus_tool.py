@@ -16,7 +16,11 @@ SCHEMA = {"type": "object", "properties": {
 
 
 BUS_ID = "[0-9]+-[0-9]+"   # a nova-bus message id, as the hook delivers it ("1796003830024-0")
+# A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
+# sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
+NATIVE_TO = "^(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 NATIVE_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"],
+    "to": {"type": "string", "pattern": NATIVE_TO},
     "reply_to": {"type": "string", "pattern": "^(?:nx-[1-9][0-9]*-[0-9a-f]{32}|" + BUS_ID + ")$"}}}
 
 
@@ -39,7 +43,9 @@ STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status 
                "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS}},
                               "required":["action"],"additionalProperties":False}}
 
-NATIVE_TOOL = {"name": TOOL, "description": "Send to another Nexus AI. To reply in the original chat, include its message ID.",
+NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an "
+               "AI outside Nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
+               "chat, include its message ID.",
                "inputSchema": NATIVE_SCHEMA}
 
 

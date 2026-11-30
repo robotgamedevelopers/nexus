@@ -176,8 +176,13 @@ def exercise(home, binary, driver, probe):
     messages = [("1730800000000-1", "peer-a", "", "first topic", short),
                 ("1730800000000-2", "not-an-ai", "1730800000000-1", "ordinary message", unknown),
                 ("1730800000000-3", diagnostic_sender, "", "first topic", short),
-                ("1730800000000-4", long_peer, "", "second topic", large)]
+                ("1730800000000-4", long_peer, "", "second topic", large),
+                # A sender whose name holds '/', which no AI outside Nexus may have (owner, 2026-11-30): read, kept
+                # with the filtered mail and acknowledged, never delivered, whatever the roster says.
+                ("1730800000000-5", "nexus/peer-a", "", "slashed name", "From a name that holds a slash.\n")]
     ids = [row[0] for row in messages]
+    filtered = messages[1:3] + messages[4:]
+    slashed = "bob: refused message 1730800000000-5 from nexus/peer-a: a name outside Nexus never holds '/'"
     workspace = prepare(home, driver, messages)
     gate = home / "flush-gate"
     env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
@@ -238,7 +243,8 @@ def exercise(home, binary, driver, probe):
                 until(server, lambda: len(re.findall(r"^send \d+:$", read(home / "turns"), re.M)) >= 2,
                       "both AI turns without a window")
                 assert read(home / "acknowledged").splitlines() == ids * run
-                check_private_envelopes(home, messages[1:3])
+                check_private_envelopes(home, filtered)
+                assert read(home / "server-output")[log_start:].count(slashed) == 1, "the slashed sender was not refused"
                 # A filtered message's receipt is its retained envelope: nothing of it goes into the store.
                 store = home / ".nexus/server/store"
                 assert not any(b":filtered:" in f.read_bytes() for f in store.rglob("*") if f.is_file()), \

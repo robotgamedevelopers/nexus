@@ -59,6 +59,14 @@ bool readServerConfig(const std::string& text, const std::string& path, ServerSe
             errors.push_back(path + ": bus-launcher requires a normalized absolute executable path");
         }
     }
+    if (const auto names = c.values.find("bus-names"); names != c.values.end()) {
+        if (names->second == "bare" || names->second == "prefixed") {
+            out->prefixedBusNames = names->second == "prefixed";
+        } else {
+            errors.push_back(path + ": bus-names " + names->second + " is neither bare (each AI by its own name on the "
+                "message bus) nor prefixed (nexus/<name>)");
+        }
+    }
     if (const auto lines = c.lists.find("dashboard"); lines != c.lists.end()) {
         for (const auto& [number, value] : lines->second) {
             const std::string where = path + " line " + std::to_string(number) + ": ";

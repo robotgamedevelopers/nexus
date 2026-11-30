@@ -316,7 +316,7 @@ if(NEXUS_SERVER_PARTS)
     # The AIs' driver processes in nexus-server's poll loop (src/server/drivers.h), over the supervisor. POSIX
     # (poll, process ids), like the rest of nexus-server.
     # With the reading of the images a reply names (src/server/reply_image.h), from where its session's AI reads.
-    add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp)
+    add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp src/server/bus_relay.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images)

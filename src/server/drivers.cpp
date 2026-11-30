@@ -333,7 +333,8 @@ PosixHost& posixHost() {
 } // namespace
 
 Drivers::Drivers(const sync::SessionStore& store, Options options)
-    : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()) {
+    : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()),
+      relay_(options_.home, options_.busRun, options_.busSpawn) {
     if (options_.host == nullptr) posixHost().hold = options_.buildHold;
 }
 
@@ -1133,6 +1134,10 @@ bool Drivers::swappable(std::string* why) const {
         *why = "a driver's ask or message is read and not yet handed on";
         return false;
     }
+    if (!relay_.idle()) {
+        *why = "a message to an AI outside Nexus is being sent on the message bus";
+        return false;
+    }
     for (const auto& [id, t] : slots_) {
         if (t.sup.phase() == Phase::Starting) {
             *why = "session " + std::to_string(id) + "'s driver is starting";
@@ -1645,6 +1650,8 @@ int Drivers::waitMs(Millis now) const {
             wait = std::min<Millis>(wait, kCollectMs);
         }
     }
+    // A send on the message bus has no descriptor to poll: its end is looked for soon.
+    if (!relay_.idle()) wait = std::min<Millis>(wait, relay_.running() ? 20 : 0);
     return static_cast<int>(wait);
 }
 
@@ -1756,14 +1763,32 @@ bool Drivers::serve(Millis now, bool* changed) {
         if (!hub_ || it == slots_.end() || !it->second.proc || it->second.proc->pid != send.pid) continue;
         const auto& m = send.message;
         std::string why;
-        auto receipt = hub_->sendBus(send.session, m.nonce, m.to, m.subject, m.body, m.replyTo, why);
+        sync::BusRelayAsk relay;
+        auto receipt = hub_->sendBus(send.session, m.nonce, m.to, m.subject, m.body, m.replyTo, why, &relay);
         if (hub_->failed()) return false;
+        if (!relay.to.empty()) {
+            // An AI outside Nexus: noted in the store, then sent on the message bus as this AI, and answered when
+            // nova-bus has finished (server/bus_relay.h).
+            const sync::SessionId from = send.session;
+            BusRelay::Notes notes{[&] { return hub_->busRelayNoted(from, m.nonce); },
+                                  [&] { return hub_->noteBusRelay(from, m.nonce, &why); }};
+            relay_.ask(send.session, send.pid, m.nonce, relay, notes);
+            if (hub_->failed()) return false;
+            if (changed) *changed = true;
+            continue;
+        }
         if (changed && !receipt.empty()) *changed = true;
         auto sender = slots_.find(send.session);
         if (sender != slots_.end() && sender->second.proc && sender->second.proc->pid == send.pid)
             tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
     }
     mail_.clear();
+    // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.
+    for (const BusRelay::Answer& a : relay_.answers()) {
+        auto sender = slots_.find(a.session);
+        if (sender != slots_.end() && sender->second.proc && sender->second.proc->pid == a.pid)
+            tell(*sender->second.proc, driver::encode(driver::BusResult{a.nonce, a.receipt, a.why}).line, now);
+    }
     // The drivers' asks for secrets: each opens a request, or is answered at once (busy, no-client); a malformed one
     // ends its driver as a line refused (docs/secrets.md). The answer goes back through tellSecret().
     const std::vector<Ask> asks = std::move(asks_);

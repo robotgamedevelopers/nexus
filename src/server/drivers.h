@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "server/bus_relay.h"
 #include "server/driver_table.h"
 #include "server/reply_image.h"
 #include "server/supervisor.h"
@@ -134,6 +135,10 @@ public:
                                         // PosixHost starts inherits it as descriptor 3, so the build whose helpers
                                         // the driver was given stays held while the driver lives, across any swap
                                         // (a prune never removes it from under an adopted driver)
+        // Runs a nova-bus send for a native send to an AI outside Nexus (server/bus_relay.h): runCommandWithInput in
+        // the server; empty, every such send is refused.
+        BusRelay::Runner busRun{};
+        BusRelay::Spawn busSpawn{};     // a walk's or a test's: empty, std::async
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -223,6 +228,12 @@ public:
     // was started with is not settled until then). False, with why, otherwise. swapSessions(): every session's
     // supervisor (Supervisor::snapshot) and driver process, for the swap record.
     bool swappable(std::string* why) const;
+    // The routes a native send to an AI outside Nexus takes (BusRelay::setRoutes): the config's bus launcher and
+    // bus-names, and each inbox this server hooks with its Redis address. The server sets them at each read of the bus
+    // roster.
+    void setBusRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes) {
+        relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes));
+    }
     std::vector<SwapSession> swapSessions() const;
     // In the image swapped to, in place of start(): each session's supervisor adopted (Supervisor::adopt, under the
     // Config this server builds for it) and its driver process taken back with its pipes, its unwritten bytes and its
@@ -329,6 +340,8 @@ private:
         driver::BusSend message;
     };
     std::vector<SendMail> mail_;
+    // Native sends to AIs outside Nexus, sent on the message bus; each answer goes back to its driver if it lives.
+    BusRelay relay_;
 };
 
 // A session number as the control socket's requests write it: decimal digits alone, at most 20, that fit in 64 bits.

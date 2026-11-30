@@ -1447,6 +1447,13 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
     const reply = {to: 'rowan', subject: 'Re: check', body: 'All pass.', reply_to: '1796003958742-0'};
     const schema = nativeBusTool(send).inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}}>;
     assert.ok(schema['reply_to']?.safeParse('1796003958742-0').success);
+    // The recipient: an AI of this Nexus, also as nexus/<name>, or an AI outside Nexus (names through 128 bytes); no
+    // other name holds '/'.
+    for (const to of ['rowan', 'nexus/rowan', 'a'.repeat(128), 'nexus/' + 'a'.repeat(128)])
+        assert.ok(schema['to']?.safeParse(to).success, to);
+    for (const to of ['a/b', 'nexus/', 'nexus/a/b', '/rowan', 'rowan/', 'a'.repeat(129), '-rowan', ''])
+        assert.ok(!schema['to']?.safeParse(to).success, to);
+    assert.match(nativeBusTool(send).description, /an AI outside Nexus in your message bus roster/u);
 
     const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
     assert.deepEqual(legacyCalls, [reply]);

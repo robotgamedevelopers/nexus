@@ -15,6 +15,8 @@ public:
     void refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now);
     BusAccept receive(sync::Hub& hub, const std::string& recipient, const BusMessage& message);
     const std::map<std::string, std::set<std::string>>& knownSenders() const { return grants_.knownSenders(); }
+    // Each inbox this server hooks, with its Redis address: where its AI sends from (server/bus_relay.h).
+    const std::map<std::string, std::string>& inboxes() const { return inboxes_; }
     BusListeners listeners;
 
 private:
@@ -30,7 +32,7 @@ private:
     int serverDirFd_;
     BusGrants grants_;
     std::string home_, machine_, host_, grantError_;
-    std::map<std::string, std::string> workspaces_, errors_;
+    std::map<std::string, std::string> workspaces_, errors_, inboxes_;
     std::map<std::string, Writing> writing_;
     BusAccept refuse(const std::string& recipient, const std::string& why);
 };

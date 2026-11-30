@@ -513,6 +513,14 @@ bool Hub::hasBusReceipt(const std::string& recipient, const std::string& id) con
     return !key.empty() && store_.applied(key) != 0;
 }
 
+bool Hub::busRelayNoted(SessionId from, const std::string& nonce) const {
+    return store_.applied("nexus:relay:" + std::to_string(from) + ":" + nonce) != 0;
+}
+
+bool Hub::noteBusRelay(SessionId from, const std::string& nonce, std::string* why) {
+    return store_.commit(0, {}, "nexus:relay:" + std::to_string(from) + ":" + nonce, 1, why);
+}
+
 bool Hub::receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                      const std::string& displayBody, const std::string& promptBody, std::string* why) {
     return deliverBus(recipient, busReceiptKey(recipient, id), sender, displayBody, promptBody, why);
@@ -522,7 +530,9 @@ std::string Hub::busStatus(SessionId from, const std::string& action) const {
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
     if (action == "show agents" || action == "show codex-agents")
-        return "Nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send. Set reply_to to the received message ID when replying.";
+        return "Nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
+               "Nexus AI or to an AI outside Nexus in your message bus roster. Set reply_to to the received message ID "
+               "when replying.";
     if (action == "who") {
         std::string result;
         for (const auto& ai : accounts_->ais) {
@@ -534,6 +544,10 @@ std::string Hub::busStatus(SessionId from, const std::string& action) const {
             }
             result += (result.empty() ? "" : "\n") + ai.name + "\t" + state;
         }
+        // The AIs outside Nexus a send reaches: the sending AI's bus roster, less this Nexus's own AIs.
+        if (const auto roster = busSenders_.find(source->info.aiName); roster != busSenders_.end())
+            for (const auto& name : roster->second)
+                if (!accounts_->aiNamed(name)) result += (result.empty() ? "" : "\n") + name + "\toutside Nexus";
         return result;
     }
     if (action != "pending" && action != "show codex-wake") return {};
@@ -555,18 +569,55 @@ std::string Hub::busStatus(SessionId from, const std::string& action) const {
     return result + items;
 }
 
-std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::string& to, const std::string& subject,
-                         const std::string& body, const std::string& replyTo, std::string& why) {
+std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::string& named,
+                         const std::string& subject, const std::string& body, const std::string& replyTo, std::string& why,
+                         BusRelayAsk* relay) {
+    // Inside Nexus, nexus/<name> is the Nexus AI <name>, the same as its bare name (owner, 2026-11-30).
+    const bool prefixed = named.starts_with(kNativeBusPrefix);
+    const std::string to = prefixed ? named.substr(kNativeBusPrefix.size()) : named;
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName) ||
             nonce.size() != 32 || nonce.find_first_not_of("0123456789abcdef") != nonce.npos ||
-            !accounts::isName(to) || blankText(subject) || subject.size() > 4096 ||
+            blankText(subject) || subject.size() > 4096 ||
             subject.find_first_of("\r\n") != subject.npos || !codec::tableText(subject) || !codec::tableText(body)) {
         why = "Use a configured AI, a single-line subject and UTF-8 message text.";
         return {};
     }
+    if (!busPeerName(to) || to.front() == '-') {
+        // A real name never holds '/' (owner, 2026-11-30): only nexus/<name>, an AI of this Nexus.
+        why = "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never holds '/', but for "
+              "nexus/<name>, an AI of this Nexus.";
+        return {};
+    }
     if (source->info.aiName == to) {
-        why = "Choose another Nexus AI as the recipient.";
+        why = "Choose another AI as the recipient.";
+        return {};
+    }
+    if (!accounts_->aiNamed(to)) {
+        // Not an AI of this Nexus: an AI outside it, if the sending AI's bus roster names it, which the server sends
+        // on the message bus as the sending AI (server/bus_relay.h).
+        if (prefixed) {
+            why = "No Nexus AI here is named " + to + ". Check the name with nexus_bus_status who.";
+            return {};
+        }
+        const auto roster = busSenders_.find(source->info.aiName);
+        if (roster == busSenders_.end() || !roster->second.contains(to)) {
+            why = to + " is not an AI of this Nexus and not in your message bus roster, so nothing would read it. "
+                  "Check the name with nexus_bus_status who; an AI outside Nexus is reachable once it is enabled in "
+                  "the fleet's nova-config.";
+            return {};
+        }
+        const bool busId = !replyTo.empty() && replyTo.find_first_not_of("0123456789-") == replyTo.npos &&
+                           replyTo.find('-') == replyTo.rfind('-') && replyTo.front() != '-' && replyTo.back() != '-';
+        if (!replyTo.empty() && !busId) {
+            why = "Reply to an AI outside Nexus with the message bus id of its message, or send without reply_to.";
+            return {};
+        }
+        if (!relay) {
+            why = "This Nexus server cannot send on the message bus.";
+            return {};
+        }
+        *relay = BusRelayAsk{source->info.aiName, to, subject, body, replyTo};
         return {};
     }
     SessionId target = 0;
