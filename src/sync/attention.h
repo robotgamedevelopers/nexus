@@ -1,10 +1,10 @@
 // Attention: which sessions want the person, decided by nexus-server and shown by every window (models/Attention.tla).
 //
-// A session is marked Unread when its AI posts while no window views it, and NeedsYou when, still unviewed, its turn
-// ends with a question to the person, a long turn finishes, or its AI hits an error. A window reports which session it
+// A session is marked NeedsYou when, while no window views it, its turn ends with a question to the person, a long
+// turn finishes, or its AI hits an error. Nothing is drawn from the mark: it drives the macOS notification alone. A window reports which session it
 // views (ActionKind::View: the session of its selected tab while the window is shown and has the keyboard, else none),
 // and the server clears that session's mark: so reading a tab on one machine clears its mark on every window. The
-// window keeps none of this itself: its badges and notifications come from the server's state, and it reconciles what
+// window keeps none of this itself: its notifications come from the server's state, and it reconciles what
 // it reports against what the server says it believes this window views (Sessions::viewing), so a reconnect, which
 // ends the server's record of the window, is mended without any timer.
 //
@@ -25,11 +25,12 @@ namespace nexus::sync {
 
 using SessionId = std::uint64_t;
 
-// The mark's level: on the wire schema's Attention (None is absent).
-enum class AttentionLevel : std::uint8_t { None = 0, Unread = 1, NeedsYou = 2 };
+// The mark's level: on the wire schema's Attention (None is absent). Wire value 1 (Unread, a badge no window draws
+// any more) is never sent; a reader treats it as None.
+enum class AttentionLevel : std::uint8_t { None = 0, NeedsYou = 2 };
 
-// Why: on the wire schema's AttentionReason. Posted marks Unread; the others NeedsYou.
-enum class AttentionReason : std::uint8_t { None = 0, Posted = 1, Question = 2, Finished = 3, Failed = 4 };
+// Why: on the wire schema's AttentionReason. Wire value 1 (Posted) is never sent; a reader treats it as None.
+enum class AttentionReason : std::uint8_t { None = 0, Question = 2, Finished = 3, Failed = 4 };
 
 // A session's mark as the server holds it and every window receives it (SessionView::attention).
 struct AttentionMark {
@@ -51,7 +52,7 @@ AttentionLevel levelOf(AttentionReason reason);
 bool asksQuestion(std::string_view reply);
 
 // What a finished turn is: Question when the AI's last text asks one; Finished when it ran `turnMs` at or over
-// `longTurnMs` (0: no turn counts as long); Posted otherwise.
+// `longTurnMs` (0: no turn counts as long); None otherwise.
 AttentionReason turnEnded(std::string_view lastReply, std::uint64_t turnMs, std::uint64_t longTurnMs);
 
 // A notification's excerpt of `text`: its last non-blank line (a question is usually the last), at most
@@ -71,8 +72,7 @@ public:
     SessionId viewing(const std::string& client) const;
     // Whether any window views `session`.
     bool viewed(SessionId session) const;
-    // An event in `session`: marks it when no window views it, at the event's level, never lowering a NeedsYou to
-    // Unread. Returns whether its mark changed.
+    // An event in `session`: marks it NeedsYou when no window views it. Returns whether its mark changed.
     bool event(SessionId session, AttentionReason reason, std::string_view text);
     // The session's mark; a level None mark when it has none.
     AttentionMark mark(SessionId session) const;

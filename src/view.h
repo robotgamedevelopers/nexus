@@ -202,6 +202,11 @@ struct AccountMenuView {
     std::string logoutAccount, logoutShown, logoutNext;   // /logout: the account, its email, where the AI goes
 };
 
+// Every kind of popup the window draws (View::popups, view.cpp popupShown), each in the window's middle; the popup test
+// (tests/window/test_popups.cpp) walks each one. A new popup names its kind here.
+inline constexpr const char* kPopupKinds[] = {"disconnected", "account_selector", "sign_in", "account_dialog",
+    "account_modal", "secret", "server", "lock"};
+
 struct View {
     WindowCalendar calendar;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> connectingFont{nullptr, prTextFontRelease};
@@ -271,10 +276,13 @@ struct View {
         Picture picture;
         std::uint64_t order = 0;
     };
-    static constexpr std::size_t kMaxSentPictures = 16;
+    static constexpr std::size_t kMaxSentPictures = 32;
     std::map<std::pair<std::size_t, std::string>, SentPicture> sentPictures;
     std::uint64_t sentPictureCount = 0;
     void keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes);
+    // A sending bubble ended: its pictures held by marker (one per line of its text) are let go; those held by the
+    // sent path stay.
+    void forgetSending(std::size_t tab, const std::string& text);
     void dropImage(const ImageRef& ref);
     ~View();
     struct TableFrame {
@@ -312,19 +320,13 @@ struct View {
         TranscriptFind matches;
         PrLayoutNode field = kPrLayoutNodeNone;
     } find;
-    // What in the transcript takes a press this round (a Copy button, a bus message's first line), and what the press
+    // What in the transcript takes a press this round (a bus message's first line), and what the press
     // does: FrameHost gives a press over one to it, ahead of the selection.
     struct Control {
         PrLayoutNode node;
         std::function<void()> act;
     };
     std::vector<Control> controls;
-    // The last copy made from a Copy button or the copy key, whose button says so for a moment.
-    struct Copied {
-        std::size_t tab = ~std::size_t(0);
-        std::uint64_t key = 0;
-        double at = -100;
-    } copied;
     Model* model = nullptr;
     Look* look = nullptr;
     Terminals* terminals = nullptr;             // the terminal tabs' shells; unset, Command-T adds none
@@ -389,9 +391,6 @@ struct View {
     std::function<std::string(std::size_t id)> goal;
     std::function<void()> cancelGoal;
     std::function<unsigned(std::size_t)> activeAgents;
-    // With a server: an AI tab's (by Tab::id) attention mark, the server's (sync/attention.h): 0 none, 1 unread, 2 needs
-    // you; a dot after the tab's name in ui_colors.unread_mark or needs_mark. Unset: none.
-    std::function<int(std::size_t id)> tabMark;
     // The notices whose technical detail shows (by Tab::id and transcript index): a click on a notice's
     // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
     std::set<std::pair<std::size_t, std::size_t>> openDetails;
@@ -464,6 +463,13 @@ struct View {
     // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
     bool disconnected = false;
     PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
+    // Every popup drawn in the last round, by its kind and its card's node: each one is in the window's middle (view.cpp
+    // popupLayer, and Prax's centred dialogs).
+    struct Popup {
+        std::string kind;
+        PrLayoutNode card = kPrLayoutNodeNone;
+    };
+    std::vector<Popup> popups;
     bool promptOpen = true;                     // false: no prompt on an AI's tab (before the server is reached)
     std::string status;                         // one plain line where the prompt stands (the link's state); empty,
                                                 // none

@@ -769,10 +769,9 @@ void toggleBusFold(View& view, const Tab& tab, std::size_t i) {
     view.folds[tab.id].choose(sync::FoldView::key(e.origin, i), want, action);
 }
 
-void copyFrom(View& view, std::size_t tab, std::uint64_t key, const std::string& text) {
+void copyFrom(View& view, const std::string& text) {
     if (text.empty() || !view.copy || !view.copy(text)) return;
     view.chirp(view.windowApp.surface.copyChirp);
-    view.copied = {tab, key, view.time};
 }
 
 struct Builder {
@@ -955,18 +954,10 @@ struct Builder {
 
     void accountSelector(PrLayoutNode parent, const std::vector<AccountItem>& items, bool modal = false) {
         if (items.empty()) return;
-        const auto layer = modal ? parent : element(parent, Part::SelectorLayer);
-        if (!modal) dimBackdrop(layer);
-        if (!modal && view.windowApp.surface.showTabs) {
-            // Balance the strip above the panels while keeping its hit area free.
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
-            auto& group = record.groups[PrLayoutGroup_Box];
-            auto box = prLayoutBoxStyleRecord(tree, group);
-            box.padding[PrRectSide_Bottom] = px(view.headerHeight);
-            group = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
-        }
+        // In the window's middle (popupLayer), or, as a modal's content, where Prax's modal puts it.
+        const auto layer = modal ? parent : popupLayer(true);
         const auto card = modal ? parent : element(layer, Part::SelectorCard);
+        if (!modal) popupShown("account_selector", card);
         if (modal) {
             auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
             auto& group = record.groups[PrLayoutGroup_Box];
@@ -1059,8 +1050,10 @@ struct Builder {
             return;
         }
         if (selected.name.empty()) return;
-        const auto footer = element(parent, Part::ActionRow);
-        const auto button = prKitButton(kit, footer, {.key = prHashString(sv("sign-in-action"), 0)}, {});
+        // The row keeps its room above the prompt; the card stands in the window's middle (popupLayer).
+        element(parent, Part::ActionRow);
+        const auto button = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("sign-in-action"), 0)}, {});
+        popupShown("sign_in", button);
         const auto appearance = prUiFocus(ui) == button || prUiIsHovered(ui, button) ?
             Part::FocusedCard : Part::MessageCard;
         prLayoutTreeFrameSetStyle(tree, button, style(ui, look, appearance));
@@ -1356,27 +1349,6 @@ struct Builder {
         model.select_tab(index);
     }
 
-    // An attention mark: a round dot of `color`, ui_style.tab_mark_size across, ui_style.tab_mark_gap after the tab's
-    // name, centred on it; it takes no pointer, so a click on it is the tab's.
-    void tabMarkDot(PrLayoutNode tab, unsigned color) {
-        const float size = look.ui.tab_mark_size * k();
-        auto box = prLayoutBoxStyleDefault();
-        box.width = px(size);
-        box.height = px(size);
-        box.minWidth = px(size);
-        box.margin[PrRectSide_Left] = px(look.ui.tab_mark_gap * k());
-        auto decoration = prLayoutDecorationStyleDefault();
-        decoration.background = prColor16FromColor(rgb(color));
-        radius(decoration, size / 2);
-        auto hit = prLayoutColorStyleDefault();
-        hit.pointerEvents = PrLayoutPointerEvents_None;
-        auto record = prLayoutStyleDefault();
-        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
-        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-        prLayoutTreeFrameElement(tree, tab, 0, prLayoutStyleIntern(tree, &record));
-    }
-
     // A driver's error in plain words (sync::SessionEntry::detailStart): the sentence, and under it ui_text.show_details;
     // a click there shows the technical text after it (and hide_details hides it again). Only the sentence's own text
     // when the detail does not start between two characters.
@@ -1447,16 +1419,13 @@ struct Builder {
             tabPlace.margin.left = (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
-            // The server's attention mark (sync/attention.h): a dot after the name, its room reserved with the name's.
-            const int mark = model.tab(i).kind == TabKind::AI && view.tabMark ? view.tabMark(model.tab(i).id) : 0;
-            const float markRoom = mark ? (look.ui.tab_mark_gap + look.ui.tab_mark_size) * k() : 0;
             if (current.empty() && look.tabs.reserveWidth) {
                 const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
                 const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
                 const auto inset = [&](PrRectSide side) {
                     return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
                 };
-                tabPlace.width = prKitPx(tabAdvance(i, titleText) + markRoom + inset(PrRectSide_Left) +
+                tabPlace.width = prKitPx(tabAdvance(i, titleText) + inset(PrRectSide_Left) +
                     inset(PrRectSide_Right));
             }
             prKitPlace(kit, tab, tabPlace);
@@ -1469,7 +1438,6 @@ struct Builder {
             ink.color = prColor16FromColor(rgb(active ? look.tabs.selectedInk : look.tabs.ink));
             colors = prLayoutColorStyleIntern(tree, &ink);
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
-            if (mark) tabMarkDot(title, mark == 2 ? look.colors.needs_mark : look.colors.unread_mark);
             if (!current.empty()) accountDropdown(title, current);
             if (active && model.tab(i).kind == TabKind::AI) {
                 view.menuAnchor = tab;          // a press here opens the account menu (routeAccountMenu)
@@ -2025,22 +1993,37 @@ struct Builder {
         return true;
     }
 
-    // The images a person's message sent as attachments (View::sentPictures): drawn under its text, each named by its
-    // own line, in the order the lines name them.
-    void sentPictures(PrLayoutNode bubble, const Tab& tab, const std::string& text) {
-        if (view.sentPictures.empty()) return;
-        std::size_t start = 0;
-        while (start < text.size()) {
-            auto end = text.find('\n', start);
-            if (end == std::string::npos) end = text.size();
-            const std::string line = text.substr(start, end - start);
-            start = end + 1;
-            if (!line.starts_with("incoming/")) continue;
-            auto it = view.sentPictures.find({tab.id, line});
-            if (it == view.sentPictures.end()) continue;
-            picture(bubble, it->second.picture, *it->second.bytes, it->second.facts,
-                prHashMixKeys(std::hash<std::string>{}(line), tab.id), PrKitAlign_End);
+    // The images a person's message sent as attachments (View::sentPictures), drawn at the top of its bubble, in the
+    // order their lines come, ahead of its text. `keys` is the message as the window sent it (a line per attachment,
+    // by its marker while it uploads, by its path in incoming/ once sent); `label` is what the bubble would show
+    // (the markers the person's own message was composed with). An image drawn takes its line out of the text, so the
+    // bubble never names it; a line whose picture is not held, or did not decode, stays. Returns the text left.
+    std::string sentPictures(PrLayoutNode bubble, const Tab& tab, const std::string& keys, const std::string& label) {
+        if (view.sentPictures.empty()) return label;
+        auto split = [](const std::string& text) {
+            std::vector<std::string> lines;
+            std::size_t start = 0;
+            for (;;) {
+                const auto end = text.find('\n', start);
+                lines.push_back(text.substr(start, end == std::string::npos ? end : end - start));
+                if (end == std::string::npos) return lines;
+                start = end + 1;
+            }
+        };
+        const auto key = split(keys);
+        const auto shown = split(label);
+        if (key.size() != shown.size()) return label;
+        std::string rest;
+        bool first = true;
+        for (std::size_t i = 0; i < key.size(); ++i) {
+            const auto it = view.sentPictures.find({tab.id, key[i]});
+            if (it != view.sentPictures.end() && picture(bubble, it->second.picture, *it->second.bytes, it->second.facts,
+                    prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_End)) continue;
+            if (!first) rest += '\n';
+            rest += shown[i];
+            first = false;
         }
+        return rest;
     }
 
     struct QuoteStyle { bool marks = false; float width = 3; };
@@ -2154,7 +2137,7 @@ struct Builder {
         return table;
     }
 
-    // ---- Reading: bus folds, Copy buttons, the find bar (docs/ui-configuration.md) ----
+    // ---- Reading: bus folds, the find bar (docs/ui-configuration.md) ----
 
     // An entry the transcript leaves out (a hidden tool or notice): the items skip it and the find bar finds nothing in
     // it.
@@ -2171,34 +2154,7 @@ struct Builder {
     static std::string copySource(const Entry& e) {
         return e.kind == EntryKind::Bus ? std::string(busLine(e.text).body) : e.text;
     }
-    void copyText(const Tab& tab, std::uint64_t key, const std::string& text) { copyFrom(view, tab.id, key, text); }
-
-    // A small Copy button at the top right of `parent` (a message, above its first line; a code block, inside it),
-    // which says it copied for a moment after a copy. Its press is the window's (View::controls).
-    void copyButton(PrLayoutNode parent, const Tab& tab, std::uint64_t key, std::string text, bool above) {
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
-        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-        if (box.position == PrLayoutPosition_Static) {
-            box.position = PrLayoutPosition_Relative;
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, parent, prLayoutStyleIntern(tree, &record));
-        }
-        const bool recent = view.copied.tab == tab.id && view.copied.key == key && view.time - view.copied.at < 1.5;
-        if (recent) view.energyAnimating = true;    // frames go on until the word goes back
-        const auto& words = look.words;
-        const auto button = prKitButton(kit, parent, {.key = prHashMixKeys(prHashString(sv("copy"), tab.id), key),
-            .text = sv(recent ? words.copied : words.copy)}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Xs});
-        auto placed = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
-        auto at = prLayoutBoxStyleRecord(tree, placed.groups[PrLayoutGroup_Box]);
-        at.position = PrLayoutPosition_Absolute;
-        at.inset[PrRectSide_Right] = px(0);
-        at.inset[PrRectSide_Top] = px(above ? -22 * k() : 0);
-        placed.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &at);
-        prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &placed));
-        view.controls.push_back({button, [v = &view, id = tab.id, key, text = std::move(text)] {
-            copyFrom(*v, id, key, text);
-        }});
-    }
+    void copyText(const std::string& text) { copyFrom(view, text); }
 
     // The texts the find bar searches in the entry at a place, as the view sets them (TranscriptFind::Units).
     std::vector<std::string> findUnits(const Tab& tab, std::size_t i) {
@@ -2553,10 +2509,6 @@ struct Builder {
             } else {
                 list = kPrLayoutNodeNone;
             }
-            // A code block of a message in the transcript stands in a box of its own, which shows a Copy button for
-            // its lines (no fence) while the pointer is over it.
-            const bool codeCopy = paragraph.codeBlock && tab != nullptr && entryIndex < tab->transcript.size();
-            if (codeCopy) row = prKitBox(kit, row, {}, {});
             const auto text = prKitText(kit, row, {}, body);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             for (const auto& run : paragraph.runs) {
@@ -2613,13 +2565,6 @@ struct Builder {
                 if (!run.href.empty()) view.selection.link(leaf, run.href);
             }
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
-            if (codeCopy && prUiIsHovered(ui, row)) {
-                std::string code;
-                for (const auto& run : paragraph.runs) code += run.text;
-                while (code.ends_with('\n')) code.pop_back();
-                const auto& owner = tab->transcript[entryIndex];
-                copyButton(row, *tab, prHashMixKeys(sync::FoldView::key(owner.origin, entryIndex), i + 1), std::move(code), false);
-            }
             if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
@@ -2709,8 +2654,6 @@ struct Builder {
                     body.remove_prefix(separator + 1);
                 }
                 message(bubble, body, e.kind);
-                if (prUiIsHovered(ui, row))
-                    copyButton(bubble, tab, sync::FoldView::key(e.origin, index), copySource(e), true);
                 return row;
             }
             case EntryKind::Person:
@@ -2742,12 +2685,10 @@ struct Builder {
                     const bool justClosed = e.kind == EntryKind::AI && reply.tab == tab.id &&
                         reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
-                    message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
-                    if (e.kind == EntryKind::Person) sentPictures(bubble, tab, e.text);
-                    // Its Copy button, while the pointer is over it or the output selection is in it.
-                    const auto tip = view.selection.tip();
-                    if (prUiIsHovered(ui, entry) || (e.kind == EntryKind::AI && tip && tip->entry == items.first[i]))
-                        copyButton(bubble, tab, sync::FoldView::key(e.origin, items.first[i]), copySource(e), true);
+                    const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
+                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) : label;
+                    if (e.kind != EntryKind::Person || !text.empty())
+                        message(bubble, text, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
                 }
                 return entry;
             }
@@ -3116,11 +3057,16 @@ struct Builder {
         };
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
-            message(personBubble(element(column, Part::Entry), Part::PersonBubble),
-                compact == view.attachmentLabels.end() ? text : compact->second, EntryKind::Person);
+            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto left = sentPictures(bubble, tab, text, compact == view.attachmentLabels.end() ? text : compact->second);
+            if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
-        for (const auto& sendingBubble : view.outgoing)
-            if (sendingBubble.tab == tab.id) message(personBubble(element(column, Part::Entry), Part::PersonBubble), sendingBubble.text, EntryKind::Person);
+        for (const auto& sendingBubble : view.outgoing) {
+            if (sendingBubble.tab != tab.id) continue;
+            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
+            if (!left.empty()) message(bubble, left, EntryKind::Person);
+        }
         if (!tab.held.empty()) pendingBubble(tab.held);
     }
 
@@ -3656,6 +3602,7 @@ struct Builder {
         dialog.title = sv(title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
+        if (body != kPrLayoutNodeNone) popupShown("secret", prLayoutNodeParent(tree, body));
         if (body == kPrLayoutNodeNone) {
             // The person closed it (Escape, the close button, a press outside): the request is cancelled.
             view.secretField = kPrLayoutNodeNone;
@@ -3756,6 +3703,7 @@ struct Builder {
     }
 
     bool pickerInput = false;
+    PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
     // window. The nodes the rounds keep for the window's other parts are cleared, so nothing (the host's routing of
@@ -3785,10 +3733,10 @@ struct Builder {
             }
         }
         PrLayoutNode window = element(parent, Part::Window);
-        PrLayoutNode box = element(window, Part::BoardBox);
-        PrLayoutNode column = element(box, Part::Column);
-        PrLayoutNode centered = element(column, Part::Centered);
-        const auto card = prKitButton(kit, centered, {.key = prHashString(sv("lock-screen"), 0)}, {});
+        popupParent_ = window;
+        view.popups.clear();
+        const auto card = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("lock-screen"), 0)}, {});
+        popupShown("lock", card);
         prLayoutTreeFrameSetStyle(tree, card, style(ui, look, Part::MessageCard));
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
@@ -3935,6 +3883,8 @@ struct Builder {
             prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
             prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
+        if (body != kPrLayoutNodeNone)
+            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
                 menu.dialog = Dialog::None;
@@ -4121,6 +4071,7 @@ struct Builder {
         dialog.title = sv(look.words.server_title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
+        if (body != kPrLayoutNodeNone) popupShown("server", prLayoutNodeParent(tree, body));
         if (body == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
             view.serverShown = false;
@@ -4345,9 +4296,9 @@ struct Builder {
                 if (!entry) break;
                 if (*entry < tab.transcript.size()) {
                     const Entry& e = tab.transcript[*entry];
-                    copyText(tab, sync::FoldView::key(e.origin, *entry), copySource(e));
+                    copyText(copySource(e));
                 } else if (const std::string* growing = view.growing ? view.growing(tab.id) : nullptr) {
-                    copyText(tab, sync::FoldView::key(0, *entry), *growing);
+                    copyText(*growing);
                 }
                 break;
             }
@@ -4519,29 +4470,65 @@ struct Builder {
         }
     }
 
-    // The server is lost (View::disconnected): one card, centred over the tab beneath the strip, the tab dimmed behind
-    // it, and the strip left clear so that a terminal can still be chosen. Still: no pulse, no motion, nothing that
-    // asks for another frame, so consecutive frames are the same while it shows. The words are ui_text's
-    // disconnected_label; the card is the message_card's fill, ink, radius and backdrop.
-    void disconnectedCard(PrLayoutNode window) {
-        const auto layer = element(window, Part::SelectorLayer);
-        dimBackdrop(layer);
+    // A layer fixed to the window's viewport (it never moves with a transcript's scroll or a panel's layout), from
+    // `top` for `height` pixels across the whole width, its children centred.
+    void fixedLayer(PrLayoutNode layer, float top, float height) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
         auto& group = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, group);
-        box.inset[PrRectSide_Top] = px(view.headerHeight);
+        box.position = PrLayoutPosition_Fixed;
+        box.inset[PrRectSide_Left] = px(0);
+        box.inset[PrRectSide_Top] = px(top);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = px(view.extent.x);
+        box.height = px(std::max(0.0f, height));
+        box.padding[PrRectSide_Bottom] = px(0);
         group = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
-        const auto card = element(layer, Part::MessageCard);
+    }
+
+    // Where every popup nexus draws stands (owner, 2026-11-29: "Please make sure \"Disconnected\" is vertically aligned
+    // in the whole screen y middle", "all popups should be that way"): its card centred across and down the whole
+    // window, whatever the window's size and wherever a transcript is scrolled. The layer returned is fixed to the
+    // window's viewport, the band from the strip's bottom to as far above the window's bottom, so its middle is the
+    // window's and it never covers the strip (a terminal tab can still be chosen); put the card in it. With `dim`, the
+    // tab beneath the strip is dimmed behind it (message_card.backdrop_opacity). Prax's dialogs (secretDialog,
+    // accountDialog, serverDialog) take the same middle from typedDialogStyle. Each popup names itself with
+    // popupShown, which is how the window's tests find every one.
+    PrLayoutNode popupLayer(bool dim) {
+        const PrLayoutNode parent = popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree);
+        const float header = std::min(view.headerHeight, view.extent.y / 2);
+        if (dim) {
+            const auto backdrop = element(parent, Part::SelectorLayer);
+            fixedLayer(backdrop, header, view.extent.y - header);
+            dimBackdrop(backdrop);
+        }
+        const auto layer = element(parent, Part::SelectorLayer);
+        fixedLayer(layer, header, view.extent.y - 2 * header);
+        return layer;
+    }
+
+    // A popup's card, drawn this round, by its kind (View::popups).
+    void popupShown(const char* kind, PrLayoutNode card) {
+        if (card != kPrLayoutNodeNone) view.popups.push_back({kind, card});
+    }
+
+    // The server is lost (View::disconnected): one card in the window's middle (popupLayer), the tab dimmed behind it.
+    // Still: no pulse, no motion, nothing that asks for another frame, so consecutive frames are the same while it
+    // shows. The words are ui_text's disconnected_label; the card is the message_card's fill, ink and radius.
+    void disconnectedCard() {
+        const auto card = element(popupLayer(true), Part::MessageCard);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         ink(label(card, look.words.disconnected_label, large), look.messageCard.ink);
         view.disconnectedCard = card;
+        popupShown("disconnected", card);
     }
 
     void page(PrLayoutNode window, bool composing) {
-        const PrLayoutNode outer = window;
+        popupParent_ = window;
         view.disconnectedCard = kPrLayoutNodeNone;
+        view.popups.clear();
         view.conversation = kPrLayoutNodeNone;
         view.controls.clear();
         updateApplication(); // A shortcut or the strip may have selected another tab this round.
@@ -4645,7 +4632,7 @@ struct Builder {
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
         if (view.disconnected && model.tab_count() && sync::disconnectCovers(model.tab(model.active()).kind))
-            disconnectedCard(outer);
+            disconnectedCard();
     }
 
     // Reuse the shaping scratch space while measuring the titles of a newly arrived tab group.
@@ -4911,7 +4898,7 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
             }
         }
         for (const auto& run : block.runs) text += run.text;
-        if (block.codeBlock) while (text.ends_with('\n')) text.pop_back();   // a code block's lines, as its Copy gives them
+        if (block.codeBlock) while (text.ends_with('\n')) text.pop_back();   // a code block's lines, as Command-C copies them
         result.push_back(std::move(text));
     }
     return result;
@@ -5139,6 +5126,19 @@ void View::keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<co
             [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
         prTextureSourceRelease(oldest->second.picture.source);
         sentPictures.erase(oldest);
+    }
+}
+
+void View::forgetSending(std::size_t tab, const std::string& text) {
+    for (std::size_t start = 0; start <= text.size();) {
+        auto end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        const auto it = sentPictures.find({tab, text.substr(start, end - start)});
+        if (it != sentPictures.end()) {
+            prTextureSourceRelease(it->second.picture.source);
+            sentPictures.erase(it);
+        }
+        start = end + 1;
     }
 }
 

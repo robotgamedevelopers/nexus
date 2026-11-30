@@ -207,8 +207,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `cursor_lost_lightness` | `0.42` |
 | `cursor_lost_chroma` | `0` |
 | `cursor_lost_hue` | `0` |
-| `tab_mark_size` | `7` |
-| `tab_mark_gap` | `6` |
 | `notification_interval_seconds` | `60` |
 
 ## ui_colors
@@ -224,8 +222,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clock_ink` | `"#f3f3f3"` |
 | `find_match` | `"#5c4a12"` (the background of each find-bar match) |
 | `find_current` | `"#c77a1a"` (the background of the current match) |
-| `unread_mark` | `"#86c5ff"` |
-| `needs_mark` | `"#ffa94d"` |
 
 ## ui_keys
 
@@ -329,7 +325,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
 | `bus_collapsed` | `"{sender} · {subject} · {size}"` (a collapsed bus message's line) |
-| `copy` / `copied` | `"Copy"` / `"Copied"` (the Copy button, and what it says for 1.5 s after a copy) |
 | `find_count` | `"{current} of {total}"` |
 | `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
 | `find_none` | `"No matches"` |
@@ -376,9 +371,9 @@ an expanded message's first line (its sender) collapses it. Each message's fold 
 says it applied it (`models/Folds.tla`). The server keeps folds in memory: after it restarts every message shows its
 default. A collapsed message holding the find bar's current match shows whole while the match is there.
 
-**Copy buttons.** While the pointer is over a message, or the output selection is in it, a small Copy button stands
-above its top right; over a code block, one stands inside the block. The message's copies its Markdown source; the code
-block's copies its lines without the fence. Command+C on a selected code block copies its lines the same way.
+**Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
+please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the
+fence, and `copy_message_keys` (shipped Command+Shift+C) copies the selected message, or the newest reply, as Markdown.
 
 **Finding in the transcript.** The find bar stands above the transcript of the tab it was opened on and closes when
 another tab shows. It searches what the window holds, which is the whole transcript: the link fetches every entry older
@@ -396,14 +391,14 @@ lines are not searched.
 | `notification_finished_body` | `"{ai} finished a long turn."` |
 | `notification_failed_body` | `"{ai} ran into a problem."` |
 
-## Attention: tab marks and notifications
+## Attention: notifications
 
-The server decides which sessions want the person (`src/sync/attention.h`, `models/Attention.tla`) and every window
-shows the same marks: a small dot after an AI tab's name, `ui_colors.unread_mark` when the AI posted while no window
-viewed it, `ui_colors.needs_mark` when its turn ended with a question to the person, a long turn finished (the server
-policy's `attention.long_turn_seconds`, 120 by default, 0 for never) or it hit an error. Viewing the tab (it is selected
-in a shown window that has the keyboard) clears the mark on every window. `ui_style.tab_mark_size` and `tab_mark_gap`
-size and space the dot.
+The server decides which sessions want the person (`src/sync/attention.h`, `models/Attention.tla`): one whose turn ended
+with a question to the person, a long turn finished (the server policy's `attention.long_turn_seconds`, 120 by default,
+0 for never) or whose AI hit an error, while no window views it. Nothing marks the tab: there is no dot beside an AI's
+name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when they have something to say or need attention." and
+"I don't need it."). Viewing the tab (it is selected in a shown window that has the keyboard) clears the mark on every
+window, which withdraws its notification.
 
 On macOS a "needs you" mark also posts a system notification when the window is hidden, lacks the keyboard, or shows
 another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. `ui_flags.notifications`

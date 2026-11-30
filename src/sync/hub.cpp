@@ -997,14 +997,10 @@ bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::s
     if (!store_.commit(id, changes, std::string(), 0, why)) {
         return false;
     }
-    // What the step said, for attention: a closed reply of the AI's, or an error told in plain words.
+    // What the step said, for attention: an error told in plain words.
     for (const SessionChange& c : changes) {
-        if (!c.entry || !c.entry->closed) continue;
-        if (c.entry->kind == EntryKind::AI) {
-            attentionEvent(id, AttentionReason::Posted, c.entry->text);
-        } else if (c.entry->kind == EntryKind::Notice && c.entry->detailStart != 0) {
+        if (c.entry && c.entry->closed && c.entry->kind == EntryKind::Notice && c.entry->detailStart != 0)
             attentionEvent(id, AttentionReason::Failed, std::string_view(c.entry->text).substr(0, c.entry->detailStart));
-        }
     }
     refresh(id);
     return true;
@@ -2581,7 +2577,7 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
             const std::string reply = lastReply(id);
             const AttentionReason reason = turnEnded(reply, now > began ? now - began : 0,
                                                      attentionClock_ ? longTurnMs() : 0);
-            if (reason != AttentionReason::Posted) attentionEvent(id, reason, reply);
+            if (reason != AttentionReason::None) attentionEvent(id, reason, reply);
         }
     }
     if (activity == Activity::Idle) {

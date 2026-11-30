@@ -28,6 +28,11 @@ ARRIVED = ("Messages arrived for you while you were working, each once; the head
            "natural point, then carry on.\n\n")
 SESSION_ID = re.compile(r"(?!-)[!-~]{1,256}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+# The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
+DECIDE = "nexus-decide-"
+# The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
+# default: every AI the server adds must run and work. Codex has its own sandboxed shell.
+PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
 
 
 def emit(kind, **fields):
@@ -94,6 +99,7 @@ class Rpc:
         self.project_methods = set()
         self.project_session = None
         self.seq = 0
+        self.decisions = 0
         self.interrupt = None
         self.events = deque()
 
@@ -112,14 +118,32 @@ class Rpc:
             msg = json.loads(line)
             if "id" in msg and "method" in msg:
                 # Only the project tools registered for this turn may receive one-time approval.
+                decide = None
                 if msg["method"] == "session/request_permission":
                     from .project_tools import permission
                     outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
                     reply = {"result": {"outcome": outcome}}
+                elif msg["method"] == "approval/request" and isinstance(msg.get("params"), dict):
+                    # Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
+                    from .project_tools import muse_choice
+                    params = msg["params"]
+                    choice = muse_choice(params, self.project_session, self.project_methods)
+                    reply = {"result": {}}
+                    if choice and isinstance(params.get("approvalId"), str):
+                        from .backends import uuid7
+                        self.decisions += 1
+                        decide = {"id": f"{DECIDE}{self.decisions}", "method": "approval/decide", "params": {
+                            "sessionId": params.get("sessionId"), "approvalId": params["approvalId"],
+                            "choiceId": choice, "commandId": uuid7(),
+                            "requirementId": params.get("currentRequirementId")}}
                 else:
                     reply = {"error": {"code": -32601, "message": "Client capability unavailable"}}
                 await self.write({"id": msg["id"], **reply})
+                if decide:
+                    await self.write(decide)
                 continue
+            if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
+                continue    # the answer to one of our approval/decide commands: the outcome comes as events
             return msg
 
     async def event(self):
@@ -304,14 +328,19 @@ class Turn:
                 # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository through
                 # the driver (git_grant): its key never enters the sandbox.
                 options["tmp_dir"] = resources.enter_context(tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
+            project = project_enabled(self.harness, self.limit, self.cwd, self.project_root)
+            wall = getattr(self, "sandbox", None)
+            if project and not self.project_root and not (wall and os.access(wall, os.X_OK)):
+                # The default project needs the sandbox packaged with the server; a named project root fails loudly
+                # without it (project_tools), the default says so to the AI and runs on without the shell.
+                project = False
+                self.instructions += "\nThis Nexus server has no packaged sandbox, so you have no project shell."
             grant = None
-            if getattr(self, "git_remote", None) and self.harness in ("codex", "antigravity"):
+            if getattr(self, "git_remote", None) and (self.harness == "codex" or project):
                 from .git_grant import GitGrant
                 grant = await resources.enter_async_context(GitGrant(self.git_remote))
                 if self.harness == "codex":
                     options["git_grant"] = grant
-            project = (self.harness == "antigravity" and self.limit and self.project_root
-                       and Path(self.cwd).resolve() == Path(self.project_root).resolve())
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
             fleet_config = getattr(self, "fleet_config", None)
@@ -334,6 +363,13 @@ class Turn:
                     options["project_socket"] = socket
                 if project:
                     self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                if self.harness == "muse" and project:
+                    self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
+                                          " Nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
+                if self.harness == "grok":
+                    self.instructions += ("\nYour Nexus tools are MCP tools of the nexus_project server: find them with"
+                                          " search_tool and call them with use_tool by their full names, for example"
+                                          " nexus_project__project_shell.")
                 if self.harness == "antigravity":
                     self.cwd = str(room)
                 if native:
@@ -435,6 +471,14 @@ class Turn:
                     emit("settled", turn=self.number, aborted=outcome == "stopped")
                 emit("done", turn=self.number, outcome=outcome)
         return fatal
+
+
+def project_enabled(harness, limit, cwd, project_root):
+    """Whether this conversation gets the project tools: a harness that has them, limited to its directory, and a
+    project root (by default that directory) that is the directory itself."""
+    if harness not in PROJECT_HARNESSES or not limit:
+        return False
+    return Path(cwd).resolve() == Path(project_root or cwd).resolve()
 
 
 def reject_constant(_):
@@ -583,7 +627,7 @@ def main():
     parser.add_argument("--binary", required=True)
     parser.add_argument("--account", required=True)
     parser.add_argument("--cwd", required=True)
-    parser.add_argument("--project-root", help="Enable Antigravity project tools for a matching limited workspace")
+    parser.add_argument("--project-root", help="The project root of a limited workspace (default: the workspace itself); the project tools need it to be the workspace")
     parser.add_argument("--limit", choices=["cwd"])
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
@@ -606,7 +650,7 @@ def main():
         if args.write_dir and args.harness != "codex":
             raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
         if args.git_remote:
-            if args.harness not in ("codex", "antigravity"):
+            if args.harness != "codex" and args.harness not in PROJECT_HARNESSES:
                 raise Failure("This harness does not take a GitHub repository grant.", "other")
             from .git_grant import parse_remote
             parse_remote(args.git_remote)

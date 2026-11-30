@@ -1610,9 +1610,10 @@ void busMessagesFold() {
     CHECK(w.hasText(w.window(), "Status report") && !w.hasText(w.window(), "All green."));
 }
 
-// Copy buttons: over a message, a Copy button copies its Markdown source; over a code block, one copies its lines with
-// no fence; the copy key copies the newest reply's source, and the message holding an output selection; a code block
-// selected copies as its lines too. The button says it copied for a moment.
+// There are no copy buttons (Glenn, 2026-11-29): hovering a message or a code block, or selecting in it, draws no Copy
+// button and registers no press region (View::controls holds only bus folds), a press where a button used to stand
+// copies nothing; the copy key still copies the newest reply's source and the message holding an output selection, and
+// a selected code block copies as its lines.
 void copyButtons() {
     Harness h;
     FrameHost host;
@@ -1628,30 +1629,16 @@ void copyButtons() {
     CHECK(code);
     if (!code) return;
     hoverNode(h, host, code);
-    // Two buttons: the message's and the code block's; the code block's stands inside the block, by the code.
-    std::vector<PrLayoutNode> buttons;
-    std::function<void(PrLayoutNode)> collect = [&](PrLayoutNode n) {
-        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
-            const auto t = prLayoutNodeText(h.tree, n);
-            if (std::string_view(t.data, t.size) == "Copy") buttons.push_back(n);
-            return;
-        }
-        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) collect(c);
-    };
-    collect(h.window());
-    CHECK(buttons.size() == 2);
-    if (buttons.size() != 2) return;
+    h.frame();
+    CHECK(!h.hasText(h.window(), "Copy") && !h.hasText(h.window(), "Copied"));
+    CHECK(h.view.controls.empty());
+    // A press at the top right of the message, where the button stood, copies nothing.
     const auto codeBox = h.bounds(code);
-    const auto inBlock = buttons[0];     // made inside the message, before the message's own
-    const auto onMessage = buttons[1];
-    CHECK(h.bounds(onMessage).bottom <= h.bounds(inBlock).top);
-    clickNode(h, host, inBlock);
-    CHECK(copied == "int a = 1;\nint b = 2;");
-    CHECK(h.hasText(h.window(), "Copied"));
-    hoverNode(h, host, code);
-    clickNode(h, host, onMessage);
-    CHECK(copied == source);
-    copied.clear();
+    {
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {codeBox.right - 4, codeBox.top + 2});
+        host.event(e); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+        CHECK(copied.empty() && !h.hasText(h.window(), "Copied"));
+    }
     h.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand | PrAppModifierFlag_Shift);
     CHECK(copied == source);
     // A selected code block copies as its lines.
@@ -2359,47 +2346,32 @@ void warningsUseReplyWidthFromTheLeft() {
     }
 }
 
-// The server's attention mark on an AI's tab (sync/attention.h): a round dot after the name, in the needs-you or the
-// unread colour, with room for it; none without a mark. The tab is still the tab's to click.
-void tabMarkIsADotAfterTheName() {
+// No dot or other mark stands beside an AI's tab name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when
+// they have something to say or need attention." / "I don't need it."): a tab holds only what it held before the AI
+// said anything, and none of its children is a small round shape (the window has no hook that could draw one).
+void noAttentionDotOnTabs() {
     Harness h;
-    std::map<std::size_t, int> marks;
-    h.view.tabMark = [&](std::size_t id) {
-        const auto it = marks.find(id);
-        return it == marks.end() ? 0 : it->second;
-    };
     h.frame();
-    const auto tabNode = h.tabs()[1];
     const auto childCount = [&](PrLayoutNode n) {
         int count = 0;
         for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
             ++count;
         return count;
     };
-    const int plainChildren = childCount(tabNode);
-    const float plainWidth = h.bounds(tabNode).right - h.bounds(tabNode).left;
-    marks[h.model.tab(1).id] = 2;
+    const int children = childCount(h.tabs()[1]);
+    const PrRect before = h.bounds(h.tabs()[1]);
+    h.model.append(1, Entry{EntryKind::AI, "Shall I merge it?"});
     h.frame();
     h.frame();
-    const auto marked = h.tabs()[1];
-    CHECK(childCount(marked) == plainChildren + 1);
-    PrLayoutNode dot = prLayoutNodeFirstChild(h.tree, marked);
-    while (prLayoutNodeNextSibling(h.tree, dot) != kPrLayoutNodeNone) dot = prLayoutNodeNextSibling(h.tree, dot);
-    const PrRect d = h.bounds(dot);
-    CHECK(d.right - d.left > 1 && near(d.right - d.left, d.bottom - d.top));
-    CHECK(h.bounds(marked).right - h.bounds(marked).left > plainWidth + (d.right - d.left));
-    // The dot sits after the name, inside the tab.
-    const PrRect name = h.bounds(h.findText(marked, h.model.tab(1).name));
-    CHECK(d.left >= name.right && d.right <= h.bounds(marked).right);
-    // A click on the marked tab selects it.
-    h.pointer(PrAppEventKind_PointerDown, h.centre(dot));
-    h.pointer(PrAppEventKind_PointerUp, h.centre(dot));
-    CHECK(h.model.active() == 1);
-    // Cleared by the server: the dot goes.
-    marks.clear();
-    h.frame();
-    h.frame();
-    CHECK(childCount(h.tabs()[1]) == plainChildren);
+    CHECK(childCount(h.tabs()[1]) == children);
+    const PrRect after = h.bounds(h.tabs()[1]);
+    CHECK(near(after.right - after.left, before.right - before.left));
+    for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, h.tabs()[1]); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) {
+        const PrRect r = h.bounds(c);
+        const bool dot = prLayoutNodeKind(h.tree, c) != PrLayoutNodeKind_Text && r.right - r.left > 1 &&
+            near(r.right - r.left, r.bottom - r.top) && r.right - r.left < 12;
+        CHECK(!dot);
+    }
 }
 
 // A driver's error in plain words (Entry::detailStart): the sentence shows, the technical text does not, until the
@@ -3923,6 +3895,11 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
     CHECK(loader.jobs.size() == 2);
     loader.run(host, 1);                      // the upload
+    // While it uploads, the sending bubble already shows the image and not its "[shot.png (N bytes) #N]" line
+    // (Glenn, 2026-11-29). Plant: draw the person's lines as they were (View sentPictures keeps the line).
+    h.frame();
+    CHECK(!anyTextHas(allTexts(h), "bytes)") && !anyTextHas(allTexts(h), "[shot.png") && anyTextHas(allTexts(h), "hello"));
+    CHECK(h.view.sentPictures.size() == 1);
     host.finishUpload();
     CHECK(uploaded == std::vector<std::string>{"shot.png"});
     CHECK(!link.sent.empty() && link.sent.back().session == 17 && link.sent.back().text == "incoming/u1/shot.png\nhello");
@@ -3932,6 +3909,32 @@ void sendCarriesTheLoadingOnesOver() {
     h.frame();
     const auto shown = h.view.sentPictures.find({h.active().id, "incoming/u1/shot.png"});
     CHECK(shown != h.view.sentPictures.end() && shown->second.picture.source != nullptr);
+    {
+        // The bubble holds the image first, then the text, and no line naming the file, its size or its path. Plant:
+        // draw the image after the text, or leave the line in.
+        const auto texts = allTexts(h);
+        CHECK(!anyTextHas(texts, "bytes)") && !anyTextHas(texts, "shot.png") && !anyTextHas(texts, "incoming/"));
+        const auto entry = h.entries().back();
+        std::vector<PrLayoutNode> textNodes;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
+                const auto t = prLayoutNodeText(h.tree, n);
+                if (std::string(t.data, t.size).find("hello") != std::string::npos) textNodes.push_back(n);
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                walk(c);
+        };
+        walk(entry);
+        CHECK(textNodes.size() == 1);
+        if (textNodes.size() == 1)
+            CHECK(h.bounds(textNodes[0]).top - h.bounds(entry).top >= 32);
+        // Still frames: the bubble does not move from one frame to the next.
+        const auto before = h.bounds(entry);
+        for (int i = 0; i < 20; ++i) h.frame();
+        const auto after = h.bounds(h.entries().back());
+        CHECK(before.top == after.top && before.bottom == after.bottom && before.left == after.left && before.right == after.right);
+        CHECK(!anyTextHas(allTexts(h), "bytes)"));
+    }
     // notes.txt finishes its load in the next message's strip, and goes with the next send, alone.
     loader.run(host, 0);
     list = host.attachments().of(h.active().id);
@@ -5518,7 +5521,7 @@ int main(int argc, char** argv) {
     aPromptShownFirstIsBoldInItsFirstFrame();
     noModelUnderThePrompt();
     switchNoticeBubble();
-    tabMarkIsADotAfterTheName();
+    noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();
     copyMarkdownConversation();

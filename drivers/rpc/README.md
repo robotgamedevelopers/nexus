@@ -24,9 +24,14 @@ native permission profile on both start and resume. Antigravity, Grok and Muse
 use dialogue sessions in a private working directory. The deployment must use a
 vendor version and operating system supported by that adapter.
 
-On macOS, add `--project-root /absolute/project` to an Antigravity driver to
-enable project work for a session with `--limit cwd` and that exact working
-directory. Nexus bundles the sandbox executable and supplies its path to the driver at startup.
+An Antigravity, Grok or Muse session with `--limit cwd` gets project work in its
+working directory by default; `--project-root /absolute/project` names that root
+explicitly and must equal the working directory. Nexus bundles the sandbox executable and supplies its path
+to the driver at startup; without it a default project has no shell, and the AI is told so.
+Grok reaches the tools through its `search_tool` and `use_tool` meta-tools (catalog keys
+`nexus_project__<tool>`), in a private temporary directory under its account's `.grok`.
+Muse gets them as session MCP tools `mcp__nexus__<tool>`: it trusts its private chat room, runs
+under `promptUnmatched`, and the driver allows once only a tool it serves to that session.
 The `project_shell` tool can read and edit project files, run Git, build, and
 test. Each command runs with the project and private scratch space as its
 writable directories. The Google login stays in the separate harness process.

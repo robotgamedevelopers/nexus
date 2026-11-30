@@ -25,10 +25,12 @@ def chat_command(binary, home, cwd):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise Failure("Muse needs a private chat directory owned by the Nexus server.")
     # The runtime supplies a private HOME/XDG tree and intentionally omits API keys.
+    # --trust-workspace: Muse withholds a session's MCP servers (the tools the driver serves) from an untrusted
+    # workspace. The workspace is this private chat room, which holds no skills or rules but the driver's.
     # The empty preset removes built-in tools; the explicit roster also removes
     # reminder agents that would otherwise run their own model turns.
     return [
-        str(binary), "serve", "--provider", "meta", "--preset", "empty",
+        str(binary), "serve", "--trust-workspace", "--provider", "meta", "--preset", "empty",
         "--disable-shell", "--disable-write", "--sandbox-network", "restricted",
         "--disable-request-user-input", "--contributor-mode", "off",
         "-c", "run.toolset=[]",

@@ -320,7 +320,7 @@ public:
     bool setActivity(SessionId id, Activity activity, std::uint32_t agents = 0);
 
     // Attention (sync/attention.h, models/Attention.tla): which sessions want the person. An AI's closed reply marks
-    // its session Unread, and a driver's error in plain words (an entry with a detail) NeedsYou, when no window views
+    // a driver's error in plain words (an entry with a detail) marks its session NeedsYou, when no window views
     // it (commit); a turn's end (setActivity, from running to Idle) marks it NeedsYou when the AI's last text asks the
     // person something or the turn ran at least the policy's long_turn_seconds. A window's View sets what it views and
     // clears that session's mark. `clock` is the server's, in ms, for how long a turn ran; unset, no turn is long.
