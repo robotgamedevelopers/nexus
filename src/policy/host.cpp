@@ -409,8 +409,10 @@ std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const 
         const std::string builds = home + "/.nexus/server/builds";
         const bool allowedNexus = homeOK && ((under(path, builds) && path != builds) ||
             under(path, home + "/.nexus/server/harness"));
+        // nova-bus's settings: its mark there says its caller is nexus-server, so no AI's wall reaches or holds them.
+        const std::string bus = home + "/.config/nova-bus";
         const bool bad = !homeOK || !plain(path) || path.find(':') != std::string::npos || under(home, path) ||
-            under(path, home + "/.ssh") || (nexus && !allowedNexus);
+            under(path, home + "/.ssh") || (nexus && !allowedNexus) || under(path, bus) || under(bus, path);
         if (bad) {
             if (dropped) dropped->push_back(path);
         } else if (std::find(kept.begin(), kept.end(), path) == kept.end()) {
@@ -471,7 +473,7 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
         *out = wallFloor(raw, context.home, &dropped);
         for (const auto& p : dropped)
             std::fprintf(stderr, "nexus-server: the process wall leaves out %s (%s): no policy grants the root, the "
-                "home directory or above it, ~/.ssh, or ~/.nexus but its builds and harness state\n", p.c_str(), key);
+                "home directory or above it, ~/.ssh, ~/.config/nova-bus, or ~/.nexus but its builds and harness state\n", p.c_str(), key);
     }
     // Every write is readable.
     for (const auto& p : wall.write)

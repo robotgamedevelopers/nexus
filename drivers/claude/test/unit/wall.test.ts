@@ -742,3 +742,34 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
     assert.equal(hardenedGitEnv({})['GIT_CONFIG_COUNT'], String(kGitHardening.length));
     assert.throws(() => hardenedGitEnv({ GIT_CONFIG_COUNT: '-1' }), /Invalid Git config count/);
 });
+
+// nova-bus takes a mark under ~/.config/nova-bus (`nexus-server`) as word that its caller is the Nexus server: an AI
+// that made or read it could speak as the server on the bus. No walled AI reads, makes or writes anything there, by its
+// shell or a file tool: there or not yet, and one working in HOME too.
+void test('no walled AI reads, makes or writes anything under ~/.config/nova-bus', async () => {
+    const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin' };
+    for (const there of [true, false]) {
+        const home = realpathSync(mkdtempSync(join(scratch, 'home-')));
+        const bus = join(home, '.config/nova-bus');
+        if (there) {
+            mkdirSync(bus, { recursive: true });
+            writeFileSync(join(bus, 'nexus-server'), 'mark\n');
+        }
+        const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
+            token: 'not-a-token' };
+        for (const [cwd, limited] of [[home, false], [mkdtempSync(join(scratch, 'work-')), true]] as const) {
+            const o = wallOptions(account, home, cwd, () => undefined, 1, env, { hook: true }, limited);
+            const what = `there ${String(there)}, limited ${String(limited)}`;
+            assert.ok(o.sandbox.filesystem?.denyWrite?.includes(bus), `${what}: the shell writes none of it`);
+            assert.equal(o.sandbox.filesystem?.denyRead?.includes(bus), there, `${what}: the shell reads none of it`);
+            const hook = o.hooks.PreToolUse?.[0]?.hooks[0];
+            assert.ok(hook !== undefined);
+            for (const tool of there ? ['Read', 'Write'] : ['Write']) {
+                const out = await hook({ hook_event_name: 'PreToolUse', tool_name: tool, cwd,
+                    tool_input: { file_path: join(bus, 'nexus-server'), content: 'x' } } as never, undefined, { signal: new AbortController().signal });
+                assert.equal((out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, 'deny',
+                    `${what}: ${tool}`);
+            }
+        }
+    }
+});

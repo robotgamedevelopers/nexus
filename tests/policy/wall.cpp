@@ -131,10 +131,11 @@ int main() {
     const auto kept = wallFloor({"/", "/Users", home, home + "/", home + "/.ssh", home + "/.ssh/keys", home + "/.nexus",
         home + "/.nexus/server", home + "/.nexus/server/accounts", home + "/.nexus/server/builds", "relative",
         "/a/../b", "/a/./b", "/a//b", "/a:b", home + "/Music", home + "/.nexus/server/builds/x",
-        home + "/.nexus/server/harness/codex", "/tmp", "/tmp"}, home, &dropped);
+        home + "/.nexus/server/harness/codex", "/tmp", "/tmp", home + "/.config", home + "/.config/nova-bus",
+        home + "/.config/nova-bus/nexus-server", home + "/.config/nova-busy"}, home, &dropped);
     check(kept == std::vector<std::string>{home + "/Music", home + "/.nexus/server/builds/x",
-        home + "/.nexus/server/harness/codex", "/tmp"}, "the floor keeps only plain paths below home", text(kept));
-    check(dropped.size() == 15, "the floor names each path it drops", text(dropped));
+        home + "/.nexus/server/harness/codex", "/tmp", home + "/.config/nova-busy"}, "the floor keeps only plain paths below home, never nova-bus's settings", text(kept));
+    check(dropped.size() == 18, "the floor names each path it drops", text(dropped));
     check(wallFloor({"/tmp"}, "relative").empty(), "a home that is not absolute grants nothing");
     check(joinWall({"/a", "/b c"}) == "/a:/b c", "the lists are colon-joined", joinWall({"/a", "/b c"}));
 
