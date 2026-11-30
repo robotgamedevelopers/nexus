@@ -33,10 +33,13 @@ bool linkLost(LinkPhase phase, std::uint64_t heardMsAgo) {
 }
 
 CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mirror, std::size_t tabId) {
+    return cursorFrom(phase, heardMsAgo, mirror.activity(tabId));
+}
+
+CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity) {
     if (linkLost(phase, heardMsAgo)) {
         return CursorState::Lost;
     }
-    const Activity* activity = mirror.activity(tabId);
     if (activity == nullptr) {
         return CursorState::Lost;
     }

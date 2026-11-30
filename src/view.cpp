@@ -778,6 +778,24 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
 }
 
+// The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
+// in the prompt's grey (the idle cell's fill), with the caret's corner radius, steady. Never filled, so it is never
+// the idle square.
+void paintLostOutline(void* context, PrVec2 size, PrDrawList* list) {
+    const auto& look = *static_cast<const View*>(context)->look;
+    const float scale = look.ui.scale(look.textSteps);
+    const float width = kLostOutlinePoints * scale;
+    const float inset = width * 0.5f;
+    if (size.x <= width || size.y <= width) return;
+    auto stroke = prDrawStrokeDefault();
+    stroke.shape.width = width;
+    PrDrawPaint paint{};
+    paint.color = prColor16FromColor(rgb(look.prompt.fill));
+    paint.stroke = &stroke;
+    prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
+        std::max(0.f, look.prompt.caretRadius * scale - inset)), paint);
+}
+
 void copyFrom(View& view, const std::string& text) {
     if (text.empty() || !view.copy || !view.copy(text)) return;
     view.chirp(view.windowApp.surface.copyChirp);
@@ -3073,10 +3091,24 @@ struct Builder {
             caption(element(column, Part::ReplyRow), view.cut, textStyle(PrKitTextRole_Body, kNoticeTone));
         }
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
+        // Each state has its own look (cursor.h cursorLook): the solid grey cell is Idle's alone, and Lost is the same
+        // cell hollow, in the same place, so "stopped" and "unknown" never read alike and a change between them moves
+        // nothing.
         const CursorState state = view.cursor ? view.cursor(tab.id) : CursorState::None;
-        const bool busy = state == CursorState::Busy || state == CursorState::Working;
+        const CursorLook drawn = cursorLook(state);
+        const bool busy = drawn == CursorLook::Pulse;
+        const bool outline = drawn == CursorLook::Outline;
         view.breathing = busy && idleAnimation(view.lastInput);
-        if (busy || state == CursorState::Idle) {
+        if (outline) {
+            // Nothing of a pulse carries over: the strip is one steady cell, and whatever shows after it starts afresh.
+            view.scannerTab = tab.id;
+            view.scannerCount = 1;
+            view.scannerSpread = 0;
+            view.scannerBusy = false;
+            view.scannerChanged = -100;
+            view.scannerTime = view.time;
+        }
+        if (busy || drawn == CursorLook::Grey || outline) {
             const bool reduced = !idleAnimation(view.lastInput);
             const unsigned count = busy ? std::max(1u, view.activeAgents ? view.activeAgents(tab.id) : 1u) : 1u;
             if (view.scannerTab != tab.id) {
@@ -3146,7 +3178,37 @@ struct Builder {
             const double sweep = sampleMotion(settings.scannerCurve, phase);
             const double head = (lamps - 1) * sweep;
             const double activity = busy ? 1.0 : (reduced ? 0.0 : std::clamp(1.0 - elapsed / settings.scannerFade, 0.0, 1.0));
-            for (unsigned i = 0; i < lamps; ++i) {
+            if (outline) {
+                const auto steps = static_cast<int16_t>(look.textSteps);
+                const auto cell = prUiElement(ui, row, 0, pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps}), 0);
+                {
+                    // The ring below is placed over the cell: the cell is its containing block.
+                    auto own = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, cell));
+                    auto& group = own.groups[PrLayoutGroup_Box];
+                    auto cellBox = prLayoutBoxStyleRecord(tree, group);
+                    cellBox.position = PrLayoutPosition_Relative;
+                    group = prLayoutBoxStyleIntern(tree, &cellBox);
+                    prLayoutTreeFrameSetStyle(tree, cell, prLayoutStyleIntern(tree, &own));
+                }
+                auto box = prLayoutBoxStyleDefault();
+                box.position = PrLayoutPosition_Absolute;
+                box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
+                box.width = box.height = prLayoutLengthPercent(100);
+                auto hit = prLayoutColorStyleDefault();
+                hit.pointerEvents = PrLayoutPointerEvents_None;
+                auto record = prLayoutStyleDefault();
+                record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+                const auto ring = prLayoutTreeFrameReplaced(tree, cell, 0, prLayoutStyleIntern(tree, &record));
+                PrLayoutContent content{};
+                content.kind = PrLayoutContentKind_Painter;
+                content.painter.context = &view;
+                content.painter.paint = paintLostOutline;
+                content.revision = prHashMixKeys(prHashMixKeys(look.prompt.fill, std::hash<float>{}(k())),
+                    std::hash<float>{}(look.prompt.caretRadius));
+                prLayoutTreeFrameSetContent(tree, ring, &content);
+            }
+            for (unsigned i = 0; i < (outline ? 0u : lamps); ++i) {
                 const double distance = (i - head) / look.ui.scanner_spread; // Gaussian width in lamp spacings
                 const double light = lamps == 1
                     ? (reduced ? 1.0 : std::lerp(double(settings.scannerPulseFloor), 1.0, sweep))
@@ -3163,7 +3225,7 @@ struct Builder {
                 }
             }
             if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
-        } else if (state != CursorState::None) {
+        } else if (drawn == CursorLook::Red) {
             prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
         }
         const auto pendingBubble = [&](const std::string& text) {

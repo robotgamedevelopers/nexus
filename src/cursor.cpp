@@ -27,6 +27,18 @@ int breathLevel(double seconds) {
     return std::clamp(static_cast<int>(std::lround(rise * (kBreathLevels - 1))), 0, kBreathLevels - 1);
 }
 
+CursorLook cursorLook(CursorState state) {
+    switch (state) {
+        case CursorState::Busy:
+        case CursorState::Working: return CursorLook::Pulse;
+        case CursorState::Idle: return CursorLook::Grey;
+        case CursorState::Down: return CursorLook::Red;
+        case CursorState::Lost: return CursorLook::Outline;
+        case CursorState::None: break;
+    }
+    return CursorLook::None;
+}
+
 Oklch cursorColor(CursorState state, int level) {
     switch (state) {
         case CursorState::Working: return Oklch{0.760f, 0.160f, 62.0f};

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <chrono>
 #include <cmath>
@@ -3416,13 +3417,16 @@ void stateCursorUnderTheLastText() {
     for (int i = 0; i < 32; ++i) h.frame();
     CHECK(lamps().size() == 1 && !h.view.breathing);
     CHECK(colorMatches(fillOf(h, lamps()[0]), h.look.prompt.fill));
-    for (auto status : {CursorState::Down, CursorState::Lost}) {
-        state = status;
-        h.frame();
-        CHECK(lamps().empty());
-        CHECK(near(h.height(h.entries()[1]), style::kCursorHeight));
-        CHECK(h.hasText(h.entries()[2], "later"));
-    }
+    state = CursorState::Down;
+    h.frame();
+    CHECK(lamps().empty());
+    CHECK(near(h.height(h.entries()[1]), style::kCursorHeight));
+    CHECK(h.hasText(h.entries()[2], "later"));
+    // Lost is the idle cell hollow (lostDrawsTheOutlineNotTheIdleSquare).
+    state = CursorState::Lost;
+    h.frame();
+    CHECK(lamps().size() == 1 && fillOf(h, lamps()[0]).a == 0);
+    CHECK(h.hasText(h.entries()[2], "later"));
     // The text scale scales it.
     state = CursorState::Idle;
     h.larger();
@@ -3436,6 +3440,105 @@ void stateCursorUnderTheLastText() {
     h.view.cursor = nullptr;
     h.frame();
     CHECK(h.entries().size() == 2 && !h.view.breathing);
+}
+
+// The kind of content a replaced node draws (a painter, the Lost outline), or -1 for any other node or none.
+int painted(const Harness& h, PrLayoutNode n) {
+    if (n == kPrLayoutNodeNone || prLayoutNodeKind(h.tree, n) != PrLayoutNodeKind_Replaced) return -1;
+    return int(prLayoutNodeContent(h.tree, n).kind);
+}
+
+// The state cursor as numbers a still-frames check can compare: the cursor's node (the last of the column) and each
+// cell in it, by place, fill and whether a painter draws it (the Lost outline).
+std::vector<float> cursorShot(const Harness& h) {
+    std::vector<float> out;
+    const auto entries = h.entries();
+    if (entries.empty()) return out;
+    const auto add = [&](PrLayoutNode n) {
+        const auto b = h.bounds(n);
+        const auto f = fillOf(h, n);
+        out.insert(out.end(), {b.left, b.top, b.right, b.bottom, f.r, f.g, f.b, f.a});
+        const auto ring = prLayoutNodeFirstChild(h.tree, n);
+        out.push_back(float(painted(h, ring)));
+    };
+    add(entries.back());
+    for (auto n = prLayoutNodeFirstChild(h.tree, entries.back()); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+        add(n);
+    return out;
+}
+
+// Lost (the link quiet for kQuietMs, or no state holding the session) is drawn as a hollow outline, never as the idle
+// square (Glenn, 2026-11-30: "I can trust the grey prompt literally means 'This AI is stopped and waiting for
+// input'"): the same cell in the same place as Idle's, with no fill, a painter stroking its edge, steady (no pulse,
+// no frames asked for). Plant: draw Lost as a filled cell (main before this change).
+void lostDrawsTheOutlineNotTheIdleSquare() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::AI, "Hello."});
+    CursorState state = CursorState::Idle;
+    h.view.cursor = [&](std::size_t) { return state; };
+    const auto cell = [&] { return prLayoutNodeFirstChild(h.tree, h.entries().back()); };
+    for (int zoom = 0; zoom < 2; ++zoom) {
+        if (zoom) h.larger();
+        state = CursorState::Idle;
+        for (int i = 0; i < 40; ++i) h.frame();
+        CHECK(cell() != kPrLayoutNodeNone && colorMatches(fillOf(h, cell()), h.look.prompt.fill));
+        const auto idle = h.bounds(cell());
+        state = CursorState::Lost;
+        h.frame();
+        CHECK(cell() != kPrLayoutNodeNone);
+        if (cell() == kPrLayoutNodeNone) return;
+        CHECK(prLayoutNodeNextSibling(h.tree, cell()) == kPrLayoutNodeNone);    // one cell
+        const auto lost = h.bounds(cell());
+        CHECK(near(lost.left, idle.left) && near(lost.top, idle.top) && near(lost.right, idle.right) &&
+              near(lost.bottom, idle.bottom));
+        CHECK(fillOf(h, cell()).a == 0 && !colorMatches(fillOf(h, cell()), h.look.prompt.fill));
+        const auto ring = prLayoutNodeFirstChild(h.tree, cell());
+        CHECK(painted(h, ring) == PrLayoutContentKind_Painter);
+        if (ring != kPrLayoutNodeNone) {
+            const auto r = h.bounds(ring);
+            CHECK(near(r.left, lost.left) && near(r.right, lost.right) && near(r.top, lost.top) && near(r.bottom, lost.bottom));
+        }
+        CHECK(!h.view.breathing);
+    }
+}
+
+// Still frames across every change of state: the cursor is drawn on every frame (never a frame without it), and once
+// the new state shows, a steady one (Idle settled, Down, Lost) is identical from frame to frame; Lost shows on the
+// first frame after the change, whole. Plants: a Lost that pulses, a frame with no cursor between two states.
+void stateCursorChangesNeverFlicker() {
+    const CursorState all[] = {CursorState::Idle, CursorState::Busy, CursorState::Working, CursorState::Down,
+                               CursorState::Lost};
+    for (const auto from : all) {
+        for (const auto to : all) {
+            if (from == to) continue;
+            Harness h;
+            h.model.append(0, Entry{EntryKind::AI, "Hello."});
+            CursorState state = from;
+            h.view.cursor = [&](std::size_t) { return state; };
+            for (int i = 0; i < 60; ++i) h.frame();
+            state = to;
+            int missing = 0, changed = 0;
+            std::vector<float> last;
+            const bool steady = to == CursorState::Down || to == CursorState::Lost;
+            for (int i = 0; i < 120; ++i) {
+                h.frame();
+                const auto shot = cursorShot(h);
+                missing += h.entries().size() < 2 || shot.empty();
+                // Idle fades out a pulse it follows (transcriptStyle.scannerFade): it is steady from then on.
+                const bool settled = steady || (to == CursorState::Idle && i >= 90);
+                if (settled && !last.empty() && shot != last) ++changed;
+                if (to == CursorState::Lost && i == 0) {
+                    const auto cell = prLayoutNodeFirstChild(h.tree, h.entries().back());
+                    CHECK(cell != kPrLayoutNodeNone && fillOf(h, cell).a == 0);
+                }
+                last = settled ? shot : std::vector<float>{};
+            }
+            if (missing || changed)
+                std::fprintf(stderr, "cursor %d -> %d, 120 frames: %d without it, %d changed\n", int(from), int(to),
+                    missing, changed);
+            CHECK(missing == 0 && changed == 0);
+        }
+    }
 }
 
 void compactToolLabelsKeepTheirSourceEntries() {
@@ -3575,6 +3678,92 @@ int alignShot(const char* dir) {
             path.c_str(), width, lampX, lamp.left, caretX, caret.left, lampX == caretX ? "" : "  MISMATCH");
         if (lampX != caretX) status = 1;
     }
+    return status;
+}
+
+// `nexus_input_tests --cursor-states-shot DIR`: the state cursor in its four looks (cursor.h CursorLook) drawn at 2x
+// (offscreen.h) under one reply, side by side, left to right: idle (solid grey: stopped, waiting for input), working
+// (the pulse), lost (the hollow outline: nexus does not know right now) and broken (red). Writes
+// DIR/cursor-<state>.png for each, DIR/cursor-states.png with the four together, and DIR/cursor-states-zoom.png, each
+// cursor's neighbourhood enlarged four times, nearest pixel. Reads each cursor back from the drawing and exits 1
+// unless idle is filled, lost is hollow (its middle the background, its edge ink) in idle's place, and the four
+// differ.
+int cursorStatesShot(const char* dir) {
+    struct Panel {
+        const char* name;
+        CursorState state;
+        const char* text;
+    };
+    const Panel panels[] = {
+        {"idle", CursorState::Idle, "Idle: stopped, waiting for input."},
+        {"working", CursorState::Working, "Working: the AI is at work."},
+        {"lost", CursorState::Lost, "Lost: nexus does not know right now."},
+        {"broken", CursorState::Down, "Broken: the session needs fixing."},
+    };
+    const PrVec2 extent{420, 420};
+    const float ratio = 2;
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    constexpr uint32_t kZoom = 4, kCrop = 80;    // the crop around each cursor, in px of the 2x drawing
+    std::vector<uint8_t> all(size_t(w) * 4 * hgt * 4), zoom(size_t(kCrop * kZoom) * 4 * kCrop * kZoom * 4);
+    int status = 0;
+    std::vector<uint32_t> middles;
+    PrRect idleCell{};
+    for (size_t p = 0; p < 4; ++p) {
+        const Panel& panel = panels[p];
+        Harness h;
+        h.extent = h.view.extent = extent;
+        h.model.append(0, Entry{EntryKind::AI, panel.text});
+        h.view.cursor = [&](std::size_t) { return panel.state; };
+        h.view.activeAgents = [](std::size_t) { return 1u; };
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+        for (int i = 0; i < 30; ++i) shot.frame();
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        PrLayoutNode last = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            last = n;
+        const auto first = prLayoutNodeFirstChild(tree, last);
+        const PrRect cell = prLayoutRectToPx(prLayoutNodeBounds(tree, first != kPrLayoutNodeNone ? first : last,
+            PrLayoutCoordinates_Viewport));
+        std::vector<uint8_t> bytes;
+        if (!shot.pixels(bytes, false)) return 1;
+        const auto pixel = [&](float x, float y) {
+            const uint8_t* q = &bytes[(size_t(y * ratio) * w + size_t(x * ratio)) * 4];
+            return uint32_t(q[0]) << 16 | uint32_t(q[1]) << 8 | q[2];
+        };
+        const float cx = (cell.left + cell.right) / 2, cy = (cell.top + cell.bottom) / 2;
+        const uint32_t middle = pixel(cx, cy), outside = pixel(cell.right + 6, cy), edge = pixel(cell.left + 0.75f, cy);
+        middles.push_back(middle);
+        std::printf("%s: cell %.1f,%.1f %.1fx%.1f pt; middle #%06x, edge #%06x, background #%06x\n", panel.name,
+            cell.left, cell.top, cell.right - cell.left, cell.bottom - cell.top, middle, edge, outside);
+        if (panel.state == CursorState::Idle) {
+            idleCell = cell;
+            if (middle == outside) { std::printf("  idle is not filled\n"); status = 1; }
+        }
+        if (panel.state == CursorState::Lost) {
+            if (middle != outside || edge == outside) { std::printf("  lost is not a hollow outline\n"); status = 1; }
+            if (std::abs(cell.left - idleCell.left) > 0.5f || std::abs(cell.top - idleCell.top) > 0.5f ||
+                std::abs((cell.right - cell.left) - (idleCell.right - idleCell.left)) > 0.5f) {
+                std::printf("  lost is not where idle is, at its size\n");
+                status = 1;
+            }
+        }
+        for (uint32_t y = 0; y < hgt; ++y)
+            std::memcpy(&all[(size_t(y) * w * 4 + p * w) * 4], &bytes[size_t(y) * w * 4], size_t(w) * 4);
+        const auto x0 = uint32_t(std::max(0.f, cx * ratio - kCrop / 2.f)), y0 = uint32_t(std::max(0.f, cy * ratio - kCrop / 2.f));
+        const uint32_t zw = kCrop * kZoom * 4;
+        for (uint32_t y = 0; y < kCrop * kZoom; ++y)
+            for (uint32_t x = 0; x < kCrop * kZoom; ++x)
+                std::memcpy(&zoom[(size_t(y) * zw + p * kCrop * kZoom + x) * 4],
+                    &bytes[(size_t(y0 + y / kZoom) * w + x0 + x / kZoom) * 4], 4);
+        const std::string path = std::string(dir) + "/cursor-" + panel.name + ".png";
+        if (!writePng(bytes, {w, hgt}, path.c_str())) return 1;
+    }
+    for (size_t a = 0; a < middles.size(); ++a)
+        for (size_t b = a + 1; b < middles.size(); ++b)
+            if (middles[a] == middles[b] && !(a == 2 || b == 2)) { std::printf("  %s and %s look alike\n", panels[a].name, panels[b].name); status = 1; }
+    if (!writePng(all, {w * 4, hgt}, (std::string(dir) + "/cursor-states.png").c_str())) return 1;
+    if (!writePng(zoom, {kCrop * kZoom * 4, kCrop * kZoom}, (std::string(dir) + "/cursor-states-zoom.png").c_str())) return 1;
     return status;
 }
 
@@ -5755,6 +5944,12 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--cursor-states") {
+        lostDrawsTheOutlineNotTheIdleSquare();
+        stateCursorChangesNeverFlicker();
+        return failures ? 1 : 0;
+    }
 #ifdef NEXUS_TAKE_QUEUE_SHOT
     if (argc == 3 && std::string(argv[1]) == "--take-queue-shot") return takeQueueShot(argv[2]);
 #endif
@@ -6398,6 +6593,8 @@ int main(int argc, char** argv) {
     hideModeChangesWithoutFlicker();
     growingTextShowsAfterTheTranscript();
     stateCursorUnderTheLastText();
+    lostDrawsTheOutlineNotTheIdleSquare();
+    stateCursorChangesNeverFlicker();
     compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();

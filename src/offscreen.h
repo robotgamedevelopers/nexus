@@ -19,6 +19,10 @@
 
 namespace nexus {
 
+// Writes `bytes`, premultiplied RGBA8 of `size` px row by row (OffscreenFrame::pixels), to `path` as a PNG; `bytes` is
+// made straight alpha in place. False, having printed why on stderr, if it could not.
+bool writePng(std::vector<uint8_t>& bytes, PrUVec2 size, const char* path);
+
 class OffscreenFrame {
 public:
     // The window at `extent` px for a display of `ratio`. `seeThrough` draws it as the overlay is drawn (style.h);

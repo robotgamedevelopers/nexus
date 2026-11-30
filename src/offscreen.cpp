@@ -32,6 +32,8 @@ void buildOffscreen(void* context, PrUi*, const PrUiRound*) {
     buildWindow(*b.view, b.kit, kPrLayoutNodeNone);
 }
 
+} // namespace
+
 bool writePng(std::vector<uint8_t>& bytes, PrUVec2 size, const char* path) {
     // The render is premultiplied; the encoder takes straight alpha.
     for (size_t i = 0; i < bytes.size(); i += 4) {
@@ -66,8 +68,6 @@ bool writePng(std::vector<uint8_t>& bytes, PrUVec2 size, const char* path) {
     std::printf("nexus: wrote %s (%zu bytes)\n", path, png.size());
     return true;
 }
-
-} // namespace
 
 OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, float ratio, bool seeThrough)
     : view_(view), extent_(extent), ratio_(ratio) {
