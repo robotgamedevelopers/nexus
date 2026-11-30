@@ -35,11 +35,8 @@ noninteractive top-left chevron; `tool_chevron` turns it off and the size, gap a
 
 A run of work (tool lines in a row) is one compact work group that shows only its latest `transcript_style.work_lines`
 lines (3; 1 to 20), each one line cut at the last whole character that fits, with no ellipsis. Hide mode (Command-H)
-hides work groups altogether; this is how they show with it off. A click on a group, anywhere but a link in it, opens
-a popup centred over the window, `work_popup_percent` (80; 20 to 100) of its width and height, with every line of the
-group whole, wrapped and scrollable, in the group's fill and inks; it grows with the group. Its text selects and copies,
-and a double-click on a line quotes that line into the prompt and closes the popup. Escape, a press outside it or
-another tab closes it, and hides nothing.
+hides work groups altogether; this is how they show with it off. A click on a group does nothing (there is no popup), and
+a double-click on any of its lines quotes the whole group, every line of it, into the prompt.
 
 The active goal has its own pinned bubble below the held message and above the prompt. Its label, outline width,
 gap and height limits are in `transcript_style`. Its orange outline uses the cursor's pulse curve and HDR headroom.

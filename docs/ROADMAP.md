@@ -84,7 +84,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Let an AI click and type in other apps with separate Accessibility permission and a human stop control (later) | ❌ |
 | Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ✅ |
 | Finish and publish v0.2.5 | ✅ |
-| Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup | ✅ |
+| Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; no popup (Glenn, 2026-11-30: "I did not ask for or want a popup."); a double-click quotes the whole group | ✅ |
 | Pasting a copied AI selection inserts it as a quoted block followed by two newlines, and a quote shows distinctly in the editable prompt (Enter from an output selection and a double-click already quote it, and the sent bubble draws it) | ❌ |
 | Bus messages show whole under "message from <sender>", never folded (Glenn, 2026-11-29); the window no longer folds, and the server's FoldTable, SetFold action and SessionChange.folds are dead wire to remove with a wire version | ✅ |
 | Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed) | ✅ |
