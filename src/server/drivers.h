@@ -148,7 +148,6 @@ public:
     // sync::Responder: the login of `account` arrived (the secret dialog stored it): each session on it whose starting
     // is held back goes on (Supervisor::signedIn), without a restart.
     void signedIn(const std::string& account) override;
-    bool refreshSandbox(const std::set<std::string>& unsandboxed);
     std::string retireForSignOut(const std::string& account);
     // sync::Responder: the session's AI was taken out of ais.json, or put back (Supervisor::setPresent): taken
     // out, its open turn gets the person's stop and its driver is ended; while out, no driver starts for it, a prompt
@@ -225,6 +224,7 @@ private:
     ResolvedDriver resolve(sync::SessionId id) const;
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;
     bool limitedOf(const sync::SessionInfo& info) const;
+    bool adminOf(const sync::SessionInfo& info) const;
     std::vector<std::string> keepsOut() const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr) const;
@@ -255,7 +255,6 @@ private:
     Options options_;
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;
-    std::set<std::string> unsandboxed_;
     std::map<sync::SessionId, Slot> slots_;
     // A send between send() and sent().
     std::optional<Supervisor> pendingSup_;

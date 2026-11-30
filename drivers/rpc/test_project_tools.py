@@ -1,4 +1,5 @@
 import os
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,6 +130,13 @@ class RoomEnvironment(unittest.TestCase):
         argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
         self.assertEqual(env["PATH"], SYSTEM_PATH)
         self.assertNotIn("--read", argv)
+
+    def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
+        # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.
+        argv, env = shell_command(None, "/root", "/scratch", "pwd", {"path": "/usr/bin", "reads": [], "env": {}})
+        self.assertEqual(argv, ["/bin/sh", "-c", "pwd"])
+        self.assertEqual(env["HOME"], os.environ["HOME"])
+        self.assertEqual((env["PATH"], env["TMPDIR"]), ("/usr/bin", "/scratch"))
 
 
 class RealWall(unittest.IsolatedAsyncioTestCase):

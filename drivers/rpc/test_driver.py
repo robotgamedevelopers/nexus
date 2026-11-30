@@ -206,6 +206,14 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(p.wait(timeout=3), 1)
                 self.assertFalse((account / "sent").exists())
 
+    def test_no_sandbox_refuses_every_restriction(self):
+        for extra in (["--no-sandbox", "--limit", "cwd"], ["--no-sandbox", "--keep-out", "/data"],
+                      ["--no-sandbox", "--write-dir", "/tmp"]):
+            with self.subTest(extra=extra), self.driver("codex", *extra) as (p, account):
+                self.assertEqual(self.read(p)["code"], "other")
+                self.assertEqual(p.wait(timeout=3), 1)
+                self.assertFalse((account / "sent").exists())
+
     def test_advertised_scope(self):
         for provider in HARNESSES:
             with self.subTest(provider=provider), self.driver(provider, "--limit", "cwd", "--keep-out", "/extra") as (p, account):

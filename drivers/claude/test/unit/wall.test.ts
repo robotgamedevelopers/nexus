@@ -12,7 +12,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox,
+    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { LeakScan } from '../leak-scan.js';
@@ -27,11 +27,22 @@ void test('the wall names the accounts\' directory and the config files in both 
     assert.deepEqual(bothForms('/h/x/', realpath), ['/h/x']);
     assert.deepEqual(bothForms('/var/h', realpath), ['/var/h', '/private/var/h']);
     assert.deepEqual(bothForms('/gone', () => { throw new Error('ENOENT'); }), ['/gone']);
-    const wall = wallOf('/var/home', '/w', '/var/home/.nexus/server/harness/claude/main', realpath);
+    const wall = wallOf('/var/home', '/w', '/var/home/.nexus/server/harness/claude/main', realpath, [], {}, () => true);
     for (const name of ['accounts', 'vault', 'vault-jobs', 'tool-grants']) {
         assert.ok(wall.secrets.includes('/var/home/.nexus/server/' + name));
         assert.ok(wall.secrets.includes('/private/var/home/.nexus/server/' + name));
     }
+    // Lockdown step 1: the person's credential stores, for every AI but the admin (which has no wall at all).
+    for (const store of kCredentialStores) {
+        assert.ok(wall.secrets.includes('/var/home/' + store), store);
+    }
+    const named = wallOf('/h', '/w', '/h/.nexus/server/harness/claude/main', (p) => p, [],
+        { NOVA_SECRETS_STORE: '/srv/secrets/', NOVA_SECRETS_KEY: 'relative', NOVA_SECRETS_PINS: '/' }, () => true);
+    assert.ok(named.secrets.includes('/srv/secrets'));
+    const none = wallOf('/h', '/w', '/h/.nexus/server/harness/claude/main', (p) => p, [], {}, (p) => p.endsWith('/.config/gh'));
+    assert.ok(none.secrets.includes('/h/.config/gh') && !none.secrets.includes('/h/.netrc'));
+    assert.ok(!named.secrets.includes('relative') && !named.secrets.includes('/'));
+    assert.ok(wallDenyRules(named).some((r) => r.includes('/h/.config/gh')));
     for (const f of configFiles('/w', '/var/home/.nexus/server/harness/claude/main', '/var/home')) {
         assert.ok(wall.config.includes(f), f);
     }

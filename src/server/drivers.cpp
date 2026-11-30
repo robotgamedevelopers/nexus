@@ -419,6 +419,12 @@ bool Drivers::limitedOf(const sync::SessionInfo& info) const {
     return accounts::limitedFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
 }
 
+// Whether the session's driver starts with no sandbox: ais.json's admin (accounts::adminFor), never when limited.
+bool Drivers::adminOf(const sync::SessionInfo& info) const {
+    return !limitedOf(info) &&
+        accounts::adminFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
+}
+
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
 std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
@@ -530,6 +536,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
         const accounts::Instance* in = instanceOf(stored->info);
         c.here = in == nullptr || sameMachine(in->machine, options_.machine, options_.hostName);
         c.limited = limitedOf(stored->info);
+        c.admin = adminOf(stored->info);
     } else {
         c.limited = true;   // a session the store does not hold: limited, the safe direction
     }
@@ -812,6 +819,7 @@ Output Drivers::syncSlot(sync::SessionId id, Supervisor& sup, Millis now) {
     sup.acceptModelChoice(s->driver);
     append(out, sup.setAccount(s->info.account, now, s->info.autoAccount, &r.command));
     append(out, sup.setLimited(limitedOf(s->info), now));
+    append(out, sup.setAdmin(adminOf(s->info), now));
     append(out, sup.setKeepsOut(keepsOut(), now));
     if (!none) {
         append(out, sup.configure(r.command, dir, options_.table, now));
@@ -843,21 +851,6 @@ void Drivers::configured(sync::SessionId id, const sync::SessionInfo& info) {
 
 void Drivers::made(sync::SessionId id) {
     showResolved(id, resolve(id));
-}
-
-bool Drivers::refreshSandbox(const std::set<std::string>& unsandboxed) {
-    if (unsandboxed == unsandboxed_) return true;
-    const auto now = options_.clock();
-    for (auto& [id, slot] : slots_) {
-        const auto* session = store_.find(id);
-        if (!session) continue;
-        const auto& name = session->info.aiName;
-        const bool enabled = unsandboxed.contains(name);
-        if (enabled != unsandboxed_.contains(name) &&
-            !run(id, slot.sup.refreshSandbox(!enabled, now), now, false)) return false;
-    }
-    unsandboxed_ = unsandboxed;
-    return true;
 }
 
 std::string Drivers::retireForSignOut(const std::string& account) {

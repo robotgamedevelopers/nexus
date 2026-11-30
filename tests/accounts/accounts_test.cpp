@@ -833,6 +833,38 @@ void limits() {
     bad.accounts[0].billing = accounts::Billing::Api;   // an account an unlimited AI runs on, made API-billed
     CHECK(has(accounts::problems(bad), "links to the account \"work\", which accounts.json bills at API rate"));
 
+    // "admin": no sandbox at all. Absent is false; an admin's "limit" defaults to false; written only when true.
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"admin\": true}, "
+        "{\"name\": \"bo\"}]}", "f", &r);
+    CHECK(rd.ok && r.ais[0].admin && !r.ais[0].limit && !r.ais[1].admin && r.ais[1].limit);
+    const std::string adminText = accounts::aisText(r);
+    CHECK(adminText.find("\"name\": \"ada\",\n      \"admin\": true,\n      \"limit\": false,") !=
+          std::string::npos);
+    CHECK(adminText.find("\"name\": \"bo\",\n      \"limit\": true,") != std::string::npos);
+    CHECK(accounts::readAIs(adminText, "f", &back).ok && back.ais == r.ais);
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"admin\": 1}]}", "f", &r);
+    CHECK(!rd.ok && has(rd.errors, "\"admin\" is a number, not true or false"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"admin\": true, \"limit\": true}]}",
+                           "f", &r);
+    CHECK(rd.ok && has(accounts::problems(r), "has \"admin\": true and \"limit\": true"));
+    Registry admins = fleet;
+    admins.ais[0].admin = true;
+    CHECK(accounts::problems(admins).empty());
+    CHECK(accounts::adminFor(&admins, "ada", "work") && accounts::adminFor(&admins, "ada", ""));
+    CHECK(!accounts::adminFor(&fleet, "ada", "work"));          // not marked: sandboxed
+    CHECK(!accounts::adminFor(&admins, "worker", "fleet"));
+    CHECK(!accounts::adminFor(&admins, "nobody", "work"));      // an AI nexus does not hold: sandboxed
+    CHECK(!accounts::adminFor(nullptr, "ada", "work"));         // no files held: sandboxed
+    CHECK(!accounts::adminFor(&admins, "ada", "gone"));         // an account the files do not hold: sandboxed
+    CHECK(has(accounts::changes(fleet, admins), "AI ada's admin false -> true"));
+    Registry adminApi = admins;
+    adminApi.ais[0].accounts.push_back("fleet");
+    CHECK(has(accounts::problems(adminApi), "has \"admin\": true and links to the account \"fleet\""));
+    CHECK(!accounts::adminFor(&adminApi, "ada", "fleet") && accounts::adminFor(&adminApi, "ada", "work"));
+    Registry adminLimited = admins;
+    adminLimited.ais[0].limit = true;
+    CHECK(!accounts::adminFor(&adminLimited, "ada", "work"));
+
     // The decision at a session's start.
     CHECK(!accounts::limitedFor(&fleet, "ada", "work"));
     CHECK(!accounts::limitedFor(&fleet, "ada", ""));

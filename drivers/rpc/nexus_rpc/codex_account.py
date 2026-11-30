@@ -22,12 +22,36 @@ _AUTH = (
 )
 
 
+# The person's credential stores under HOME no AI but the admin reads: the Claude driver's kCredentialStores
+# (drivers/claude/src/wall.ts) less Library/Keychains, which this profile names already.
+CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets")
+
+
+def secrets_paths(env=None):
+    """What nova-secrets' own variables name (a store, key or pins elsewhere): absolute paths only."""
+    env = os.environ if env is None else env
+    named = (env.get(v) for v in ("NOVA_SECRETS_STORE", "NOVA_SECRETS_KEY", "NOVA_SECRETS_PINS"))
+    return [Path(p) for p in named if p and os.path.isabs(p) and p != "/"]
+
+
 def login_command(binary, home):
     # The launcher supplies the account's private HOME and CODEX_HOME to both processes.
     return [binary, "login", *_AUTH]
 
 
-def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None):
+def admin_settings():
+    """ais.json's admin (--no-sandbox): Codex's own full access, no permission profile, nothing asked."""
+    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"']
+
+
+def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
+                 admin=False):
+    if admin:
+        settings = admin_settings()
+        if project_socket:
+            settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
+                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)])])
+        return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
     workspace = Path(cwd).resolve(strict=True)
@@ -46,8 +70,12 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
                 ".local/share/muse",
                 ".ssh",
                 "Library/Keychains",
+                # Lockdown step 1 (docs/secrets.md, "Lockdown"): the GitHub CLI's login, git's and curl's credential
+                # files, and nova-secrets' store, keys and pins. GitHub and secrets go through the server's tools.
+                *CREDENTIAL_STORES,
             )
         ),
+        *secrets_paths(),
     ]
     resolved = {form for path in protected for form in (path.absolute(), path.resolve())}
     if any(workspace.is_relative_to(path) or path.is_relative_to(workspace) for path in resolved):

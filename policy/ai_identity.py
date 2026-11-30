@@ -131,7 +131,7 @@ def bus_roster(config, include_policy=False):
         row = (name, harness, address)
         if include_policy:
             mode = startup.get("no_sandbox", False)
-            if type(mode) is not bool or (mode and harness != "claude"):
+            if type(mode) is not bool:
                 raise ValueError("invalid no_sandbox registry setting")
             row += ("no-sandbox" if mode else "sandbox",)
         roster.append(row)
@@ -161,9 +161,11 @@ def resolve(config, name, harness=None):
     spec = row.get("startup")
     if not isinstance(spec, dict) or not spec:
         raise ValueError(f"no startup definition for {name} in nova-config")
+    # Retired: no sandbox is ais.json's "admin", given by the server as --no-sandbox. Still read, so a row that
+    # names it is not refused, and it grants nothing.
     no_sandbox = spec.get("no_sandbox", False)
-    if type(no_sandbox) is not bool or (no_sandbox and route != "claude"):
-        raise ValueError("no_sandbox must be boolean and requires a supported Claude driver when enabled")
+    if type(no_sandbox) is not bool:
+        raise ValueError("no_sandbox must be boolean")
     home = spec.get("home")
     files = spec.get("files")
     prefix = spec.get("prefix")

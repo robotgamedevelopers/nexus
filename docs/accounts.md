@@ -311,6 +311,7 @@ The server checks slot membership and verified login status. The menu gesture is
 | `limit_keeps_out` | top | no (none) | a list of absolute directories, each once, never `"/"`: more places every limited AI is kept out of, on top of the ones it always is (below, "limit"), as a second data volume or a network mount; it can only add, never let a limited AI read more. Written back only when it holds one |
 | `ais` | top | yes | a list of AIs, at most 256, in every version; `[]` for none. A file with more is refused whole, with the count and the limit, and nothing changes (a version 1 file too, before any upgrade); adding one in the window at the limit is refused the same way |
 | `name` | each AI | yes | 1 to 64 letters, digits, `-`, `_` or `.`, not starting with `.` or `-`; unique among the AIs |
+| `admin` | each AI | no (`false`) | `true` or `false`, without quotes: the AI that administers nexus and the fleet, which runs with no sandbox at all on every harness (below, "admin"); written only when `true`. An admin's `limit` defaults to `false`, and `true` beside it is refused, as is an admin that links an account with `"billing": "api"` |
 | `limit` | each AI | no (`true`) | `true` or `false`, without quotes: whether the AI reads and writes only in its instance's directory (below, "limit"); `false` is refused for an AI that links an account with `"billing": "api"` |
 | `accounts` | each AI | no (none) | a list of account names from accounts.json, each once; the shipped account rotation policy uses this order (see [customizing policy](policy.md)) |
 | `default` | each AI | no (none) | one of the AI's `accounts`, or `null` for none |
@@ -418,6 +419,26 @@ driver started under another limit is ended).
 The server writes both files in one layout: two-space indent, one field per line, keys in the order above, the lists in
 the order they hold, and a newline at the end. Write them the same way and a save never reshuffles your edit (any valid
 JSON is read; this is only how it is written back).
+
+## admin: the one AI with no sandbox
+
+`"admin": true` marks the AI that administers nexus and the fleet. Its driver is started with `--no-sandbox`
+(docs/driver-protocol.md) on every harness: Claude runs with no sandbox, Codex with its own full access and no
+permission profile, and the project shell of Antigravity, Grok and Muse runs with no wall, with the login's own HOME and
+environment. It holds the credentials the person gave the fleet, as the person's own shell does. Every other AI is
+sandboxed, and each lockdown step (docs/secrets.md, "Lockdown") applies to every AI but the admin.
+
+- **Explicit, never by name.** Only an edit that says `"admin": true` makes an admin; an AI added, in the window or
+  by hand, is not. Absent is `false`, and the file is written back without the field.
+- **Never limited, never API-billed.** An admin's `limit` defaults to `false`; `"limit": true` beside it, or a link to an
+  account with `"billing": "api"`, is refused by `config check` and a reload, naming the fix. An AI or account the files
+  do not hold is never admin (deny-leaning).
+- **Taking it away takes effect at once; giving it at the turn's end**, as for `limit`: a reload that sets `"admin"` to
+  `false` stops a turn running with no sandbox, and the next starts sandboxed; one that sets it `true` lets the open
+  turn finish, and the next starts with no sandbox.
+- **The readiness check** (`nexus-server check-ais`) reports an admin as `admin: no sandbox`, and runs no lockdown probe
+  on it.
+- The AI registry's older `startup.no_sandbox` (nova-config) grants nothing any more: it is read, and ignored.
 
 ## Changing them
 
@@ -702,9 +723,9 @@ login. Git uses `gh auth git-credential` for `https://github.com`, and the repos
 `git@github.com:` origin goes over HTTPS. The AI can read the login in that directory, so use the AI's
 own GitHub CLI config. Without an entry, the shell has no GitHub login.
 
-A Claude AI with `startup.no_sandbox: true` in nova-config runs commands with the operating-system access of the Nexus server login. This takes effect at driver launch. Omit the field or set it to false to use the sandbox. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
+An AI with `"admin": true` in ais.json (above, "admin") runs commands with the operating-system access of the Nexus server login; nova-config's `startup.no_sandbox` no longer does. Claude and Codex AIs with a server-owned bus inbox can send directly with `nexus_bus_send` and supply `reply_to` to reply. The receiving AI sees the message in chat.
 
-Nexus checks the AI registry in the background (normally every 30 seconds). Changing a Claude AI’s startup.no_sandbox setting recycles that AI’s driver. Granting access lets the current turn finish. Revoking access stops the active turn. The next driver reads the current registry row and resumes the session.
+Nexus checks the AI registry in the background (normally every 30 seconds).
 
 Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately.
 Nexus refreshes signed-in verified Claude and standard Codex RPC slots in the background every five minutes, including before the first turn. A missing provider reading is displayed as unreported. API-billed accounts are excluded. The command uses no model turn.
