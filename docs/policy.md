@@ -256,6 +256,36 @@ In the client's `window` event, `limit_offer` is present for an interrupted turn
 {"limit_choice_keys": {"account": "Command+Shift+A", "model": "Command+Shift+O"}}
 ```
 
+## The process wall
+
+Glenn, 2026-11-30: "by default it accesses the one work directory where the AIs are under, and tmp dirs and that's
+it". macOS charges every file a process under nexus-server opens to nexus-server, so a command an AI runs that walks
+the home directory puts up "nexus-server would like to access your Music / Photos / Desktop" on the person's screen.
+Nothing nexus starts may read or write the home directory beyond this list:
+
+| Grant | Directories |
+|---|---|
+| read and write | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
+| read only | the system's roots (`/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/Applications`, `/opt/homebrew`, `/opt/local`, `/private/etc`), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
+| the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs |
+
+Not Music, Pictures, Movies, Documents, Desktop, Downloads, `~/Library` (Mail, Messages), `~/.ssh`, the rest of
+`~/.nexus`, another user's folder or the rest of a volume. `policy/rules/server/wall.star` computes the lists from
+the context the server gives (the `process_wall` event); `src/policy/host.cpp` `wallFloor` then drops, whatever the
+policy says, a path that is not absolute and plain, holds a colon, is the root, the home directory or above it, is in
+`~/.ssh`, or is in `~/.nexus` other than its builds and harness state. A failing policy gives empty lists: nothing
+is granted, never more.
+
+The server computes the wall each time it starts a driver and puts it in the driver's environment as
+`NEXUS_WALL_READ` and `NEXUS_WALL_WRITE` (colon-joined). Each walled launch holds to it:
+
+- `nexus_sandbox` (`tools/nova` `wall.go`): every `read` must be inside `NEXUS_WALL_READ` and every `write` inside
+  `NEXUS_WALL_WRITE`, as given and as the file system resolves it (a link out is refused). A grant outside is
+  refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made.
+
+To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
+(read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
+
 ## Events available in the native hosts
 
 | Host and event | Context | Result |
@@ -264,6 +294,7 @@ In the client's `window` event, `limit_offer` is present for an interrupted turn
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
+| Server `process_wall` | `home`, `ai_dirs` (each AI's directory on this machine), `temp` (TMPDIR as given and resolved, the login's temporary directory, `/tmp`, `/private/tmp`), `install` (this build's directory), `harness_state` (`~/.nexus/server/harness`) | `{read, write, harness}`, each a list of absolute directories: what every process the server starts may read and write (see "The process wall" below). The server drops what no policy may grant; a failing policy grants nothing. |
 | Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to offer on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. The server resumes only when the person selects an available option. |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.

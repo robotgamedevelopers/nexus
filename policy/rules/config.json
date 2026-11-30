@@ -28,6 +28,7 @@
   "copy_message_keys": ["Command+Shift+C"],
   "quote_style": {"show_marks": false, "outline_width": 3},
   "auto_accounts": true,
+  "process_wall": {"work_roots": ["~/NexusWorkspaces"], "reads": []},
   "attention": {"long_turn_seconds": 120},
   "notification_quiet_ais": [],
   "driver_messages": {

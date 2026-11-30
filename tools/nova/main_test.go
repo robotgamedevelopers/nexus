@@ -97,7 +97,8 @@ func TestSandboxArgumentMapping(t *testing.T) {
 			[]string{"--read", "/r1", "--read", "/r2", "--write", "/w", "--net-deny", "--net-allow", "localhost:5432", "--gpu", "--env", "TMPDIR", "--", "/usr/bin/make", "-j4"}},
 	} {
 		var got ran
-		code, out := call(t, "sandbox", wall, c.raw, nil, fake("WALL grants=none net=open\n", 0, &got))
+		env := []string{"NEXUS_WALL_READ=/r1:/r2:/w", "NEXUS_WALL_WRITE=/w"}
+		code, out := call(t, "sandbox", wall, c.raw, env, fake("WALL grants=none net=open\n", 0, &got))
 		if code != 0 || out != "WALL grants=none net=open\n" || got.path != wall[0] || !reflect.DeepEqual(got.args, c.args) {
 			t.Errorf("%s: ran %v %v, exit %d", c.raw, got.path, got.args, code)
 		}
@@ -108,6 +109,55 @@ func TestSandboxArgumentMapping(t *testing.T) {
 		got2, out := call(t, "sandbox", wall, `{"action":"run","argv":["/bin/x"]}`, nil, fake("SANDBOX REFUSED landlock\n", code, &got))
 		if got2 != code || out != "SANDBOX REFUSED landlock\n" {
 			t.Errorf("exit %d became %d %q", code, got2, out)
+		}
+	}
+}
+
+// The incident of 2026-11-30: an AI's nexus_sandbox call granted --read /Users/glenn, and its find walked Music,
+// Photos and Desktop, each a macOS prompt on Glenn's screen. Every grant outside the process wall is refused before
+// nova-sandbox runs; inside it, the call runs as asked.
+func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	work := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(work, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp"}
+	refused := func(raw string, env []string) {
+		t.Helper()
+		var got ran
+		code, out := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
+		if code != 2 || got.path != "" || !strings.HasPrefix(out, "nexus-nova: sandbox: ") || strings.Count(out, "\n") != 1 {
+			t.Errorf("%s: exit %d, ran %q, output %q; want refused before running", raw, code, got.path, out)
+		}
+	}
+	for _, raw := range []string{
+		`{"action":"run","read":["/Users/glenn","/opt"],"write":["/private/tmp"],"netDeny":true,"argv":["/bin/bash","-lc","find /Users/glenn -maxdepth 4"]}`,
+		`{"action":"run","read":["/Users/glenn/Music"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["/Volumes/nova"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["/"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["` + work + `/../.."],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["` + work + `/link"],"argv":["/bin/ls"]}`,
+		`{"action":"run","write":["/usr/local"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["relative"],"argv":["/bin/ls"]}`,
+	} {
+		refused(raw, env)
+	}
+	// No wall named: no grant at all.
+	refused(`{"action":"run","read":["`+work+`"],"argv":["/bin/ls"]}`, nil)
+	refused(`{"action":"run","read":["`+work+`"],"argv":["/bin/ls"]}`, []string{"NEXUS_WALL_READ=" + work})
+	for _, raw := range []string{
+		`{"action":"run","argv":["/bin/ls"]}`,
+		`{"action":"run","read":["/usr/share","` + work + `/sub"],"write":["` + work + `","/tmp"],"argv":["/bin/ls"]}`,
+	} {
+		var got ran
+		code, _ := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
+		if code != 0 || got.path != wall[0] {
+			t.Errorf("%s: exit %d, ran %q; want it run", raw, code, got.path)
 		}
 	}
 }

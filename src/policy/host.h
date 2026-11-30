@@ -54,4 +54,30 @@ std::string accountCommand(Host& host, const std::string& path, const std::strin
 std::string accountAfterLimit(Host& host, const std::string& path, const std::string& current,
     const std::vector<std::string>& linked, const std::vector<std::string>& eligible, std::string& why);
 
+// The process wall (policy/rules/server/wall.star, docs/policy.md "The process wall"): the directories nexus-server
+// and everything it starts may read and write, and each harness's own state. Glenn, 2026-11-30: "by default it
+// accesses the one work directory where the AIs are under, and tmp dirs and that's it".
+struct WallContext {
+    std::string home;                       // the home directory
+    std::vector<std::string> aiDirs;        // each AI's own directory on this machine
+    std::vector<std::string> temp;          // TMPDIR, the login's temporary directory, /tmp and /private/tmp
+    std::vector<std::string> install;       // this build's own directory
+    std::vector<std::string> harnessState;  // the harnesses' own state (their sign-in), ~/.nexus/server/harness
+};
+struct ProcessWall {
+    std::vector<std::string> read, write, harness;
+};
+// The server policy's decide("process_wall"), then wallFloor on each list. A policy that fails or answers anything
+// but {read, write, harness} lists of strings gives an empty wall and why: nothing is granted, never more.
+ProcessWall processWall(Host& host, const std::string& path, const WallContext& context, std::string& why);
+// What no policy can grant: a path that is not absolute and plain (no empty, `.` or `..` part, no trailing slash),
+// holds a colon (the lists are colon-joined), is the root, is `home` or above it, or is in ~/.ssh, or in ~/.nexus
+// anywhere but its server's builds and harness directories. Each dropped path goes to `dropped`.
+std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
+    std::vector<std::string>* dropped = nullptr);
+// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
+inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
+inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
+std::string joinWall(const std::vector<std::string>& paths);
+
 } // namespace nexus::policy

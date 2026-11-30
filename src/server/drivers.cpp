@@ -21,6 +21,7 @@
 
 #include "server/driver_messages.h"
 #include "server/home.h"
+#include "policy/host.h"
 
 extern char** environ;
 
@@ -87,7 +88,33 @@ void append(Output& into, Output from) {
 // Starts `argv` with its standard input and output on pipes (ours non-blocking), its standard error this process's,
 // in a process group of its own, with default signal handling and no other descriptor of ours. Returns the pid, or -1
 // with why.
-pid_t spawnDriver(const std::vector<std::string>& argv, int* in, int* out, std::string* why) {
+// The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,
+// the login's own temporary directory (macOS: /private/var/folders/<a>/<b>, TMPDIR's parent), /tmp and /private/tmp.
+std::vector<std::string> wallTemp(const char* tmpdir) {
+    std::vector<std::string> out;
+    auto add = [&](std::string p) {
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        if (!p.empty() && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(std::move(p));
+    };
+    if (tmpdir != nullptr && tmpdir[0] == '/') {
+        std::string given(tmpdir);
+        add(given);
+        std::error_code ec;
+        const auto real = std::filesystem::canonical(given, ec);
+        if (!ec) {
+            add(real.string());
+            // /private/var/folders/<a>/<b>/T: the login's directory is its parent.
+            const auto parent = real.parent_path().string();
+            if (parent.rfind("/private/var/folders/", 0) == 0 && real.filename() == "T") add(parent);
+        }
+    }
+    add("/tmp");
+    add("/private/tmp");
+    return out;
+}
+
+pid_t spawnDriver(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
+    std::string* why) {
     if (argv.empty()) {
         *why = "no program is configured";
         return -1;
@@ -135,8 +162,19 @@ pid_t spawnDriver(const std::vector<std::string>& argv, int* in, int* out, std::
         raw.push_back(a.data());
     }
     raw.push_back(nullptr);
+    // This process's environment, each NAME in `env` replaced by its NAME=VALUE there.
+    std::vector<std::string> vars = env;
+    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+        const std::string_view kv(*e);
+        const auto name = kv.substr(0, kv.find('=') + 1);
+        if (std::none_of(env.begin(), env.end(), [&](const std::string& v) { return v.compare(0, name.size(), name) == 0; }))
+            vars.emplace_back(kv);
+    }
+    std::vector<char*> envp;
+    for (std::string& v : vars) envp.push_back(v.data());
+    envp.push_back(nullptr);
     pid_t pid = -1;
-    const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), environ);
+    const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), envp.data());
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     ::close(toChild[0]);
@@ -251,7 +289,11 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
 class PosixHost : public Drivers::Host {
 public:
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
-        return spawnDriver(argv, in, out, why);
+        return spawnDriver(argv, {}, in, out, why);
+    }
+    pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
+        std::string* why) override {
+        return spawnDriver(argv, env, in, out, why);
     }
     ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
         const ssize_t n = ::write(fd, data, size);
@@ -428,6 +470,30 @@ bool Drivers::adminOf(const sync::SessionInfo& info) const {
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
 std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
+}
+
+std::vector<std::string> Drivers::wallEnv() const {
+    policy::WallContext context;
+    context.home = options_.home;
+    std::string problem;
+    const DriverTable table = readDriverTable(problem);
+    for (const auto& [name, ai] : table.ais)
+        if (!ai.cwd.empty()) context.aiDirs.push_back(ai.cwd);
+    if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr)
+        for (const auto& ai : registry->ais)
+            for (const auto& in : ai.instances)
+                if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName))
+                    context.aiDirs.push_back(in.dir);
+    context.temp = wallTemp(std::getenv("TMPDIR"));
+    if (!options_.sandbox.empty()) context.install.push_back(std::filesystem::path(options_.sandbox).parent_path().parent_path().string());
+    if (!options_.home.empty()) context.harnessState.push_back(options_.home + "/.nexus/server/harness");
+    policy::ProcessWall wall;
+    std::string why;
+    if (hub_ != nullptr) wall = hub_->processWall(context, why);
+    else why = "no hub is attached";
+    if (!why.empty()) std::fprintf(stderr, "nexus-server: the process wall is empty (nothing is granted): %s\n", why.c_str());
+    return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
+            std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write)};
 }
 
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
@@ -1143,7 +1209,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, &proc->in, &proc->out, &why);
+            proc->pid = host_->spawn(c.argv, wallEnv(), &proc->in, &proc->out, &why);
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;

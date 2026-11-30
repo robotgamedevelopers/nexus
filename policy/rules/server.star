@@ -1,7 +1,11 @@
 load("server/conversation.star", handle_event = "handle")
+load("server/wall.star", "process_wall")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
+    if event == "process_wall":
+        # What every process this server starts may read and write (server/wall.star, docs/policy.md).
+        return process_wall(context, config)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)

@@ -14,6 +14,8 @@ type command struct {
 	Program string
 	Args    []string
 	Env     []string
+	// nexus_sandbox's grants, which the process wall must hold (wall.go).
+	Reads, Writes []string
 }
 
 var word = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -117,7 +119,7 @@ func sandboxCommand(raw []byte) (command, error) {
 		for _, n := range a.Env {
 			args = append(args, "--env", n)
 		}
-		return command{Program: "nova-sandbox", Args: append(append(args, "--"), a.Argv...)}, nil
+		return command{Program: "nova-sandbox", Args: append(append(args, "--"), a.Argv...), Reads: a.Read, Writes: a.Write}, nil
 	}
 	return command{}, errors.New("action: run, check, probe or help")
 }
