@@ -78,12 +78,12 @@ class Helper(unittest.TestCase):
                     "ANTHROPIC_API_KEY":"synthetic-no", "HTTP_PROXY":"synthetic-no"}
         self.env["TMPDIR"] = str(self.root)
 
-    def call(self, op, mode="match", email=EMAIL, account=None):
+    def call(self, op, mode="match", email=EMAIL, account=None, timeout=30):
         cli = self.root / mode
         cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
         cli.chmod(0o700)
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
-                               "--email",email], capture_output=True, env=self.env, timeout=30)
+                               "--email",email], capture_output=True, env=self.env, timeout=timeout)
 
     def test_subscription_windows(self):
         import runpy
@@ -151,6 +151,26 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.call("access","outage").returncode,13)
         self.assertEqual(self.call("access").stdout,b"rotated-access\n")
         self.assertEqual(json.loads(self.path.read_text())["credential"]["refreshToken"],"rotated-refresh")
+
+    def test_a_good_grant_is_given_without_waiting_for_a_renewal(self):
+        # Another caller holds the slot while it renews (here, this test holds its lock): a caller whose grant is in
+        # its renewal window but still good gets it at once, instead of waiting past its own deadline.
+        import fcntl
+        self.assertEqual(self.call("enroll").returncode,0)
+        data = json.loads(self.path.read_text())
+        data["credential"]["expiresAt"] = int(time.time()*1000) + 180000
+        self.path.write_text(json.dumps(data))
+        with open(self.account / "verified-claude.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                self.assertEqual(self.call("access", timeout=10).stdout, b"fake-access\n")
+            except subprocess.TimeoutExpired:
+                self.fail("access waited behind another caller's renewal")
+            # An expired grant still waits for the renewal: it is never given.
+            data["credential"]["expiresAt"] = 1
+            self.path.write_text(json.dumps(data))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.call("access", timeout=2)
 
     def test_can_recover_native_refresh_after_interruption(self):
         self.assertEqual(self.call("enroll").returncode,0)
