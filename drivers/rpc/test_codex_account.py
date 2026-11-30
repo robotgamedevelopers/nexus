@@ -45,6 +45,22 @@ class Accounts(unittest.TestCase):
         file.chmod(0o600)
         return file
 
+    def test_credential_stores_are_named_none_in_the_profile(self):
+        from nexus_rpc.codex_account import CREDENTIAL_STORES, secrets_paths
+        self.assertEqual(secrets_paths({"NOVA_SECRETS_STORE": "/srv/s", "NOVA_SECRETS_KEY": "rel", "NOVA_SECRETS_PINS": "/"}),
+                         [Path("/srv/s")])
+        for store in (".config/gh", ".git-credentials", ".netrc", ".config/nova-secrets"):
+            self.assertIn(store, CREDENTIAL_STORES)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp, "NOVA_SECRETS_STORE": "/srv/s"}):
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            command = chat_command("/codex", Path(tmp) / "acct", str(cwd))
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            for store in (".config/gh", ".git-credentials", ".config/nova-secrets", ".ssh", "Library/Keychains"):
+                self.assertIn(json.dumps(str(Path(tmp).resolve() / store)) + '="none"', profile)
+            self.assertIn('"/srv/s"="none"', profile)
+
     def test_admin_has_full_access_and_no_profile(self):
         command = chat_command("/codex", Path("/h"), "/w", admin=True)
         settings = command[command.index("--stdio") + 1:]

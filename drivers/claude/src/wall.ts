@@ -322,15 +322,38 @@ export function programsOf(home: string, execPath: string, driverDir: string,
     return [...new Set(out.map((p) => p.replace(/\/+$/, '')))];
 }
 
-/** The wall for a session: the accounts' directory under `home`, and the config files of `cwd` and `configDir`. */
+/**
+ * The person's credential stores under HOME that no AI but the admin reads (docs/secrets.md, "Lockdown", step 1):
+ * the macOS keychains, the GitHub CLI's login, git's and curl's credential files, and nova-secrets' store, keys and
+ * pins. GitHub and the fleet's secrets reach an AI only through the server's tools. ~/.ssh joins them once ssh and git
+ * go through the server's tools too.
+ */
+export const kCredentialStores = ['Library/Keychains', '.config/gh', '.git-credentials', '.netrc', '_netrc',
+    '.config/git/credentials', '.config/nova-secrets'] as const;
+
+/** nova-secrets' own variables naming a store, key or pins elsewhere: kept out as well, wherever they point. */
+export const kSecretsVariables = ['NOVA_SECRETS_STORE', 'NOVA_SECRETS_KEY', 'NOVA_SECRETS_PINS'] as const;
+
+/** kCredentialStores under `home`, and what kSecretsVariables name in `env` (absolute paths only). */
+export function credentialStoresOf(home: string, env: Readonly<Record<string, string | undefined>>): string[] {
+    const named = kSecretsVariables.map((v) => env[v]).filter((p): p is string => typeof p === 'string' && isAbsolute(p) && p !== '/');
+    return [...new Set([...kCredentialStores.map((p) => `${home}/${p}`), ...named.map((p) => p.replace(/\/+$/, ''))])];
+}
+
+/** The wall for a session: the accounts' directory under `home`, the person's credential stores
+ * (credentialStoresOf), and the config files of `cwd` and `configDir`. */
 export function wallOf(home: string, cwd: string, configDir: string, realpath: (p: string) => string = realpathSync,
-    programs: readonly string[] = []): Wall {
+    programs: readonly string[] = [], env: Readonly<Record<string, string | undefined>> = {},
+    exists: (p: string) => boolean = existsSync): Wall {
     const resolveDir = (f: string): string[] => {
         const i = f.lastIndexOf('/');
         return bothForms(f.slice(0, i), realpath).map((d) => `${d}${f.slice(i)}`);
     };
     return {
-        secrets: [accountsDir(home), ...['vault', 'vault-jobs', 'tool-grants', 'fleet-config'].map(name => dirname(accountsDir(home)) + '/' + name)]
+        secrets: [accountsDir(home), ...['vault', 'vault-jobs', 'tool-grants', 'fleet-config'].map(name => dirname(accountsDir(home)) + '/' + name),
+            // Only those there: a store that does not exist holds nothing, and on Linux a denied path that is not
+            // there is made inside the sandbox (wallSandbox, kClaudeSandboxProtects).
+            ...credentialStoresOf(home, env).filter((p) => exists(p))]
             .flatMap(path => bothForms(path, realpath)),
         config: [...new Set(configFiles(cwd, configDir, home, programs).flatMap(resolveDir))],
     };
@@ -736,7 +759,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
     readDirs: readonly string[] = []): WallOptions {
     const programs = programsOf(home, process.execPath, kDriverDir, env);
-    const wall = wallOf(home, cwd, account.configDir, realpathSync, programs);
+    const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'])];
     const limit = limited ? limitOf(home, cwd, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;
