@@ -40,15 +40,40 @@ func wallList(env []string, name string) ([]string, bool) {
 	return nil, false
 }
 
-func within(path string, roots []string) bool {
+// floorRoot says whether a wall root may hold nothing: the file system's root, or the home directory or above it. The
+// server never names one (src/policy/host.cpp wallFloor), but a root it named can be replaced later by a link to one,
+// and then it would hold every path: such a root, as given or as it resolves, holds nothing here.
+func floorRoot(root string, homes []string) bool {
+	for _, home := range homes {
+		if home == root || strings.HasPrefix(home, root+"/") {
+			return true
+		}
+	}
+	return root == "/"
+}
+
+func within(path string, roots []string, homes []string) bool {
 	for _, r := range roots {
-		for _, root := range []string{r, realPath(r)} {
-			if path == root || root == "/" || strings.HasPrefix(path, root+"/") {
+		real := realPath(r)
+		if floorRoot(r, homes) || floorRoot(real, homes) {
+			continue
+		}
+		for _, root := range []string{r, real} {
+			if path == root || strings.HasPrefix(path, root+"/") {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func envValue(env []string, name string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], name+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // wallHolds says why a grant is outside the wall, or nil when every one is inside: each read in the read list, each
@@ -63,13 +88,17 @@ func wallHolds(reads, writes []string, env []string) error {
 		return errors.New("this server named no process wall (" + wallReadVariable + ", " + wallWriteVariable +
 			"), so nexus_sandbox grants no directory; run it with no read or write")
 	}
+	var homes []string
+	if home := envValue(env, "HOME"); filepath.IsAbs(home) {
+		homes = []string{filepath.Clean(home), realPath(home)}
+	}
 	check := func(flag string, grants, roots []string) error {
 		for _, g := range grants {
 			if !filepath.IsAbs(g) {
 				return fmt.Errorf("%s %s is not an absolute path", flag, g)
 			}
 			clean := filepath.Clean(g)
-			if !within(clean, roots) || !within(realPath(clean), roots) {
+			if !within(clean, roots, homes) || !within(realPath(clean), roots, homes) {
 				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"); %s is "+
 					"limited to: %s", flag, g, flag, strings.Join(roots, " "))
 			}

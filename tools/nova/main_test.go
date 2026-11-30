@@ -162,6 +162,45 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	}
 }
 
+// A wall root the server named, replaced later by a link to the file system's root or to the home directory, holds
+// nothing: it never makes every path, or every path under the home directory, a grant inside the wall.
+func TestAWallRootLinkedToTheRootOrHomeHoldsNothing(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	work, home := t.TempDir(), t.TempDir()
+	for _, d := range []string{filepath.Join(home, ".ssh"), filepath.Join(work, "real")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toRoot, toHome := filepath.Join(work, "ai-root"), filepath.Join(work, "ai-home")
+	if err := os.Symlink("/", toRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, toHome); err != nil {
+		t.Fatal(err)
+	}
+	roots := toRoot + ":" + toHome + ":" + filepath.Join(work, "real")
+	env := []string{"HOME=" + home, "NEXUS_WALL_READ=" + roots, "NEXUS_WALL_WRITE=" + roots}
+	for _, raw := range []string{
+		`{"action":"run","read":["/usr/bin"],"argv":["/bin/ls"]}`,
+		`{"action":"run","write":["` + home + `/.ssh"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["` + home + `"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["` + toRoot + `/usr"],"argv":["/bin/ls"]}`,
+		`{"action":"run","write":["` + toHome + `/.ssh"],"argv":["/bin/ls"]}`,
+	} {
+		var got ran
+		code, out := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
+		if code != 2 || got.path != "" || !strings.Contains(out, "outside the process wall") {
+			t.Errorf("%s: exit %d, ran %q, output %q; want refused before running", raw, code, got.path, out)
+		}
+	}
+	// A root that is what it was still holds what is under it.
+	var got ran
+	if code, out := call(t, "sandbox", wall, `{"action":"run","write":["`+work+`/real"],"argv":["/bin/ls"]}`, env, fake("", 0, &got)); code != 0 || got.path != wall[0] {
+		t.Errorf("a grant under a plain root: exit %d %q", code, out)
+	}
+}
+
 func TestGoCacheCleanMapping(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-go-cache-clean"), "SECRET_TOKEN=x"}
 	var got ran
