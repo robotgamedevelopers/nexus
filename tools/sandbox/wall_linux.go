@@ -67,8 +67,11 @@ func wallCheck() (abi string, netOK bool, note string, err error) {
 	if !h.seccomp {
 		return strconv.Itoa(h.abi), false, "", fmt.Errorf("no seccomp filter mode in this kernel, so the unix-socket escape cannot be closed and every run is refused")
 	}
-	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; signals scoped to the wall at abi 6+"
-	return strconv.Itoa(h.abi), h.abi >= 4, note, nil
+	if h.abi < minABI {
+		return strconv.Itoa(h.abi), false, "", fmt.Errorf("landlock abi %d is below %d (kernel 6.12), so the command's signals cannot be kept inside the wall and every run is refused", h.abi, minABI)
+	}
+	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; signals and abstract unix sockets scoped to the wall"
+	return strconv.Itoa(h.abi), true, note, nil
 }
 
 // execWall applies the wall and execs the command. It returns only on failure.

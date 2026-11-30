@@ -97,7 +97,7 @@ export function novaTools(getContext: () => NovaContext | undefined) {
         read: strings.describe('absolute directories, readable'),
         write: strings.describe('absolute directories, writable'),
         netDeny: z.boolean().optional(),
-        netAllow: strings.describe('with netDeny: host:port'),
+        netAllow: strings.describe('with netDeny: a loopback host:port to reopen; on Linux that port opens on every address'),
         gpu: z.boolean().optional(),
         env: strings.describe('environment names to pass'),
         argv: strings.describe('run: the command and its arguments'),

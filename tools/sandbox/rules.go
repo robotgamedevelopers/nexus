@@ -22,18 +22,30 @@ const (
 )
 
 // linuxReadRoots is what a command needs to run, read-only, skipped if absent. /proc
-// and not /proc/self: that resolves at open time to the tool's own pid.
-var linuxReadRoots = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/opt", "/dev", "/proc"}
+// and not /proc/self: that resolves at open time to the tool's own pid. Another
+// process's environment, memory, maps and descriptors there are still refused: at abi 6
+// Landlock refuses the ptrace access they need to any process outside the wall. Not /opt,
+// where software and reference trees the caller never named live (a command there needs
+// --read), and not /dev whole: its devices are named below.
+var linuxReadRoots = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/proc"}
 
-// linuxWriteFiles are the writable exceptions inside /dev.
+// linuxReadFiles are the devices a command reads, each a file rule.
+var linuxReadFiles = []string{"/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}
+
+// linuxWriteFiles are the devices a command writes.
 var linuxWriteFiles = []string{"/dev/null", "/dev/tty"}
 
-// linuxWriteDirs are writable system directories, skipped if absent. /dev/shm is shared
-// with every process on the host: inside the wall the command can read, overwrite and
-// delete what any same-uid process keeps there, and they can do the same to its files.
-// It stays writable because POSIX shared memory (Python multiprocessing and others)
-// lives there.
+// linuxWriteDirs are writable system directories, skipped if absent, each without
+// listing (shmMask). /dev/shm is shared with every process on the host and POSIX shared
+// memory and semaphores (Python multiprocessing and others) live there: the command
+// makes, uses and removes its own objects by name, and cannot list the directory to
+// find another process's.
 var linuxWriteDirs = []string{"/dev/shm"}
+
+// minABI is the oldest Landlock ABI the wall runs on: 6 (kernel 6.12) scopes signals and
+// abstract unix sockets to the wall. Below it a command could signal any process of
+// the login, so the wall refuses rather than stand weaker than it says.
+const minABI = 6
 
 // readMask is what a root and every --read gets; a --write gets every handled right.
 const readMask = fsExecute | fsReadFile | fsReadDir
@@ -95,11 +107,14 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	for _, r := range roots {
 		rs.rules = append(rs.rules, rule{path: r, mask: readMask})
 	}
+	for _, f := range linuxReadFiles {
+		rs.rules = append(rs.rules, rule{path: f, mask: fsReadFile})
+	}
 	for _, f := range linuxWriteFiles {
 		rs.rules = append(rs.rules, rule{path: f, mask: fileMask(abi)})
 	}
 	for _, d := range linuxWriteDirs {
-		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs})
+		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs &^ fsReadDir})
 	}
 	for _, r := range w.reads {
 		rs.rules = append(rs.rules, rule{path: r, mask: readMask, must: true})
@@ -138,6 +153,9 @@ func planLinux(w *wall, h linuxHost) (*linuxPlan, []refusal) {
 	}
 	var bad []refusal
 	used := min(h.abi, maxABI)
+	if h.abi < minABI {
+		bad = append(bad, refuse("abi_too_old", "the wall needs landlock abi %d (kernel 6.12) to keep the command's signals inside it, and this kernel reports abi %d; this tool does not run a command it cannot contain", minABI, h.abi))
+	}
 	if w.netDeny && used < 4 {
 		bad = append(bad, refuse("net_unenforceable", "--net-deny needs landlock abi 4 (kernel 6.7) and this kernel reports abi %d", h.abi))
 	}

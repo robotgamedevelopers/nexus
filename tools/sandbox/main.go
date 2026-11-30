@@ -58,6 +58,10 @@ WALL grants=none net=open, or WALL with the read and write paths and net=open or
 If a signal kills the command, nova-sandbox prints command killed by signal N and exits 128+N.
 Point HOME and TMPDIR inside a --write. Pass TMPDIR with --env; PATH, HOME, LANG and TERM
 are kept, and an unset --env name is refused.
+Linux needs Landlock abi 6 (kernel 6.12) or newer, which keeps signals inside the wall;
+below it every run is refused. /opt is not a system root there (--read what you need in
+it), /dev gives only null, tty, zero, full, random and urandom, and /dev/shm is writable
+by name but never listed.
 
 check   says which backend this machine has and whether it works.
 probe   proves the wall on this machine by running it.
