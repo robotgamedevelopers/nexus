@@ -978,7 +978,13 @@ void Drivers::configured(sync::SessionId id, const sync::SessionInfo& info) {
     run(id, syncSlot(id, it->second.sup, now), now, false);
 }
 
+// Before the drivers start or adopt (the server's start tells the hub's primary conversation present and may make it
+// first), nothing is made here: start() and adopt() go over every session. A supervisor made ahead of an adoption
+// would cut the open turn the swap record carries and start a second driver on its session.
 void Drivers::made(sync::SessionId id) {
+    if (!started_) {
+        return;
+    }
     showResolved(id, resolve(id));
 }
 
@@ -1018,7 +1024,9 @@ void Drivers::signedIn(const std::string& account) {
 void Drivers::present(sync::SessionId id, bool present) {
     auto it = slots_.find(id);
     if (it == slots_.end()) {
-        showResolved(id, resolve(id));
+        if (started_) {     // before start() or adopt(), as made() above
+            showResolved(id, resolve(id));
+        }
         return;
     }
     const Millis now = options_.clock();

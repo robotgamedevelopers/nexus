@@ -778,6 +778,8 @@ if(NOT WIN32)
                       PROPERTY SwapNotDraining)
     handover_tlc_test(tlc_handover_witness_interrupt_swaps witnesses/HInterruptSwaps.cfg Handover action
                       PROPERTY InterruptNeverSwaps)
+    handover_tlc_test(tlc_handover_witness_swap_present_first witnesses/HSwapPresentFirst.cfg Handover invariant
+                      PROPERTY NoOrphanDriver)
     handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
                       PROPERTY StartServes)
 
@@ -1190,7 +1192,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals)
+foreach(group midturn refusals presentfirst)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
