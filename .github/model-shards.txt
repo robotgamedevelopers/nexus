@@ -138,8 +138,8 @@ session-life         pr       ^tlc_session_life_                             -  
 # (about 210 s), each a shard of their own: together with the rest they ran 95 s in one job (PR #350).
 window-install       pr       ^tlc_install_                                  -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
-window-specs         pr       ^tlc_(attention_spec|ai_readiness_two|spec_no_board)$ -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$)
+window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
@@ -153,7 +153,8 @@ window               pr       -                                              -  
 # (tests: supervisor-ai-rest 87, models-store 89, models-short 84) and window at 74: supervisor_ai_rest (73 s) and
 # ai_unknown (47 s) each lead a job, store-lock and relay split from accounts and the journal, the steering and other AI
 # checks join supervisor-rest (35), and the window's three large specs (attention_spec 32, ai_readiness_two 31,
-# spec_no_board 21) run in window-specs.
+# spec_no_board 21) run in window-specs. Run 46536119899: the catch-all window at 238 tests took 74 s;
+# the RPC driver's checks (rpc_child_agents_kept 26 s) join window-specs.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest
