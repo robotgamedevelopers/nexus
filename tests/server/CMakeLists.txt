@@ -1224,3 +1224,27 @@ foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-s
     tlc_test(tlc_install_trace_faulty_${fault}_rejected InstallTrace InstallTrace.cfg deadlock
              SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200 FAULTY ${fault})
 endforeach()
+
+# BusRelease.tla (models/BusRelease.tla): the end of a server's bus hooks, each released and waited for before the
+# services end (the bus's Redis among them) or the swap's exec. The spec on two hooks and both ends, its reversed
+# witnesses (the services ended first, a hook killed while still releasing), and the code's walks (bus_release_walk)
+# checked against it, with the two faulty walks (the code until 2026-11-30) rejected.
+if(NEXUS_LINK)
+    add_executable(bus_release_walk bus_release_walk.cpp)
+    target_compile_options(bus_release_walk PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_release_walk PRIVATE nexus_bus)
+    add_dependencies(model_checks bus_release_walk)
+    tlc_test(tlc_bus_release_spec BusRelease BusRelease.cfg pass)
+    tlc_test(tlc_bus_release_witness_services_first WBusReleaseServicesFirst witnesses/WBusReleaseServicesFirst.cfg
+             invariant PROPERTY NextClaimsAtOnce)
+    tlc_test(tlc_bus_release_witness_kill_early WBusReleaseKillEarly witnesses/WBusReleaseKillEarly.cfg
+             invariant PROPERTY NextClaimsAtOnce)
+    foreach(seed 1 2 3 4)
+        tlc_test(tlc_bus_release_trace_seed_${seed} BusReleaseTrace BusReleaseTrace.cfg pass
+                 SIMPLEWALK bus_release_walk DATA BusReleaseTraceData SEED ${seed} STEPS 1)
+    endforeach()
+    tlc_test(tlc_bus_release_trace_faulty_services_first_rejected BusReleaseTrace BusReleaseTrace.cfg deadlock
+             SIMPLEWALK bus_release_walk DATA BusReleaseTraceData SEED 2 STEPS 1 FAULTY services-first)
+    tlc_test(tlc_bus_release_trace_faulty_kill_early_rejected BusReleaseTrace BusReleaseTrace.cfg deadlock
+             SIMPLEWALK bus_release_walk DATA BusReleaseTraceData SEED 2 STEPS 1 FAULTY kill-early)
+endif()

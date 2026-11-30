@@ -72,6 +72,19 @@ printf '%s\n' "$$" > "$HOME/$inbox.pid"
 printf '%s\n' "$$" >> "$HOME/$inbox.launches"
 printf '%s\n' "$receiver" > "$HOME/$inbox.receiver"
 printf 'HOOK OK name=%s\n' "$inbox" >&2
+if [ "$inbox" = slow ] || [ "$inbox" = hung ]; then
+    # slow: releasing its presence takes 3 s (a slow Redis), within nova-bus's own 4 s bound on a clean exit.
+    # hung: never answers its SIGTERM.
+    if [ "$inbox" = slow ]; then
+        trap 'sleep 3; : > "$HOME/slow.released"; exit 0' TERM
+    else
+        trap '' TERM
+    fi
+    mkfifo "$HOME/$inbox.wait"
+    exec 3<> "$HOME/$inbox.wait"
+    : > "$HOME/$inbox.blocked"
+    while :; do IFS= read -r unused <&3 || :; done
+fi
 if [ "$inbox" = offline ]; then
     for attempt in 1 2; do
         printf 'nova-bus hook: redis at %s answered with an error; redis: %s; reconnecting\n' \
@@ -219,6 +232,30 @@ void exercise(const fs::path& executable) {
     listeners.configure({});
     until(listeners, [&] { return ::kill(pid, 0) < 0 && errno == ESRCH; }, replacement, "offline hook did not exit");
     require(fs::exists(home.root / "offline.term"), "hook never received SIGTERM to release its Redis presence");
+
+    // A release is waited for until the hook has exited: one that takes 3 s to delete its presence key (a slow Redis)
+    // is not killed part way (models/BusRelease.tla Kill). The wait was 2.5 s, short of nova-bus's own 4 s bound, and
+    // a killed hook's key outlives it by its 30 s TTL, which the next server's hook waits out.
+    listeners.configure({{"slow", "127.0.0.1:6379"}});
+    until(listeners, [&] { return fs::exists(home.root / "slow.blocked"); }, replacement, "slow hook did not start");
+    std::ifstream(home.root / "slow.pid") >> pid;
+    require(pid > 0, "missing slow hook PID");
+    listeners.configure({});
+    until(listeners, [&] { return ::kill(pid, 0) < 0 && errno == ESRCH; }, replacement, "slow hook did not exit");
+    require(fs::exists(home.root / "slow.released"), "a hook still releasing its inbox was killed before it finished");
+
+    // A hook that never answers is killed past the wait, and that is said: its key stays until its TTL.
+    listeners.setReleaseWait(300ms);
+    listeners.configure({{"hung", "127.0.0.1:6379"}});
+    until(listeners, [&] { return fs::exists(home.root / "hung.blocked"); }, replacement, "hung hook did not start");
+    std::ifstream(home.root / "hung.pid") >> pid;
+    require(pid > 0, "missing hung hook PID");
+    const auto beforeHung = reports.size();
+    listeners.release();
+    require(::kill(pid, 0) < 0 && errno == ESRCH, "a hook that ignored its release was left running");
+    require(reports.size() == beforeHung + 1 &&
+            reports.back().starts_with("message bus for hung: the hook did not exit within 300 ms"),
+            "a hook killed for not releasing its inbox was not reported");
 }
 } // namespace
 

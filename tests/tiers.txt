@@ -26,6 +26,7 @@ store_functional_adopt_lock                 pr       NEXUS_SERVER_PARTS  # the s
 supervision_functional_swap_keeps_current   pr       NEXUS_SERVER_PARTS  # the swap: a supervised server swapped in place is never drained
 link_e2e_install_swap                       pr       NEXUS_LINK          # install mid-turn: swapped in place, the same driver and service, the turn done after (11.7 s Linux Debug)
 link_e2e_install_stale_supervisor           pr       NEXUS_LINK          # install under a supervisor from before the swap: no swap, nothing drained or killed, deferred (the studio, 2026-11-30)
+bus_listener_functional                     pr       NEXUS_LINK          # a bus hook released and waited for, never killed while it releases; a hung one killed and said
 ais_functional_health                       pr       NEXUS_SERVER_PARTS  # each harness's start check, and a default AI ready
 
 # Fast unit tests named here so they cannot drop out of the pull request tier.
