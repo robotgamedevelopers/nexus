@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from . import bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
 from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
@@ -410,7 +410,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             if fleet_config:
                                 result["tools"].append(config_tool.TOOL)
                             if vault:
-                                result["tools"].append(vault_tool.TOOL)
+                                result["tools"] += [vault_tool.TOOL, registry_tool.TOOL]
                             if cairn:
                                 result["tools"].append(cairn_tool.TOOL)
                             if roadmap:
@@ -429,6 +429,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
                         elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
                             result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
+                        elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
+                            result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
                         elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
                             result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                         elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:

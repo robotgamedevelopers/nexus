@@ -406,6 +406,20 @@ class HelperLog(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], 15)
 
 
+class Registry(unittest.TestCase):
+    def test_registry_is_nova_config_through_the_secrets_helper(self):
+        import subprocess
+        from nexus_rpc import registry_tool, tool_helper
+        ok = subprocess.CompletedProcess([], 0, b"studio\n", b"")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok) as run, mock.patch.object(tool_helper.sys, "stderr"):
+            result = registry_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct", "/work"), {"args": ["machine", "list"]})
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/srv/vault/ai/acct", "/work"])
+        self.assertEqual(run.call_args.kwargs["input"], b'{"args":["machine","list"],"action":"registry"}')
+        self.assertEqual(run.call_args.kwargs["timeout"], 615)
+        self.assertEqual(result["content"][0]["text"], "studio\n")
+        self.assertEqual(registry_tool.TOOL["inputSchema"]["required"], ["args"])
+
+
 class Cairn(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("NEXUS_TEST_CAIRN"), "requires built Cairn helper")
     async def test_notes_without_project_or_bus_grant(self):

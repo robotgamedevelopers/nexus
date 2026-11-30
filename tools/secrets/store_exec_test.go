@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -98,4 +100,54 @@ func TestStoreExecCapsTheOutputAndRedactsTheLongestValueFirst(t *testing.T) {
 	assert.Equal(t, storeExecOutput, b.Len())
 	assert.Equal(t, 1, b.dropped)
 	assert.Equal(t, "<B> <A>", redact("abc ab", map[string]string{"A": "ab", "B": "abc", "E": ""}))
+}
+
+func TestRegistryRunsNovaConfigWithTheRegistryPasswordAndTheAIAsActor(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"NOVA_PG_CONFIG_PASSWORD": "pg-sealed", "OTHER": "sealed-three"})
+	var runs []ran
+	text, status := registry(execHost(h, "studio 100.64.0.1 pg-sealed\n", 0, &runs), defaultRegistry, "stella",
+		[]string{"machine", "list", "--json"}, "", 0)
+	require.Equal(t, 0, status, text)
+	assert.Equal(t, "studio 100.64.0.1 <NOVA_PG_CONFIG_PASSWORD>\n", text, "nova-config's own words, no value")
+	require.Len(t, runs, 1)
+	argv := runs[0].argv
+	assert.Equal(t, []string{"sh", "nova-config", "machine", "list", "--json"}, argv[3:])
+	assert.Equal(t, []string{"/bin/sh", "-c"}, argv[:2])
+	assert.Contains(t, argv[2], `NOVA_PG_PASSWORD="$NOVA_PG_CONFIG_PASSWORD"`)
+	assert.Equal(t, "/", runs[0].dir)
+	env := envMap(runs[0].env)
+	assert.Equal(t, defaultRegistry.DSN, env["NOVA_PG_DSN"])
+	assert.Equal(t, "stella", env["NOVA_ACTOR"], "a write is recorded under the AI")
+	assert.Equal(t, "pg-sealed", env["NOVA_PG_CONFIG_PASSWORD"])
+	assert.NotContains(t, env, "OTHER")
+	for _, a := range argv {
+		assert.NotContains(t, a, "pg-sealed", "the password is never an argument")
+	}
+
+	text, status = registry(execHost(h, "CONFIG REFUSED machine x: no such machine\n", 1, &runs), defaultRegistry, "stella",
+		[]string{"machine", "show", "x"}, "/", 0)
+	assert.Equal(t, 1, status)
+	assert.Equal(t, "CONFIG REFUSED machine x: no such machine\n", text)
+	_, status = registry(execHost(h, "", 0, &runs), defaultRegistry, "stella", nil, "/", 0)
+	assert.Equal(t, 2, status)
+	text, status = registry(execHost(h, "", 0, &runs), registryConfig{"postgres://x", "MISSING"}, "stella", []string{"help"}, "/", 0)
+	assert.Equal(t, 125, status)
+	assert.Contains(t, text, "reason=no-name")
+}
+
+func TestRegistryConfigFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, err := readRegistry(dir)
+	require.NoError(t, err)
+	assert.Equal(t, defaultRegistry, c)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "nova-registry.json"), []byte(`{"dsn":"postgres://nova_config@10.0.0.2:5432/nova","passwordSecret":"PG_PW"}`), 0o600))
+	c, err = readRegistry(dir)
+	require.NoError(t, err)
+	assert.Equal(t, registryConfig{"postgres://nova_config@10.0.0.2:5432/nova", "PG_PW"}, c)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "nova-registry.json"), []byte(`{"dsn":"x","passwordSecret":"a b"}`), 0o600))
+	_, err = readRegistry(dir)
+	assert.Error(t, err)
 }

@@ -281,9 +281,10 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 7. The sprint board stays a client tab (sprint_board), fed by the server's state | ❌ |
 | 8. Card, lane and stage state live in the server's store, under its formats rule | ❌ |
 | 9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus | ❌ |
-| 10. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
-| 11. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
-| 12. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
+| 10. Every nova-tools command an AI uses is a nexus MCP tool, the same under every harness; sessions are steered off the nova-* commands; then each tool made native in run-time Starlark modules | ❌ |
+| 11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
+| 12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
+| 13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)
