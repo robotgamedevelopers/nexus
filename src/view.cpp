@@ -954,18 +954,10 @@ struct Builder {
 
     void accountSelector(PrLayoutNode parent, const std::vector<AccountItem>& items, bool modal = false) {
         if (items.empty()) return;
-        const auto layer = modal ? parent : element(parent, Part::SelectorLayer);
-        if (!modal) dimBackdrop(layer);
-        if (!modal && view.windowApp.surface.showTabs) {
-            // Balance the strip above the panels while keeping its hit area free.
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
-            auto& group = record.groups[PrLayoutGroup_Box];
-            auto box = prLayoutBoxStyleRecord(tree, group);
-            box.padding[PrRectSide_Bottom] = px(view.headerHeight);
-            group = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
-        }
+        // In the window's middle (popupLayer), or, as a modal's content, where Prax's modal puts it.
+        const auto layer = modal ? parent : popupLayer(true);
         const auto card = modal ? parent : element(layer, Part::SelectorCard);
+        if (!modal) popupShown("account_selector", card);
         if (modal) {
             auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
             auto& group = record.groups[PrLayoutGroup_Box];
@@ -1058,8 +1050,10 @@ struct Builder {
             return;
         }
         if (selected.name.empty()) return;
-        const auto footer = element(parent, Part::ActionRow);
-        const auto button = prKitButton(kit, footer, {.key = prHashString(sv("sign-in-action"), 0)}, {});
+        // The row keeps its room above the prompt; the card stands in the window's middle (popupLayer).
+        element(parent, Part::ActionRow);
+        const auto button = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("sign-in-action"), 0)}, {});
+        popupShown("sign_in", button);
         const auto appearance = prUiFocus(ui) == button || prUiIsHovered(ui, button) ?
             Part::FocusedCard : Part::MessageCard;
         prLayoutTreeFrameSetStyle(tree, button, style(ui, look, appearance));
@@ -3586,6 +3580,7 @@ struct Builder {
         dialog.title = sv(title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
+        if (body != kPrLayoutNodeNone) popupShown("secret", prLayoutNodeParent(tree, body));
         if (body == kPrLayoutNodeNone) {
             // The person closed it (Escape, the close button, a press outside): the request is cancelled.
             view.secretField = kPrLayoutNodeNone;
@@ -3686,6 +3681,7 @@ struct Builder {
     }
 
     bool pickerInput = false;
+    PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
     // window. The nodes the rounds keep for the window's other parts are cleared, so nothing (the host's routing of
@@ -3715,10 +3711,10 @@ struct Builder {
             }
         }
         PrLayoutNode window = element(parent, Part::Window);
-        PrLayoutNode box = element(window, Part::BoardBox);
-        PrLayoutNode column = element(box, Part::Column);
-        PrLayoutNode centered = element(column, Part::Centered);
-        const auto card = prKitButton(kit, centered, {.key = prHashString(sv("lock-screen"), 0)}, {});
+        popupParent_ = window;
+        view.popups.clear();
+        const auto card = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("lock-screen"), 0)}, {});
+        popupShown("lock", card);
         prLayoutTreeFrameSetStyle(tree, card, style(ui, look, Part::MessageCard));
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
@@ -3865,6 +3861,8 @@ struct Builder {
             prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
             prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
+        if (body != kPrLayoutNodeNone)
+            popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
                 menu.dialog = Dialog::None;
@@ -4051,6 +4049,7 @@ struct Builder {
         dialog.title = sv(look.words.server_title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
+        if (body != kPrLayoutNodeNone) popupShown("server", prLayoutNodeParent(tree, body));
         if (body == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
             view.serverShown = false;
@@ -4449,29 +4448,65 @@ struct Builder {
         }
     }
 
-    // The server is lost (View::disconnected): one card, centred over the tab beneath the strip, the tab dimmed behind
-    // it, and the strip left clear so that a terminal can still be chosen. Still: no pulse, no motion, nothing that
-    // asks for another frame, so consecutive frames are the same while it shows. The words are ui_text's
-    // disconnected_label; the card is the message_card's fill, ink, radius and backdrop.
-    void disconnectedCard(PrLayoutNode window) {
-        const auto layer = element(window, Part::SelectorLayer);
-        dimBackdrop(layer);
+    // A layer fixed to the window's viewport (it never moves with a transcript's scroll or a panel's layout), from
+    // `top` for `height` pixels across the whole width, its children centred.
+    void fixedLayer(PrLayoutNode layer, float top, float height) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
         auto& group = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, group);
-        box.inset[PrRectSide_Top] = px(view.headerHeight);
+        box.position = PrLayoutPosition_Fixed;
+        box.inset[PrRectSide_Left] = px(0);
+        box.inset[PrRectSide_Top] = px(top);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = px(view.extent.x);
+        box.height = px(std::max(0.0f, height));
+        box.padding[PrRectSide_Bottom] = px(0);
         group = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
-        const auto card = element(layer, Part::MessageCard);
+    }
+
+    // Where every popup nexus draws stands (owner, 2026-11-29: "Please make sure \"Disconnected\" is vertically aligned
+    // in the whole screen y middle", "all popups should be that way"): its card centred across and down the whole
+    // window, whatever the window's size and wherever a transcript is scrolled. The layer returned is fixed to the
+    // window's viewport, the band from the strip's bottom to as far above the window's bottom, so its middle is the
+    // window's and it never covers the strip (a terminal tab can still be chosen); put the card in it. With `dim`, the
+    // tab beneath the strip is dimmed behind it (message_card.backdrop_opacity). Prax's dialogs (secretDialog,
+    // accountDialog, serverDialog) take the same middle from typedDialogStyle. Each popup names itself with
+    // popupShown, which is how the window's tests find every one.
+    PrLayoutNode popupLayer(bool dim) {
+        const PrLayoutNode parent = popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree);
+        const float header = std::min(view.headerHeight, view.extent.y / 2);
+        if (dim) {
+            const auto backdrop = element(parent, Part::SelectorLayer);
+            fixedLayer(backdrop, header, view.extent.y - header);
+            dimBackdrop(backdrop);
+        }
+        const auto layer = element(parent, Part::SelectorLayer);
+        fixedLayer(layer, header, view.extent.y - 2 * header);
+        return layer;
+    }
+
+    // A popup's card, drawn this round, by its kind (View::popups).
+    void popupShown(const char* kind, PrLayoutNode card) {
+        if (card != kPrLayoutNodeNone) view.popups.push_back({kind, card});
+    }
+
+    // The server is lost (View::disconnected): one card in the window's middle (popupLayer), the tab dimmed behind it.
+    // Still: no pulse, no motion, nothing that asks for another frame, so consecutive frames are the same while it
+    // shows. The words are ui_text's disconnected_label; the card is the message_card's fill, ink and radius.
+    void disconnectedCard() {
+        const auto card = element(popupLayer(true), Part::MessageCard);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         ink(label(card, look.words.disconnected_label, large), look.messageCard.ink);
         view.disconnectedCard = card;
+        popupShown("disconnected", card);
     }
 
     void page(PrLayoutNode window, bool composing) {
-        const PrLayoutNode outer = window;
+        popupParent_ = window;
         view.disconnectedCard = kPrLayoutNodeNone;
+        view.popups.clear();
         view.conversation = kPrLayoutNodeNone;
         view.controls.clear();
         updateApplication(); // A shortcut or the strip may have selected another tab this round.
@@ -4575,7 +4610,7 @@ struct Builder {
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
         if (view.disconnected && model.tab_count() && sync::disconnectCovers(model.tab(model.active()).kind))
-            disconnectedCard(outer);
+            disconnectedCard();
     }
 
     // Reuse the shaping scratch space while measuring the titles of a newly arrived tab group.
