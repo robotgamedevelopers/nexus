@@ -905,6 +905,12 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME policy_unit_take_queue COMMAND policy_take_queue_test)
     set_tests_properties(policy_unit_take_queue PROPERTIES LABELS unit TIMEOUT 30)
 endif()
+# A preloaded library for functional tests of real files on Linux (tests/fs_fault_shim.c): what a directory sync did,
+# and a readdir that fails.
+if(LINUX)
+    add_library(nexus_fs_fault_shim SHARED tests/fs_fault_shim.c)
+    target_link_libraries(nexus_fs_fault_shim PRIVATE ${CMAKE_DL_LIBS})
+endif()
 add_subdirectory(tests/model)
 add_subdirectory(tests/sync)
 add_subdirectory(tests/accounts)

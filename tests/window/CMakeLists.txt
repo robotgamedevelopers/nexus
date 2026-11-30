@@ -115,6 +115,14 @@ if(NEXUS_WINDOW_LOGIC)
                      ${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-${case} ${case})
             set_tests_properties(window_functional_kept_drafts_${case} PROPERTIES LABELS functional TIMEOUT 30)
         endforeach()
+        # The file's change synced with its name, seen by the preloaded shim (tests/fs_fault_shim.c): Linux only.
+        if(TARGET nexus_fs_fault_shim)
+            add_dependencies(nexus_kept_drafts_functional nexus_fs_fault_shim)
+            add_test(NAME window_functional_kept_drafts_durable COMMAND nexus_kept_drafts_functional
+                     ${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-durable durable)
+            set_tests_properties(window_functional_kept_drafts_durable PROPERTIES LABELS functional TIMEOUT 30
+                ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:nexus_fs_fault_shim>;NEXUS_SHIM_DIR_SYNCS=${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-durable.syncs")
+        endif()
     endif()
 endif()
 

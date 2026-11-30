@@ -8,14 +8,17 @@
 // other's; a third gets both back, and the window that gave back only its own leaves the rest), two_servers (a draft
 // kept on one server is not given to an AI of the same name on another), and racing (processes changing the file at
 // once, each through the lock: every draft each kept is there at the end). Each checks that the file and its lock are
-// 0600.
+// 0600. On Linux, durable (a change of the file synced with its name: the directory that holds it synced after the
+// rename), under tests/fs_fault_shim.c, which notes each directory synced in NEXUS_SHIM_DIR_SYNCS.
 
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
@@ -227,6 +230,31 @@ void racing(const std::string& dir) {
     privateFiles(dir);
 }
 
+// A change of the file survives a power loss with its name: the directory that holds the file is synced after the
+// rename that puts the new file in place.
+void durable(const std::string& dir) {
+    const char* log = std::getenv("NEXUS_SHIM_DIR_SYNCS");
+    CHECK(log != nullptr);
+    if (log == nullptr) {
+        return;
+    }
+    std::filesystem::remove(log);
+    std::string error;
+    CHECK(fileKeptDraftsStore(dir + "/kept-drafts.txt").update(KeptChange{"studio", {{"ada", "half a thought"}}, {}},
+                                                               &error));
+    CHECK(kept(fileOf(dir + "/kept-drafts.txt"), "studio", "ada") == "half a thought");
+    struct stat st{};
+    CHECK(::stat(dir.c_str(), &st) == 0);
+    const std::string want = std::to_string(static_cast<unsigned long long>(st.st_dev)) + " " +
+        std::to_string(static_cast<unsigned long long>(st.st_ino));
+    std::ifstream in(log);
+    bool synced = false;
+    for (std::string line; std::getline(in, line);) {
+        synced = synced || line == want;
+    }
+    CHECK(synced);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -244,6 +272,8 @@ int main(int argc, char** argv) {
         twoServers(dir);
     } else if (name == "racing") {
         racing(dir);
+    } else if (name == "durable") {
+        durable(dir);
     } else {
         std::fprintf(stderr, "nexus_kept_drafts_functional: no case %s\n", name.c_str());
         return 2;

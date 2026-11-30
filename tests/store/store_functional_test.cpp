@@ -9,6 +9,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -521,7 +522,33 @@ void adopt_lock() {
     ::close(back);
 }
 
+// A directory whose listing fails part way (readdir's error, made by the preloaded tests/fs_fault_shim.c while
+// NEXUS_SHIM_READDIR_FAIL is 1) is refused, never listed as empty: a store's files are never judged absent from a read
+// that did not finish.
+void readdir_fails() {
+    std::filesystem::remove_all("listed");
+    std::filesystem::create_directories("listed");
+    std::unique_ptr<Fs> fs = make_posix_fs();
+    CHECK_OK(fs->create("listed/a"));
+    std::vector<std::string> names{"left over"};
+    ::setenv("NEXUS_SHIM_READDIR_FAIL", "1", 1);
+    const Status s = fs->list("listed", names);
+    ::unsetenv("NEXUS_SHIM_READDIR_FAIL");
+    CHECK(!s.is_ok());
+    CHECK(s.message().find("readdir listed") != std::string::npos);
+    CHECK(names.empty());
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "readdir_fails") {
+        readdir_fails();
+        if (failures != 0) {
+            std::fprintf(stderr, "store_functional_test: %d check(s) failed\n", failures);
+            return 1;
+        }
+        std::printf("store_functional_test: ok\n");
+        return 0;
+    }
     // `adopt_lock` alone: the swap's lock taken back (store_functional_adopt_lock, on every pull request).
     if (argc > 1 && std::string(argv[1]) == "adopt_lock") {
         adopt_lock();
