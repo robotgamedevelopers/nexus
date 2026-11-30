@@ -557,8 +557,9 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    connections leave through a proxy, and the proxy is the driver's (`drivers/claude/src/egress.ts`, HTTP and SOCKS5
    on one port on 127.0.0.1, given to Claude as `httpProxyPort` and `socksProxyPort`). It resolves every name itself,
    refuses when any address is this machine's (loopback, 0.0.0.0, `::`, any address of its interfaces, IPv4-mapped
-   forms included), and connects to the address it checked. A client that does not finish its handshake in 10 s is
-   dropped. Claude's own proxy refuses a name that resolves to this machine but connected to `127.0.0.1`, the LAN
+   forms included), and connects to the address it checked; a connection whose own end and far end are one address
+   reached this machine whatever its interfaces listed (an interface with no carrier, such as an idle bridge, is not
+   listed) and is dropped. A client that does not finish its handshake in 10 s is dropped. Claude's own proxy refuses a name that resolves to this machine but connected to `127.0.0.1`, the LAN
    address and the tailnet address given as numbers: a sandboxed `ssh 127.0.0.1` logged in as the person, outside the
    sandbox (measured below). Every other machine is reachable: ssh (the driver's `bin/ssh`, first on Claude's PATH,
    gives plain `ssh` the proxy command Claude gives git), git over ssh, http and https. So is this machine, by way of

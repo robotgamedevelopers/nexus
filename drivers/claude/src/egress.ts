@@ -95,6 +95,18 @@ export function isThisMachine(address: string, own: readonly string[]): boolean 
     return own.some((o) => canonical(o) === a);
 }
 
+/**
+ * Whether a connection made reached this machine after all: its own end and the far end are one address. An address of
+ * this machine on an interface the list above leaves out (a bridge with no carrier is not reported) is reached over
+ * loopback, and the kernel then gives the connection that same address as its own end, whatever the interfaces say.
+ */
+export function reachedThisMachine(local: string | undefined, remote: string | undefined): boolean {
+    if (local === undefined || remote === undefined) {
+        return true;    // not told: never kept
+    }
+    return canonical(local) === canonical(remote);
+}
+
 export type Resolve = (host: string) => Promise<string[]>;
 
 const realResolve: Resolve = async (host) => {
@@ -329,7 +341,14 @@ export class Egress {
         }
         return await new Promise<Socket | string>((done) => {
             const s = createConnection({ host: d.address, port });
-            s.once('connect', () => { done(s); });
+            s.once('connect', () => {
+                if (reachedThisMachine(s.localAddress, s.remoteAddress)) {
+                    s.destroy();
+                    done(`${host} is this machine: the AI's commands may reach other machines, never this one`);
+                    return;
+                }
+                done(s);
+            });
             s.once('error', (e) => { done(`${host}:${String(port)}: ${e.message}`); });
         });
     }

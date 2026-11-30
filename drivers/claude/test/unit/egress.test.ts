@@ -8,7 +8,7 @@ import { Duplex } from 'node:stream';
 import { test } from 'node:test';
 
 import {
-    canonical, decide, Egress, httpRequest, isThisMachine, kMaxHead, socksGreeting, socksRequest, type After, type Client, type Resolve,
+    canonical, decide, Egress, httpRequest, isThisMachine, kMaxHead, reachedThisMachine, socksGreeting, socksRequest, type After, type Client, type Resolve,
 } from '../../src/egress.js';
 
 const kOwn = ['127.0.0.1', '::1', 'fe80::1%lo0', '192.0.2.22', '100.64.0.10', 'fd7a:115c:a1e0::1:2', 'fe80::200:5eff:fe00:5301%en0'];
@@ -160,4 +160,15 @@ void test('a refused request is answered and closed with no connection made, and
     await settle();
     // The greeting's answer, then "not allowed by the ruleset".
     assert.deepEqual([...Buffer.concat(s.written)].slice(0, 4), [5, 0, 5, 2]);
+});
+
+// An address of this machine on an interface the list leaves out (a bridge with no carrier, docker0 or virbr0, is not
+// reported) passes the check before the connection; the connection made then has that address at both ends.
+void test('a connection whose two ends are one address reached this machine, whatever the interfaces said', () => {
+    assert.equal(isThisMachine('172.17.0.1', kOwn), false);
+    assert.equal(reachedThisMachine('172.17.0.1', '172.17.0.1'), true);
+    assert.equal(reachedThisMachine('::ffff:172.17.0.1', '172.17.0.1'), true);
+    assert.equal(reachedThisMachine('fd00::1', 'fd00:0:0:0:0:0:0:1'), true);
+    assert.equal(reachedThisMachine('192.0.2.22', '198.51.100.7'), false);
+    assert.equal(reachedThisMachine(undefined, '198.51.100.7'), true);
 });
