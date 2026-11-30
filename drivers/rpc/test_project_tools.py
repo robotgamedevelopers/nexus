@@ -386,6 +386,25 @@ class HelperLog(unittest.TestCase):
                                           "text": "REFUSED reason=x" if code else "done"}]})
         self.assertEqual(tool_helper.log_line("/x/h", {"action": "rm -rf /; $(x)"}, 1), "nexus-mcp: h - exit 1")
 
+    def test_secrets_exec_maps_its_arguments_and_session_directory_and_waits_for_the_command(self):
+        import subprocess
+        from nexus_rpc import tool_helper, vault_tool
+        props = vault_tool.TOOL["inputSchema"]["properties"]
+        self.assertEqual({"only", "command", "cwd", "timeoutSeconds"} - props.keys(), set())
+        failed = subprocess.CompletedProcess([], 1, b"", b"SECRETS EXEC STARTING as=s keys=1 cmd=git\nfatal\nSECRETS EXEC EXIT 3")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=failed) as run, \
+                mock.patch.object(tool_helper.sys, "stderr"):
+            args = {"action": "exec", "only": ["GH_TOKEN"], "command": ["git", "push"]}
+            result = vault_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct", "/work/project"), args)
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/srv/vault/ai/acct", "/work/project"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 3615)
+        self.assertEqual(run.call_args.kwargs["env"], {})
+        self.assertEqual(result, {"isError": True, "content": [{"type": "text", "text": failed.stderr.decode()}]})
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=failed) as run, \
+                mock.patch.object(tool_helper.sys, "stderr"):
+            vault_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct"), {"action": "names"})
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
 
 class Cairn(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("NEXUS_TEST_CAIRN"), "requires built Cairn helper")

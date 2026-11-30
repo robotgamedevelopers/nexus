@@ -3,6 +3,12 @@ import {basename} from 'node:path';
 
 export interface SessionToolContext {helper: string; store: string}
 
+/** The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin. */
+export const kLongCalls: Record<string, Record<string, number>> = {
+    'nexus-reserve': {run: 10815, sandbox: 10815},
+    'nexus-secrets': {exec: 3615},
+};
+
 /** The server log's line for one tool call: the helper, its action and its exit, never an argument's value. */
 export function logLine(helper: string, args: unknown, code: number | string): string {
     const action = ((args ?? {}) as {action?: unknown}).action;
@@ -14,8 +20,8 @@ export async function callHelper(helper: string, args: unknown, ...context: stri
     const body = JSON.stringify(args);
     if (Buffer.byteLength(body) > 1024 * 1024)
         return {isError: true, content: [{type: 'text' as const, text: 'Tool request exceeds 1 MiB'}]};
-    const action = ((args ?? {}) as {action?: string}).action;
-    const timeout = (action === 'sandbox' || action === 'run') && helper.endsWith('/nexus-reserve') ? 10815000 : 15000;
+    const action = ((args ?? {}) as {action?: string}).action ?? '';
+    const timeout = (kLongCalls[basename(helper)]?.[action] ?? 15) * 1000;
     return await new Promise<{isError: boolean; content: {type: 'text'; text: string}[]}>(resolve => {
         const child = execFile(helper, ['mcp-call', ...context], {env: {}, timeout, maxBuffer: 4 * 1024 * 1024},
             (error, stdout, stderr) => {

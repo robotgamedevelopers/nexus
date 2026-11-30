@@ -3,11 +3,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { logLine } from '../../src/tool-helper.js';
+import { kLongCalls, logLine } from '../../src/tool-helper.js';
+import { kVaultDescription } from '../../src/vault.js';
 
 void test('a helper call logs its helper, action and exit, never an argument', () => {
     assert.equal(logLine('/srv/nexus-secrets', { action: 'exec', name: 'hunter2-job' }, 0), 'nexus-mcp: nexus-secrets exec exit 0');
     assert.equal(logLine('/srv/nexus-config', { action: 'machine set' }, 3), 'nexus-mcp: nexus-config machine set exit 3');
     assert.equal(logLine('/srv/h', { action: 'rm -rf /; $(x)' }, 'SIGTERM'), 'nexus-mcp: h - exit SIGTERM');
     assert.equal(logLine('/srv/h', undefined, 1), 'nexus-mcp: h - exit 1');
+});
+
+void test('a command run through a helper gets its own wait, and secrets exec says no value comes back', () => {
+    assert.equal(kLongCalls['nexus-secrets']?.['exec'], 3615);
+    assert.equal(kLongCalls['nexus-reserve']?.['run'], 10815);
+    assert.equal(kLongCalls['nexus-secrets']?.['names'], undefined);
+    assert.match(kVaultDescription, /no value ever comes back/u);
 });
