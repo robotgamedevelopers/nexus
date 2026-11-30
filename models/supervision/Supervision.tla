@@ -39,7 +39,11 @@
 (*     process exec'ing the target with its drivers. The supervisor sees  *)
 (*     its child go on serving, and judges a stale child by the build the *)
 (*     child reports, never by the build it spawned, so it never drains a *)
-(*     swapped child serving `current` (NeverDrainsCurrent).               *)
+(*     swapped child serving `current` (NeverDrainsCurrent). Its start's  *)
+(*     wait (SupSpawnWait) takes its child serving whatever build it      *)
+(*     reports: a swap may come before the wait sees the build it spawned *)
+(*     (witness spawn_waits_spawned, the code before 2026-11-30, which    *)
+(*     waited for that build and killed the child at its limit).          *)
 (*   - Work (an open turn, a background agent) in a serving child is never *)
 (*     cut by the supervisor: a stale child is drained only at a quiet     *)
 (*     point. A drain that outlasts its deadline is withdrawn by the       *)
@@ -79,7 +83,8 @@ ASSUME Initial \in Tested
 ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
-                "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills"}
+                "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills",
+                "spawn_waits_spawned"}
 ASSUME Swaps \subseteq Builds
 
 DownChild == [b |-> 0, state |-> "down", code |-> 0]
@@ -266,8 +271,25 @@ SupSpawn(s) ==
        THEN /\ child' = [b |-> cur, state |-> "exited", code |-> ExitCrash]
             /\ pc' = [pc EXCEPT ![s] = "reap"]
        ELSE /\ child' = [b |-> cur, state |-> "serving", code |-> 0]
-            /\ pc' = [pc EXCEPT ![s] = "watch"]
+            /\ pc' = [pc EXCEPT ![s] = "spawn_wait"]
     /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
+
+\* The start's wait for its child to serve (PosixChildPort::spawn). A handover may swap the child in place before the
+\* wait looks (HandoverSwap needs only a serving child and the handover lock free). The child serving any build it
+\* reports is serving, as Watch judges it, and the start goes on to Watch (which reaps a child that has exited since).
+\* "spawn_waits_spawned" (the code before 2026-11-30) waits for the build it spawned, and at its limit kills the
+\* child, its work with it.
+SupSpawnWait(s) ==
+    /\ pc[s] = "spawn_wait"
+    /\ IF Bug = "spawn_waits_spawned" /\ child.state = "serving" /\ child.b # sbuild[s]
+       THEN /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitCrash]
+            /\ cut' = (cut \/ work)
+            /\ work' = FALSE
+            /\ pc' = [pc EXCEPT ![s] = "reap"]
+       ELSE /\ pc' = [pc EXCEPT ![s] = "watch"]
+            /\ UNCHANGED <<child, cut, work>>
+    /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory,
+                   races, supDeaths, handovers, stops, works>>
 
 \* Watch running server: transitions to `reap` when the child exits, or drains it if settled `cur` moved away from
 \* `child.b` (e.g. `builds current <hash>` or a handover that finished while `child` was down).
@@ -508,7 +530,7 @@ HandoverSwap(t) ==
 
 SupStep(s) ==
     \/ SupLockTry(s) \/ SupLockGiveUp(s) \/ SupLoad(s) \/ SupCheck(s)
-    \/ SupSpawn(s) \/ SupWatch(s) \/ SupReap(s) \/ SupBackoff(s)
+    \/ SupSpawn(s) \/ SupSpawnWait(s) \/ SupWatch(s) \/ SupReap(s) \/ SupBackoff(s)
     \/ SupRbLock(s) \/ SupRollback(s) \/ SupRbUnlock(s) \/ SupUnlock(s)
     \/ ChildStable(s)
 
@@ -555,7 +577,7 @@ SwapRollbackLive ==
 -----------------------------------------------------------------------------
 \* Properties
 
-AllPcs == {"idle", "lock", "load", "check", "spawn", "watch", "reap", "backoff",
+AllPcs == {"idle", "lock", "load", "check", "spawn", "spawn_wait", "watch", "reap", "backoff",
            "rb_lock", "rollback", "rb_unlock", "unlock"}
 
 TypeOK ==

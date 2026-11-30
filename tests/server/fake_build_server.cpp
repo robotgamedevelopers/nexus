@@ -279,6 +279,27 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fake_build_server: simulated startup crash\n");
         return 1;
     }
+    // `swap-first:<hash>`: a swap to <hash> carried out before this server was ever seen serving its own build (a
+    // handover's swap that came before the supervisor's start looked): this process makes <hash> current, as the
+    // handover does before its swap, then execs that build's program at once.
+    if (mode.rfind("swap-first:", 0) == 0) {
+        {
+            server::builds::Builds b(dir, {});
+            server::builds::Result br;
+            if (b.makeCurrent(mode.substr(11), br) != server::builds::kExitOk) {
+                std::fprintf(stderr, "fake_build_server: could not make %s current\n", mode.substr(11).c_str());
+                return 1;
+            }
+        }
+        std::string program = dir + "/builds/" + mode.substr(11) + "/bin/nexus-server";
+        std::string serveWord = "serve";
+        std::string dirFlag = "--dir";
+        std::string dirArg = dir;
+        char* execArgs[] = {program.data(), serveWord.data(), dirFlag.data(), dirArg.data(), nullptr};
+        ::execv(program.c_str(), execArgs);
+        std::fprintf(stderr, "fake_build_server: exec %s: %s\n", program.c_str(), std::strerror(errno));
+        return 1;
+    }
 
     const std::string sockPath = dir + "/server.sock";
     if (probeExisting(sockPath)) {

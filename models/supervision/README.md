@@ -89,6 +89,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `SInMemoryState` | `shunned` kept in memory only, lost when supervisor restarts (`SupDie`) | `NeverRollsBackToShunned` | 418 |
 | `SNoHaltBound` | crash loop past `MaxRestarts` never halts when no rollback build is eligible | `SupervisorSettles` | 32 |
 | `SSwapDrainsCurrent` | the supervisor judges its child stale by the build it spawned, not the build the child reports: after a swap it drains the child serving `current` | `NeverDrainsCurrent` | 44 |
+| `SSpawnWaitsSpawned` | the start waits for its child to serve the build it spawned: a swap that comes before the wait looks leaves it waiting, deaf to a stop, and at its limit it kills the swapped child and its work | `SupNeverCutsWork` | 89 |
 
 ## The code bound to the model
 

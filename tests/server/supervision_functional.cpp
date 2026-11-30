@@ -514,6 +514,63 @@ void caseSwapKeepsCurrent(const std::string& fakeBin, const fs::path& work) {
     CHECK(code == kExitOk);
 }
 
+// A swap that comes before the supervisor's start has seen its child serve the build it spawned (the linux CI runs of
+// #295 and #299, 2026-11-30: supervision_functional_swap_keeps_current's handover swapped the child between the spawn
+// and the start's next look). Made certain here: current b1 execs b2 in the same process before it ever serves. The
+// supervisor's start takes its child serving b2 and watches it: the same process serves b2, never drained or
+// restarted, and the supervisor answers SIGTERM at once. Before the fix the start waited for b1 for start_wait_ms
+// (30 s), deaf to the stop, and then killed the child.
+void caseSpawnSeesSwapped(const std::string& fakeBin, const fs::path& work) {
+    const fs::path home = work / "home";
+    const fs::path sdir = work / "srv";
+    ensurePrivateServerDir(home, sdir);
+
+    const std::string b2 = placeFakeBuild(work, sdir, fakeBin, "swap", "2");
+    const std::string b1 = placeFakeBuild(work, sdir, fakeBin, "swap-first:" + b2, "1");
+    {
+        builds::Builds b(sdir.string(), {});
+        builds::Result br;
+        CHECK(b.makeCurrent(b1, br, false) == builds::kExitOk);
+    }
+    const std::string supExe = (sdir / "current/bin/nexus-server").string();
+    const std::string sock = (sdir / "server.sock").string();
+    const std::string supLog = (work / "sup.log").string();
+
+    ChildProc sup;
+    sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
+    CHECK(waitForServingBuild(sock, b2, 15000));
+    auto seen = [&](ServerSeen* out) {
+        std::string l1;
+        std::string l2;
+        std::string l3;
+        *out = ServerSeen{};
+        return askSocket(sock, "status", &l1, &l2, &l3) && parseStatusLines(l1, l2, !l2.empty(), out) &&
+               parseStatusPid(l3, out);
+    };
+    ServerSeen first;
+    CHECK(seen(&first));
+    CHECK(first.pid > 0 && first.build == b2);
+    std::string reply;
+    CHECK(askSocket(sock, "turn open", &reply) && reply == "OK");
+    // Fifty of the supervisor's polls: the same process, never drained or restarted.
+    const std::uint64_t until = nowMs() + 50 * supervision::kPollMs;
+    while (nowMs() < until) {
+        ServerSeen s;
+        CHECK(seen(&s));
+        CHECK(s.pid == first.pid && s.build == b2 && !s.draining);
+        sleepMs(supervision::kPollMs);
+    }
+    CHECK(askSocket(sock, "turn end", &reply) && reply == "OK");
+    // A stop is answered at once (well inside the start's 30 s wait), not when the wait gives up.
+    int code = -1;
+    CHECK(!sup.waitExit(&code, 50));
+    const std::uint64_t asked = nowMs();
+    ::kill(sup.pid, SIGTERM);
+    CHECK(sup.waitExit(&code, 10000));
+    CHECK(code == kExitOk);
+    CHECK(nowMs() - asked < 10000);
+}
+
 void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
     const fs::path home = work / "home";
     const fs::path sdir = work / "srv";
@@ -886,6 +943,8 @@ int main(int argc, char** argv) {
             caseStartAndStop(fakeBin, work);
         } else if (which == "swap_keeps_current") {
             caseSwapKeepsCurrent(fakeBin, work);
+        } else if (which == "spawn_sees_swapped") {
+            caseSpawnSeesSwapped(fakeBin, work);
         } else if (which == "drain_handover") {
             caseDrainHandover(fakeBin, work);
         } else if (which == "post_start_rollback") {
