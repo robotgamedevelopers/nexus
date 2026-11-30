@@ -1608,13 +1608,13 @@ void testTakeQueue() {
     CHECK(store.commit(id, {sync::SessionChange{nullptr, {}, responder.sup.state()}}, "", 0, nullptr));
     CHECK(take(3));
     CHECK(responder.joins.empty() && responder.sup.phase() == Phase::Working);   // nothing queued: the turn runs on
-    CHECK(hub.apply(sync::Action{4, sync::ActionKind::Queue, id, "", "first", ""}, &why, "w"));
-    CHECK(hub.apply(sync::Action{5, sync::ActionKind::Queue, id, "", "second", ""}, &why, "w"));
+    CHECK(hub.apply(sync::Action{4, sync::ActionKind::Queue, id, "", "one", ""}, &why, "w"));
+    CHECK(hub.apply(sync::Action{5, sync::ActionKind::Queue, id, "", "two", ""}, &why, "w"));
     CHECK(take(6));
     CHECK(responder.joins == std::vector<std::string>{"\n\n"} && store.applied("w") == 6);
     CHECK(written(responder.last) == std::vector<ServerMessage>{Stop{1}});
     const Output o = responder.sup.message(stopped, ++now);
-    CHECK(o.taken == 2 && sends(o, 2, "first\n\nsecond"));
+    CHECK(o.taken == 2 && sends(o, 2, "one\n\ntwo"));
     // A take-queue that carries text is refused and counted.
     CHECK(!take(7, "text"));
     CHECK(store.applied("w") == 7 && responder.joins.size() == 1);
