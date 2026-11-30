@@ -195,6 +195,13 @@ CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open 
 \* Whether a session that breaks recovers by itself: TRUE; the witness WSupBrokenStays replaces it with FALSE.
 Recovering == TRUE
 
+\* The open turn's own error: kept to Close, where it owes a recovery, and shown down until the next turn opens
+\* (Supervisor::activity). An instance with no recoveries (MaxRecoveries = 0) leaves it out: there it owes nothing,
+\* and the bit alone, kept from the error to the next turn, would nearly double that instance's states for the
+\* colour (MCSupervisor.cfg: 88,224 distinct states without it, 163,268 with). The recovery instances
+\* (MCSupervisorRecoverOne, Two), the witness WSupBrokenStays and the trace check (SupervisorTrace) keep it.
+TurnErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE] ELSE x
+
 \* A failure that leaves the session broken owes a recovery (w: the AI was working), unless the server is stopping or
 \* the window's recoveries are spent (Supervisor::owe).
 Owe(x, w) ==
@@ -318,7 +325,7 @@ ReceiveWith(x, m, Txt(_, _)) ==
       [] m.kind = "credential" -> IF m.v = "subscription" THEN x ELSE [End(x) EXCEPT !.blocked = TRUE]
       [] m.kind = "session"    -> [x EXCEPT !.session = m.v, !.sdir = x.ddir, !.owner = x.drv]
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
-                                                 ELSE IF m.t = x.open THEN [Fx(x, E("E", m.t, 0)) EXCEPT !.errored = TRUE]
+                                                 ELSE IF m.t = x.open THEN TurnErred(Fx(x, E("E", m.t, 0)))
                                                  ELSE x)
       [] m.kind = "text"       -> Txt(x, m)
       [] m.t # x.open          -> End(x)
