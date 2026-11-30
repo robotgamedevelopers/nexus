@@ -33,7 +33,17 @@ bool linkLost(LinkPhase phase, std::uint64_t heardMsAgo) {
 }
 
 CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mirror, std::size_t tabId) {
-    return cursorFrom(phase, heardMsAgo, mirror.activity(tabId));
+    return withCredits(cursorFrom(phase, heardMsAgo, mirror.activity(tabId)), mirror.credits(tabId));
+}
+
+CursorState withCredits(CursorState state, const Credits& credits) {
+    if (!credits.out) return state;
+    switch (state) {
+        case CursorState::Busy:
+        case CursorState::Working: return CursorState::CreditsCheck;
+        case CursorState::Idle: return CursorState::Down;
+        default: return state;
+    }
 }
 
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity) {

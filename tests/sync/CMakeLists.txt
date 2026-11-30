@@ -270,3 +270,12 @@ tlc_test(tlc_signin_paste_trace_faulty_code_rejected SignInPasteTrace SignInPast
 tlc_test(tlc_grey_cursor_spec GreyCursor GreyCursor.cfg pass)
 tlc_test(tlc_grey_cursor_witness_limit_idle WGreyLimitIdle witnesses/WGreyLimitIdle.cfg invariant PROPERTY BrokenIdle)
 tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSolid.cfg invariant PROPERTY BrokenGrey)
+
+# OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
+# while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
+# (OneBubble), a limit told in the transcript while out (NothingSaidWhileOut), the bubble kept once a turn is answered
+# (BubbleOnlyWhileOut).
+tlc_test(tlc_out_of_credits_spec OutOfCredits OutOfCredits.cfg pass)
+tlc_test(tlc_out_of_credits_witness_stack WCreditsStack witnesses/WCreditsStack.cfg invariant PROPERTY BrokenOne)
+tlc_test(tlc_out_of_credits_witness_said WCreditsSaid witnesses/WCreditsSaid.cfg invariant PROPERTY BrokenSaid)
+tlc_test(tlc_out_of_credits_witness_stays WCreditsStays witnesses/WCreditsStays.cfg invariant PROPERTY BrokenGone)

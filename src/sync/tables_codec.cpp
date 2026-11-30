@@ -137,6 +137,8 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
         }
         x->activity = activityOut(s.activity);
         x->active_agents = s.activeAgents;
+        x->out_of_credits = s.credits.out;
+        x->credits_reset_at = s.credits.out ? s.credits.resetAt : 0;
         if (s.attention.level != AttentionLevel::None) {
             x->attention.level = static_cast<wire::Attention>(s.attention.level);
             x->attention.reason = static_cast<wire::AttentionReason>(s.attention.reason);
@@ -279,6 +281,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
                                                       textOf(choice->email)};
             s.activity = activityIn(x.activity);
             s.activeAgents = x.active_agents;
+            s.credits = Credits{x.out_of_credits, x.out_of_credits ? x.credits_reset_at : 0};
             // A level or reason this build does not know reads None (schema's rule): no mark, or a mark of no reason.
             if (x.attention.level == wire::Attention::NeedsYou) {      // an Unread from an older server is no mark
                 s.attention.level = AttentionLevel::NeedsYou;

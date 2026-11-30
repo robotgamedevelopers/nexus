@@ -393,7 +393,7 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
 - **One setting for every AI's tab,** on by default: a window with nothing saved starts with it on. Each change is
   saved at once to `hide-mode.txt` in the window's home, `~/.nexus/client` ("nexus hide mode 1", then `hide` or
   `show`), and a launch starts in the mode last chosen. A file that cannot be read is named in a warning and leaves the
-  mode on. `nexus --screenshot --state` draws every entry.
+  mode on. `nexus --screenshot --state` draws every entry; with `--hide-mode` it draws hide mode on.
 - **One reply reads as one.** Where only hidden entries stand between two of the AI's texts, the second stands a
   paragraph's gap under the first (the gap between paragraphs of one message, `ui_style.line_pitch`), not an entry's,
   so the two read as one reply, with no empty box between them; the AI's text still growing follows on the same way.
@@ -703,7 +703,7 @@ disables the sweep and collapse. Both the overlay and opaque windows request HDR
 #### The four states of the activity cursor
 
 Glenn, 2026-11-30: "It's vitally important that I can trust the grey prompt literally means 'This AI is stopped and
-waiting for input'". The cursor under an AI's last text has four looks (`src/cursor.h` `cursorLook`), and each means
+waiting for input'". The cursor under an AI's last text has these looks (`src/cursor.h` `cursorLook`), and each means
 one thing:
 
 | Look | State | Means |
@@ -711,6 +711,7 @@ one thing:
 | Solid grey cell, in the prompt fill, steady | Idle | The AI is stopped and waiting for input: no turn open or starting, no prompt waiting, no sub-agent or harness work, no interrupted work held. Nothing else is ever drawn this way. |
 | Blue, pulsing (one cell per active agent) | Busy, Working | The AI is at work: a turn open or about to open, prompts waiting for it, sub-agents running, or its harness's own work. |
 | Solid red cell, steady | Down | Broken, or held for you: the driver crashed, will not start or has no login, the last turn ended in an error or a limit, or work is held behind a model limit for your choice (`modelLimitPending`, also after a server restart). |
+| Red, pulsing (a slow breathe from a dimmer red up to the down red) | CreditsCheck | Out of credits, and a turn runs to check whether they are back (below, "Out of credits"). When it ends still out, the cell is the steady red again. |
 | Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | Nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
 
 A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state last heard, so a working AI stays blue
@@ -721,6 +722,34 @@ it was broken (`WGreyLimitIdle`, `WGreyLostSolid`), and is bound to the code by 
 (`grey_cursor_walk` drives the real supervisor, `cursorFrom` and `cursorLook`); `window_functional_cursor_states`, `model_unit` `cursor_looks`,
 `sync_unit` `cursor_from_the_servers_state` and `supervisor_unit_continuation` test it, and
 `nexus_input_tests --cursor-states-shot DIR` draws the four side by side.
+
+#### Out of credits
+
+Glenn, 2026-11-30: "It is important to show a dark red bubble "Out of credits" with bold white text when an AI is out
+of credits." When a harness reports its account's usage limit (driver protocol code `usage-limit`) and no account can
+take the work (the session is pinned, or Auto finds no other signed-in subscription), the AI is out of credits
+(`src/server/credits.h`):
+
+- **One bubble.** The AI's tab shows one bubble under its transcript: "Out of credits" in bold white on dark red,
+  `oklch(0.40 0.14 27)` (sRGB `#831a18`, white on it 9.9:1), outlined 1 pt inside its rounded edge in a brighter red,
+  `oklch(0.62 0.21 27)` (the down cursor's red). It has a notice bubble's shape and place, its text on the AI's left
+  edge, and shows whatever hide mode hides. When the harness said when the credits come back, a second line in
+  regular white says "Resets at Tue 1 Dec, 4:05 AM", in this machine's time zone; with no reset time there is no
+  second line. Claude gives one (the rejected rate limit window's `resetsAt`), and Codex (its used-up rate limit
+  window's `resetsAt`); Grok, Antigravity and Muse give none.
+- **Nothing more.** The bubble is the server's state, sent with the session, never a transcript entry, so it cannot
+  stack. Nothing else about credits goes in the transcript: the limit's error is a failure the cursor tells, and the
+  rotation's "no other signed-in account" goes to the server log.
+- **The cursor.** Red while out. A prompt, or a wake, runs a turn: that is the check, and the red cell breathes while
+  it runs; still out, it stops, red.
+- **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
+
+It is held in memory, like the activity: a server that starts again shows no bubble until a turn reaches the limit
+again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
+`PulseWhileChecking`, `RedWhileOut`), with a reversed witness for each of the first three (`WCreditsStack`,
+`WCreditsSaid`, `WCreditsStays`), bound to the code by `OutOfCreditsTrace.tla` (`credits_walk`);
+`supervisor_unit_out_of_credits`, `sync_unit` `out_of_credits_reaches_the_window` and
+`window_functional_out_of_credits` test it.
 
 ### Editing motion in the client profile
 

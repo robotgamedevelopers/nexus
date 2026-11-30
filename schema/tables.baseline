@@ -98,6 +98,8 @@ table SessionChange
     field bus_senders id=0xcb68e7f0012df3cc kind=14 elem=12 type=SessionChangeBusSendersText array=unbounded
     field primary_account id=0x8fd6d804ece1e65d kind=17 type=AccountChoice
     field attention id=0xbe5506cb0bb8f779 kind=13 type=AttentionMark
+    field out_of_credits id=0x47d81b767162748c kind=1
+    field credits_reset_at id=0x76151a6e4e0cb7df kind=9
 
 table SessionInfo
     field ai_name id=0x2bcee2fac7bb6eb5 kind=17 type=string was=friend_name
@@ -287,3 +289,6 @@ union Change
 - retired field Fold.collapsed id=0xdf0ed011e7a2c72e — a re-added name or id is refused until this entry is acknowledged (issue #441)
 - retired field SessionChange.folds id=0xd53294afa96a621b — a re-added name or id is refused until this entry is acknowledged (issue #441)
 - retired enum-variant ActionKind.SetFold id=0x1885f803e4c1d1d0 — a re-added name or id is refused until this entry is acknowledged (issue #441)
+
+### 2026-11-30 (UTC) — SessionChange: out_of_credits and credits_reset_at (the Out of credits bubble)
+- no compatibility-affecting edits; the wire absorbs the rest

@@ -219,6 +219,9 @@ struct Error {
     std::string fix;
     std::optional<std::uint64_t> turn;
     ErrorCode code = ErrorCode::Other;
+    // A usage limit's reset: when the harness said the account's credits come back, Unix seconds. Absent: it did not
+    // say (docs/driver-protocol.md `resets_at`; the window's "Out of credits" bubble, server/credits.h).
+    std::optional<std::uint64_t> resetsAt = std::nullopt;
     bool operator==(const Error&) const = default;
 };
 

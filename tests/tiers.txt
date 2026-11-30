@@ -16,6 +16,7 @@ ais_functional_fable_switch_account         pr       NEXUS_SERVER_PARTS  # switc
 ais_functional_stop_logged                  pr       NEXUS_SERVER_PARTS  # every stop logged with what it did; stop-turn names its session
 ais_functional_steer_into_turn              pr       NEXUS_SERVER_PARTS  # a prompt into a running turn reaches its driver as a steer
 ais_functional_isolation                    pr       NEXUS_SERVER_PARTS  # two AIs, three sessions on one account: each item in its own session, once
+ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usage limit with no account to take the work: out, once, nothing said; back when answered
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
 window_ios_state_shot_iphone                pr       NEXUS_IOS           # iOS: the window drawn from a state, on a simulator
@@ -35,6 +36,7 @@ window_functional_notch                    pr       NEXUS_WINDOW
 window_functional_edges                    pr       NEXUS_WINDOW        # one left edge for the AI, one right edge for the person
 window_functional_header_line              pr       NEXUS_WINDOW        # one uniform separator line under the header
 window_functional_cursor_states            pr       NEXUS_WINDOW        # Lost is a hollow outline, never the idle grey; no flicker
+window_functional_out_of_credits           pr       NEXUS_WINDOW        # one dark red "Out of credits" bubble, in hide mode too, never stacked
 window_functional_work_groups              pr       NEXUS_WINDOW        # work groups: latest three lines, a double-click quotes every line, no popup
 window_functional_no_ais                   pr       NEXUS_WINDOW        # no AIs: the notice alone, in the whole window's middle
 window_functional_problem_tab              pr       NEXUS_WINDOW        # an error shows on its own session's tab only

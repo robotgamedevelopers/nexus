@@ -229,6 +229,7 @@ class Turn:
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
+        self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
 
     def renew(self, prompt, number, wake):
         """The next Nexus turn on the host this one kept."""
@@ -530,7 +531,9 @@ class Turn:
                 except (OSError, ValueError):
                     code = "other"
                     cause = "The provider refused the login, and Nexus could not update its enrollment receipt."
-            error(code, cause, account=self.account, turn=self.number)
+            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at).
+            resets = {"resets_at": self.resets_at} if code == "usage-limit" and self.resets_at else {}
+            error(code, cause, account=self.account, turn=self.number, **resets)
             fatal = code == "no-credential"
         except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             self.end()

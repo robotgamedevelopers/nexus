@@ -10,7 +10,8 @@
 // orphan (what a driver started is ended with it), escaped_output (a driver whose output another process holds open),
 // queue (the open entry while the AI writes, and a queued prompt taken at the turn's end), account (an account
 // change restarts the session's driver), sign_in and no_credential (what a driver says of its account's login reaches
-// the hub), usage_limit (a usage limit moves the session to its AI's next signed-in account), no_account (a session
+// the hub), usage_limit (a usage limit moves the session to its AI's next signed-in account), out_of_credits (a
+// usage limit with no account to take the work: out once, nothing said, back when answered), no_account (a session
 // on no account starts no driver that needs one), ai_removed (a reload that takes the AI out mid-turn stops
 // the turn and ends the driver, keeps the queue, starts nothing, and one that puts it back lets the queue go on),
 // ai_back_limited (an AI taken out unlimited and put back limited starts its next driver limited),
@@ -1094,6 +1095,54 @@ void usageLimit(Server& s, const std::string& dir, const std::string& fake) {
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && has(readFile(dir + "/starts.log"), "account=a2\n"); }, 10));
     CHECK(has(readFile(dir + "/starts.log"), "account=a2\n"));
+}
+
+// Out of credits, end to end (Glenn, 2026-11-30: "It is important to show a dark red bubble "Out of credits" with bold
+// white text when an AI is out of credits." and "once this is up, i don't want to see additional reports or text about
+// being out of credits, just keep the cursor red."): ada pinned to a1, whose usage limit (with when it resets) leaves
+// no account to take the work. The hub's state says out, with the reset time, the cursor is red, and nothing about it
+// is in the transcript; a second prompt hitting the limit again adds nothing and stays one out; a prompt answered
+// brings the credits back. Each state is written for the window's screenshots when a state directory is given.
+void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
+    const std::string limit = "emit {\"kind\":\"error\",\"cause\":\"usage limit reached\",\"fix\":\"wait\","
+        "\"code\":\"usage-limit\",\"resets_at\":1796090400}\nemit {\"kind\":\"done\",\"outcome\":\"error\"}\n";
+    setUpAccounts(s, dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Thanks.\"}\n"
+        "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\n" + limit + "send\n" + limit +
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Back at it.\"}\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nhang\n");
+    s.hub->reportSignedIn("a1", true);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
+    const auto credits = [&] {
+        const sync::SessionView* v = s.hub->state().find(kAda);
+        return v != nullptr ? v->credits : sync::Credits{};
+    };
+    const std::size_t base = s.transcript().size();     // the setup's relink notice, before any prompt
+    s.send("hello");
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == base + 2; }, 10));
+    CHECK(!credits().out);
+    s.send("next");
+    CHECK(s.serveUntil([&] { return credits().out && idle(s); }, 10));
+    CHECK((credits() == sync::Credits{true, 1796090400}));
+    CHECK(s.activity() == sync::Activity::Down);
+    const std::vector<std::string> all = s.transcript();
+    const std::vector<std::string> out(all.begin() + std::ptrdiff_t(base), all.end());
+    CHECK((out == std::vector<std::string>{"P hello", "F Thanks.", "P next"}));    // nothing about credits
+    writeState(s, "out_of_credits");
+    // The check: a prompt while out reaches the limit again; still one out, nothing more said.
+    s.send("still out?");
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == base + 4; }, 10));
+    CHECK((credits() == sync::Credits{true, 1796090400}));
+    CHECK(s.activity() == sync::Activity::Down);
+    CHECK(s.transcript().back() == "P still out?");
+    writeState(s, "out_of_credits_checked");
+    // Back: a turn answered, the credits back and the cursor as before.
+    s.send("try again");
+    CHECK(s.serveUntil([&] { return idle(s) && !credits().out; }, 10));
+    CHECK(credits() == sync::Credits{});
+    CHECK(s.activity() != sync::Activity::Down);
+    CHECK(s.transcript().back() == "F Back at it.");
+    writeState(s, "credits_back");
+    if (failures != 0) dump(s);
 }
 
 // Exercise both acknowledged choices through a responding supervisor and two real child processes. The AI
@@ -2362,7 +2411,7 @@ int main(int argc, char** argv) {
                 {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
                 {"sign_in", signIn}, {"no_credential", noCredential},
-                {"usage_limit", usageLimit}, {"continuation", continuation}, {"bus_continuation", busContinuation},
+                {"usage_limit", usageLimit}, {"out_of_credits", outOfCredits}, {"continuation", continuation}, {"bus_continuation", busContinuation},
                 {"fable_switch_account", [](Server& s, const std::string& d, const std::string& f) { fableChoice(s, d, f, true); }},
                 {"fable_switch_model", [](Server& s, const std::string& d, const std::string& f) { fableChoice(s, d, f, false); }},
                 {"limit_unsupported", limitUnsupported}, {"no_account", noAccount},

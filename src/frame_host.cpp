@@ -1286,6 +1286,10 @@ void FrameHost::wire() {
     };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
     view->cursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
+    view->outOfCredits = [this](std::size_t id) -> std::optional<std::uint64_t> {
+        const sync::Credits credits = mirror.credits(id);
+        return credits.out ? std::optional<std::uint64_t>(credits.resetAt) : std::nullopt;
+    };
     view->goal = [this](std::size_t id) {
         const auto* session = accountState_.find(mirror.session(id));
         return session ? session->info.goal : std::string();

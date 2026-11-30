@@ -276,6 +276,9 @@ void Supervisor::acceptModelChoice(const sync::DriverState& durable) {
 }
 
 Output Supervisor::rotationExhausted() {
+    // No account can take the work after a usage limit: the AI is out of credits (server/credits.h). Out already, it
+    // stays so, with one bubble and nothing more in the transcript.
+    credits_.exhausted();
     if (awaitingRotation()) {
         if (!config_.autoAccount) {
             effect(Effect::What::Notice, "The selected account " + config_.account +
@@ -363,9 +366,17 @@ sync::Activity Supervisor::activity() const {
     return sync::Activity::Idle;
 }
 
+bool shownInTranscript(const Effect& e) {
+    if (!e.problemCode.empty()) {
+        return driverMessageShown(driverMessageId(e.problemCode, e.problemCause)) == MessageShown::Shown;
+    }
+    return e.what != Effect::What::Cut;
+}
+
 sync::Activity Supervisor::shownActivity() const {
     const sync::Activity a = activity();
-    return a == sync::Activity::Idle && turnErrored_ ? sync::Activity::Down : a;
+    // Out of credits, the AI stays red while idle, whatever forgot the error (OutOfCredits.tla RedWhileOut).
+    return a == sync::Activity::Idle && (turnErrored_ || credits_.out()) ? sync::Activity::Down : a;
 }
 
 std::optional<Millis> Supervisor::deadline() const {
@@ -660,6 +671,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         if (accountLimit && current && phase_ != Phase::Stopping) {
             out_.account = driverAccount_;
             out_.usageLimit = true;
+            credits_.limitReported(e->resetsAt);
         }
         if (e->code == ErrorCode::NoCredential) {
             out_.account = driverAccount_;
@@ -718,6 +730,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
         if (done->sessionCostUsd) {
             out_.sessionCostUsd = done->sessionCostUsd;
+        }
+        // A turn answered with no error: the credits are back, and the bubble goes (OutOfCredits.tla Answered).
+        if (done->outcome == Outcome::Ok && !turnErrored_) {
+            credits_.answered();
         }
         close(now);
     }

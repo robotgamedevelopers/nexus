@@ -35,6 +35,7 @@
 #include "offscreen.h"
 #include "view.h"
 #include "bus_line.h"
+#include "credits_bubble.h"
 #ifdef NEXUS_TAKE_QUEUE_SHOT
 #include "policy/host.h"
 #include "server/supervisor.h"
@@ -3216,6 +3217,88 @@ void hideModeTranscript(Model& model, std::size_t tab) {
     model.append(tab, Entry{EntryKind::Bus, "sage\nCard 12 is yours: fix the flaky ring test."});
     model.append(tab, Entry{EntryKind::AI, "The bench is up, with a load of 0.4."});
     model.append(tab, Entry{EntryKind::Person, "Thanks."});
+}
+
+// Out of credits (Glenn, 2026-11-30: "It is important to show a dark red bubble "Out of credits" with bold white text
+// when an AI is out of credits.", "This is a regular output bubble, align left.", "but you can outline it thin with a
+// nice red outline if you want.", and of the reset line "This part should not be bold."; credits_bubble.h): one bubble
+// under the transcript, in hide mode as with it off, white on dark red, its text on the AI's left edge where a notice's
+// text stands; the reset line regular under it only when the harness gave one; never two however many frames or
+// states; gone when the credits are back. The cursor pulses red while a turn checks, and is red when it stops.
+void outOfCreditsBubbleShowsInHideMode() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    std::optional<std::uint64_t> credits;
+    h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
+    CursorState state = CursorState::Idle;
+    h.view.cursor = [&](std::size_t) { return state; };
+    const auto count = [&](const std::string& text) {
+        std::function<int(PrLayoutNode)> walk = [&](PrLayoutNode node) {
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                return t.data && std::string_view(t.data, t.size) == text ? 1 : 0;
+            }
+            int n = 0;
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone;
+                 c = prLayoutNodeNextSibling(h.tree, c)) n += walk(c);
+            return n;
+        };
+        return walk(h.window());
+    };
+    h.frame();
+    const PrRect notice = h.bounds(h.findText(h.window(), "The agent you started finished."));
+    CHECK(count("Out of credits") == 0);
+    const std::uint64_t at = 1796090400;
+    const std::string resets = resetsAtLine(at);
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide;
+        credits = at;
+        state = CursorState::Down;
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(count("Out of credits") == 1);
+        CHECK(!resets.empty() && count(resets) == 1);
+        CHECK(h.hasText(h.window(), "The agent you started finished.") == !hide);     // hide mode hides the rest
+        // White on the dark red, its text where a notice's text starts: the AI's left edge.
+        for (const std::string& text : {std::string(kOutOfCredits), resets}) {
+            const auto label = prLayoutNodeParent(h.tree, h.findText(h.window(), text));
+            const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, label));
+            const PrColor ink = prColorFromColor16(prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color);
+            CHECK(ink.r == 1 && ink.g == 1 && ink.b == 1);
+            PrColor fill{};
+            for (auto n = label; n != h.window() && fill.a == 0; n = prLayoutNodeParent(h.tree, n)) fill = fillOf(h, n);
+            // oklch(0.40 0.14 27) in sRGB: 0.513, 0.103, 0.096 (#831a18).
+            CHECK(std::abs(fill.r - 0.513f) < 0.004f && std::abs(fill.g - 0.103f) < 0.004f &&
+                  std::abs(fill.b - 0.096f) < 0.004f && fill.a == 1);
+        }
+        CHECK(near(h.bounds(h.findText(h.window(), "Out of credits")).left, notice.left));
+        // Bold, and the reset line regular.
+        const auto weight = [&](const std::string& text) {
+            for (auto n = prLayoutNodeParent(h.tree, h.findText(h.window(), text)); n != h.window();
+                 n = prLayoutNodeParent(h.tree, n)) {
+                const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+                if (PrTextFont* font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font)
+                    return float(prTextFontStyle(font).weight);
+            }
+            return 0.f;
+        };
+        CHECK(weight("Out of credits") > weight(resets));
+        // The bubble stands under the AI's last words, above the cursor.
+        CHECK(h.bounds(h.findText(h.window(), "Out of credits")).top >
+              h.bounds(h.findText(h.window(), "Thanks.")).bottom);
+        // A turn checks: the red cell breathes; the bubble stays one.
+        state = CursorState::CreditsCheck;
+        h.frame();
+        CHECK(h.view.breathing && count("Out of credits") == 1);
+        // No reset time: no second line, none made up.
+        credits = 0;
+        h.frame();
+        CHECK(count("Out of credits") == 1 && !h.findTextStarting(h.window(), "Resets at"));
+        // The credits back: the bubble goes.
+        credits.reset();
+        state = CursorState::Busy;
+        h.frame();
+        CHECK(count("Out of credits") == 0);
+    }
 }
 
 // Command-H (the policy's hide_mode command) toggles hide mode for every AI's tab at once, and says so for the window
@@ -6658,6 +6741,10 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--scanner") { scannerDecaySettingIsDrawn(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
+        outOfCreditsBubbleShowsInHideMode();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--cursor-states") {
         lostDrawsTheOutlineNotTheIdleSquare();
         stateCursorChangesNeverFlicker();

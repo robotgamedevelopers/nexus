@@ -60,6 +60,7 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     if (tables) {
         c.busSenders = b.busSenders;
         c.attention = b.attention;
+        c.credits = b.credits;
     }
     c.first = b.first;
     std::uint64_t k = b.first;
@@ -93,6 +94,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
     t->activeAgents = c.activeAgents;
     t->busSenders = std::move(c.busSenders);
     t->attention = std::move(c.attention);
+    t->credits = c.credits;
     t->first = c.first;
     const std::uint64_t k = c.keepFrom;
     const std::uint64_t count = c.entries.size();
@@ -185,7 +187,7 @@ void Sessions::setOffers(std::vector<SignInOffer> offers) {
 bool SessionView::operator==(const SessionView& x) const {
     if (id != x.id || !(info == x.info) || activity != x.activity || activeAgents != x.activeAgents || first != x.first ||
             entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders ||
-            !(attention == x.attention)) {
+            !(attention == x.attention) || !(credits == x.credits)) {
         return false;
     }
     for (std::size_t i = 0; i < entries.size(); ++i) {

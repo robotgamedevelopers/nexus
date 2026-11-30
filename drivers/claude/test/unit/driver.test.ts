@@ -611,6 +611,37 @@ void test('the rejected subscription window scopes a failed turn, even when it f
     }
 });
 
+void test('out of credits: the usage limit carries when the rejected window resets, and only as Claude said it', async () => {
+    // Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"".
+    const cases: [object, number | undefined][] = [
+        [{ status: 'rejected', rateLimitType: 'five_hour', resetsAt: 1796090400 }, 1796090400],
+        [{ status: 'rejected', rateLimitType: 'seven_day' }, undefined],
+        [{ status: 'rejected', rateLimitType: 'five_hour', resetsAt: -5 }, undefined],
+    ];
+    for (const [info, resets] of cases) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Usage limit reached' }], 'rate_limit'),
+            rateLimit(S, info), result(S, { isError: true, result: 'Usage limit reached', cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'usage-limit');
+        assert.equal(e.resets_at, resets);
+    }
+    // A model limit is no out-of-credits: it carries no reset time.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Too many requests' }], 'rate_limit'),
+        rateLimit(S, { status: 'rejected', rateLimitType: 'seven_day_fable', resetsAt: 1796090400 }),
+        result(S, { isError: true, result: 'Too many requests', cost: 0 }));
+    await settle();
+    const m = errorOf(host.take());
+    assert.equal(m.code, 'model-limit');
+    assert.equal(m.resets_at, undefined);
+});
+
 void test('a login that fails ends the turn and the driver with no-credential', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));

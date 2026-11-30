@@ -294,6 +294,8 @@ struct DriverEncoder {
         if (m.turn)
             w.turn(*m.turn);
         w.str("code", errorCodeName(m.code));
+        if (m.resetsAt)
+            w.num("resets_at", double(*m.resetsAt));
     }
     void operator()(const BusQuery& m) {
         w.str("kind", "bus-query").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
@@ -757,6 +759,7 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
                  ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit})
             if (code == errorCodeName(c))
                 m.code = c;
+        m.resetsAt = f.integer("resets_at", false, 1, kMaxInteger);
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-query") {

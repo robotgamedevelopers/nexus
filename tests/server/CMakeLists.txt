@@ -19,6 +19,12 @@ add_executable(grey_cursor_walk grey_cursor_walk.cpp)
 target_link_libraries(grey_cursor_walk PRIVATE nexus_supervisor)
 target_compile_options(grey_cursor_walk PRIVATE ${warnings})
 
+# The out-of-credits walk (models/OutOfCreditsTrace.tla): the supervisor's credits, what reaches the transcript and
+# the window's cursor over it.
+add_executable(credits_walk credits_walk.cpp)
+target_link_libraries(credits_walk PRIVATE nexus_supervisor)
+target_compile_options(credits_walk PRIVATE ${warnings})
+
 add_executable(supervisor_walk supervisor_walk.cpp)
 target_link_libraries(supervisor_walk PRIVATE nexus_supervisor)
 target_include_directories(supervisor_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
@@ -105,11 +111,11 @@ if(NOT WIN32)
     add_dependencies(drivers_functional nexus_fake_driver)
 endif()
 
-add_dependencies(model_checks grey_cursor_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
+add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
 foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents shutdown restart continuation settings account place limit activity
-              holds_work wake interrupted signin steering)
+              holds_work wake interrupted signin steering out_of_credits)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -198,7 +204,7 @@ endif()
 if(NOT WIN32)
     foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
-                 stop_hammered stop_logged steer_into_turn account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
+                 stop_hammered stop_logged steer_into_turn account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved
@@ -1043,3 +1049,15 @@ tlc_test(tlc_grey_cursor_trace_faulty_limit_idle_rejected GreyCursorTrace GreyCu
          SIMPLEWALK grey_cursor_walk DATA GreyCursorTraceData SEED 1 STEPS 1000 FAULTY limit-idle)
 tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCursorTrace.cfg deadlock
          SIMPLEWALK grey_cursor_walk DATA GreyCursorTraceData SEED 1 STEPS 1000 FAULTY lost-solid)
+
+# OutOfCreditsTrace.tla: the real out-of-credits path (Supervisor with server/credits.h, shownInTranscript,
+# sync::withCredits) checked against OutOfCredits.tla on four seeds, and the walks of the three ways it can break
+# rejected (a deadlock): a bubble per limit, a limit told in the transcript while out, the bubble kept once answered.
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
+             SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault stack said stays)
+    tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
+             SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
+endforeach()

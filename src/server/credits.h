@@ -1,0 +1,53 @@
+// Out of credits (Glenn, 2026-11-30: "It is important to show a dark red bubble "Out of credits" with bold white text
+// when an AI is out of credits.", "In this out of credits mode, once this is up, i don't want to see additional
+// reports or text about being out of credits, just keep the cursor red.", "check that we're still otu of credits, if
+// so, pulse the red cursor while you are working, and stop. red." and "if we are no longer out of credits, return to
+// blue and remove the "Out of credits" bubble").
+//
+// One session's credits as its supervisor works them out (models/OutOfCredits.tla, bound by tests/server/
+// credits_walk): out once its harness reported its account's usage limit and no account could take the work (Drivers:
+// the rotation found none, Supervisor::rotationExhausted); back once a turn is answered with no error. While out, the
+// window shows one "Out of credits" bubble under the transcript (a state, never a transcript entry, so it cannot
+// stack and goes when the credits come back), a turn that runs is the check (the cursor pulses red), and the cursor is
+// solid red after it. In memory only, as the activity is: a server that starts again knows nothing of it until the
+// next turn's limit.
+//
+// No OS, no time.
+
+#pragma once
+
+#include "sync/sessions.h"
+
+#include <cstdint>
+#include <optional>
+
+namespace nexus::server {
+
+class Credits {
+public:
+    // The harness reported the account's usage limit on the open turn: when it said the credits come back (none: it
+    // did not say). Kept for out(), which comes once the rotation has been tried.
+    void limitReported(std::optional<std::uint64_t> resetAt) { reported_ = resetAt.value_or(0); }
+
+    // No account could take the work: the AI is out of credits, resetting when the last report said (or no time).
+    // Out already, it stays out, one bubble: only the reset time follows the newest report.
+    void exhausted() {
+        shown_.out = true;
+        shown_.resetAt = reported_;
+    }
+
+    // A turn answered with no error: the credits are back, and the bubble goes.
+    void answered() {
+        shown_ = {};
+        reported_ = 0;
+    }
+
+    bool out() const { return shown_.out; }
+    const sync::Credits& shown() const { return shown_; }
+
+private:
+    sync::Credits shown_{};
+    std::uint64_t reported_ = 0;
+};
+
+} // namespace nexus::server

@@ -325,11 +325,13 @@ SetSession(s, a) ==
     ELSE Refused("set", None, a, s, IF ses[s].made THEN {s} ELSE {})
 
 \* The server's, where a usage limit is reported: the AI's next signed-in linked account after the session's, in
-\* link order. The session is told either way: of the switch, or that there is none to switch to.
+\* link order. The session is told of the switch; that there is none to switch to is no notice: the AI is out of
+\* credits, which the window's one "Out of credits" bubble says, and the server log says why (Glenn, 2026-11-30;
+\* OutOfCredits.tla NothingSaidWhileOut).
 RotateTo(s, n) ==
     IF ses[s].made
     THEN IF n = None
-         THEN Refused("rotate", None, None, s, {s})
+         THEN Refused("rotate", None, None, s, {})
          ELSE /\ ses' = [ses EXCEPT ![s].acct = n, ![s].harness = prov[n]]
               /\ Done("rotate", None, n, s, TRUE) /\ told' = {s}
               /\ UNCHANGED <<acct, prov, known, links, dflt, insts, nextSes, lim, bill, run>>

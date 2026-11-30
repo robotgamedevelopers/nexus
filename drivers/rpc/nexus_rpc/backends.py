@@ -252,10 +252,18 @@ async def refresh_choices(rpc, provider):
 
 def codex_quota(turn, limits):
     if isinstance(limits, dict) and limits.get("limitId") in (None, "codex"):
+        resets = None
         for key in ("primary", "secondary"):
             window = limits.get(key)
             if isinstance(window, dict):
                 turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
+                # A window used up says when it resets (Codex's RateLimitWindow resetsAt, Unix seconds): the latest of
+                # them is when the credits come back. Nothing else is read as a reset time.
+                used, at = window.get("usedPercent"), window.get("resetsAt")
+                if (type(used) in (int, float) and used >= 100 and type(at) is int and 0 < at <= 2**53
+                        and (resets is None or at > resets)):
+                    resets = at
+        turn.resets_at = resets
 
 
 class CodexAgents:

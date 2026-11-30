@@ -51,6 +51,7 @@ struct SessionChange {
     std::uint32_t activeAgents = 0;
     std::optional<std::vector<std::string>> busSenders{};
     AttentionMark attention{};
+    Credits credits{};                  // state format 4 on (the tables); none before
 };
 
 // A sessions diff: every session of the state, in id order, then the open secret requests, then the server's AIs

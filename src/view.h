@@ -416,6 +416,10 @@ struct View {
     std::function<const std::string*(std::size_t id)> growing;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
     std::function<CursorState(std::size_t id)> cursor;
+    // With a server: whether the AI of a tab (by Tab::id) is out of credits, and when they reset (Unix seconds, 0: the
+    // harness did not say); nullopt when it is not. The tab shows one "Out of credits" bubble while it is
+    // (credits_bubble.h). Unset: never.
+    std::function<std::optional<std::uint64_t>(std::size_t id)> outOfCredits;
     std::function<std::string(std::size_t id)> goal;
     std::function<void()> cancelGoal;
     std::function<unsigned(std::size_t)> activeAgents;

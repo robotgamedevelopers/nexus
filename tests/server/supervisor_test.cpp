@@ -2124,6 +2124,75 @@ void testRecover() {
     CHECK(!off.owed() && off.activity() == sync::Activity::Down);
 }
 
+// Out of credits (Glenn, 2026-11-30; server/credits.h, models/OutOfCredits.tla): a usage limit with no account to take
+// the work puts the AI out of credits, once, with when they reset as the harness said it; nothing of it reaches the
+// transcript; the cursor is red at rest and the next turn is the check; a turn answered brings the credits back. A
+// restart forgets it, as it forgets the error.
+void testOutOfCredits() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    const auto told = [](const Output& out) {
+        for (const Effect& e : out.effects)
+            if (shownInTranscript(e) && e.problemCode == "usage-limit") return true;
+        return false;
+    };
+    CHECK(!s.credits().out);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    o = s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+    CHECK(o.usageLimit && !told(o));
+    CHECK(!s.credits().out);                // not yet: another account may take the work (Drivers rotates first)
+    o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(!told(o));
+    o = s.rotationExhausted();
+    CHECK(!told(o));
+    CHECK(s.credits() == (sync::Credits{true, 1796090400}));
+    CHECK(s.shownActivity() == sync::Activity::Down);
+    // The check: a prompt opens a turn while out (the window pulses the cursor red); still out, nothing more is said
+    // and there is still one state, out, now with no reset time since the harness gave none.
+    s.prompt("again", kStart);
+    CHECK(s.state().openTurn == 2 && s.credits().out && s.shownActivity() == sync::Activity::Busy);
+    o = s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit}, kStart);
+    CHECK(!told(o));
+    o = s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    o = s.rotationExhausted();
+    CHECK(!told(o) && o.effects.empty());
+    CHECK(s.credits() == (sync::Credits{true, 0}));
+    CHECK(s.shownActivity() == sync::Activity::Down);
+    // An error that is no limit, and a stop, leave the credits out.
+    s.prompt("third", kStart);
+    s.message(Error{"it broke", "again", 3, ErrorCode::Harness}, kStart);
+    s.message(Done{3, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);
+    s.prompt("fourth", kStart);
+    s.stop(kStart);
+    s.message(Done{4, Outcome::Stopped, std::nullopt, std::nullopt}, kStart);
+    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);
+    // Credits back: a turn answered with no error, and the bubble goes.
+    s.prompt("fifth", kStart);
+    s.message(Text{5, "Back."}, kStart);
+    s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    CHECK(!s.credits().out && s.credits() == sync::Credits{});
+    CHECK(s.shownActivity() == sync::Activity::Idle);
+    // Out again, then the server restarts: in memory only, it is gone.
+    s.prompt("sixth", kStart);
+    s.message(Error{"usage limit reached", "wait", 6, ErrorCode::UsageLimit, 1796090400}, kStart);
+    s.message(Done{6, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    s.rotationExhausted();
+    CHECK(s.credits().out);
+    Supervisor restarted(c, s.state(), kStart, &o);
+    CHECK(!restarted.credits().out);
+    // A model limit puts nothing out of credits.
+    Supervisor fable(c, {}, kStart, &o);
+    fable.prompt("go", kStart);
+    fable.message(Hello{1, "h"}, kStart);
+    fable.message(Error{"Fable limit", "choose", 1, ErrorCode::ModelLimit, 1796090400}, kStart);
+    CHECK(!fable.credits().out);
+}
+
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
 void testContinuation() {
     Config c = config();
@@ -2603,6 +2672,7 @@ const Group kGroups[] = {
     {"interrupted", testInterrupted},
     {"recover", testRecover},
     {"continuation", testContinuation},
+    {"out_of_credits", testOutOfCredits},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

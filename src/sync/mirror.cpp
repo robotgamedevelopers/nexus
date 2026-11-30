@@ -47,6 +47,11 @@ std::uint32_t Mirror::activeAgents(std::size_t id) const {
     return it == seen_.end() || !it->second.held ? 0 : it->second.agents;
 }
 
+Credits Mirror::credits(std::size_t id) const {
+    auto it = seen_.find(id);
+    return it == seen_.end() || !it->second.held ? Credits{} : it->second.credits;
+}
+
 const Activity* Mirror::activity(std::size_t id) const {
     auto it = seen_.find(id);
     return it == seen_.end() || !it->second.held ? nullptr : &it->second.activity;
@@ -154,10 +159,12 @@ bool Mirror::apply(Model& model, const Sessions& state) {
             seen.busSenders = view->busSenders;
         }
         seen.tailFirst = view->first;
-        if (!seen.held || seen.activity != view->activity || seen.agents != view->activeAgents) {
+        if (!seen.held || seen.activity != view->activity || seen.agents != view->activeAgents ||
+                !(seen.credits == view->credits)) {
             seen.held = true;
             seen.activity = view->activity;
             seen.agents = view->activeAgents;
+            seen.credits = view->credits;
             changed = true;
         }
         if (view->first > seen.next) {

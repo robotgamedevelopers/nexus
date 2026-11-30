@@ -1120,15 +1120,11 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
 // the ones that answer the person's own ask. Each goes to the server log with its cause, so nothing fails silently; a
 // failure that breaks the session shows in the state cursor, red until it works again (showOpen).
 bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
-    MessageShown how = MessageShown::Shown;
-    if (!e.problemCode.empty()) {
-        how = driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
-    } else if (e.what == Effect::What::Cut) {
-        how = MessageShown::Quiet;
-    }
-    if (how == MessageShown::Shown) {
+    if (shownInTranscript(e)) {
         return false;
     }
+    const MessageShown how = e.problemCode.empty() ? MessageShown::Quiet :
+        driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
     log(id, std::string(how == MessageShown::Broken ? "failure (session broken)" : "turn cut short") + ": " +
         e.text + (e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]"));
     return true;
@@ -1167,7 +1163,8 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     const sync::Activity shown = t.sup.shownActivity();
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
-    return open || activity;
+    const bool credits = hub_->setCredits(id, t.sup.credits());
+    return open || activity || credits;
 }
 
 // The step's effects and durable state, in one step of the store.

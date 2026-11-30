@@ -32,6 +32,7 @@
 #include "pr/unicode_grapheme.h"
 
 #include "bus_line.h"
+#include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
 
@@ -200,6 +201,7 @@ enum class Part : unsigned char {
     Spacer,
     Paragraphs,
     ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
+    CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
 };
 
 // The height of the kit text area with one line at text scale `k`, which the plus beside it centres on: the line, the
@@ -386,6 +388,7 @@ struct BoxRecipe {
                 padding(box, look.ui.bubble_padding_y * k, look.ui.bubble_padding_x * k, look.ui.bubble_padding_y * k, look.ui.bubble_padding_x * k);
                 break;
             case Part::CaptionBubble:
+            case Part::CreditsBubble:
                 box.display = PrLayoutDisplay_Block;
                 box.maxWidth = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 padding(box, look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k,
@@ -457,6 +460,15 @@ struct BoxRecipe {
     }
 };
 
+// An OKLCH colour (cursor.h Oklch) in sRGB for the layout, clamped into the gamut.
+PrColor oklchColor(Oklch c) {
+    const double in[3] = {c.l, c.c, c.h};
+    double out[3] = {};
+    prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
+    auto channel = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
+    return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1};
+}
+
 struct DecorationRecipe {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
     Part part;
@@ -517,6 +529,17 @@ struct DecorationRecipe {
                     d.outlineOffset = -d.outlineWidth;
                 }
                 break;
+            case Part::CreditsBubble: {
+                // The notice bubble's shape in dark red, outlined a point wide in a brighter red inside its own rounded
+                // edge (credits_bubble.h; Glenn, 2026-11-30).
+                d.background = prColor16FromColor(oklchColor(kCreditsFill));
+                radius(d, look.transcriptStyle.radius * k);
+                d.outlineStyle = PrDrawBorderStyle_Solid;
+                d.outlineColor = prColor16FromColor(oklchColor(kCreditsOutline));
+                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineOffset = -d.outlineWidth;
+                break;
+            }
             case Part::Prompt:
                 d.background = prColor16FromColor(rgb(look.prompt.fill));
                 for (int side = 0; side < PrRectSide_Count; ++side) {
@@ -678,6 +701,13 @@ struct CursorRecipe {
             case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
             case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
             case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
+            case CursorState::CreditsCheck: {
+                // Out of credits, checking: the down red breathes, from a dimmer red up to itself (cursor.cpp kDownDim).
+                const float f = float(std::clamp(int(level), 0, kBreathLevels - 1)) / (kBreathLevels - 1);
+                c = {std::lerp(s.cursor_down_lightness - 0.20f, s.cursor_down_lightness, f),
+                     std::lerp(std::max(0.f, s.cursor_down_chroma - 0.06f), s.cursor_down_chroma, f), s.cursor_down_hue};
+                break;
+            }
             case CursorState::None: break;
         }
         const double in[3] = {c.l, c.c, c.h};
@@ -3177,6 +3207,19 @@ struct Builder {
         if (!view.cut.empty() && view.cutTab == tab.id) {
             caption(element(column, Part::ReplyRow), view.cut, textStyle(PrKitTextRole_Body, kNoticeTone));
         }
+        // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
+        // notice's bubble stands; never an entry, so it never stacks, and it goes when the credits come back
+        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, and the reset, when the harness
+        // gave one, regular white under it.
+        if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
+            const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
+            auto line = [&](std::string_view text, PrKitTextRole role) {
+                ink(label(bubble, text, textStyle(role, kChatTone)), 0xffffffu);
+            };
+            line(kOutOfCredits, PrKitTextRole_Strong);
+            const std::string resets = resetsAtLine(*credits);
+            if (!resets.empty()) line(resets, PrKitTextRole_Body);
+        }
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
         // Each state has its own look (cursor.h cursorLook): the solid grey cell is Idle's alone, and Lost is the same
         // cell hollow, in the same place, so "stopped" and "unknown" never read alike and a change between them moves
@@ -3320,6 +3363,12 @@ struct Builder {
             if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
         } else if (drawn == CursorLook::Red) {
             prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
+        } else if (drawn == CursorLook::RedPulse) {
+            // Out of credits, checking whether they are back: the red cell breathes while the turn runs (reduced
+            // motion: steady at its full red), then stops, red (credits_bubble.h).
+            const bool animate = idleAnimation(view.lastInput);
+            view.breathing = animate;
+            prUiElement(ui, column, 0, cursorStyle(ui, look, state, animate ? breathLevel(view.time) : kBreathLevels - 1), 0);
         }
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
@@ -3413,7 +3462,8 @@ struct Builder {
         std::string why;
         const std::string aiName(tab.displayName());
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
-            view.cursor && (view.cursor(tab.id) == CursorState::Busy || view.cursor(tab.id) == CursorState::Working), {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
+            view.cursor && (view.cursor(tab.id) == CursorState::Busy || view.cursor(tab.id) == CursorState::Working ||
+                view.cursor(tab.id) == CursorState::CreditsCheck), {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
         state.held = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {

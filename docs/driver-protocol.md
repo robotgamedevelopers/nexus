@@ -172,7 +172,7 @@ cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value t
 | `text-end` | `turn` | the turn's current text block is complete |
 | `tool` | `turn`, `name` (non-empty string, required), `summary` (string, required) | the AI started using a tool; the summary says what it does, in one line |
 | `done` | `turn`, `outcome` (required: `"ok"`, `"stopped"` or `"error"`), `session_cost_usd` (finite number, zero or more, optional), `usage` (object, optional) | the turn has ended |
-| `error` | `cause` (non-empty string, required), `fix` (non-empty string, required: what a person does about it), `turn` (optional), `code` (string, optional) | something went wrong |
+| `error` | `cause` (non-empty string, required), `fix` (non-empty string, required: what a person does about it), `turn` (optional), `code` (string, optional), `resets_at` (whole number from 1, optional) | something went wrong |
 | `queue` | `turn` (required), `steer` (array of ids, required), `follow_up` (array of ids, required) | the driver's whole queue for turn `turn`: the ids of the steers and of the follow-ups it took and has not yet given its harness, oldest first; written after every change of either list, never a diff (below) |
 | `settled` | `turn` (required), `aborted` (`true` or `false`, required) | turn `turn` has no automatic work left; written once, just before its `done`, by a driver whose hello names `"settled"`; `aborted` when a stop ended it (below) |
 | `wake` | `prompt` (non-empty string, required) | the harness has work for the AI with no turn open: sub-agents that outlived the last turn have finished. The server opens the next turn for it (below, "Waking the AI") |
@@ -196,7 +196,7 @@ An error's `code` is one of these; an absent code, or one this version does not 
 | `no-credential` | the harness has no credential it can use; the driver ends the open turn, if any, with this error (with the turn) and `done` outcome `error`, then exits |
 | `session-not-found` | the harness does not know the `--resume` id, at start or once the first turn begins; a notice, after which the driver carries on in a new session (sequence rule 10) |
 | `harness` | the harness itself failed |
-| `usage-limit` | the account exhausted its included subscription usage. The server applies the session’s account-selection policy. |
+| `usage-limit` | the account exhausted its included subscription usage. The server applies the session’s account-selection policy. With `resets_at`, when the harness said the usage comes back, in Unix seconds; a driver writes it only from the harness's own reset time (Claude's rejected rate limit window, Codex's used-up rate limit window), never a guess. When no account can take the work the AI is out of credits: the window shows one "Out of credits" bubble, with "Resets at" the time when there is one (docs/policy.md, "Out of credits"). |
 | `model-limit` | Claude reported a Fable-specific limit on this turn. The server can offer the person a choice of account or model. |
 | `other` | anything else |
 
