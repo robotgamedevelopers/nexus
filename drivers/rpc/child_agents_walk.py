@@ -379,8 +379,9 @@ class Walk:
             def update(tracker, method, params):
                 tag = params.get("_walk")
                 if walk.faulty == "blind" and tag == "start":
-                    return len(tracker.running)
-                n = real(tracker, method, params)
+                    n = len(tracker.running)    # read, and passed by
+                else:
+                    n = real(tracker, method, params)
                 if tag in ("start", "end"):
                     walk.reading = True
                 return n

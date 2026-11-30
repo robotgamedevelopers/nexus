@@ -226,12 +226,13 @@ steering_trace_test(tlc_supervisor_steering_trace_faulty_write_settled_rejected 
                     TraceMatches)
 # The child agents an rpc driver counts (models/RpcChildAgents.tla, backends.CodexAgents, GrokAgents, MuseAgents,
 # AntigravityAgents): the spec per commit on a harness that reaps its host at every turn's end and on one that keeps
-# it for its agents (kept), its wider instance nightly, and a reversed witness each for the driver before it, which
+# it for its agents (kept), their wider instances nightly, and a reversed witness each for the driver before it, which
 # wrote zero only when the parent's turn completed, and which never saw Codex 0.16x's subAgentActivity starts.
 # drivers/rpc/test_driver.py (CodexAgentCount, test_codex_reports_*) holds the driver to the same behaviours.
 tlc_test(tlc_rpc_child_agents RpcChildAgents RpcChildAgents.cfg pass)
 tlc_test(tlc_rpc_child_agents_kept RpcChildAgents RpcChildAgentsKept.cfg pass)
 tlc_test(tlc_rpc_child_agents_wide RpcChildAgents RpcChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_rpc_child_agents_kept_wide RpcChildAgents RpcChildAgentsKeptWide.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
          PROPERTY ZeroWhenIdle)
 tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PROPERTY NeverUnder)
