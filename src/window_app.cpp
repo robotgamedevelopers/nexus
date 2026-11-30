@@ -465,6 +465,16 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
     }
+    const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
+    if (quiet != kPrJsonMissing) {
+        if (prJsonKind(doc, quiet) != PrJsonKind_Array || prJsonCount(doc, quiet) > 256) return false;
+        for (std::uint32_t n = 0; n < prJsonCount(doc, quiet); ++n) {
+            const auto item = prJsonElement(doc, quiet, n);
+            if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).empty() ||
+                    stringAt(doc, item).size() > 64) return false;
+            surface.quietAIs.emplace_back(stringAt(doc, item));
+        }
+    }
     auto& tabs = surface.tabs;
     const auto style = prJsonMember(doc, 0, {"tab_style", 9});
     if (style != kPrJsonMissing && (prJsonKind(doc, style) != PrJsonKind_Object ||

@@ -254,6 +254,39 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(hello["kind"], "hello")
         self.assertIn("only model and effort", error["cause"])
 
+    def test_unreadable_home_is_said_in_words_after_a_limit_hello(self):
+        # A home the server's user cannot read (on macOS, a drive privacy keeps from nexus-server's children): the
+        # launcher's stand-in hello names "limit", so a limited AI is not refused for the limit, and the error after
+        # it says what happened and what to do, never to turn the limit off.
+        root = self.profile.parent
+        home = root / "locked-home"
+        home.mkdir()
+        registry = root / "registry"
+        fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+            "name": "cy", "harness": "grok", "enabled": True,
+            "startup": {"home": str(home), "prefix": "open the home", "files": ["standing.md"]}}}]}
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        program = root / "would_run.py"
+        program.write_text("raise SystemExit(42)")
+        home.chmod(0)
+        self.addCleanup(home.chmod, 0o700)
+        for harness in ("grok", "codex", "claude"):
+            with self.subTest(harness=harness):
+                fixture["items"][0]["fields"]["harness"] = harness
+                registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+                registry.chmod(0o700)
+                result = subprocess.run([*self.command, "ai-driver", str(self.profile), "cy", harness,
+                                         sys.executable, str(program), "--limit", "cwd"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                hello, error = map(json.loads, result.stdout.splitlines())
+                self.assertEqual(hello["kind"], "hello")
+                self.assertIn("limit", hello["features"])
+                self.assertEqual(error["kind"], "error")
+                self.assertIn(f"cy's home folder ({home}) can't be read", error["cause"])
+                self.assertNotIn("git could not read", error["cause"])
+                self.assertNotIn("limit", error["cause"] + error["fix"])
+
     def test_profile_file_links_refused(self):
         config = self.profile / "config.json"
         saved = self.profile.parent / "elsewhere"

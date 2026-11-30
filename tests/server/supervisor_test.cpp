@@ -941,12 +941,41 @@ void testLimit() {
         Supervisor ls(lc, {}, kStart, &lo);
         ls.prompt("one", kStart);
         lo = ls.message(Hello{1, "h"}, kStart + 1);
+        // The refusal waits for the driver's next line, its exit, or the grace: nothing more arrives here.
+        CHECK(ls.phase() == Phase::Starting && lo.effects.empty());
+        lo = ls.tick(kStart + 1 + kLimitRefusalGrace);
         CHECK(ended(ls, lo) && ls.phase() == Phase::Ending);
         bool said = false;
         for (const auto& e : lo.effects) {
             said = said || contains(e.text, "does not support the limit to its directory");
         }
         CHECK(said);
+        // A driver that exits after such a hello is refused for the limit too.
+        Output xo;
+        Supervisor xs(lc, {}, kStart, &xo);
+        xs.prompt("one", kStart);
+        xs.message(Hello{1, "h"}, kStart + 1);
+        xo = xs.exited("exited with status 1", kStart + 2);
+        said = false;
+        for (const auto& e : xo.effects) said = said || contains(e.text, "does not support the limit to its directory");
+        CHECK(said);
+        // A launcher that could not start the real driver writes a stand-in hello with no features, then its error
+        // (policy/nexus_policy.py): the error is what the session reads, and nothing points at the AI's limit.
+        Output fo;
+        Supervisor fs(lc, {}, kStart, &fo);
+        fs.prompt("one", kStart);
+        fs.message(Hello{1, "grok"}, kStart + 1);
+        fo = fs.message(Error{"Nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
+            "Grant nexus-server Full Disk Access.", std::nullopt, ErrorCode::Other}, kStart + 1);
+        CHECK(ended(fs, fo));
+        bool real = false, limit = false;
+        for (const auto& e : fo.effects) {
+            real = real || contains(e.text, "cannot be read");
+            limit = limit || contains(e.text, "limit");
+        }
+        CHECK(real && !limit);
+        fo = fs.exited("exited with status 1", kStart + 2);
+        for (const auto& e : fo.effects) CHECK(!contains(e.text, "limit"));
         Supervisor us(config(), {}, kStart, &lo);
         us.prompt("one", kStart);
         lo = us.message(Hello{1, "h"}, kStart + 1);

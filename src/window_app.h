@@ -93,6 +93,7 @@ struct AccountSurface {
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     std::optional<std::vector<AccountItem>> items;
     std::vector<std::string> tabTitles;
+    std::vector<std::string> quietAIs;      // notification_quiet_ais: AIs that post no notification (frame_host.h)
     TabStyle tabs;
     PromptStyle prompt;
     AccountMenuStyle accountMenu;   // the menu under an AI's tab (account_menu.h), from the policy's account_menu

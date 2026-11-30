@@ -201,7 +201,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 ++seen.next;
                 continue;
             }
-            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1});
+            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart});
             ++seen.next;
             changed = true;
         }

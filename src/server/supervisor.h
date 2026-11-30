@@ -74,6 +74,11 @@ struct Timing {
 // session until the person's next prompt. A judgement, not measured: three tries outlast a passing fault.
 constexpr int kMaxFailedStarts = 3;
 
+// How long a limited start whose hello lacks "limit" waits for the line that follows (an error that says why the
+// driver cannot run) before it is refused for the limit. A launcher that fails writes its error at once, after its
+// hello; a judgement, not measured.
+constexpr Millis kLimitRefusalGrace = 1'000;
+
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
 // MiB, and an entry stays far within the hub's text limit.
 constexpr std::size_t kReportBytes = 1024;
@@ -133,6 +138,10 @@ struct Effect {
     What what = What::Notice;
     std::string text;
     std::uint64_t turn = 0;
+    // A failure, told in plain words in the session (server/driver_messages.h): the driver's error code, or "server"
+    // for the server's own report of a driver that failed, and its cause. Empty: not a failure.
+    std::string problemCode{};
+    std::string problemCause{};
 };
 
 // The kind of transcript entry an effect is.
@@ -261,6 +270,7 @@ public:
     int failedStarts() const { return failed_; }
     bool held() const { return held_; }                     // no driver is started until the next prompt
     bool noCredential() const { return noCredential_; }     // the driver alive said it has no credential
+    bool refusingLimit() const { return !limitRefusal_.empty(); }  // a limit refusal waits for the next line
     bool crashed() const { return crashed_; }   // the last driver failed, and none has said hello since
     bool unconfigured() const { return config_.command.empty(); }  // no driver configured
     bool shuttingDown() const { return down_; }
@@ -322,8 +332,10 @@ private:
     void cutWritten();
     void clearSteering();
     void clearContinuation();
-    void abandon(const std::string& why);
-    void end(const std::string& why, Millis now);
+    // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
+    void abandon(const std::string& why, const std::string& code = {}, const std::string& cause = {});
+    void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
+    void problem(const std::string& code, const std::string& cause);   // the effect just made tells this failure
     void endQuietly(Millis now);
     void close(Millis now);
     void stopOpen(Millis now);
@@ -356,6 +368,10 @@ private:
     std::string lastFailure_;           // why the last driver ended, for the notice that holds starts back
     std::string lastCause_;             // the cause the driver gave with its last error, if any
     std::string lastFix_;               // and its fix
+    // A limited start whose hello did not name "limit": the refusal held back until the driver's next line, its exit
+    // or kLimitRefusalGrace, so that an error the driver writes after a stand-in hello (a launcher that could not
+    // start the real driver) is what the person reads, not a limit the driver never got to (message, tick, exited).
+    std::string limitRefusal_;
     std::string driverEmail_;           // registry email verified by the alive driver
     std::string driverAccount_;         // the account the driver alive was started under
     std::string driverCwd_;             // the directory it was started in

@@ -38,7 +38,7 @@ ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "session", "gathered", "finished",
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
-           "absent"}
+           "absent", "refusing"}
 
 Matches(k) ==
     LET r == Trace[k] IN

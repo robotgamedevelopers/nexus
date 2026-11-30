@@ -633,6 +633,7 @@ private:
           << ", told |-> " << settingName(toldModel_, toldEffort_)
           << ", account |-> " << str(s.account()) << ", drv |-> " << str(s.driverAccount()) << ", retiring |-> "
           << (s.retiring() ? "TRUE" : "FALSE") << ", crashed |-> " << (s.crashed() ? "TRUE" : "FALSE")
+          << ", refusing |-> " << (s.refusingLimit() ? "TRUE" : "FALSE")
           << ", unconf |-> " << (s.unconfigured() ? "TRUE" : "FALSE")
           << ", activity |-> " << str(activityName(activity())) << ", dir |-> " << str(dirName(s.cwd()))
           << ", absent |-> " << ((fault_ == Fault::Remove ? absent_ : !s.present()) ? "TRUE" : "FALSE")

@@ -527,6 +527,8 @@ bool Server::restoreAll(std::string* why) {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
     });
+    // How long a turn ran, for its end's attention mark (sync/attention.h): the steady clock, as the drivers' deadlines.
+    hub_->attentionWith([] { return static_cast<std::uint64_t>(nowMs()); });
     drivers_->attach(*hub_);
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
@@ -1042,6 +1044,7 @@ void Server::control(int fd) {
         for (const Link& s : links_) {
             if (s.client == client.id) {
                 hub_->signInWindowGone(s.signIn);
+                hub_->windowGone(s.client);     // it reports what it views again on the new link (Sessions::viewing)
             }
         }
         links_.erase(std::remove_if(links_.begin(), links_.end(),
@@ -1306,6 +1309,7 @@ void Server::tick() {
             // The sign-ins its window held are let go of, for another window to take over; with none left that
             // can, signInWindowsChanged ends them and asks for a paste.
             hub_->signInWindowGone(it->signIn);
+            hub_->windowGone(it->client);       // a window gone views nothing: its sessions are marked again
             it = links_.erase(it);
             linksEnded = true;
         } else {

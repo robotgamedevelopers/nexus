@@ -32,6 +32,15 @@ target_compile_options(server_home_test PRIVATE ${warnings})
 add_test(NAME server_unit_home COMMAND server_home_test)
 set_tests_properties(server_unit_home PROPERTIES LABELS unit TIMEOUT 30)
 
+# Driver errors in plain words (src/server/driver_messages.h): every error string of the drivers' sources and the
+# server's own reports mapped to a message id, and each id worded by the shipped policy. Reads this checkout's files.
+add_executable(driver_messages_test driver_messages_test.cpp)
+target_link_libraries(driver_messages_test PRIVATE nexus_supervisor)
+target_compile_definitions(driver_messages_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_compile_options(driver_messages_test PRIVATE ${warnings})
+add_test(NAME server_unit_driver_messages COMMAND driver_messages_test)
+set_tests_properties(server_unit_driver_messages PROPERTIES LABELS unit TIMEOUT 30)
+
 # One pass of the server's loop (src/server/pass.h): unit test and trace walk (models/LoopPass.tla).
 add_executable(server_pass_test pass_test.cpp)
 target_include_directories(server_pass_test PRIVATE ${CMAKE_SOURCE_DIR}/src)

@@ -448,3 +448,23 @@ Rolling back to a build from before this one: an older reader skips the tag as i
 closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
 session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
 carries no tag, so after rolling forward again that session stays open.
+### Attention marks, the window's view and plain-language notices
+
+Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):
+
+- `SessionChange.attention` (`AttentionMark`: `level` Unread or NeedsYou, `reason` Posted, Question, Finished or
+  Failed, `seq` the event that set it, rising within one server's run, and `text`, a short excerpt of at most 200
+  bytes). Absent reads level None: no mark. A level or reason a reader does not know reads None (no mark, or a mark of
+  no reason). The server keeps marks in memory only: a restart starts with none.
+- `SessionsDiff.viewing`: the session the server holds this link's window to view, in that link's state alone
+  (`Hub::stateFor`); 0 or absent, none. Never in a state file.
+- `ActionKind.View`, with `session` the session the window now views (0: none). The server holds it per window (by
+  its `--client` name), clears that session's mark, and forgets it when the window's link ends. A server from before
+  it reads the kind as unknown and refuses it alone; a link of format 1 to 3 never carries it (written as a stop
+  naming session 0, as the sign-in's kinds are).
+- `EntryChange.detail_start` and `StoreEntry.detail_start` (`uint32`): in a Notice, the byte where its technical
+  detail starts after its plain sentence (a driver's error, `src/server/driver_messages.h`). Zero or absent: no
+  detail. An older window shows the whole text, sentence and detail. The store writes it in a Notice's tail after
+  `account_email_end` (written as 0 when only the detail is set); a store reader from before it reads the email
+  offset and counts the rest as skipped.
+

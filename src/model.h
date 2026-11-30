@@ -29,6 +29,9 @@ struct Entry {
     std::uint64_t origin = 0;           // 1 + the entry's index in its session's transcript on the server (sync/mirror.h);
                                         // 0 for an entry the window made itself. What the server keeps per entry (a bus
                                         // message's fold, sync/folds.h) and the find bar's cursor are keyed by it.
+    // A notice in plain words with its technical detail after it (a driver's error): the byte where the detail starts.
+    // The transcript shows the text before it, and the detail when the person clicks the notice. Zero: no detail.
+    std::uint32_t detailStart = 0;
 };
 
 // A change at an index in the original transcript: insert before it, erase it, or replace it.

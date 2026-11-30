@@ -39,7 +39,8 @@ const UnitViewInfo * UnitView()
         { 21, "ResolveLimit", 0x0610706c3ede743eull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 22, "SignInCancel", 0xcfdd8cdcbd2e9d1dull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 23, "SignInCode", 0x40a17ec4a8d3cb42ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
-        { 24, "Rename", 0x60320a18282b2b33ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 24, "View", 0x7f59f507e02a2f38ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 25, "Rename", 0x60320a18282b2b33ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
     static const ViewVariant Activity_view_variants[] = {
         { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
@@ -48,6 +49,18 @@ const UnitViewInfo * UnitView()
         { 3, "Down", 0x032c13736048bf35ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 4, "Working", 0x2e0c68be1fa79ae8ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 5, "Waiting", 0x123b7254b44dd148ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+    };
+    static const ViewVariant Attention_view_variants[] = {
+        { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 1, "Unread", 0x40044a467a880f82ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 2, "NeedsYou", 0x3ba580127a46c375ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+    };
+    static const ViewVariant AttentionReason_view_variants[] = {
+        { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 1, "Posted", 0xecccf3955adb5826ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 2, "Question", 0xb4f593d4c6b311a5ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 3, "Finished", 0xbb99d4ec27fbb263ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 4, "Failed", 0xbf9c5c5a8e5efad4ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
     static const ViewVariant EntryKind_view_variants[] = {
         { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
@@ -72,8 +85,10 @@ const UnitViewInfo * UnitView()
         { 6, "set_title", 0x2bbef72c13124e22ull, "*string", NULL, &Change_view_arm_fields[1], TableDocNone, 0, NULL },
     };
     static const ViewVocabulary enums[] = {
-        { "ActionKind", "NexusNext.schema", 24, 8, 25, ActionKind_view_variants, TableDocNone, 0, NULL },
+        { "ActionKind", "NexusNext.schema", 25, 8, 26, ActionKind_view_variants, TableDocNone, 0, NULL },
         { "Activity", "NexusNext.schema", 5, 8, 6, Activity_view_variants, TableDocNone, 0, NULL },
+        { "Attention", "NexusNext.schema", 2, 8, 3, Attention_view_variants, TableDocNone, 0, NULL },
+        { "AttentionReason", "NexusNext.schema", 4, 8, 5, AttentionReason_view_variants, TableDocNone, 0, NULL },
         { "EntryKind", "NexusNext.schema", 6, 8, 7, EntryKind_view_variants, TableDocNone, 0, NULL },
     };
     static const ViewVocabulary unions[] = {
@@ -84,6 +99,7 @@ const UnitViewInfo * UnitView()
         { "AccountChoice", "NexusNext.schema", true, AccountChoiceTableType(), TableDocNone, 0, NULL },
         { "Action", "NexusNext.schema", true, ActionTableType(), TableDocNone, 0, NULL },
         { "ActionsDiff", "NexusNext.schema", true, ActionsDiffTableType(), TableDocNone, 0, NULL },
+        { "AttentionMark", "NexusNext.schema", true, AttentionMarkTableType(), TableDocNone, 0, NULL },
         { "ClientCounter", "NexusNext.schema", true, ClientCounterTableType(), TableDocNone, 0, NULL },
         { "Dashboard", "NexusNext.schema", true, DashboardTableType(), TableDocNone, 0, NULL },
         { "Driver", "NexusNext.schema", true, DriverTableType(), TableDocNone, 0, NULL },
@@ -101,8 +117,8 @@ const UnitViewInfo * UnitView()
     };
     static const UnitViewInfo info = { "nexuswirenext", 0x2f2450356481543cull,
         0, NULL,
-        18, tables,
-        3, enums,
+        19, tables,
+        5, enums,
         0, NULL,
         1, unions,
         0, NULL };

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "model.h"
+#include "sync/attention.h"
 #include "sync/dashboards.h"
 #include "sync/folds.h"
 #include "sync/formats.h"
@@ -81,6 +82,9 @@ struct SessionEntry {
     std::string text;
     bool closed = true;     // an open entry may still grow by text appended to its end; a closed one never changes
     std::uint32_t accountEmailEnd = 0;
+    // A notice in plain words with its technical detail after it (a driver's error, server/driver_messages.h): the
+    // byte where the detail starts; the window shows the text before it, and the detail one click away. Zero: none.
+    std::uint32_t detailStart = 0;
     bool operator==(const SessionEntry&) const = default;
 };
 
@@ -118,6 +122,7 @@ struct SessionView {
     // The person's folds of the session's bus messages (sync/folds.h), in index order: whole, wherever in the
     // transcript, since a window holds older entries than the tail. Empty from a server from before folds.
     std::vector<Fold> folds{};
+    AttentionMark attention{};          // whether it wants the person (sync/attention.h); the server's alone
     std::uint64_t total() const { return first + entries.size(); }  // the transcript's length
     bool operator==(const SessionView& x) const;
 };
@@ -182,6 +187,10 @@ public:
     // The dashboards the server offers (sync/dashboards.h), in order: one tab each at the head of a window's strip.
     // On a table link (format 4 on); a link of 1 to 3 carries none, and a window then reads none.
     const std::vector<Dashboard>& dashboards() const { return dashboards_; }
+    // The session the server holds this link's window to view (sync/attention.h; 0: none), in the state of that
+    // window's link alone (Hub::stateFor); on a table link (format 4 on).
+    SessionId viewing() const { return viewing_; }
+    void setViewing(SessionId session) { viewing_ = session; }
     void setDashboards(std::vector<Dashboard> list) { dashboards_ = std::move(list); }
     const SessionView* find(SessionId id) const;
     // The AI's first session: the one with the lowest id. Null when the AI has none.
@@ -223,6 +232,7 @@ private:
     int unknown_ = 0;
     std::uint64_t nextAction_ = 0;
     std::vector<Dashboard> dashboards_;
+    SessionId viewing_ = 0;
 };
 
 // A state kept in a file, for `nexus --state` (a screenshot of what a server's state draws) and tests' fixtures: the

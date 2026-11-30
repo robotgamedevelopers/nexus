@@ -1,4 +1,5 @@
 """Resolve a configured AI's registry row and tracked home documents at driver start."""
+import errno
 import hashlib
 import json
 import os
@@ -6,6 +7,7 @@ import stat
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 MAX_CONTEXT = 256 * 1024
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}")
@@ -16,6 +18,26 @@ def output(argv):
     if run.returncode:
         raise ValueError(f"{Path(argv[0]).name} could not read the configured AI definition or home revision")
     return run.stdout
+
+
+def readable_home(name, home):
+    """Say in words why an AI's home cannot be read, before git reports only that it failed."""
+    try:
+        os.listdir(home)
+    except PermissionError as error:
+        if error.errno == errno.EPERM and sys.platform == "darwin":
+            raise ValueError(
+                f"{name}'s home folder ({home}) can't be read: macOS hasn't given nexus-server access to that "
+                "drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, "
+                f"or move {name}'s home to a folder nexus-server can read.") from None
+        raise ValueError(
+            f"{name}'s home folder ({home}) can't be read: its permissions keep out the user nexus-server runs as. "
+            f"Give that user read access to it, or move {name}'s home to a folder that user can read.") from None
+    except FileNotFoundError:
+        raise ValueError(f"{name}'s home folder ({home}) does not exist. Check the drive it is on is mounted, "
+                         f"or correct {name}'s home in nova-config.") from None
+    except NotADirectoryError:
+        raise ValueError(f"{name}'s home ({home}) is not a folder. Correct {name}'s home in nova-config.") from None
 
 
 def read_home_file(home, filename):
@@ -149,6 +171,7 @@ def resolve(config, name, harness=None):
         raise ValueError(f"{name} needs an absolute home checkout and startup prefix")
     if not isinstance(files, list) or not 1 <= len(files) <= 32:
         raise ValueError(f"{name} needs an ordered list of home files")
+    readable_home(name, home)
     git = ["git", "-C", home]
     if Path(output([*git, "rev-parse", "--show-toplevel"]).decode().strip()).resolve() != Path(home).resolve():
         raise ValueError(f"{name}'s home must be the root of its checkout")

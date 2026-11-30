@@ -969,6 +969,17 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+#if NEXUS_MACOS
+    // A click on a notification (platform.h): that AI's tab, shown.
+    if (e->kind == PrAppEventKind_Wake) {
+        for (const std::uint64_t session : takeNotificationClicks()) {
+            a.host.showSession(session);
+            if (a.overlay && !(overlayVisible(a) && overlayActive(a))) carryOut(a, OverlayAct::Show);
+            else if (!a.overlay && a.window) prAppWindowFocus(prStudioWindowAppWindow(a.window));
+            requestFrame(a);
+        }
+    }
+#endif
 #if !defined(_WIN32)
     if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
         if (a.restart) a.restart->tick(lockNow());
@@ -1812,6 +1823,14 @@ int main(int argc, char** argv) {
         };
         a.host.uploadWake = options.wake;
         a.host.signIn.wake = options.wake;
+        // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS a
+        // session that needs them, unseen, posts a system notification, and a click on it shows that AI's tab.
+        a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
+#if NEXUS_MACOS
+        notificationsStart(options.wake);
+        a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body); };
+        a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
+#endif
 #if NEXUS_LINK
         a.link = std::make_unique<link::ClientPort>(std::move(options));
 #else

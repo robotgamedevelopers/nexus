@@ -29,6 +29,35 @@
   "bus_fold_keys": ["Command+Shift+E"],
   "quote_style": {"show_marks": false, "outline_width": 3},
   "auto_accounts": true,
+  "attention": {"long_turn_seconds": 120},
+  "notification_quiet_ais": [],
+  "driver_messages": {
+    "home_unreadable": "{cause}",
+    "launcher_setup": "{AI} couldn't start: the Nexus launcher refused {AI}'s setup on the server. Ask your AI to run `nexus_policy check` on the server profile; the details say what it found.",
+    "sign_in_needed": "{AI}'s {harness} account needs signing in. Sign in from the account card in this tab, then send again.",
+    "usage_limit": "{AI}'s {harness} account has used up its included usage. Wait for it to reset, or pick another account with Command-Up or Command-Down.",
+    "rate_limited": "{harness} is rate-limiting {AI} right now. Wait a minute, then send again.",
+    "subscription_required": "{AI}'s {harness} account isn't on a subscription Nexus can use. Sign in with a subscription account, or pick another account with Command-Up or Command-Down.",
+    "conversation_too_long": "{AI}'s {harness} couldn't reload this long conversation; /clear starts a fresh one.",
+    "conversation_not_resumed": "{AI}'s {harness} couldn't find the earlier conversation, so it carries on in a fresh one.",
+    "driver_keeps_failing": "{AI}'s {harness} failed to start several times in a row, so Nexus stopped trying. Your next message tries again; the details say what went wrong.",
+    "server_stopping": "Nexus is restarting, so {AI}'s turn was cut short. Send it again once Nexus is back.",
+    "model_unavailable": "{AI}'s {harness} doesn't offer that model, so it keeps the one it had. /model lists the choices.",
+    "effort_unavailable": "{AI}'s {harness} doesn't offer that effort level, so it keeps the one it had. /effort lists the choices.",
+    "setting_refused": "{harness} didn't recognise that setting, so {AI} keeps the one it had.",
+    "image_not_seen": "{AI} couldn't see the pasted image as a picture and got its file path instead. Paste a smaller image to have it seen.",
+    "version_unsupported": "This version of {harness} can't take {AI}'s instructions. Update {harness} on the server, then send again.",
+    "working_folder": "{AI}'s working folder on the server isn't there, so {AI} can't start. Check the folder in {AI}'s instance settings.",
+    "workspace_limit": "{AI}'s {harness} can't run inside its folder limit on this server. The details say what to install or fix.",
+    "account_setup": "{AI}'s {harness} account files on the server need fixing. The details say which file and what to do.",
+    "startup_arguments": "{AI}'s driver can't start with the line the server's drivers file gives it. The details say what to fix.",
+    "login_unconfirmed": "{harness} couldn't confirm {AI}'s account. Send again; if it keeps failing, sign in again from the account card.",
+    "protocol_mismatch": "Nexus and {AI}'s driver disagreed about a message, so the driver was restarted. Send again; the details help report the bug.",
+    "driver_crashed": "{AI}'s {harness} stopped unexpectedly. Your next message starts it again.",
+    "harness_unresponsive": "{AI}'s {harness} stopped responding. Your next message starts it again.",
+    "turn_failed": "{AI}'s {harness} hit an error and stopped this turn. Send your message again to retry.",
+    "unrecognized": "{AI}'s {harness} reported a problem. The details have what it said."
+  },
   "centered_account_menu": true,
   "hold_on_enter": true,
   "message_card": {
@@ -357,7 +386,10 @@
     "cursor_down_hue": 27,
     "cursor_lost_lightness": 0.42,
     "cursor_lost_chroma": 0,
-    "cursor_lost_hue": 0
+    "cursor_lost_hue": 0,
+    "tab_mark_size": 7,
+    "tab_mark_gap": 6,
+    "notification_interval_seconds": 60
   },
   "ui_colors": {
     "background": "#0c0f13",
@@ -370,7 +402,9 @@
     "clock_ink": "#f3f3f3",
     "connecting_ink": "#ffffff",
     "find_match": "#5c4a12",
-    "find_current": "#c77a1a"
+    "find_current": "#c77a1a",
+    "unread_mark": "#86c5ff",
+    "needs_mark": "#ffa94d"
   },
   "ui_text": {
     "sign_in_action": "Sign in to {account}",
@@ -430,7 +464,15 @@
     "find_count_loading": "{current} of {total}, history still loading",
     "find_none": "No matches",
     "find_previous": "↑",
-    "find_next": "↓"
+    "find_next": "↓",
+    "show_details": "Details",
+    "hide_details": "Hide details",
+    "notification_question_title": "{ai} has a question",
+    "notification_finished_title": "{ai} finished",
+    "notification_failed_title": "{ai} needs you",
+    "notification_question_body": "{ai} asked you something.",
+    "notification_finished_body": "{ai} finished a long turn.",
+    "notification_failed_body": "{ai} ran into a problem."
   },
   "ui_keys": {
     "submit": "Enter",
@@ -454,7 +496,8 @@
     "mobile_full_width_replies": true,
     "foreground_priority": true,
     "notch_aware": true,
-    "performance_recording": true
+    "performance_recording": true,
+    "notifications": true
   },
   "ui_fonts": {
     "ui": "",

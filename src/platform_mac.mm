@@ -1,11 +1,15 @@
 #include "platform.h"
 #include <algorithm>
+#include <mutex>
+#include <utility>
+#include <vector>
 #include <cstdio>
 #include <mach/mach.h>
 #include <mach/task_policy.h>
 #include <pthread/qos.h>
 
 #import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #import <Carbon/Carbon.h>
 #include "overlay.h"
@@ -286,6 +290,114 @@ bool coverScreen(const PrSurface& surface) {
     // AppKit does not hold a borderless window to the work area, so the frame stays the screen's whole frame.
     [window setFrame:screen.frame display:NO];
     return true;
+}
+
+} // namespace nexus
+
+// ---- System notifications (platform.h) ----
+
+namespace {
+std::mutex gNotifyMutex;
+std::vector<std::uint64_t> gNotifyClicks;
+std::function<void()> gNotifyWake;
+bool gNotifyAsked = false;
+}
+
+@interface NexusNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation NexusNotificationDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter*)center
+    didReceiveNotificationResponse:(UNNotificationResponse*)response
+             withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    NSNumber* session = response.notification.request.content.userInfo[@"session"];
+    std::function<void()> wake;
+    {
+        std::lock_guard<std::mutex> hold(gNotifyMutex);
+        if ([session isKindOfClass:[NSNumber class]]) gNotifyClicks.push_back(session.unsignedLongLongValue);
+        wake = gNotifyWake;
+    }
+    if (wake) wake();
+    completionHandler();
+}
+
+// Shown even while nexus is the active app: its window may be hidden, or on another tab.
+- (void)userNotificationCenter:(UNUserNotificationCenter*)center
+       willPresentNotification:(UNNotification*)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    (void)center;
+    (void)notification;
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+                      UNNotificationPresentationOptionSound);
+}
+@end
+
+namespace nexus {
+
+namespace {
+NexusNotificationDelegate* gNotifyDelegate = nil;
+
+UNUserNotificationCenter* notificationCenter() {
+    // The centre refuses a process with no bundle (it throws): a test binary has none.
+    if (NSBundle.mainBundle.bundleIdentifier == nil) return nil;
+    return UNUserNotificationCenter.currentNotificationCenter;
+}
+
+NSString* identifierOf(std::uint64_t session) {
+    return [NSString stringWithFormat:@"nexus-session-%llu", static_cast<unsigned long long>(session)];
+}
+}
+
+void notificationsStart(std::function<void()> wake) {
+    {
+        std::lock_guard<std::mutex> hold(gNotifyMutex);
+        gNotifyWake = std::move(wake);
+    }
+    UNUserNotificationCenter* center = notificationCenter();
+    if (center == nil) return;
+    gNotifyDelegate = [NexusNotificationDelegate new];
+    center.delegate = gNotifyDelegate;
+}
+
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body) {
+    UNUserNotificationCenter* center = notificationCenter();
+    if (center == nil) return;
+    if (!gNotifyAsked) {
+        gNotifyAsked = true;
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                              completionHandler:^(BOOL granted, NSError* error) {
+            if (!granted)
+                std::fprintf(stderr, "nexus: notifications are off for nexus (%s); turn them on in System Settings, "
+                    "Notifications, nexus, or set ui_flags.notifications to false\n",
+                    error ? error.localizedDescription.UTF8String : "not allowed");
+        }];
+    }
+    UNMutableNotificationContent* content = [UNMutableNotificationContent new];
+    NSString* titleText = [NSString stringWithUTF8String:title.c_str()];
+    NSString* bodyText = [NSString stringWithUTF8String:body.c_str()];
+    content.title = titleText != nil ? titleText : @"nexus";
+    content.body = bodyText != nil ? bodyText : @"";
+    content.sound = UNNotificationSound.defaultSound;
+    content.threadIdentifier = identifierOf(session);
+    content.userInfo = @{@"session": @(session)};
+    UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifierOf(session) content:content
+                                                                          trigger:nil];
+    [center addNotificationRequest:request withCompletionHandler:^(NSError* error) {
+        if (error) std::fprintf(stderr, "nexus: a notification was not shown: %s\n", error.localizedDescription.UTF8String);
+    }];
+}
+
+void withdrawNotification(std::uint64_t session) {
+    UNUserNotificationCenter* center = notificationCenter();
+    if (center == nil) return;
+    [center removeDeliveredNotificationsWithIdentifiers:@[identifierOf(session)]];
+    [center removePendingNotificationRequestsWithIdentifiers:@[identifierOf(session)]];
+}
+
+std::vector<std::uint64_t> takeNotificationClicks() {
+    std::lock_guard<std::mutex> hold(gNotifyMutex);
+    return std::exchange(gNotifyClicks, {});
 }
 
 } // namespace nexus

@@ -42,6 +42,7 @@
 #include "link_port.h"
 #include "model.h"
 #include "sync/actions.h"
+#include "sync/attention.h"
 #include "sync/client.h"
 #include "sync/ai_strip.h"
 #include "sync/hub.h"
@@ -325,6 +326,23 @@ struct FrameHost {
     // The images replies name (reply_images.h): the asks that ended taken in, the next asks made, what is not drawn let go.
     void stepImages();
 
+    // Attention (sync/attention.h, docs/ui-configuration.md "Attention"). `attending`: the person can see this window
+    // now (shown, with the keyboard; unset: always), so its selected AI tab's session is the one it views, which it
+    // reports to the server (ActionKind::View) and the server clears. A "needs you" mark the person is not looking at
+    // posts a notification through `notify` (on macOS the system's, main.cpp); a mark read anywhere withdraws it.
+    struct Notice {
+        sync::SessionId session = 0;
+        std::string ai, title, body;
+    };
+    std::function<bool()> attending;
+    std::function<void(const Notice&)> notify;
+    std::function<void(sync::SessionId)> withdrawNotice;
+    // Each frame, after the link's state: the view report, and the notifications. `nowMs`: the window's clock.
+    void stepAttention(std::uint64_t nowMs);
+    // The person clicked a notification of `session`: its AI's tab is selected (the caller shows the window). False
+    // when no tab shows it.
+    bool showSession(sync::SessionId session);
+
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.
     std::string dashboardUrl(const std::string& name) const;
@@ -364,6 +382,10 @@ private:
     };
     std::future<UploadResult> upload_;
     sync::Sessions accountState_;
+    sync::AttentionReporter viewReporter_;
+    sync::AttentionNotifier notifier_;
+    bool attentionChanged_ = true;          // a new state since the notifications were last worked out
+    sync::SessionId attended_ = 0;
     std::map<sync::SessionId, std::uint64_t> accountSelections_; // wait for the exact server result
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;

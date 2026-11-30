@@ -284,6 +284,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
             return counted(action, "no session " + std::to_string(action.session), why, client);
         return setFold(action, *session, why, client);
     }
+    if (action.kind == ActionKind::View)
+        return viewAction(action, why, client);
     if (action.kind >= ActionKind::AddAccount) {
         return accountAction(action, why, client);
     }
@@ -995,8 +997,58 @@ bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::s
     if (!store_.commit(id, changes, std::string(), 0, why)) {
         return false;
     }
+    // What the step said, for attention: a closed reply of the AI's, or an error told in plain words.
+    for (const SessionChange& c : changes) {
+        if (!c.entry || !c.entry->closed) continue;
+        if (c.entry->kind == EntryKind::AI) {
+            attentionEvent(id, AttentionReason::Posted, c.entry->text);
+        } else if (c.entry->kind == EntryKind::Notice && c.entry->detailStart != 0) {
+            attentionEvent(id, AttentionReason::Failed, std::string_view(c.entry->text).substr(0, c.entry->detailStart));
+        }
+    }
     refresh(id);
     return true;
+}
+
+// The window's View (sync/attention.h): what it views now, and that session's mark cleared. A session the server does
+// not hold is refused and counted, and the window then views nothing.
+bool Hub::viewAction(const Action& action, std::string* why, const std::string& client) {
+    if (action.session != 0 && store_.find(action.session) == nullptr) {
+        attention_.view(client, 0);
+        return counted(action, "a view of session " + std::to_string(action.session) + ", which this server does not "
+            "hold", why, client);
+    }
+    if (!count(action, why, client)) {
+        return false;
+    }
+    for (SessionId cleared : attention_.view(client, action.session)) {
+        refresh(cleared);
+    }
+    return true;
+}
+
+void Hub::windowGone(const std::string& client) {
+    attention_.gone(client);
+}
+
+bool Hub::attentionEvent(SessionId id, AttentionReason reason, std::string_view text) {
+    return attention_.event(id, reason, text);
+}
+
+// The AI's last text since the person's last prompt: empty when it said nothing after it.
+std::string Hub::lastReply(SessionId id) const {
+    const StoredSession* stored = store_.find(id);
+    if (stored == nullptr) return {};
+    for (auto it = stored->transcript.rbegin(); it != stored->transcript.rend(); ++it) {
+        if ((*it)->kind == EntryKind::AI) return (*it)->text;
+        if ((*it)->kind == EntryKind::Person || (*it)->kind == EntryKind::Bus) return {};
+    }
+    return {};
+}
+
+// The policy's long turn (server.star decide "long_turn_seconds", config.json attention.long_turn_seconds); 0: none.
+std::uint64_t Hub::longTurnMs() const {
+    return std::uint64_t(policy::longTurnSeconds(application_, bundlePath_())) * 1000;
 }
 
 bool Hub::setOpen(SessionId id, const std::string& text) {
@@ -1802,6 +1854,7 @@ Sessions Hub::historyPage(SessionId id, std::uint64_t epoch, std::uint64_t first
 Sessions Hub::stateFor(const std::string& opener, const std::string& client) const {
     Sessions s = state_;
     if (!client.empty()) s.setNextAction(store_.applied(client) + 1);
+    if (!client.empty()) s.setViewing(attention_.viewing(client));
     s.setDashboards(dashboards_);
     if (opener.empty() || signIns_.offers().empty()) {
         return s;
@@ -2514,6 +2567,23 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     if (was == std::pair{activity, agents}) {
         return false;
     }
+    // A turn's start and its end, for attention: running is Busy or Working, and the end is the return to Idle (a
+    // failure goes Down, and is told by its error's notice instead).
+    const auto running = [](Activity a) { return a == Activity::Busy || a == Activity::Working; };
+    if (!running(was.first) && running(activity)) {
+        turnStart_[id] = attentionClock_ ? attentionClock_() : 0;
+    } else if (running(was.first) && !running(activity)) {
+        const auto start = turnStart_.find(id);
+        const std::uint64_t began = start == turnStart_.end() ? 0 : start->second;
+        if (start != turnStart_.end()) turnStart_.erase(start);
+        if (activity == Activity::Idle) {
+            const std::uint64_t now = attentionClock_ ? attentionClock_() : began;
+            const std::string reply = lastReply(id);
+            const AttentionReason reason = turnEnded(reply, now > began ? now - began : 0,
+                                                     attentionClock_ ? longTurnMs() : 0);
+            if (reason != AttentionReason::Posted) attentionEvent(id, reason, reply);
+        }
+    }
     if (activity == Activity::Idle) {
         activity_.erase(it);
     } else {
@@ -2652,6 +2722,7 @@ void Hub::refresh(SessionId id) {
         if (folds->second.contextEpoch == stored->info.contextEpoch) view.folds = folds->second.table.folds();
         else folds_.erase(folds);
     }
+    view.attention = attention_.mark(id);
     auto fresh = std::make_shared<const SessionView>(std::move(view));
     std::vector<SessionRef> sessions = state_.sessions();
     auto it = std::lower_bound(sessions.begin(), sessions.end(), id,

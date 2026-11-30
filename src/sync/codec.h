@@ -32,6 +32,7 @@ struct EntryChange {
     std::uint64_t offset = 0;
     std::string tail;
     std::uint32_t accountEmailEnd = 0;
+    std::uint32_t detailStart = 0;
 };
 
 // One session of a diff. Unchanged: the state diffed from holds it as it is, and only its id is set. Changed: what it
@@ -50,6 +51,7 @@ struct SessionChange {
     std::uint32_t activeAgents = 0;
     std::optional<std::vector<std::string>> busSenders{};
     std::vector<Fold> folds{};      // schema's tables only (format 4 on); the older formats carry none
+    AttentionMark attention{};
 };
 
 // A sessions diff: every session of the state, in id order, then the open secret requests, then the server's AIs
@@ -65,6 +67,7 @@ struct SessionsChange {
     std::vector<SignInOffer> offers;
     std::uint64_t nextAction = 0;
     std::vector<Dashboard> dashboards;  // the dashboards the server offers, in order (format 4 on; none before)
+    SessionId viewing = 0;              // what the server holds this window to view (format 4 on; none before)
 };
 
 // Formats 1 to 3. A format that lacks a field does not write it (activity before 2, the instance before 2, the

@@ -208,7 +208,7 @@ bool isSecret(ActionKind kind) {
 bool isSignIn(ActionKind kind) {
     return kind == ActionKind::SignOut || kind == ActionKind::SignInClaim ||
         kind == ActionKind::SignInOpened || kind == ActionKind::SignInCallback || kind == ActionKind::SignInCancel ||
-        kind == ActionKind::SignInCode || kind == ActionKind::SetFold;
+        kind == ActionKind::SignInCode || kind == ActionKind::SetFold || kind == ActionKind::View;
 }
 
 // One action in format 3: its kind, then its fields framed by their length (its session, AI, text, account,

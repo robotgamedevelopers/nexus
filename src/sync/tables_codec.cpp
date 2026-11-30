@@ -137,6 +137,12 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
         }
         x->activity = activityOut(s.activity);
         x->active_agents = s.activeAgents;
+        if (s.attention.level != AttentionLevel::None) {
+            x->attention.level = static_cast<wire::Attention>(s.attention.level);
+            x->attention.reason = static_cast<wire::AttentionReason>(s.attention.reason);
+            x->attention.seq = s.attention.seq;
+            putText(b.main, x->attention.text, s.attention.text, scratch);
+        }
         if (s.busSenders) {
             x->bus_senders_known = true;
             for (const auto& name : *s.busSenders) {
@@ -157,6 +163,7 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
             y->closed = e.closed;
             y->offset = e.offset;
             y->account_email_end = e.accountEmailEnd;
+            y->detail_start = e.detailStart;
             putText(b.main, y->tail, e.tail, scratch);
         }
         x->queue_changed = s.queueChanged;
@@ -193,6 +200,7 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
             }
         }
     }
+    d->viewing = change.viewing;
     for (const Dashboard& x : change.dashboards) {
         wire::Dashboard* w = added(wire::SessionsDiffDashboardsAdd(b.main, d->dashboards));
         putText(b.main, w->name, x.name, scratch);
@@ -248,6 +256,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
     *unknown = report.unknown;
     SessionsChange out;
     out.nextAction = d->next_action;
+    out.viewing = d->viewing;
     out.dashboards.reserve(static_cast<std::size_t>(d->dashboards.size()));
     for (const wire::Dashboard& x : d->dashboards) out.dashboards.push_back({textOf(x.name), textOf(x.url)});
     out.sessions.reserve(static_cast<std::size_t>(d->sessions.size()));
@@ -275,6 +284,15 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
                                                       textOf(choice->email)};
             s.activity = activityIn(x.activity);
             s.activeAgents = x.active_agents;
+            // A level or reason this build does not know reads None (schema's rule): no mark, or a mark of no reason.
+            if (x.attention.level == wire::Attention::Unread || x.attention.level == wire::Attention::NeedsYou) {
+                s.attention.level = static_cast<AttentionLevel>(x.attention.level);
+                const auto reason = static_cast<std::uint8_t>(x.attention.reason);
+                s.attention.reason = reason <= static_cast<std::uint8_t>(AttentionReason::Failed)
+                    ? static_cast<AttentionReason>(reason) : AttentionReason::None;
+                s.attention.seq = x.attention.seq;
+                s.attention.text = textOf(x.attention.text);
+            }
             if (x.bus_senders_known) {
                 auto& names = s.busSenders.emplace();
                 names.reserve(static_cast<std::size_t>(x.bus_senders.size()));
@@ -297,7 +315,8 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.keepFrom = x.keep_from;
             s.entries.reserve(static_cast<std::size_t>(x.entries.size()));
             for (const wire::EntryChange& y : x.entries) {
-                s.entries.push_back(EntryChange{kindIn(y.kind), y.closed, y.offset, textOf(y.tail), y.account_email_end});
+                s.entries.push_back(EntryChange{kindIn(y.kind), y.closed, y.offset, textOf(y.tail), y.account_email_end,
+                                                y.detail_start});
             }
             s.queueChanged = x.queue_changed;
             for (const wire::SessionChangeQueueText& q : x.queue) {
