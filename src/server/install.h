@@ -194,6 +194,11 @@ std::unique_ptr<Manager> makeManager(const std::string& serverDir, const std::st
 std::unique_ptr<Os> makeOs();
 std::unique_ptr<Control> makeControl(const std::string& serverDir);
 
+// Install of the placed, tested build `hash` (check done): the real process table, control socket and handover, with
+// `manager` as the service manager (command's is makeManager's; the functional test's is its own process).
+int installPlaced(const std::string& serverDir, const std::string& home, const std::string& hash, Manager& manager,
+                  Result& r, Options options = {});
+
 // `nexus-server install <build-dir|hash> [--evidence <file>]` and `install help`.
 int command(const std::string& serverDir, const std::string& home, const std::vector<std::string>& args, Result& r);
 std::string help();

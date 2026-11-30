@@ -977,6 +977,12 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     }
 #endif
     std::unique_ptr<Manager> manager = makeManager(dir, home);
+    return installPlaced(dir, home, hash, *manager, r);
+}
+
+int installPlaced(const std::string& serverDir, const std::string& home, const std::string& hash, Manager& manager,
+                  Result& r, Options options) {
+    const std::string dir = trimSlash(serverDir);
     std::unique_ptr<Os> os = makeOs();
     std::unique_ptr<Control> control = makeControl(dir);
     Engine* enginePtr = nullptr;
@@ -996,7 +1002,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         err->insert(err->end(), hr.err.begin(), hr.err.end());
         return rc;
     };
-    Engine engine(dir, home, *manager, *os, *control, run);
+    Engine engine(dir, home, manager, *os, *control, run, std::move(options));
     enginePtr = &engine;
     return engine.run(hash, r);
 }

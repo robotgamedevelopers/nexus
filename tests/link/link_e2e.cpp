@@ -61,6 +61,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 
 #include <chrono>
 #include <cstdio>
@@ -71,6 +73,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -86,6 +89,9 @@
 #include "sync/client.h"
 #include "sync/ai_strip.h"
 #include "sync/hub.h"
+#include "server/build_manifest.h"
+#include "server/builds.h"
+#include "server/install.h"
 #include "server/sha256.h"
 #include "sync/mirror.h"
 
@@ -2279,6 +2285,203 @@ int olderServer(const std::string& binary, const std::string& dir) {
     return failures == 0 ? 0 : 1;
 }
 
+
+// ---- install_swap: an install swaps the server under an AI mid-turn, and nothing it ran ends ----
+
+namespace {
+
+// The service manager's job, for the test: this process, whose child the server is. A swap needs no start; a start
+// asked of it is refused and counted, so the run fails if install asks for one.
+struct ThisProcessJob final : server::install::Manager {
+    int starts = 0;
+    std::optional<server::install::Job> find(std::string*) override {
+        return server::install::Job{"test", "this test's process", true, true, ::getpid()};
+    }
+    bool start(std::string* why) override {
+        ++starts;
+        *why = "the test's job starts nothing: a swap needs no start";
+        return false;
+    }
+};
+
+// A build tree of `binary` in `stage`: bin/nexus-server, its formats, and a driver tree told apart by `marker` (so two
+// stages are two builds), with its test evidence beside it. Its hash, or empty.
+std::string stageBuild(const std::string& binary, const std::string& stage, const std::string& marker) {
+    for (const std::string& d : {stage, stage + "/bin", stage + "/drivers"}) {
+        if (::mkdir(d.c_str(), 0755) != 0 && errno != EEXIST) return {};
+    }
+    if (runCommand(Command{"/bin/cp", {binary, stage + "/bin/nexus-server"}, "cp"}, 30).code != 0) return {};
+    const CommandResult formats = runCommand(Command{binary, {"builds", "formats"}, "builds formats"}, 30);
+    if (formats.end != CommandResult::End::Exited || formats.code != 0 ||
+        formats.out.find("format server-swap ") == std::string::npos) {
+        std::fprintf(stderr, "link_e2e: `builds formats` states no server-swap: %s\n", formats.out.c_str());
+        return {};
+    }
+    if (!writeFile(stage + "/formats", formats.out) || !writeFile(stage + "/drivers/marker", marker + "\n")) return {};
+    std::string hash;
+    if (!server::builds::hashTree(stage, &hash).is_ok()) return {};
+    if (!writeFile(stage + ".evidence", server::evidenceText(server::Evidence{hash, "pass", "link_e2e install_swap"})))
+        return {};
+    return hash;
+}
+
+} // namespace
+
+// Two builds of this nexus-server placed under <dir>, the first current and serving as this test's child (this process
+// stands for the service manager's job), with ada on the fake driver and a service (a `sleep`, standing in for the
+// sprint board) under it. A prompt to ada opens a turn that streams for seconds; mid-turn, `install` (installPlaced,
+// with this process as the job) swaps the server to the second build. Then: the same server process; ada's driver the
+// same process, never sent the prompt again, a settings line or "please continue"; the turn's text still coming after
+// the swap and its done arriving; the person's entries in the transcript only the one prompt; the service's helper
+// the same process; and the job never asked to start anything.
+int installSwap(const std::string& binary, const std::string& dir, const std::string& fake) {
+    Server stopper(binary, dir);
+    CHECK(::mkdir(dir.c_str(), 0700) == 0);
+    CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
+    CHECK(::mkdir((dir + "/logs").c_str(), 0700) == 0);
+    const std::string hashA = stageBuild(binary, dir + "/stage-a", "a");
+    const std::string hashB = stageBuild(binary, dir + "/stage-b", "b");
+    CHECK(!hashA.empty() && !hashB.empty() && hashA != hashB);
+    if (failures != 0) return 1;
+    for (const auto& [stage, hash] : {std::pair{dir + "/stage-a", hashA}, std::pair{dir + "/stage-b", hashB}}) {
+        const CommandResult placed = runCommand(Command{binary, {"builds", "place", stage, "--evidence", stage + ".evidence",
+                                                                 "--dir", dir}, "builds place"}, 60);
+        CHECK(placed.code == 0 && placed.out.find("tested") != std::string::npos);
+    }
+    CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
+
+    // ada streams one long answer: 30 words, 150 ms apart.
+    const std::string sent = dir + "/sent";
+    std::string words;
+    for (int i = 1; i <= 30; ++i) words += "w" + std::to_string(i) + " ";
+    CHECK(writeFile(dir + "/ada.script",
+        "option echo-input\n"
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        "send\nrecord-send " + sent + "\nstream 150 \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir + "\n"));
+    const std::string services = dir + "/services.json";
+    CHECK(writeFile(services,
+        "{\"version\": 1, \"services\": [{\"name\": \"board\", \"owner\": \"nexus-server\", \"enabled\": true, "
+        "\"every\": 0, \"argv\": [\"/bin/sleep\", \"600\"], \"cwd\": \"" + dir + "\", \"env\": {\"HOME\": \"" + dir +
+        "/home\", \"PATH\": \"/usr/bin:/bin\"}, \"log\": \"" + dir + "/logs/board.log\"}]}\n"));
+    CHECK(::chmod(services.c_str(), 0600) == 0);
+
+    const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
+    CHECK(pid > 0);
+    CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
+    if (failures != 0) return 1;
+
+    Window w;
+    {
+        link::Bootstrap b = stopper.bootstrap("localhost");
+        b.local = true;
+        b.askRunning = true;
+        b.client = "window-1";
+        b.next = 1;
+        link::Connect connect;
+        std::string why;
+        if (!link::bootstrap(b, runCommand, &connect, &why)) {
+            std::fprintf(stderr, "link_e2e: %s\n", why.c_str());
+            return 1;
+        }
+        w.session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port, 1);
+    }
+    std::vector<Window*> ws{&w};
+    auto adaView = [&]() -> const sync::SessionView* { return w.session->state().find(sid("ada")); };
+    auto adaText = [&] {
+        std::string out;
+        if (const sync::SessionView* v = adaView()) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::AI) out += e->text;
+        }
+        return out;
+    };
+    for (const sync::Action& a : ensures()) w.session->add(a);
+    w.session->add(act(sync::ActionKind::Send, sid("ada"), "go"));
+    // The turn open, a few words in.
+    CHECK(whileProgressing([&] { return adaText().find("w3") != std::string::npos; },
+        [&] { return w.session->stateNum(); }, [&] { step(ws, nullptr, 20); }));
+
+    std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
+    server::install::Processes before;
+    bool known = false;
+    std::string why;
+    CHECK(control->processes(&before, &known, &why));
+    CHECK(before.pid == pid && before.drivers.count(sid("ada")) == 1 && before.services.count("board") == 1);
+    if (failures != 0) return 1;
+    const pid_t driver = before.drivers.at(sid("ada"));
+    const pid_t board = before.services.at("board");
+
+    // The install, on a thread, while the window goes on stepping.
+    ::setenv("HOME", (dir + "/home").c_str(), 1);
+    ThisProcessJob job;
+    server::install::Result result;
+    std::atomic<bool> installed{false};
+    int rc = -1;
+    std::thread installer([&] {
+        rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result);
+        installed = true;
+    });
+    while (!installed) step(ws, nullptr, 20);
+    installer.join();
+    const std::string textAtSwap = adaText();
+    const bool openAtSwap = adaView() != nullptr && adaView()->activity != sync::Activity::Idle;
+    for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
+    for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
+    CHECK(rc == server::install::kExitOk);
+    CHECK(job.starts == 0);
+    bool saidSwapped = false;
+    for (const std::string& line : result.out) saidSwapped = saidSwapped || line.find("swapped in place: 1 drivers and 1 services") == 0;
+    CHECK(saidSwapped);
+
+    // The same process, now of the second build, with the same driver and service.
+    server::ServerSeen seen;
+    CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashB && seen.pid == pid);
+    server::install::Processes after;
+    CHECK(control->processes(&after, &known, &why));
+    CHECK(after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == driver);
+    CHECK(after.services.count("board") == 1 && after.services.at("board") == board);
+    CHECK(::kill(driver, 0) == 0 && ::kill(board, 0) == 0);
+
+    // The turn goes on after the swap and its done arrives: every word, then idle.
+    CHECK(openAtSwap && textAtSwap.find("w30") == std::string::npos);
+    CHECK(whileProgressing([&] {
+        const sync::SessionView* v = adaView();
+        return v != nullptr && adaText().find("w30") != std::string::npos && v->activity == sync::Activity::Idle;
+    }, [&] { return w.session->stateNum(); }, [&] { step(ws, nullptr, 20); }));
+    std::printf("the turn's text at the swap: %zu bytes; at its done: %zu bytes\n", textAtSwap.size(), adaText().size());
+
+    // Sent once; nothing sent after the swap: no prompt again, no settings line, no "please continue".
+    const std::string sentText = readFile(sent);
+    CHECK(count(sentText, "send ") == 1 && count(sentText, "\ngo\n") == 1);
+    CHECK(sentText.find("interrupted") == std::string::npos && sentText.find("continue") == std::string::npos);
+    const std::string log = readFile(dir + "/server.log");
+    const std::size_t swapped = log.find("swapped from " + hashA + ": 1 driver");
+    CHECK(swapped != std::string::npos);
+    if (swapped != std::string::npos) {
+        // The driver echoes each line it reads into this log: the prompt's send, once, before the swap.
+        CHECK(count(log.substr(0, swapped), "\"kind\":\"send\"") == 1);
+        const std::string afterSwap = log.substr(swapped);
+        CHECK(afterSwap.find("\"settings\"") == std::string::npos);
+        CHECK(afterSwap.find("\"kind\":\"send\"") == std::string::npos);
+        CHECK(afterSwap.find("interrupted") == std::string::npos);
+    }
+    // In the transcript, the person's entries are the one prompt.
+    std::vector<std::string> persons;
+    if (const sync::SessionView* v = adaView()) {
+        for (const sync::EntryRef& e : v->entries)
+            if (e->kind == EntryKind::Person) persons.push_back(e->text);
+    }
+    CHECK(persons == std::vector<std::string>{"go"});
+
+    w.session->shutdown();
+    const auto end = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < end && !w.session->shutdownDone()) step(ws, nullptr, 20);
+    std::printf("install_swap: %s\n", failures == 0 ? "ok" : "FAILED");
+    return failures == 0 ? 0 : 1;   // the Server stops the swapped server
+}
+
 int main(int argc, char** argv) {
     if (argc >= 4 && std::strcmp(argv[2], "stop") == 0) {
         int status = 0;
@@ -2319,10 +2522,14 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::strcmp(argv[3], "takeover") == 0) {
         return takeover(argv[1], argv[2]);
     }
+    if (argc == 5 && std::strcmp(argv[3], "install_swap") == 0) {
+        return installSwap(argv[1], argv[2], argv[4]);
+    }
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
-                         "signin <fake claude> [leaky] | private-signin <python> <fixture> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover\n"
+                         "signin <fake claude> [leaky] | private-signin <python> <fixture> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
+                         "       install_swap <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;
 }
