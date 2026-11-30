@@ -10,14 +10,14 @@ BrokenLoad(i, ok) ==
                   IF list[k].id = i /\ list[k].st = "loading"
                       THEN [list[k] EXCEPT !.st = IF ok THEN "ready" ELSE "failed"]
                       ELSE list[k]]
-    /\ UNCHANGED <<next, locked, uploading, delivered, gone>>
+    /\ UNCHANGED <<next, locked, uploading, delivered, gone, sizes>>
 
 BrokenLock ==
     /\ locked' = TRUE
-    /\ UNCHANGED <<list, next, inflight, uploading, delivered, gone>>
+    /\ UNCHANGED <<list, next, inflight, uploading, delivered, gone, sizes>>
 
 BrokenNext ==
-    \/ \E t \in Tabs : Paste(t)
+    \/ \E t \in Tabs, s \in Sizes : Paste(t, s)
     \/ PasteRefused
     \/ \E i \in inflight, ok \in BOOLEAN : BrokenLoad(i, ok)
     \/ \E i \in IdsOf(list) : Remove(i)

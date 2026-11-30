@@ -7,7 +7,7 @@ BrokenUploadFail ==
     /\ uploading # <<>>
     /\ list' = list \o uploading
     /\ uploading' = <<>>
-    /\ UNCHANGED <<next, locked, inflight, delivered, gone>>
+    /\ UNCHANGED <<next, locked, inflight, delivered, gone, sizes>>
 
 BrokenSpec == Init /\ [][NextWith(Paste, Load, Send, BrokenUploadFail)]_vars
 =============================================================================

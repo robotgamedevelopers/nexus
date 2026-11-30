@@ -7,7 +7,7 @@ BrokenSend(t) ==
     /\ uploading = <<>>
     /\ uploading' = Where(list, LAMBDA e : Taken(e, t))
     /\ list' = Where(list, LAMBDA e : e.tab # t)
-    /\ UNCHANGED <<next, locked, inflight, delivered, gone>>
+    /\ UNCHANGED <<next, locked, inflight, delivered, gone, sizes>>
 
 BrokenSpec == Init /\ [][NextWith(Paste, Load, BrokenSend, UploadFail)]_vars
 =============================================================================

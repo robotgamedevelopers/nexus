@@ -515,6 +515,7 @@ void FrameHost::finishUpload() {
     auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
         [&](const auto& b) { return b.tab == result.tab && b.action == 0; });
     if (result.error.empty()) {
+        attachments_.uploaded(result.attachments);     // sent: no longer held for the budget
         view->attachmentLabels[{result.tab, result.action.text}] = result.original;
         // An image sent shows in the person's message, from the window's own copy.
         for (auto& [path, bytes] : result.placed) view->keepSentPicture(result.tab, path, std::move(bytes));
@@ -1693,7 +1694,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     }
 }
 
-std::uint64_t FrameHost::beginAttachment(std::string name) {
+std::uint64_t FrameHost::beginAttachment(std::string name, std::size_t reserve) {
     // Nothing is staged while locked (View::lockScreen): a clipboard file or image read that finishes after the lock
     // starts, before the next frame takes the prompt away, lands nowhere.
     if (view->lockScreen) {
@@ -1714,12 +1715,36 @@ std::uint64_t FrameHost::beginAttachment(std::string name) {
         view->problem = "Cannot attach a file with this filename.";
         return 0;
     }
-    return attachments_.begin(model->tab(model->active()).id, std::move(name));
+    return attachments_.begin(model->tab(model->active()).id, std::move(name), reserve,
+        "Attachments support 128 MiB staged at once: send or remove some first.");
 #endif
 }
 
 void FrameHost::loadAttachment(std::uint64_t id, AttachmentLoad load) {
     if (id == 0) return;
+    if (!attachments_.isLoading(id)) {
+        attachments_.release(id);   // listed failed (over the budget): never read
+        return;
+    }
+    readsWaiting_.emplace_back(id, std::move(load));
+    startReads();
+}
+
+void FrameHost::startReads() {
+    while (reading_ < kAttachmentReaders && !readsWaiting_.empty()) {
+        auto [id, load] = std::move(readsWaiting_.front());
+        readsWaiting_.pop_front();
+        // Removed or cancelled by the lock while it waited: its load ends here, unread.
+        if (!attachments_.isLoading(id)) {
+            attachments_.release(id);
+            continue;
+        }
+        ++reading_;
+        startRead(id, std::move(load));
+    }
+}
+
+void FrameHost::startRead(std::uint64_t id, AttachmentLoad load) {
     auto job = [inbox = inbox_, id, load = std::move(load), wake = uploadWake] {
         LoadedAttachment done{id, {}, {}};
         done.bytes = load(&done.error);
@@ -1738,10 +1763,11 @@ void FrameHost::loadAttachment(std::uint64_t id, AttachmentLoad load) {
 
 void FrameHost::failAttachment(std::uint64_t id, std::string why) {
     if (!view->lockScreen) attachments_.fail(id, std::move(why));
+    else attachments_.release(id);
 }
 
 bool FrameHost::stageFile(std::string name, std::string bytes) {
-    const auto id = beginAttachment(std::move(name));
+    const auto id = beginAttachment(std::move(name), bytes.size());
     if (id == 0) return false;
     loadAttachment(id, [held = std::make_shared<std::string>(std::move(bytes))](std::string*) {
         return std::move(*held);
@@ -1766,14 +1792,15 @@ void FrameHost::pollAttachments() {
         done.swap(inbox_->done);
     }
     for (auto& d : done) {
+        if (reading_ > 0) --reading_;
+        // Each finish and fail ends the load's reservation (PromptAttachments), its attachment still listed or not.
         if (!d.error.empty()) {
             attachments_.fail(d.id, std::move(d.error));
-        } else if (attachments_.bytesHeld() + d.bytes.size() > kMaxAttachmentsHeld) {
-            attachments_.fail(d.id, "Attachments support 128 MiB staged at once: send or remove some first.");
         } else {
             attachments_.finish(d.id, std::make_shared<const std::string>(std::move(d.bytes)));
         }
     }
+    startReads();
     attachments_.dropTabsNotIn([&](std::size_t tab) {
         for (std::size_t i = 0; i < model->tab_count(); ++i)
             if (model->tab(i).id == tab) return true;

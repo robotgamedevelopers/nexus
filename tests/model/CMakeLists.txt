@@ -693,7 +693,8 @@ endforeach()
 
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness
 # per property (a send that takes a loading attachment, one that drops it instead of carrying it over, a load that
-# stages while locked, an upload put back out of paste order), code traces, and faulty traces rejected.
+# stages while locked, an upload put back out of paste order, a budget checked only as loads end), code traces, and
+# faulty traces rejected.
 tlc_test(tlc_prompt_attachments_spec PromptAttachments PromptAttachments.cfg pass)
 tlc_test(tlc_prompt_attachments_witness_sends_loading WPromptAttachmentsSendsLoading
          witnesses/WPromptAttachmentsSendsLoading.cfg invariant PROPERTY OnlyReadySent)
@@ -703,6 +704,8 @@ tlc_test(tlc_prompt_attachments_witness_stages_locked WPromptAttachmentsStagesLo
          witnesses/WPromptAttachmentsStagesLocked.cfg action PROPERTY StagesOnlyUnlocked)
 tlc_test(tlc_prompt_attachments_witness_restores_last WPromptAttachmentsRestoresLast
          witnesses/WPromptAttachmentsRestoresLast.cfg invariant PROPERTY InPasteOrder)
+tlc_test(tlc_prompt_attachments_witness_budget_at_end WPromptAttachmentsBudgetAtEnd
+         witnesses/WPromptAttachmentsBudgetAtEnd.cfg invariant PROPERTY WithinBudget)
 foreach(seed 1 2 3)
     tlc_test(tlc_prompt_attachments_trace_seed_${seed} PromptAttachmentsTrace PromptAttachmentsTrace.cfg pass ATTACHWALK
              SEED ${seed} STEPS 1000)

@@ -17,6 +17,7 @@
 #include <future>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -206,6 +207,8 @@ bool resetsIdle(const PrAppEvent& e);
 
 inline constexpr size_t kMaxAttachmentBytes = 32 * 1024 * 1024;
 inline constexpr size_t kMaxAttachmentsHeld = 4 * kMaxAttachmentBytes;
+// The attachment reads that run at once (FrameHost::loadAttachment); the rest wait their turn, in paste order.
+inline constexpr size_t kAttachmentReaders = 4;
 
 // A load of an attachment's bytes, run off the frame thread (FrameHost::loadAttachment): the bytes, or empty with
 // `error` set to what went wrong and what to do.
@@ -225,9 +228,12 @@ struct FrameHost {
     //
     // beginAttachment lists a loading attachment named `name` in the active tab and returns its id, or 0, the problem
     // line saying why, when nothing may be staged: the window locked, no prompt to attach to, the secret dialog up, a
-    // name that cannot be a file's, or a build that cannot upload. loadAttachment runs `load` through
-    // attachmentLoader and hands its result to the frame; failAttachment ends a load that could not start.
-    std::uint64_t beginAttachment(std::string name);
+    // name that cannot be a file's, or a build that cannot upload. `reserve` is the most its load can bring (its file's
+    // size, or 32 MiB when that is not known): the 128 MiB budget counts it from here, and an attachment that would go
+    // past it is listed failed at once (PromptAttachments::begin). loadAttachment queues `load`, to run through
+    // attachmentLoader when one of the kAttachmentReaders is free, and hands its result to the frame; failAttachment
+    // ends a load that could not start.
+    std::uint64_t beginAttachment(std::string name, std::size_t reserve = kMaxAttachmentBytes);
     void loadAttachment(std::uint64_t id, AttachmentLoad load);
     void failAttachment(std::uint64_t id, std::string why);
     // The bytes already in hand (a clipboard file, a large text): begin, then a load that only checks them.
@@ -371,7 +377,12 @@ private:
     PrVec2 tapDown_{};
     PrLayoutNode pressedControl_ = kPrLayoutNodeNone;  // the transcript control (View::controls) a press began on
     std::size_t tapTab_ = ~std::size_t(0);      // the active tab's id when the prompt was dismissed
-    PromptAttachments attachments_;
+    PromptAttachments attachments_{kMaxAttachmentsHeld};
+    // The loads waiting for a reader, in paste order, and how many run (at most kAttachmentReaders).
+    std::deque<std::pair<std::uint64_t, AttachmentLoad>> readsWaiting_;
+    std::size_t reading_ = 0;
+    void startReads();
+    void startRead(std::uint64_t id, AttachmentLoad load);
     struct LoadedAttachment {
         std::uint64_t id;
         std::string bytes, error;

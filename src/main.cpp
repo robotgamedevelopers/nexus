@@ -537,9 +537,11 @@ void filesRead(void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t co
     }
     for (uint32_t i = 0; i < count; ++i) {
         const std::string name(files[i].name.data, files[i].name.size);
-        const auto id = r->app.host.beginAttachment(name);
+        const bool refused = files[i].directory || files[i].size > kMaxAttachmentBytes;
+        // Its reservation in the 128 MiB budget is its size (nothing for one refused for its size).
+        const auto id = r->app.host.beginAttachment(name, refused ? 0 : std::size_t(files[i].size));
         if (id == 0) continue;
-        if (files[i].directory || files[i].size > kMaxAttachmentBytes)
+        if (refused)
             r->app.host.failAttachment(id, words.clipboard_size);
         else if (files[i].path.size)
             r->app.host.loadAttachment(id, readPath(std::string(files[i].path.data, files[i].path.size), files[i].size,

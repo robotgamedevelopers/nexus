@@ -39,15 +39,17 @@ using nexus::PromptAttachments;
 enum class Fault { None, SendsLoading, Drops, Locked };
 
 // The attachments under test, with a fault laid over the real ones when one is asked for.
+constexpr std::size_t kBudget = 6;
+
 struct Under {
-    PromptAttachments real;
+    PromptAttachments real{kBudget};
     Fault fault = Fault::None;
     bool fakeLocked = false;    // --faulty-locked: the lock as the faulty code keeps it, the real one never locked
 
     bool locked() const { return fault == Fault::Locked ? fakeLocked : real.locked(); }
-    std::uint64_t begin(std::size_t tab) {
+    std::uint64_t begin(std::size_t tab, std::size_t size) {
         if (fault == Fault::Locked && fakeLocked) return 0;
-        return real.begin(tab, "pasted.txt");
+        return real.begin(tab, "pasted.txt", size, "over the budget");
     }
     void lock() {
         if (fault == Fault::Locked) fakeLocked = true;
@@ -106,11 +108,12 @@ std::string entries(const std::vector<Attachment>& list) {
 }
 
 std::string record(const char* op, std::size_t tab, std::uint64_t id, bool ok, const Under& under,
-                   const std::vector<Attachment>& uploading, const std::vector<Attachment>& delivered) {
+                   const std::vector<Attachment>& uploading, const std::vector<Attachment>& delivered,
+                   std::size_t size = 0) {
     std::vector<const Attachment*> list;
     for (const auto& a : under.real.all()) list.push_back(&a);
     return std::string("[op |-> \"") + op + "\", tab |-> " + std::to_string(tab) + ", id |-> " + std::to_string(id) +
-        ", ok |-> " + (ok ? "TRUE" : "FALSE") + ", list |-> " + entries(list) + ", locked |-> " +
+        ", size |-> " + std::to_string(size) + ", ok |-> " + (ok ? "TRUE" : "FALSE") + ", list |-> " + entries(list) + ", locked |-> " +
         (under.locked() ? "TRUE" : "FALSE") + ", uploading |-> " + entries(uploading) + ", delivered |-> " +
         entries(delivered) + "]";
 }
@@ -120,20 +123,26 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
     Under under;
     under.fault = fault;
     std::vector<std::uint64_t> inflight;        // loads running, in no order
+    std::vector<std::size_t> sizeOf{0};         // each paste's size, by id
     std::vector<Attachment> uploading, delivered;
     std::vector<std::string> records{record("init", 0, 0, false, under, uploading, delivered)};
-    std::size_t carried = 0, dropped = 0, cancelled = 0, restored = 0, readyLoads = 0;
+    std::size_t carried = 0, dropped = 0, cancelled = 0, restored = 0, readyLoads = 0, overBudget = 0;
     while (records.size() <= steps) {
         switch (rng.below(16)) {
         case 0: case 1: case 2: case 3: {
             const std::size_t tab = 1 + rng.below(2);
-            const auto id = under.begin(tab);
+            const std::size_t size = 1 + rng.below(3);
+            const auto id = under.begin(tab, size);
             if (id == 0) {
                 records.push_back(record("refused", tab, 0, false, under, uploading, delivered));
                 break;
             }
-            inflight.push_back(id);
-            records.push_back(record("paste", tab, id, false, under, uploading, delivered));
+            sizeOf.resize(id + 1);
+            sizeOf[id] = size;
+            // Over the budget: listed failed at once, and no load runs (FrameHost never queues it).
+            if (under.real.isLoading(id)) inflight.push_back(id);
+            else ++overBudget;
+            records.push_back(record("paste", tab, id, false, under, uploading, delivered, size));
             break;
         }
         case 4: case 5: case 6: case 7: {
@@ -142,7 +151,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
             const auto id = inflight[at];
             inflight.erase(inflight.begin() + static_cast<std::ptrdiff_t>(at));
             const bool ok = rng.below(4) != 0;
-            const bool heard = ok ? under.real.finish(id, std::make_shared<const std::string>("bytes"))
+            const bool heard = ok ? under.real.finish(id, std::make_shared<const std::string>(sizeOf[id], 'b'))
                                   : under.real.fail(id, "the read failed");
             if (heard && ok) ++readyLoads;
             if (!heard) ++dropped;
@@ -178,6 +187,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
         }
         case 14: {
             if (uploading.empty()) break;
+            under.real.uploaded(uploading);
             delivered.insert(delivered.end(), uploading.begin(), uploading.end());
             uploading.clear();
             records.push_back(record("uploadok", 0, 0, false, under, uploading, delivered));
@@ -208,14 +218,16 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, const char* path)
     }
     // A walk that never carried a loading attachment over a send, never dropped a late load, never cancelled one by
     // the lock or never put a failed upload back checks too little.
-    if (fault == Fault::None && (carried == 0 || dropped == 0 || cancelled == 0 || restored == 0 || readyLoads == 0)) {
+    if (fault == Fault::None && (carried == 0 || dropped == 0 || cancelled == 0 || restored == 0 || readyLoads == 0 ||
+                                 overBudget == 0)) {
         std::fprintf(stderr, "attachments_walk: seed %llu reached too little (carried %zu, dropped loads %zu, "
-            "cancelled %zu, restored %zu, ready loads %zu): use more steps\n", static_cast<unsigned long long>(seed),
-            carried, dropped, cancelled, restored, readyLoads);
+            "cancelled %zu, restored %zu, ready loads %zu, over the budget %zu): use more steps\n",
+            static_cast<unsigned long long>(seed), carried, dropped, cancelled, restored, readyLoads, overBudget);
         return 1;
     }
     std::printf("attachments_walk: %zu steps; carried %zu, dropped loads %zu, cancelled %zu, restored %zu, ready "
-        "loads %zu\n", records.size() - 1, carried, dropped, cancelled, restored, readyLoads);
+        "loads %zu, over the budget %zu\n", records.size() - 1, carried, dropped, cancelled, restored, readyLoads,
+        overBudget);
     return 0;
 }
 
