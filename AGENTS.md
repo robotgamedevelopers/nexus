@@ -331,6 +331,8 @@ Tabs
 - Dashboard polling and local rendering continue on its worker while another tab is selected or the overlay is
   hidden. Tab selection and overlay reveal prepare the latest local frame, never reload or wait for a network
   response. `ui_flags.dashboard_background_updates` permits a fork to suspend hidden polling.
+- The header strip is 80.8 points (`tab_style.height`, six less than 86.8; `style::kStripHeight`); the tab pills keep their 45.5-point height, the clock stays centred on the tab labels and the notch lanes are unchanged (`window_functional_compact_header`, `stock_window_unit`).
+
 - The history viewport uses the outer canvas's full opacity without a second opaque backing; the clock matches regular-weight tab text size.
 
 - Command–Shift–Left/Right extends the prompt selection to the start/end of the whole prompt, including multiple lines. The fork owns these bindings through `prompt_selection_shortcuts`; tab reordering uses Command–Shift–PageUp/PageDown.

@@ -6466,6 +6466,100 @@ void notchAwareHeader() {
     CHECK(h.bounds(h.view.tabNodes.front()).top < 38);
 }
 
+// The compact header (t-compact-header): the strip is six points shorter than it was (3.1 u = 86.8 points, now 80.8),
+// the tabs' own pills keep their height, the clock stays centred on the tab labels, the notch is still avoided, and
+// nothing about the header changes from one still frame to the next. Plant: put the strip back to 3.1 u, or give the
+// pills the strip's trim, or move the clock off the row's centre, or let the lane overlap the housing.
+void compactHeader() {
+    constexpr float kOld = 3.1f * 28, kNow = kOld - 6, kBorder = 1, kDivider = 2, kPill = 1.75f * 26;
+    const std::string clockText = "Fri 27 Nov 10:45 AM";
+    const auto middle = [](const PrRect& r) { return (r.top + r.bottom) / 2; };
+    {
+        Harness h(aisNamed(3), true, true);
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+        h.frame(); h.frame();
+        CHECK(near(h.look.tabs.height, kNow));
+        CHECK(near(h.view.headerHeight, kNow + kBorder + kDivider));
+        CHECK(near(h.view.headerHeight, kOld + kBorder + kDivider - 6));
+        // The pills are as tall as before, and sit in the middle of the shorter strip.
+        for (const auto tab : h.view.tabNodes) {
+            CHECK(near(h.height(tab), kPill));
+            CHECK(std::abs(middle(h.bounds(tab)) - (kNow + kBorder) / 2) < 1.5f);
+        }
+        // A press at each corner of a pill (inside it) and at its centre selects it: the hit target is unchanged.
+        for (std::size_t i = 0; i < h.view.tabNodes.size(); ++i) {
+            const PrRect b = h.bounds(h.view.tabNodes[i]);
+            for (const PrVec2 at : {PrVec2{b.left + 2, b.top + 2}, PrVec2{b.right - 2, b.bottom - 2},
+                                    PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2}}) {
+                h.model.select_tab(i == 0 ? 1 : 0);
+                h.frame(); h.frame();
+                h.pointer(PrAppEventKind_PointerDown, at);
+                h.pointer(PrAppEventKind_PointerUp, at);
+                h.frame();
+                CHECK(h.model.active() == i);
+            }
+        }
+        // The clock is centred on the tab labels.
+        const auto clock = h.findText(h.window(), clockText);
+        CHECK(clock != kPrLayoutNodeNone);
+        const auto label = h.findText(h.window(), h.labels().at(0));
+        CHECK(label != kPrLayoutNodeNone);
+        if (clock != kPrLayoutNodeNone && label != kPrLayoutNodeNone)
+            CHECK(std::abs(middle(h.bounds(clock)) - middle(h.bounds(label))) < 2.0f);
+        // Still frames: 240 frames with no input change no position and no height.
+        const auto snapshot = [&] {
+            std::vector<float> out{h.view.headerHeight};
+            for (const auto tab : h.view.tabNodes) {
+                const PrRect b = h.bounds(tab);
+                out.insert(out.end(), {b.left, b.top, b.right, b.bottom});
+            }
+            const PrRect c = h.bounds(h.findText(h.window(), clockText));
+            out.insert(out.end(), {c.left, c.top, c.right, c.bottom});
+            return out;
+        };
+        const auto first = snapshot();
+        int changed = 0;
+        for (int i = 0; i < 240; ++i) { h.frame(); changed += snapshot() != first; }
+        CHECK(changed == 0);
+    }
+    {
+        // A notched display, the housing between the lanes: the tabs and the clock keep to their sides and the header
+        // is no shorter than the housing; a housing taller than the strip lengthens the header, not the tabs.
+        Harness h(aisNamed(18), true, true);
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+        h.view.headerNotch = {440, 0, 560, 38};
+        h.frame(); h.frame();
+        CHECK(near(h.view.headerHeight, kNow + kBorder + kDivider));
+        CHECK(h.view.headerTabs != kPrLayoutNodeNone);
+        CHECK(h.bounds(h.view.headerTabs).right <= 428 + 1);
+        const auto clock = h.findText(h.window(), clockText);
+        CHECK(clock != kPrLayoutNodeNone && h.bounds(clock).left >= 572 - 1);
+        CHECK(near(h.height(h.view.tabNodes.front()), kPill));
+        h.view.headerNotch = {440, 0, 560, 100};
+        h.frame(); h.frame();
+        CHECK(near(h.view.headerHeight, 100 + kDivider));
+        CHECK(h.bounds(h.view.headerTabs).right <= 428 + 1);
+        // Too narrow for lanes: the header goes below the housing, six points shorter than it would have.
+        h.extent = h.view.extent = {600, 780};
+        h.view.headerNotch = {240, 0, 360, 38};
+        h.frame(); h.frame();
+        CHECK(near(h.view.headerHeight, 38 + kNow + kBorder + kDivider));
+        CHECK(h.bounds(h.view.headerTabs).top >= 38 - 1);
+        CHECK(h.bounds(h.findText(h.window(), clockText)).top >= 38 - 1);
+    }
+    {
+        // Larger text: the strip scales with it and the pills with their own height.
+        Harness h(aisNamed(3), true, true);
+        h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
+        h.larger(); h.larger(); h.larger();
+        h.frame(); h.frame();
+        const float k = h.look.ui.scale(h.look.textSteps);
+        CHECK(k > 1);
+        CHECK(near(h.view.headerHeight, kNow * k + kBorder + kDivider));
+        CHECK(near(h.height(h.view.tabNodes.front()), kPill * k));
+    }
+}
+
 void idlePulseAndConfiguration(const char* active, const char* disabled) {
     Harness h({AIInfo{"test", "m1"}}, true);
     CHECK(h.look.transcriptStyle.glyphPeak == 1);
@@ -6665,6 +6759,7 @@ int main(int argc, char** argv) {
         headerSeparatorIsOneUniformLine(argc == 3 ? argv[2] : nullptr);
         return failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--compact-header") { compactHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }
