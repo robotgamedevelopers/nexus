@@ -2,16 +2,15 @@
 from .tool_helper import call as call_helper
 
 NAME = "nexus_sprint"
-# nova-sprint's verbs an AI runs as a worker or coordinator; tools/sprint/main.go is the authority and refuses others.
-VERBS = ["next", "check", "up", "hook", "wake", "unhook", "help", "version", "take", "finish", "read", "report",
-         "release", "beat", "show", "queue", "stream add", "stream set", "stream remove", "add", "judge", "land", "hold",
-         "unhold", "retire", "priority", "drop", "relink", "replace", "policy set", "policy activate", "policy show",
-         "policy check", "stop", "start", "stats reset", "identity", "backup", "restore", "clear"]
+# A nova-sprint verb: one to three lowercase words, as `nova-sprint help` lists them, never the server's service verbs
+# (run, worker, dash). tools/sprint/main.go is the authority; nova-sprint refuses a verb it does not know, so a verb it
+# adds needs no change here.
+VERB = r"^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
 TOOL = {
     "name": NAME,
-    "description": "Run a nova-sprint verb as yourself: action is the verb (as `nova-sprint help` lists it, e.g. take, finish, next, land, \"stream add\"), args the rest of its command line without --as (Nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. If your bus hook started again it hooks you in first and says so. A file argument (a brief, a policy) is an absolute path on this host. stdin is the bus message for wake.",
+    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (Nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. If your bus hook started again it hooks you in first and says so. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. stdin is the bus message for wake.",
     "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
-        "action": {"type": "string", "enum": VERBS},
+        "action": {"type": "string", "pattern": VERB},
         "args": {"type": "array", "maxItems": 256, "items": {"type": "string"}, "description": "The verb's arguments and flags, as nova-sprint help <verb> shows them, without --as"},
         "stdin": {"type": "string", "description": "The bus message for wake"},
     }},
@@ -19,5 +18,6 @@ TOOL = {
 
 
 def call(context, arguments):
+    """context: the helper, then nexus-sprint's own context from the driver: [--admin] <AI> <services.json> [<dir>]."""
     helper, *binding = context
     return call_helper(helper, arguments, *binding)

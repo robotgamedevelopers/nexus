@@ -859,7 +859,9 @@ async def serve(args, reader=None):
                 if sprint is None and services is None:
                     args.sprint = None
                 elif principal and all(isinstance(p, str) and os.path.isabs(p) for p in (sprint, services)):
-                    args.sprint = (sprint, principal, services)
+                    # nexus-sprint's context: [--admin] <AI> <services.json> [<the AI's directory>] (tools/sprint).
+                    args.sprint = (sprint, *(["--admin"] if args.no_sandbox else []), principal, services,
+                                   *([os.path.abspath(args.cwd)] if args.cwd else []))
                 else:
                     raise ValueError("Invalid sprint binding")
                 for name in ("toolkit", "sandbox", "nova"):

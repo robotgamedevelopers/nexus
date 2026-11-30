@@ -1073,7 +1073,7 @@ export class Driver {
                     this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
                     this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext, project: this.args.cwd} : undefined;
-                    this.sprint = m.sprint && m.sprintServices && m.toolPrincipal ? {helper: m.sprint, principal: m.toolPrincipal, services: m.sprintServices} : undefined;
+                    this.sprint = m.sprint && m.sprintServices && m.toolPrincipal ? {helper: m.sprint, principal: m.toolPrincipal, services: m.sprintServices, project: this.args.cwd, ...(this.args.noSandbox ? {admin: true} : {})} : undefined;
                     this.toolkit = m.toolkit;
                     const fleet = [...(this.args.noSandbox ? ['--admin'] : []), ...(m.fleetStore && m.toolPrincipal ? [m.fleetStore, m.toolPrincipal] : [])];
                     this.nova = m.nova ? {helper: m.nova, ...(m.sandbox ? {sandbox: m.sandbox} : {}), ...(fleet.length ? {fleet} : {})} : undefined;

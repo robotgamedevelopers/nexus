@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +59,7 @@ func (f *fake) run(_ context.Context, argv, env []string, dir string, stdin []by
 
 func callWith(t *testing.T, f *fake, ai, body string) (result, error) {
 	t.Helper()
-	return call(context.Background(), ai, strings.NewReader(body), testLauncher(t), f.run)
+	return call(context.Background(), caller{Name: ai}, strings.NewReader(body), testLauncher(t), f.run)
 }
 
 func TestLauncherIsTheSprintRunService(t *testing.T) {
@@ -135,7 +137,7 @@ func TestStdinGoesToWake(t *testing.T) {
 
 func TestRefusalsBeforeAnyRun(t *testing.T) {
 	for _, body := range []string{
-		`{"action":"run"}`, `{"action":"worker"}`, `{"action":"dash"}`, `{"action":"rm"}`,
+		`{"action":"run"}`, `{"action":"worker"}`, `{"action":"dash"}`, `{"action":"rm -rf"}`,
 		`{"action":"take","args":["c1@1","--as","rowan"]}`,
 		`{"action":"take","args":["--as=rowan"]}`,
 		`{"action":"show","args":["--internal-store-setup"]}`,
@@ -208,5 +210,164 @@ func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 	f = &fake{answers: []result{refused}}
 	if _, _ = callWith(t, f, "stella", `{"action":"hook","args":["--role","worker"]}`); len(f.calls) != 1 {
 		t.Fatalf("hook retried: %d runs", len(f.calls))
+	}
+}
+
+// callAs is one call by c, whose directory and admin mark are the driver's.
+func callAs(t *testing.T, f *fake, c caller, body string) (result, error) {
+	t.Helper()
+	return call(context.Background(), c, strings.NewReader(body), testLauncher(t), f.run)
+}
+
+// No spelling of the acting-name flag, and no `--` that would turn the helper's own trailing --as into a positional
+// argument, reaches nova-sprint.
+func TestEveryActingNameSpellingIsRefused(t *testing.T) {
+	for _, args := range []string{
+		`["c1@1","-as","rowan"]`, `["c1@1","-as=rowan"]`, `["c1@1","--AS","rowan"]`, `["c1@1","---as","rowan"]`,
+		`["c1@1","-As=rowan"]`, `["c1@1","--"]`, `["--","--as","rowan"]`,
+	} {
+		f := &fake{}
+		if _, err := callWith(t, f, "stella", `{"action":"take","args":`+args+`}`); err == nil || len(f.calls) != 0 {
+			t.Fatalf("%s: err %v, %d runs", args, err, len(f.calls))
+		}
+	}
+	// A word that only starts with "as" is an argument like any other.
+	f := &fake{}
+	if _, err := callWith(t, f, "stella", `{"action":"hold","args":["r1","--reason","as asked"]}`); err != nil || len(f.calls) != 1 {
+		t.Fatalf("a reason starting with as: %v", err)
+	}
+}
+
+// A verb is any one to three lowercase words nova-sprint documents (it refuses one it does not know); the services
+// and nova-sprint's internal modes are refused here.
+func TestNewVerbsPassWithoutAChangeHere(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		tail []string
+	}{
+		{`{"action":"work add","args":["--title","x"]}`, []string{"work", "add", "--title", "x", "--as", "stella"}},
+		{`{"action":"work done","args":["w1"]}`, []string{"work", "done", "w1", "--as", "stella"}},
+		{`{"action":"friend set","args":["kim","--width","2"]}`, []string{"friend", "set", "kim", "--width", "2", "--as", "stella"}},
+	} {
+		f := &fake{}
+		if _, err := callWith(t, f, "stella", c.body); err != nil || len(f.calls) != 1 {
+			t.Fatalf("%s: %v", c.body, err)
+		}
+		if got := f.calls[0].argv[len(f.calls[0].argv)-len(c.tail):]; !slices.Equal(got, c.tail) {
+			t.Fatalf("%s: argv %q", c.body, f.calls[0].argv)
+		}
+	}
+	for _, body := range []string{
+		`{"action":"run"}`, `{"action":"worker","args":["--as","x"]}`, `{"action":"dash"}`, `{"action":"Take"}`,
+		`{"action":"take --as"}`, `{"action":"a b c d"}`, `{"action":""}`, `{"action":"work  add"}`, `{"action":"--internal-x"}`,
+	} {
+		f := &fake{}
+		if _, err := callWith(t, f, "stella", body); err == nil || len(f.calls) != 0 {
+			t.Fatalf("%s: err %v, %d runs", body, err, len(f.calls))
+		}
+	}
+}
+
+// A host path an argument names is the caller's own: inside its directory, a link resolved first, a relative path
+// taken from its directory. The admin, whose driver runs with no sandbox, names any path, as before.
+func TestPathArgumentsStayInTheCallersDirectory(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "emma")
+	outside := filepath.Join(home, "outside")
+	for _, d := range []string{project, outside, filepath.Join(project, "briefs")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(project, "briefs", "c1.md"), filepath.Join(project, "p.star"), filepath.Join(outside, "x")} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(project, "link")); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(project)
+	emma := caller{Name: "emma", Project: project}
+
+	// What the coordinator does today, from its own directory: briefs, a policy file, a backup, a local stream.
+	for _, c := range []struct {
+		body string
+		want []string
+	}{
+		{`{"action":"add","args":["--stream","s","--brief-file","` + project + `/briefs/c1.md"]}`, []string{"add", "--stream", "s", "--brief-file", real + "/briefs/c1.md"}},
+		{`{"action":"add","args":["--stream","s","--brief-file","briefs/c1.md","p.star"]}`, []string{"add", "--stream", "s", "--brief-file", real + "/briefs/c1.md", real + "/p.star"}},
+		{`{"action":"add","args":["--stream","s","--brief-file=briefs/c1.md"]}`, []string{"add", "--stream", "s", "--brief-file=" + real + "/briefs/c1.md"}},
+		{`{"action":"policy set","args":["p.star","--reason","/etc is not a path here"]}`, []string{"policy", "set", real + "/p.star", "--reason", "/etc is not a path here"}},
+		{`{"action":"policy check","args":["4"]}`, []string{"policy", "check", "4"}},
+		{`{"action":"policy check","args":["./p.star"]}`, []string{"policy", "check", real + "/p.star"}},
+		{`{"action":"backup","args":["--out","` + project + `"]}`, []string{"backup", "--out", real}},
+		{`{"action":"restore","args":["` + project + `/new.dump"]}`, []string{"restore", real + "/new.dump"}},
+		{`{"action":"stream add","args":["s","--repo","o/r","--gate","/usr/bin/make test"]}`, []string{"stream", "add", "s", "--repo", "o/r", "--gate", "/usr/bin/make test"}},
+		{`{"action":"stream add","args":["s","--repo","file://` + project + `/briefs"]}`, []string{"stream", "add", "s", "--repo", "file://" + real + "/briefs"}},
+		{`{"action":"hold","args":["kim","--reason","x"]}`, []string{"hold", "kim", "--reason", "x"}},
+	} {
+		f := &fake{}
+		if _, err := callAs(t, f, emma, c.body); err != nil || len(f.calls) != 1 {
+			t.Fatalf("%s: %v", c.body, err)
+		}
+		want := append(c.want, "--as", "emma")
+		if got := f.calls[0].argv[len(f.calls[0].argv)-len(want):]; !slices.Equal(got, want) {
+			t.Fatalf("%s:\n got %q\nwant %q", c.body, got, want)
+		}
+	}
+
+	// Anywhere else on the host is refused before anything runs.
+	for _, body := range []string{
+		`{"action":"add","args":["--stream","s","--brief-file","` + outside + `/x"]}`,
+		`{"action":"add","args":["--stream","s","--brief-file","../outside/x"]}`,
+		`{"action":"add","args":["--stream","s","--brief-file","link/x"]}`,
+		`{"action":"add","args":["--stream","s","--brief-file","briefs/c1.md","/etc/hosts"]}`,
+		`{"action":"add","args":["--stream","s","--brief-file=/etc/hosts"]}`,
+		`{"action":"policy set","args":["/etc/hosts","--reason","x"]}`,
+		`{"action":"policy check","args":["../outside/x"]}`,
+		`{"action":"backup","args":["--out","/tmp"]}`,
+		`{"action":"backup","args":["--out=` + outside + `"]}`,
+		`{"action":"restore","args":["` + outside + `/x"]}`,
+		`{"action":"restore","args":["~/x.dump"]}`,
+		`{"action":"stream add","args":["s","--repo","/etc"]}`,
+		`{"action":"stream add","args":["s","--repo","file:///etc"]}`,
+		`{"action":"work add","args":["--file","/etc/hosts"]}`,
+	} {
+		f := &fake{}
+		if _, err := callAs(t, f, emma, body); err == nil || len(f.calls) != 0 {
+			t.Fatalf("%s: err %v, %d runs", body, err, len(f.calls))
+		}
+	}
+	// A caller whose directory the driver did not give names no path at all.
+	if _, err := callAs(t, &fake{}, caller{Name: "emma"}, `{"action":"policy set","args":["/x/p.star","--reason","x"]}`); err == nil {
+		t.Fatal("a path with no directory known was not refused")
+	}
+	// The admin's paths go as given.
+	f := &fake{}
+	admin := caller{Name: "rowan", Project: project, Admin: true}
+	if _, err := callAs(t, f, admin, `{"action":"backup","args":["--out","/tmp"]}`); err != nil || !slices.Contains(f.calls[0].argv, "/tmp") {
+		t.Fatalf("admin: %v %q", err, f.calls)
+	}
+}
+
+func TestContextArguments(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want caller
+		ok   bool
+	}{
+		{[]string{"stella", "/s.json"}, caller{Name: "stella"}, true},
+		{[]string{"stella", "/s.json", "/w/stella"}, caller{Name: "stella", Project: "/w/stella"}, true},
+		{[]string{"--admin", "rowan", "/s.json", "/w/rowan"}, caller{Name: "rowan", Project: "/w/rowan", Admin: true}, true},
+		{[]string{"stella", "s.json"}, caller{}, false},
+		{[]string{"stella", "/s.json", "w"}, caller{}, false},
+		{[]string{"stella"}, caller{}, false},
+		{[]string{"--admin"}, caller{}, false},
+	} {
+		got, services, err := parseContext(c.args)
+		if (err == nil) != c.ok || c.ok && (got != c.want || services != "/s.json") {
+			t.Fatalf("%q: %+v %q %v", c.args, got, services, err)
+		}
 	}
 }

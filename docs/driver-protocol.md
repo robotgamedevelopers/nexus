@@ -53,9 +53,14 @@ The optional `sprint` and `sprintServices` fields bind `nexus_sprint` to the ser
 absolute path of `nexus-sprint` (`tools/sprint`) and of the server's `services.json`. The helper runs `nova-sprint <verb>
 <args> --as <toolPrincipal>` on the host the way the enabled service that runs `nova-sprint run` does (its nova-secrets
 exec prefix, its environment and its directory), so the AI's sandbox holds no bus or store credential. It refuses an
-`--as` of the AI's own, nova-sprint's internal modes and the service verbs (run, worker, dash), returns nova-sprint's
-output with its exit status, and when nova-sprint refuses with "hook in first" for this AI (its bus hook, which the
-server keeps, has started again) runs that hook and the verb once more, saying so.
+`--as` of the AI's own in any spelling, a bare `--`, nova-sprint's internal modes and the service verbs (run, worker,
+dash); any other verb of one to three lowercase words goes to nova-sprint, which refuses one it does not know, so a
+verb nova-sprint adds needs no change in Nexus. The driver adds to the helper's context `--admin` for ais.json's admin
+(a driver started with `--no-sandbox`) and the AI's own directory (its `--cwd`): a host file an argument names (a
+brief, a policy file, a dump, a backup directory, a local stream repository, or any argument starting with `/`, `~` or
+`file:`) must be inside that directory, its links resolved and a relative path taken from it, unless the AI is the
+admin. It returns nova-sprint's output with its exit status, and when nova-sprint refuses with "hook in first" for
+this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so.
 
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
