@@ -3052,7 +3052,9 @@ struct Builder {
             }
         }
         if (model.tab_count() == 0) {
-            caption(wholeWindowLine("no_tabs"), view.notice, textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
+            // A refusal's card says it in the window's middle (disconnectedCard), so the notice steps aside for it.
+            if (view.refusal.empty())
+                caption(wholeWindowLine("no_tabs"), view.notice, textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
             view.transcript = scroller;
             return;
         }
@@ -5158,8 +5160,9 @@ struct Builder {
             goalBubble(element(window, Part::Footer));
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
-        if ((view.disconnected || !view.refusal.empty()) && model.tab_count() &&
-                sync::disconnectCovers(model.tab(model.active()).kind))
+        // A refusal shows before any tab exists too: a window refused at launch has never heard a tab list.
+        const bool covers = model.tab_count() && sync::disconnectCovers(model.tab(model.active()).kind);
+        if ((view.disconnected && covers) || (!view.refusal.empty() && (covers || !model.tab_count())))
             disconnectedCard();
     }
 

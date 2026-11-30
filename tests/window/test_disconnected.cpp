@@ -356,9 +356,9 @@ void neverHeardShowsNoCard() {
 }
 
 // A link refused for its wire format (t-wire-version: LinkState::refused, the line from sync/formats.h) shows that
-// line in the same centred card, at once and before the window ever heard its server, on the AI's and the dashboard's
-// tabs and never on a terminal's; it is still from frame to frame, and goes once the link is heard. Plant: drop the
-// refusal from View's card (it never shows), or show it on every failure.
+// line in the same centred card, at once and before the window ever heard its server (no tab yet), and never on a
+// terminal's tab; it is still from frame to frame, and goes once the link is heard. Plant: drop the refusal from
+// View's card (it never shows), or show it on every failure.
 void aRefusalShowsItsLineCentred() {
     Window w(false);
     const std::string line = "nexus-server is too old for this window (it sends state format 5, and the window reads "
@@ -381,12 +381,10 @@ void aRefusalShowsItsLineCentred() {
         changed += !(w.looks() == l);
     }
     CHECK(changed == 0);
+    CHECK(w.model.tab_count() == 0);
     w.model.add_terminal();
     w.frame();
     CHECK(!w.shows());
-    w.model.select_tab(w.tabOf(TabKind::AI));
-    w.frame();
-    CHECK(w.shows());
     // Linked at last (the server updated): the card goes.
     w.link.state.refused = false;
     w.publish();
