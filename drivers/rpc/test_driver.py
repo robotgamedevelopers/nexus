@@ -303,6 +303,23 @@ class Protocol(unittest.TestCase):
             self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
             self.assertEqual(events[-1]["outcome"], "ok", events)
 
+    def test_grok_reports_its_sub_agents(self):
+        # Grok 1.0.88's own notifications during the prompt (fixtures/grok-1.0.88-task-*.json), on the fake's
+        # session: one worker waited for, one left running when the prompt ends; the driver reaps the harness and
+        # writes zero before the turn's done.
+        for name, counts in (("wait", [1, 0]), ("leave", [1, 0])):
+            recorded = json.loads((HERE / "fixtures" / f"grok-1.0.88-task-{name}.json").read_text())
+            script = json.loads(json.dumps(
+                [{"method": method, "params": params} for method, params in recorded["notifications"]])
+                .replace(recorded["session"], "provider-session"))
+            with self.subTest(name=name), self.driver("grok") as (p, home):
+                (home / "acp-events.json").write_text(json.dumps(script))
+                events = self.reply(p, 1)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], counts)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                kinds = [e["kind"] for e in events]
+                self.assertLess(len(kinds) - 1 - kinds[::-1].index("child-agents"), kinds.index("done"))
+
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
             (home / "temporary-auth-error").touch()
@@ -736,6 +753,68 @@ class MuseAgentCount(unittest.TestCase):
             ("item/started", {"sessionId": "s", "item": "text"}),
             ("item/delta", {"sessionId": "s", "item": {"itemId": "b", "kind": "subagent"}}),
         ]), [1, 1, 1, 1, 1, 1])
+
+
+class GrokAgentCount(unittest.TestCase):
+    """backends.GrokAgents over Grok's _x.ai/session_notification updates (models/RpcChildAgents.tla)."""
+
+    ROOT = "root-session"
+
+    @staticmethod
+    def note(kind, child, session=ROOT):
+        return "_x.ai/session_notification", {"sessionId": session, "update": {
+            "sessionUpdate": kind, "subagent_id": child, "child_session_id": child}}
+
+    def counts(self, notifications):
+        agents = backends.GrokAgents(self.ROOT)
+        return [agents.update(method, params) for method, params in notifications]
+
+    def test_spawns_and_finishes(self):
+        self.assertEqual(self.counts([
+            self.note("subagent_spawned", "a"), self.note("subagent_spawned", "b"),
+            self.note("subagent_progress", "a"), self.note("subagent_finished", "a"),
+            self.note("subagent_finished", "a"), self.note("subagent_finished", "b"),
+        ]), [1, 2, 2, 1, 1, 0])
+
+    def test_agents_of_an_agent_count_and_strangers_do_not(self):
+        self.assertEqual(self.counts([
+            self.note("subagent_spawned", "a"), self.note("subagent_spawned", "a1", session="a"),
+            self.note("subagent_spawned", "z", session="stranger"), self.note("subagent_spawned", self.ROOT),
+            self.note("subagent_finished", "a1", session="a"), self.note("subagent_finished", "a"),
+        ]), [1, 2, 2, 2, 1, 0])
+
+    def test_malformed_notifications_change_nothing(self):
+        self.assertEqual(self.counts([
+            self.note("subagent_spawned", "a"),
+            ("session/update", {"sessionId": self.ROOT, "update": {"sessionUpdate": "subagent_spawned",
+                                                                    "subagent_id": "b"}}),
+            ("_x.ai/session_notification", {"sessionId": self.ROOT, "update": "text"}),
+            ("_x.ai/session_notification", {"sessionId": self.ROOT, "update": {"sessionUpdate": "subagent_spawned"}}),
+            ("_x.ai/session_notification", {"sessionId": [self.ROOT], "update": {}}),
+            self.note("subagent_spawned", ["c"]),
+        ]), [1, 1, 1, 1, 1, 1])
+
+
+class RecordedGrokAgents(unittest.TestCase):
+    """backends.GrokAgents over Grok 1.0.88's own notifications (fixtures/grok-1.0.88-task-*.json), recorded from
+    its ACP server against a scripted xAI API: a worker sub-agent waited for, and one left running in the
+    background as the parent's prompt ends, where the driver reaps the harness."""
+
+    def changes(self, name):
+        recorded = json.loads((HERE / "fixtures" / f"grok-1.0.88-task-{name}.json").read_text())
+        agents = backends.GrokAgents(recorded["session"])
+        seen = [0]
+        for method, params in recorded["notifications"]:
+            n = agents.update(method, params)
+            if n != seen[-1]:
+                seen.append(n)
+        return seen[1:]
+
+    def test_a_worker_waited_for(self):
+        self.assertEqual(self.changes("wait"), [1, 0])
+
+    def test_a_worker_left_running_as_the_prompt_ends(self):
+        self.assertEqual(self.changes("leave"), [1])
 
 
 class AccountFiles(unittest.TestCase):

@@ -190,6 +190,10 @@ for line in sys.stdin:
         if prompt in ("hold", "hold-tool"):
             time.sleep(50)
         if m == "session/prompt":
+            # A test's notifications for the prompt (a Grok turn's sub-agents, say), sent before its result.
+            scripted = home / "acp-events.json"
+            for e in json.loads(scripted.read_text()) if scripted.exists() else []:
+                event(e["method"], **e["params"])
             event(
                 "session/update",
                 sessionId=session,

@@ -330,6 +330,37 @@ class MuseAgents:
                 (self.running.add if live else self.running.discard)(key)
         return len(self.running)
 
+class GrokAgents:
+    """The sub-agents a Grok turn started that are running (models/RpcChildAgents.tla).
+
+    Grok reports each on its parent's session as an _x.ai/session_notification whose update is subagent_spawned
+    (its subagent_id, the child's session) or subagent_finished (fixtures/grok-1.0.88-task-*.json). An agent counts
+    from its spawn until its finish; a finish Grok never reports leaves it counted until the turn ends, when the
+    driver reaps the harness and every agent with it (Turn.run then reports zero). The agents of a sub-agent count
+    too: a child's session joins the family when its spawn is read."""
+
+    METHOD = "_x.ai/session_notification"
+
+    def __init__(self, root):
+        self.root = root
+        self.family = {root}
+        self.running = set()
+
+    def update(self, method, params):
+        """Takes one notification from the harness; returns the number of agents running."""
+        session = params.get("sessionId")
+        update = params.get("update") if method == self.METHOD and isinstance(session, str) and session in self.family else None
+        kind = update.get("sessionUpdate") if isinstance(update, dict) else None
+        child = update.get("subagent_id") if isinstance(update, dict) else None
+        if isinstance(child, str) and child != self.root:
+            if kind == "subagent_spawned":
+                self.family.add(child)
+                self.running.add(child)
+            elif kind == "subagent_finished":
+                self.running.discard(child)
+        return len(self.running)
+
+
 async def codex(rpc, turn):
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
@@ -568,7 +599,11 @@ async def acp(rpc, turn):
             },
         )
 
+    agents = GrokAgents(sid) if turn.harness == "grok" else None
+
     def update(method, params):
+        if agents:
+            turn.child_agents(agents.update(method, params))
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid and grok_quota_kind(params)):
             raise usage_limit()
