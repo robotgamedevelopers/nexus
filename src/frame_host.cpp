@@ -1929,6 +1929,27 @@ bool FrameHost::event(const PrAppEvent& e) {
     }
     if (view->accounts.dialog != AccountMenuView::Dialog::None ||
             (view->serverChoice && view->serverChoice->asking())) return false;
+    // The work popup (View::WorkPopup) owns the input while it shows. Its text takes the selection's presses, drags and
+    // Command-C, and a double-click on a line quotes that line into the prompt and closes it; the rest is Prax's modal's
+    // (Escape and a press outside close it, the wheel scrolls it). The second press of the double-click that opened it
+    // is not a double-click on its text.
+    if (view->work.open() && isInputEvent(e)) {
+        auto& work = view->work;
+        const bool down = e.kind == PrAppEventKind_PointerDown;
+        if (down && (!ui || !inside(prUiTree(ui), work.content, e.pointer.position))) return false;
+        if (down && work.fresh && e.pointer.clicks >= 2) return false;
+        if (down) work.fresh = false;
+        const bool took = view->selection.event(e, work.content, view->copy, view->openLink);
+        if (auto quote = view->selection.takeQuote()) {
+            work.tab = View::WorkPopup::kNone;
+            quoteIntoPrompt(*view, ui, quote->text, false);
+            tapping_ = false;
+            if (ui) prUiRequestFrame(ui);
+            return true;
+        }
+        if (took && ui) prUiRequestFrame(ui);
+        return took;
+    }
     const bool selected = view->selection.hasAI();
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
@@ -1987,9 +2008,20 @@ bool FrameHost::event(const PrAppEvent& e) {
     }
     // The account menu under the active AI's tab takes its press, and every pointer event of that gesture.
     if (routeAccountMenu(*view, ui, e)) return true;
+    // A work group takes its own presses (a click opens its popup), ahead of the selection; a press on a link in
+    // one stays the selection's, which opens the link.
+    if (ui && e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0)
+        workPress_ = !view->selection.onLink(e.pointer.position) &&
+            std::any_of(view->workNodes.begin(), view->workNodes.end(),
+            [&](PrLayoutNode node) { return inside(prUiTree(ui), node, e.pointer.position); });
+    if (workPress_ && (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerMove ||
+                       e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel)) {
+        if (e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel) workPress_ = false;
+        return false;
+    }
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
-        const bool output = view->selection.event(e, view->transcript, view->copy, view->openLink);
+        const bool output =view->selection.event(e, view->transcript, view->copy, view->openLink);
         // A double-clicked paragraph goes to the end of the draft as a quote, the caret on the line under it and the
         // prompt focused, ready for the reply; nothing is sent, and the transcript stays where it is (Glenn,
         // 2026-11-29; AGENTS.md, AI tabs).

@@ -352,6 +352,21 @@ struct View {
         std::function<void()> act;
     };
     std::vector<Control> controls;
+    // A compact work group (a run of tool lines) shows only its latest transcript_style.work_lines lines; a click on it
+    // opens this popup over the window with every line of the group whole, wrapped and scrollable, and Escape, a press
+    // outside it or a change of tab closes it (docs/ui-configuration.md, "Work groups"). Closed, `tab` is none.
+    struct WorkPopup {
+        static constexpr std::size_t kNone = ~std::size_t(0);
+        static constexpr std::size_t kSelection = ~std::size_t(0) - 1;   // the selection's key while it shows
+        std::size_t tab = kNone;            // the tab whose group it shows
+        std::uint64_t generation = 0;       // that tab's transcript generation when it opened
+        std::uint32_t first = 0;            // the group's first entry
+        bool shown = false;                 // Prax's modal was opened for it
+        bool fresh = false;                 // no press has started inside it since the click that opened it
+        PrLayoutNode content = kPrLayoutNodeNone;   // its scrolling text, as the last round built it
+        bool open() const { return tab != kNone; }
+    } work;
+    std::vector<PrLayoutNode> workNodes;    // the work groups the last round declared, which take their own presses
     Model* model = nullptr;
     Look* look = nullptr;
     Terminals* terminals = nullptr;             // the terminal tabs' shells; unset, Command-T adds none

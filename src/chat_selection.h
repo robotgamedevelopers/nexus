@@ -44,6 +44,8 @@ public:
     PrLayoutNode visible(Block id) const;
     void paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id = {});
     void link(PrLayoutNode leaf, const std::string& url);
+    // Whether `point` (viewport px) is on the glyphs of a link the last round declared.
+    bool onLink(PrVec2 point) const;
     // What a double-click on a paragraph asked to quote, given once: an AI's block (read by its place) or the text shown.
     struct Quote { std::optional<Block> block; std::string text; };
     std::optional<Quote> takeQuote();

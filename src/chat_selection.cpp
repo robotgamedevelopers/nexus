@@ -168,6 +168,12 @@ std::string ChatSelection::linkAt(PrVec2 point, PrLayoutNode leaf) const {
     return {};
 }
 
+bool ChatSelection::onLink(PrVec2 point) const {
+    for (const auto& link : links_)
+        if (!linkAt(point, link.leaf).empty()) return true;
+    return false;
+}
+
 bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
                           const std::function<void(const std::string&)>& open) {
     if (paragraphs_.empty()) return false;

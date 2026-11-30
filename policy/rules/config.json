@@ -269,7 +269,9 @@
     "tool_chevron": false,
     "tool_chevron_size": 16,
     "tool_chevron_gap": 8,
-    "tool_chevron_ink": "#d8d8d8"
+    "tool_chevron_ink": "#d8d8d8",
+    "work_lines": 3,
+    "work_popup_percent": 80
   },
   "ui_style": {
     "body_size": 28,
