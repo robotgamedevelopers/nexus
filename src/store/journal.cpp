@@ -343,7 +343,8 @@ Status Journal::sync() {
 // SyncFail, then TruncAfterFail: a batch whose write or flush failed is cut off the log, back to its durable length,
 // before the journal refuses. A failed flush may leave its bytes readable in the page cache that never reach the disk
 // (Linux marks them clean): a process started next would read them as records and build on them. The cut is tried
-// once; if it fails too, the message says so.
+// once; if it fails too, the message says so, and only a restart of the machine keeps the batch from the next process
+// (Journal.tla TruncFail; witness JCutFails).
 Status Journal::fail_unsynced(Status s) {
     failed_ = true;
     if (fault_ == Fault::NoFailCut)

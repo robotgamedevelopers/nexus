@@ -143,6 +143,9 @@ store_tlc_test(tlc_journal_witness_no_open_sync   Journal witnesses/JNoOpenSync.
 store_tlc_test(tlc_journal_witness_no_fail_cut    Journal witnesses/JNoFailCut.cfg        invariant PROPERTY NoAckedLost)
 store_tlc_test(tlc_journal_witness_no_aside       Journal witnesses/JNoAside.cfg          invariant
                PROPERTY NoWholeRecordDestroyed)
+# What no code guards: the cut after a failed flush fails too, and a process started before the machine restarts builds
+# on the never-durable batch. The journal says so; the model shows the loss.
+store_tlc_test(tlc_journal_witness_cut_fails      Journal witnesses/JCutFails.cfg         invariant PROPERTY NoAckedLost)
 store_tlc_test(tlc_journal_witness_refuse_covered Journal witnesses/JRefuseCovered.cfg    invariant
                PROPERTY RefusesOnlyWithCause)
 
@@ -155,6 +158,12 @@ endforeach()
 foreach(seed 2 4 5 7 10)
     store_tlc_test(tlc_journal_trace_rot_seed_${seed} JournalTrace JournalTraceRot.cfg pass
                    WALK ${seed} 1000 --rot)
+endforeach()
+
+# The same with the cut after each failed flush failing too (--cut-fails); the machine then crashes before the next open.
+foreach(seed 1 2 3)
+    store_tlc_test(tlc_journal_trace_cut_fails_seed_${seed} JournalTrace JournalTrace.cfg pass
+                   WALK ${seed} 1000 --cut-fails)
 endforeach()
 
 # The binding can fail: a faulty journal's trace must be rejected. A recovery that keeps a torn record or cuts too far

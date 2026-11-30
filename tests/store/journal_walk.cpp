@@ -20,6 +20,8 @@
 //
 // --fault walks the journal with a test-only fault (Journal::Fault); TLC must reject its trace. --rot also damages a
 // byte of the log's durable bytes now and then (the spec's Rot); a walk that meets a disk its open refuses stops there.
+// --cut-fails makes the cut after each failed flush fail too (MemFs::fail_next_truncate: the step cutfail, the spec's
+// TruncFail); the machine then always crashes before the journal opens again, as the journal's message asks.
 
 #include "store/fs.h"
 #include "store/journal.h"
@@ -69,6 +71,8 @@ struct Walk {
     std::set<std::uint64_t> rec_lens;
     std::set<std::uint64_t> snap_lens;
     std::uint64_t from_snapshot = 0;    // opens that went on from the snapshot (Recovery::from_snapshot)
+    bool cut_failed = false;            // the cut after a failed flush failed too, since the last crash
+    std::uint64_t cutfails = 0;
 
     // The journal's own files: a side file (log.cut.*) is outside the spec's names, and its size is not matched.
     void push(Step st) {
@@ -139,7 +143,21 @@ public:
         }
         return note(s, "append", p, d.size(), lens);
     }
-    Status truncate(const std::string& p, std::uint64_t n) override { return note(w_.mem.truncate(p, n), "truncate", p, n); }
+    // A truncate: a step when it succeeds; one that fails with an I/O error the process survives (the cut after a
+    // failed flush, MemFs::fail_next_truncate) is the step cutfail, the spec's TruncFail.
+    Status truncate(const std::string& p, std::uint64_t n) override {
+        Status s = w_.mem.truncate(p, n);
+        if (!s.is_ok() && !w_.mem.crashed()) {
+            Step st;
+            st.op = "cutfail";
+            st.name = nexus::store::name_of(p);
+            w_.push(std::move(st));
+            w_.cut_failed = true;
+            ++w_.cutfails;
+            return s;
+        }
+        return note(s, "truncate", p, n);
+    }
     Status sync(const std::string& p) override { return note_sync(w_.mem.sync(p), p); }
     Status sync_dir(const std::string& d) override { return note(w_.mem.sync_dir(d), "syncdir", d + "/.", 0); }
     Status rename(const std::string& f, const std::string& t) override { return note(w_.mem.rename(f, t), "rename", f, 0); }
@@ -229,6 +247,7 @@ Bytes payload(Rng& rng, std::uint64_t lo, std::uint64_t hi) {
 }
 
 void crash(Walk& w, Rng& rng) {
+    w.cut_failed = false;
     MemFs::CrashPlan plan = w.mem.plan(rng);
     Step st;
     st.op = "crash";
@@ -342,7 +361,7 @@ std::string fmt_step(const Step& st) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--fault accept-torn|cut-too-far|no-truncate|"
+    const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--cut-fails] [--fault accept-torn|cut-too-far|no-truncate|"
                         "no-sync|no-open-sync|no-fail-cut|no-keep-aside|refuse-covered] <out.tla>\n";
     if (argc < 4) {
         std::fprintf(stderr, "%s", usage);
@@ -351,10 +370,14 @@ int main(int argc, char** argv) {
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     std::uint64_t count = std::strtoull(argv[2], nullptr, 10);
     Journal::Fault fault = Journal::Fault::None;
-    bool rot = false;
+    bool rot = false, cut_fails = false;
     for (int a = 3; a < argc - 1; ++a) {
         if (std::strcmp(argv[a], "--rot") == 0) {
             rot = true;
+            continue;
+        }
+        if (std::strcmp(argv[a], "--cut-fails") == 0) {
+            cut_fails = true;
             continue;
         }
         if (std::strcmp(argv[a], "--fault") != 0 || a + 1 >= argc - 1) {
@@ -425,10 +448,12 @@ int main(int argc, char** argv) {
             // An append and sync is two calls (the batch's write, its flush): the crash lands on one of them, so that
             // a written batch is often torn by the crash before its flush. A compaction is up to nine. Now and then
             // the flush fails with an I/O error instead, and the process goes on.
-            if (r == 0 && rng.below(3) == 0)
+            if (r == 0 && rng.below(3) == 0) {
                 w.mem.fail_sync_at(2);
-            else
+                w.mem.fail_next_truncate(cut_fails);
+            } else {
                 w.mem.fail_at(1 + rng.below(r == 0 ? 2 : 9));
+            }
         } else if (r >= 84) {
             // The process ends with no crash, with whatever it wrote and never synced still readable.
             exit_process(w);
@@ -464,7 +489,8 @@ int main(int argc, char** argv) {
         }
         w.mem.fail_at(0);
         w.mem.fail_sync_at(0);
-        if (!w.mem.crashed() && j.failed() && rng.below(2) == 0) {
+        w.mem.fail_next_truncate(false);
+        if (!w.mem.crashed() && j.failed() && !w.cut_failed && rng.below(2) == 0) {
             // A failed flush: the journal refuses from here on, and the process ends with no crash.
             exit_process(w);
             ++exits;
@@ -512,10 +538,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("journal_walk: %zu trace steps, %llu rots, %llu opened from the snapshot, %llu crashes, %llu exits, "
-                "%llu failed syncs, %llu torn tails cut, %llu kept aside, %llu compactions, last record %llu, "
-                "longest log %llu bytes%s\n",
+                "%llu failed syncs, %llu failed cuts, %llu torn tails cut, %llu kept aside, %llu compactions, "
+                "last record %llu, longest log %llu bytes%s\n",
                 w.steps.size(), (unsigned long long)rots, (unsigned long long)w.from_snapshot,
                 (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
+                (unsigned long long)w.cutfails,
                 (unsigned long long)torn, (unsigned long long)asides,
                 (unsigned long long)compactions, (unsigned long long)j.last_seq(), (unsigned long long)longest,
                 stopped ? "; stopped where the journal refused its own disk" : "");
