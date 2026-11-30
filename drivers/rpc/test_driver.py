@@ -755,6 +755,44 @@ class MuseAgentCount(unittest.TestCase):
         ]), [1, 1, 1, 1, 1, 1])
 
 
+    def test_a_sub_agent_ends_at_its_control_status(self):
+        # Muse 1.4.25 keeps a sub-agent item inProgress after its result is ready; its controlStatus says it ended.
+        def control(method, key, state):
+            method, params = self.item(method, key)
+            params["item"]["controlStatus"] = state
+            return method, params
+        self.assertEqual(self.counts([
+            control("item/started", "a", "accepted"), control("item/updated", "a", "running"),
+            control("item/started", "b", "starting"), control("item/updated", "a", "resultReady"),
+            control("item/updated", "b", "closing"), control("item/updated", "b", "closed"),
+            control("item/updated", "a", "running"),
+        ]), [1, 1, 2, 1, 1, 0, 1])
+
+
+class RecordedMuseAgents(unittest.TestCase):
+    """backends.MuseAgents over Muse 1.4.25's own messages (fixtures/muse-1.4.25-subagent-*.json), recorded from
+    muse serve with the served tools and its sub-agent tools against a scripted Meta API: a worker sub-agent whose
+    result the parent waited for, and one left running as the parent's turn ends, where the driver reaps the host."""
+
+    def changes(self, name):
+        recorded = json.loads((HERE / "fixtures" / f"muse-1.4.25-subagent-{name}.json").read_text())
+        agents = backends.MuseAgents()
+        seen = [0]
+        for method, params, *_ in recorded["messages"]:
+            if params.get("sessionId") != recorded["session"]:
+                continue
+            n = agents.update(method, params)
+            if n != seen[-1]:
+                seen.append(n)
+        return seen[1:]
+
+    def test_a_worker_waited_for(self):
+        self.assertEqual(self.changes("wait"), [1, 0])
+
+    def test_a_worker_left_running_as_the_turn_ends(self):
+        self.assertEqual(self.changes("leave"), [1])
+
+
 class GrokAgentCount(unittest.TestCase):
     """backends.GrokAgents over Grok's _x.ai/session_notification updates (models/RpcChildAgents.tla)."""
 

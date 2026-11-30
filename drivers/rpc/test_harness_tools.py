@@ -232,5 +232,52 @@ class LaunchSettings(unittest.TestCase):
             self.assertIn("run.toolset=[]", command)
 
 
+    @staticmethod
+    def settings(command):
+        """The -c settings of a muse serve command, by key, their JSON values parsed."""
+        values = [command[i + 1] for i, arg in enumerate(command) if arg == "-c"]
+        return {key: json.loads(value) for key, value in (v.split("=", 1) for v in values)}
+
+    def test_muse_with_the_served_tools_may_start_sub_agents_and_nothing_else(self):
+        # Muse 1.4.25 drops the session's MCP tools from any named run.toolset that lists a built-in one, so the
+        # sub-agent tools come with the default toolset and every other built-in tool is excluded by name.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            os.chmod(home, 0o700)
+            command = muse_account.chat_command("/bin/muse", home, home / "room", project_socket=home / "mcp")
+            self.assertEqual(command[:3], ["/bin/muse", "serve", "--trust-workspace"])
+            self.assertNotIn("--preset", command)
+            for flag in ("--disable-shell", "--disable-write", "--disable-request-user-input"):
+                self.assertIn(flag, command)
+            settings = self.settings(command)
+            self.assertNotIn("run.toolset", settings)
+            self.assertEqual(settings["run.subagent_delegation_mode"], "auto")
+            self.assertEqual(settings["run.reminder_roster"], [])
+            # Muse 1.4.25's default toolset (fixtures/muse-1.4.25-default-tools.json): what is left is the sub-agent
+            # tools and write_todos, a plan in the session that Muse does not let a name exclude.
+            default = json.loads((Path(__file__).parent / "fixtures/muse-1.4.25-default-tools.json").read_text())
+            left = [t for t in default["tools"] if t not in settings["run.context_slimming.excluded_tool_names"]]
+            self.assertEqual(left, [*muse_account.SUBAGENT_TOOLS, "write_todos"])
+
+    def test_muse_without_the_served_tools_has_no_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            os.chmod(home, 0o700)
+            command = muse_account.chat_command("/bin/muse", home, home / "room")
+            self.assertEqual(command[command.index("--preset") + 1], "empty")
+            settings = self.settings(command)
+            self.assertEqual(settings["run.toolset"], [])
+            self.assertNotIn("run.subagent_delegation_mode", settings)
+
+    def test_a_muse_sub_agents_served_tool_call_is_allowed_on_the_parents_session(self):
+        # Muse 1.4.25 asks for a sub-agent's MCP call on the root session, the child named in subagentOrigin
+        # (fixtures/muse-1.4.25-subagent-wait.json).
+        recorded = json.loads((Path(__file__).parent / "fixtures/muse-1.4.25-subagent-wait.json").read_text())
+        (params,) = [params for method, params, *_ in recorded["messages"] if method == "approval/request"]
+        self.assertEqual(params["subagentOrigin"]["subagentId"], "subagent-1")
+        self.assertEqual(muse_choice(params, recorded["session"], {COMMAND}), "allow_once")
+        self.assertEqual(muse_choice(params, params["subagentOrigin"]["childSessionId"], {COMMAND}), "abort")
+
+
 if __name__ == "__main__":
     unittest.main()
