@@ -25,6 +25,15 @@ class AccountTests(unittest.TestCase):
             with self.assertRaises(Failure):
                 chat_command("muse", home, d)
 
+    def test_muse_is_told_project_shell_writes_while_its_own_writes_are_off(self):
+        from nexus_rpc.driver import harness_note
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("--disable-write", chat_command("muse", Path(d), d))
+        self.assertIn("project_shell runs in your home with write access", harness_note("muse"))
+        self.assertIn("git commit, pull and push", harness_note("muse"))
+        for harness in ("grok", "antigravity", "codex"):
+            self.assertEqual(harness_note(harness), "")
+
     def test_stamp_accepts_only_private_oauth_files(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
