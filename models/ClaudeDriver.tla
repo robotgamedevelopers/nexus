@@ -52,11 +52,11 @@
 (*                                                                         *)
 (*   woke      the driver wrote a wake for such a turn and holds it for    *)
 (*             the next send                                               *)
-(*   own       "first": the open turn, a send that crossed the wake,      *)
-(*             runs that held turn first, and its own prompt goes in once  *)
-(*             that turn ends; "none" otherwise. The send the wake opened  *)
-(*             is that turn and nothing more: it starts taken, and no      *)
-(*             prompt goes in, so it is any running turn from then on.     *)
+(*   own       "wake": the open turn is the send the wake opened, that   *)
+(*             held turn and nothing more (no prompt, so no settings go    *)
+(*             in: they wait in pending for the next send); "first": a     *)
+(*             send that crossed the wake runs that held turn first, and   *)
+(*             its own prompt goes in once that turn ends; "none" else.    *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC
 
@@ -111,7 +111,7 @@ TypeOK ==
     /\ asks \in 0..MaxAsk
     /\ asking \in 0..asks
     /\ bus \in BOOLEAN
-    /\ own \in {"none", "first"}
+    /\ own \in {"none", "wake", "first"}
     /\ own # "none" => open # 0
     /\ woke \in BOOLEAN
     /\ woke => open = 0 /\ intFor = 0 /\ phase # "checking"
@@ -195,17 +195,17 @@ Refuse == RefuseWith(CloseText)
 
 \* Claude does not know the --resume id (sequence rule 10): the old harness is closed (with any interrupt unanswered
 \* and any open ask cancelled), a new session starts with the settings in use, and the open turn's prompt goes into it
-\* once its credential check passes. A turn being stopped ends there: nothing runs any more.
-NotFoundStopping(settings) ==
+\* once its credential check passes. A turn being stopped ends there: nothing runs any more. So does a wake's turn: the
+\* harness it was the turn of is gone, with its agents, and it has no prompt to give the new one.
+NotFoundEnds(settings, outcome) ==
     /\ phase # "ended"
     /\ resume = "given"
-    /\ open # 0 /\ stopping
     /\ resume' = "none"
     /\ phase' = "checking"
     /\ intFor' = 0
     /\ asking' = 0
     /\ inUse' = settings
-    /\ wrote' = CloseText \o <<W("error-session-not-found", open), W("done-stopped", open)>>
+    /\ wrote' = CloseText \o <<W("error-session-not-found", open), W("done-" \o outcome, open)>>
     /\ dones' = [dones EXCEPT ![open] = @ + 1]
     /\ open' = 0
     /\ stage' = "none"
@@ -217,6 +217,10 @@ NotFoundStopping(settings) ==
     /\ own' = "none"
     /\ woke' = FALSE
     /\ UNCHANGED <<last, secrets, asks, sent, want, turnWant>>
+
+NotFoundStopping(settings) == open # 0 /\ stopping /\ NotFoundEnds(settings, "stopped")
+
+NotFoundWake(settings) == open # 0 /\ ~stopping /\ own = "wake" /\ NotFoundEnds(settings, "error")
 
 \* (A witness takes NotFoundOn alone: a turn being stopped waits again, with nothing left to stop.)
 NotFoundOn(settings) ==
@@ -235,9 +239,9 @@ NotFoundOn(settings) ==
     /\ woke' = FALSE
     /\ UNCHANGED <<open, stopping, pending, carry, last, secrets, asks, sent, dones, want, turnWant>>
 
-NotFoundGoingOn(settings) == ~(open # 0 /\ stopping) /\ NotFoundOn(settings)
+NotFoundGoingOn(settings) == ~(open # 0 /\ (stopping \/ own = "wake")) /\ NotFoundOn(settings)
 
-NotFound == NotFoundStopping(inUse) \/ NotFoundGoingOn(inUse)
+NotFound == NotFoundStopping(inUse) \/ NotFoundWake(inUse) \/ NotFoundGoingOn(inUse)
 
 \* The driver exits on a failure it cannot go on from: the cause with the open turn, which the server cuts.
 Fail ==
@@ -285,7 +289,8 @@ Send(n) ==
 
 \* A send with the harness's own turn held (woke): that turn runs as this one's. The server's send names the wake
 \* (w) when it opened for it: the held turn is all of it; otherwise the send crossed the wake, and its prompt goes in
-\* once the held turn ends (OwnEnd). Its settings wait as any turn's, for its prompt or its done.
+\* once the held turn ends (OwnEnd), with the settings received before it, as any turn's. A wake's turn takes none:
+\* they wait, as they were, for the next send.
 SendOwn(n, w) ==
     /\ phase # "ended"
     /\ open = 0
@@ -294,12 +299,12 @@ SendOwn(n, w) ==
     /\ open' = n
     /\ last' = n
     /\ stage' = "taken"
-    /\ own' = IF w THEN "none" ELSE "first"
+    /\ own' = IF w THEN "wake" ELSE "first"
     /\ woke' = FALSE
-    /\ carry' = pending
-    /\ pending' = NoChanges
+    /\ carry' = IF w THEN NoChanges ELSE pending
+    /\ pending' = IF w THEN pending ELSE NoChanges
     /\ sent' = sent \cup {n}
-    /\ turnWant' = want
+    /\ turnWant' = IF w THEN turnWant ELSE want
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, stopping, textOpen, failure, intFor, inUse, secretVars, dones, want>>
 

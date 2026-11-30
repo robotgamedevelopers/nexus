@@ -128,7 +128,7 @@ export interface DriverState {
     asking: number;                     // the open ask-secret number, 0 for none
     asks: number;                       // the last ask-secret number minted
     bus: boolean;                       // the server echoed "native-bus" before the first send
-    own: 'none' | 'first';              // the open turn runs a turn Claude began itself, its prompt next (Turn.own)
+    own: 'none' | 'wake' | 'first';     // the open turn runs a turn Claude began itself (Turn.own)
     woke: boolean;                      // a wake was written, and Claude's own turn is held for the next send
 }
 
@@ -574,7 +574,7 @@ export class Driver {
             asking: this.asking?.ask ?? 0,
             asks: this.asks,
             bus: this.nativeBus,
-            own: t?.own === 'first' ? 'first' : 'none',
+            own: t?.own ?? 'none',
             woke: this.held !== undefined,
         };
     }
@@ -846,11 +846,16 @@ export class Driver {
             return;
         }
         delete t.failure;
-        delete t.own;           // the new session has no turn of its own: this turn's prompt goes in as any other's
         if (t.stopping) {
             this.finish(t, 'stopped');
             return;
         }
+        if (t.own === 'wake') {
+            // The harness whose turn it was is gone, with its agents; the wake has no prompt for the new one.
+            this.finish(t, 'error');
+            return;
+        }
+        delete t.own;           // the new session has no turn of its own: this turn's prompt goes in as any other's
         const begun = t.pushed;
         t.applying = false;
         t.pushed = false;
@@ -1031,6 +1036,11 @@ export class Driver {
         this.held = undefined;
         const own = wake ? 'wake' : 'first';
         t.own = own;
+        if (wake) {
+            // No prompt goes in, so no settings apply: they wait, as they were, for the next send.
+            this.pending = t.changes;
+            t.changes = {};
+        }
         t.pushed = true;
         t.taken = true;
         this.record('send', { turn, kind: own });
