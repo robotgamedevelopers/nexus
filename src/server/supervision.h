@@ -129,6 +129,11 @@ public:
         (void)build;
     }
     virtual store::Status drainToExit() = 0;
+    // After drainToExit: true when the child never exited because it still answered SERVING past the drain's deadline
+    // (its work outlasted the drain, and the server withdrew it): nothing was ended, and the supervisor watches on.
+    // A child that serves is never killed for a drain (Supervision.tla SupNeverCutsWork, witness SDrainKills; the
+    // studio, 2026-11-30: a supervisor's drain of a swapped server ended in a SIGKILL of it and every driver).
+    virtual bool drainWithdrawn() const { return false; }
     virtual store::Status stopToExit() = 0;
     virtual int consumeExit() = 0;
 };

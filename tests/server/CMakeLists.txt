@@ -875,6 +875,8 @@ if(NOT WIN32)
                          PROPERTY SupervisorSettles)
     supervision_tlc_test(tlc_supervision_witness_swap_drains_current witnesses/SSwapDrainsCurrent.cfg Supervision action
                          PROPERTY NeverDrainsCurrent)
+    supervision_tlc_test(tlc_supervision_witness_drain_kills witnesses/SDrainKills.cfg Supervision invariant
+                         PROPERTY SupNeverCutsWork)
 
     foreach(seed 1 2 3)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
@@ -1171,14 +1173,15 @@ target_link_libraries(install_walk PRIVATE nexus_install)
 target_compile_options(install_walk PRIVATE ${warnings})
 add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
-foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed)
+foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
+        SwapStale:HealthyInstalls RollbackStop:NeverCutsWork)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
     string(TOLOWER "${fault}" lower)
     tlc_test(tlc_install_witness_${lower} Install witnesses/WInstall${fault}.cfg invariant PROPERTY ${property})
 endforeach()
-foreach(seed RANGE 1 14)
+foreach(seed RANGE 1 56)
     tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
              SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
 endforeach()
