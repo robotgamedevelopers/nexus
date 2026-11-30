@@ -69,6 +69,7 @@ if(NOT WIN32)
     # A listing cut short by readdir's error is refused (Fs::list), the error made by the preloaded shim
     # (tests/fs_fault_shim.c): Linux only.
     if(TARGET nexus_fs_fault_shim)
+        add_dependencies(store_functional_test nexus_fs_fault_shim)
         add_test(NAME store_functional_readdir_fails COMMAND store_functional_test readdir_fails
                  WORKING_DIRECTORY "${functional_dir}")
         set_tests_properties(store_functional_readdir_fails PROPERTIES LABELS functional TIMEOUT 60
