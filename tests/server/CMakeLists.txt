@@ -591,7 +591,8 @@ endforeach()
 #               refusals.
 #   model       TLC: Handover.tla (spec, cut-and-resume, legacy, and both again where a launchd agent's supervisor
 #               runs the server, and a person's stop), 16 reversed witnesses, and handover_walk traces (with and
-#               without --agent) checked against HandoverTrace.tla (plus 13 faulty walks rejected).
+#               without --agent) checked against HandoverTrace.tla (plus 17 faulty walks rejected; from seed 20 builds
+#               1 and 2 take a swap).
 #   model_nightly  Handover.tla on its larger two-actor, two-command, two-crash instance.
 add_executable(handover_test handover_test.cpp)
 target_link_libraries(handover_test PRIVATE nexus_handover)
@@ -737,6 +738,20 @@ if(NOT WIN32)
     foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_agent_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
                           PROPERTY TraceUnfinished WALK ${seed} 600 --agent)
+    endforeach()
+    # The swap (seeds from 20: builds 1 and 2 take one; Handover.tla SrvSwap): walks that swap with work running, and
+    # the four swap witnesses put back, each rejected (seed 23 reaches every one in 1500 steps: a target that drops
+    # the drivers, one that writes the open turn's prompt again, one that re-applies settings as the person's, and
+    # a swap to a build that takes none, which leaves the drivers running unowned).
+    foreach(seed 22 23)
+        handover_tlc_test(tlc_handover_trace_swap_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
+                          PROPERTY TraceUnfinished WALK ${seed} 1500)
+    endforeach()
+    handover_tlc_test(tlc_handover_trace_swap_agent_seed_28 HandoverTrace.cfg HandoverTrace invariant
+                      PROPERTY TraceUnfinished WALK 28 1500 --agent)
+    foreach(fault swap-to-older swap-drops swap-resends swap-as-person)
+        handover_tlc_test(tlc_handover_trace_${fault}_rejected HandoverTrace.cfg HandoverTrace pass
+                          WALK 23 1500 --fault ${fault})
     endforeach()
     handover_tlc_test(tlc_handover_trace_hold-lock-start_rejected HandoverTrace.cfg HandoverTrace pass
                       WALK 1 600 --agent --fault hold-lock-start)
