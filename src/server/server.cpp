@@ -450,6 +450,9 @@ private:
     std::uint64_t nextId_ = 1;
     int listen_ = -1;
     bool stopping_ = false;
+    // The stop was a handover's (`handover-stop`): the server exits as a drained one does (kDrainExit), leaving
+    // supervise/stopped alone, so the supervisor starts the build the handover switched to.
+    bool handoverStop_ = false;
     Drain drain_;
 };
 
@@ -965,6 +968,17 @@ void Server::control(int fd) {
         supervision::noteIntentionalStopAt(dirNow(supervision::kSuperviseDir));
         writeAll(fd, "OK\n");
         stopping_ = true;
+        return;
+    }
+    // A handover's stop (`--interrupt`, a server that cannot drain, or a rollback replacing this build): unlike `stop`
+    // it is not an intentional stop of the service, so it writes no supervise/stopped marker and exits 75
+    // (models/handover/Handover.tla HInterruptMarksStopped).
+    if (request == "handover-stop") {
+        std::fprintf(stderr, "nexus-server: stop asked for by a handover (`--interrupt`, or a rollback replacing this "
+                             "build): work still running is cut, and this server exits for the handover (75)\n");
+        writeAll(fd, "OK\n");
+        stopping_ = true;
+        handoverStop_ = true;
         return;
     }
     if (request == "drain") {
@@ -1727,8 +1741,8 @@ int Server::run() {
     // does not acknowledge within kLinkShutdownMs learns by the silence instead.
     const std::size_t told = status == 0 ? shutDownLinks() : 0;
     std::fprintf(stderr, "nexus-server: %s, %zu link%s open, %zu acknowledged its end\n",
-        drained ? "drained" : "stopped", links_.size(), links_.size() == 1 ? "" : "s", told);
-    return status != 0 ? status : (drained ? kDrainExit : 0);
+        drained ? "drained" : handoverStop_ ? "stopped for a handover" : "stopped", links_.size(), links_.size() == 1 ? "" : "s", told);
+    return status != 0 ? status : ((drained || handoverStop_) ? kDrainExit : 0);
 }
 
 // Starts `self serve --dir <dir>` as a server of its own: a new session (no terminal), standard input from /dev/null,

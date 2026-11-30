@@ -520,8 +520,8 @@ endforeach()
 #               fork/_exit crash at every hook step followed by resume, concurrent handovers, and unlockable filesystem
 #               refusals.
 #   model       TLC: Handover.tla (spec, cut-and-resume, legacy, and both again where a launchd agent's supervisor
-#               runs the server), 15 reversed witnesses, and handover_walk traces (with and without --agent) checked
-#               against HandoverTrace.tla (plus 12 faulty walks rejected).
+#               runs the server, and a person's stop), 16 reversed witnesses, and handover_walk traces (with and
+#               without --agent) checked against HandoverTrace.tla (plus 13 faulty walks rejected).
 #   model_nightly  Handover.tla on its larger two-actor, two-command, two-crash instance.
 add_executable(handover_test handover_test.cpp)
 target_link_libraries(handover_test PRIVATE nexus_handover)
@@ -554,7 +554,7 @@ if(NOT WIN32)
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
     set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
     foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
-                 concurrent_and_locks launch_agent)
+                 concurrent_and_locks launch_agent launch_agent_supervise)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${handover_func_base}-${case})
         set_tests_properties(handover_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -600,6 +600,8 @@ if(NOT WIN32)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
     handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
+    # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
+    handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80)
 
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
@@ -631,6 +633,8 @@ if(NOT WIN32)
                       PROPERTY NeverCutsWork)
     handover_tlc_test(tlc_handover_witness_hold_lock_start witnesses/HHoldLockStart.cfg Handover temporal
                       PROPERTY StartServes)
+    handover_tlc_test(tlc_handover_witness_interrupt_marks_stopped witnesses/HInterruptMarksStopped.cfg Handover
+                      invariant PROPERTY ServingOrRestarting)
 
     foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
@@ -651,6 +655,8 @@ if(NOT WIN32)
     endforeach()
     handover_tlc_test(tlc_handover_trace_hold-lock-start_rejected HandoverTrace.cfg HandoverTrace pass
                       WALK 1 600 --agent --fault hold-lock-start)
+    handover_tlc_test(tlc_handover_trace_stop-marks_rejected HandoverTrace.cfg HandoverTrace pass
+                      WALK 10 600 --agent --fault stop-marks)
 endif()
 
 # Supervision (src/server/supervision.h, src/server/supervise_state.h, docs/builds.md, models/supervision):
@@ -668,7 +674,7 @@ endif()
 add_executable(supervision_test supervision_test.cpp)
 target_link_libraries(supervision_test PRIVATE nexus_supervision)
 target_compile_options(supervision_test PRIVATE ${warnings})
-foreach(group state units lifecycle rollback dual_fail crash)
+foreach(group state units lifecycle handover_stop rollback dual_fail crash)
     add_test(NAME supervision_unit_${group} COMMAND supervision_test ${group})
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

@@ -15,10 +15,11 @@
 //
 // Usage: handover_walk <seed> <steps> [--fault <no-lock|no-sync|in-memory-only|overwrite-prev|no-rollback|stop-cuts|
 //                                               allow-untested|serve-broken|cut-at-deadline|agents-ignored|
-//                                               defer-stops|hold-lock-start>] [--agent] <out.tla>
+//                                               defer-stops|hold-lock-start|stop-marks>] [--agent] <out.tla>
 
 #include "server/builds.h"
 #include "server/handover.h"
+#include "server/supervise_state.h"
 #include "store/fs.h"
 
 #include <algorithm>
@@ -118,6 +119,7 @@ public:
     Fault fault;
     bool throughAgent = false;  // starts kick the launch agent, whose supervisor (`sup`) forks the server
     bool kicked = false;
+    std::string superviseDir;   // <server dir>/supervise: an old server's `stop` writes supervise/stopped there
 
     WalkServerPort(SimServer& s, const std::map<std::string, int>& toId, const std::map<int, std::string>& toHash,
                    const std::set<int>& brk, Fault f, bool agent)
@@ -151,7 +153,12 @@ public:
         return DrainReply::Accepted;
     }
 
+    // The server's answer to a handover's stop: `handover-stop` leaves supervise/stopped alone; under stop-marks, plain
+    // `stop` (the code before 2026-11-29) writes it.
     nexus::store::Status stop() override {
+        if (fault == Fault::StopMarks) {
+            nexus::server::supervision::noteIntentionalStopAt(superviseDir);
+        }
         srv = SimServer{};
         return nexus::store::Status::ok();
     }
@@ -331,6 +338,9 @@ Fault parseFault(const std::string& name) {
     if (name == "hold-lock-start") {
         return Fault::HoldLockStart;
     }
+    if (name == "stop-marks") {
+        return Fault::StopMarks;
+    }
     throw std::runtime_error("unknown fault `" + name + "`");
 }
 
@@ -339,10 +349,14 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
     const std::string serverDir = (work / "server").string();
     const std::string buildsDir = serverDir + "/builds";
     const std::string handoverDir = serverDir + "/handover";
+    const std::string superviseDir = serverDir + "/supervise";
+    const fs::path stoppedPath = fs::path(superviseDir) / "stopped";
     fs::create_directories(handoverDir);
+    fs::create_directories(superviseDir);
     fs::permissions(work, fs::perms(0700));
     fs::permissions(serverDir, fs::perms(0700));
     fs::permissions(handoverDir, fs::perms(0700));
+    fs::permissions(superviseDir, fs::perms(0700));
 
     // Scenario per seed:
     //   seed 1 (and allow-untested): Tested = {1, 2}, Broken = {2}, 3 is untested; StartSrv = 1
@@ -403,7 +417,11 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         fsOpts.sleep_ms = [&a](std::uint64_t ms) { a.clockMs += ms; };
         a.fs = nexus::store::make_posix_fs(fsOpts);
         a.placement = makeBuildsPlacement(serverDir, {});
-        a.server = std::make_unique<WalkServerPort>(srv, idOf, hashOf, broken, fault, agent && a.name != "sup");
+        {
+            auto port = std::make_unique<WalkServerPort>(srv, idOf, hashOf, broken, fault, agent && a.name != "sup");
+            port->superviseDir = superviseDir;
+            a.server = std::move(port);
+        }
 
         Options hOpts;
         hOpts.fault = fault;
@@ -411,6 +429,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         hOpts.start_wait_ms = 40;
         hOpts.drain_wait_ms = 100000;
         hOpts.poll_ms = 10;
+        hOpts.interrupt_grace_ms = 30;
         hOpts.now_ms = [&a] { return a.clockMs; };
         hOpts.sleep_ms = [&a](std::uint64_t ms) {
             a.clockMs += ms;
@@ -525,7 +544,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
              << ", stPrev |-> " << stPrev
              << ", stStage |-> \"" << stStage << "\""
              << ", left |-> " << left
-             << ", srv |-> " << srvRec << "]";
+             << ", srv |-> " << srvRec
+             << ", stopped |-> " << boolLiteral(fs::exists(stoppedPath, ec)) << "]";
         records.push_back(line.str());
     };
 
@@ -592,9 +612,20 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
             // no server running (supervision.cpp Check; Handover.tla SupStart).
             std::error_code ec;
             const bool hasState = fs::exists(fs::path(handoverDir) / kStateFile, ec);
-            if (lockHolder() == "none" && (hasState || srv.b == 0)) {
+            // supervise/stopped holds only with no handover unfinished (supervise_state.h stopHolds); under stop-marks
+            // it held over everything (the supervisor exited `stopped`).
+            const bool marked = fs::exists(stoppedPath, ec);
+            const bool wants = fault == Fault::StopMarks
+                                   ? (!marked && (hasState || srv.b == 0))
+                                   : ((hasState || srv.b == 0) && !nexus::server::supervision::stopHolds(marked, hasState));
+            if (lockHolder() == "none" && wants) {
                 a.clockMs = 0;
-                advanceActor(a, true, [&a] {
+                const bool yield = marked && hasState && fault != Fault::StopMarks;
+                advanceActor(a, true, [&a, yield, superviseDir] {
+                    if (yield) {
+                        // supervision.cpp yieldStopToHandover: the unfinished handover overrides the earlier stop.
+                        (void)nexus::server::supervision::noteHandoverStart(*a.fs, superviseDir);
+                    }
                     Result r;
                     (void)a.handover->resume(r);
                 });
@@ -639,6 +670,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
             op = "giveup";
         } else if (before == "start") {
             op = "start_srv";
+        } else if (before == "await" && after == "idle" && fs::exists(fs::path(handoverDir) / kStateFile)) {
+            op = "await_giveup";
         }
         record(op, a.name);
     }

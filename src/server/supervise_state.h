@@ -67,6 +67,15 @@ store::Status loadEffectiveState(store::Fs& fs, const std::string& superviseDir,
 store::Status noteHandoverBegin(store::Fs& fs, const std::string& superviseDir);
 store::Status noteHandoverTarget(store::Fs& fs, const std::string& superviseDir, const std::string& target);
 store::Status noteIntentionalStop(store::Fs& fs, const std::string& superviseDir);
+//   - noteHandoverStart: clears `supervise/stopped` (marker and `state`'s flag) before a handover or resume starts a
+//     build: an explicit start overrides an earlier stop, so the supervisor the start is handed to does start it
+//     (models/handover/Handover.tla StartStep, HInterruptMarksStopped).
+store::Status noteHandoverStart(store::Fs& fs, const std::string& superviseDir);
+
+// Whether an intentional stop (`supervise/stopped`) keeps the supervisor from starting a server. Never while a handover
+// is unfinished (`handover/state` present): that handover asked for a server, and the supervisor resumes it and clears
+// the marker (Handover.tla SupStart, ServingOrRestarting). The one rule supervision.cpp and the trace walks share.
+bool stopHolds(bool stopped, bool handoverUnfinished);
 void noteIntentionalStopAt(const std::string& superviseDir);
 void noteIntentionalStop(const std::string& serverDir);
 

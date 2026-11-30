@@ -76,8 +76,10 @@ public:
     // `*supervising`, when given, says whether that agent's job is `nexus-server supervise` (supervises above).
     std::optional<std::string> agentToStart(const std::string& serverDir, const std::string& home,
                                             bool* supervising = nullptr) const;
-    // Starts the agent's job again now (`launchctl kickstart -k`): true when launchctl did it.
-    bool kickstart(const std::string& label, std::string* why) const;
+    // Starts the agent's job now (`launchctl kickstart`): true when launchctl did it. `restart` (`-k`) ends a running
+    // job first; a handover never restarts a supervising agent's job, whose SIGTERM would stop the server it watches,
+    // and a running supervisor resumes `handover/state` by itself once the lock is free.
+    bool kickstart(const std::string& label, std::string* why, bool restart = true) const;
 
     const Seam& seam() const { return seam_; }
 

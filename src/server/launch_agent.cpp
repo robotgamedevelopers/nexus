@@ -234,11 +234,12 @@ std::optional<std::string> Launcher::agentToStart(const std::string& serverDir, 
     return label;
 }
 
-bool Launcher::kickstart(const std::string& label, std::string* why) const {
+bool Launcher::kickstart(const std::string& label, std::string* why, bool restart) const {
     const std::string target = serviceTarget(seam_.uid, label);
-    const int rc = run({seam_.launchctl, "kickstart", "-k", target}, nullptr);
+    const int rc = restart ? run({seam_.launchctl, "kickstart", "-k", target}, nullptr)
+                           : run({seam_.launchctl, "kickstart", target}, nullptr);
     if (rc != 0) {
-        *why = "`" + seam_.launchctl + " kickstart -k " + target + "` failed (" +
+        *why = "`" + seam_.launchctl + (restart ? " kickstart -k " : " kickstart ") + target + "` failed (" +
                (rc < 0 ? std::string("it did not run") : "exit " + std::to_string(rc)) + ")";
         return false;
     }

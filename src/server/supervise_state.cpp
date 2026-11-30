@@ -372,6 +372,30 @@ Status noteIntentionalStop(store::Fs& fs, const std::string& superviseDir) {
     return writeStoppedMarker(fs, superviseDir);
 }
 
+Status noteHandoverStart(store::Fs& fs, const std::string& superviseDir) {
+    if (!superviseDirExists(fs, superviseDir)) {
+        return Status::ok();
+    }
+    Status s = clearStoppedMarker(fs, superviseDir);
+    if (!s.is_ok() && s.code() != Status::Code::NotFound) {
+        return s;
+    }
+    SuperviseState st;
+    s = loadExistingOrDefault(fs, superviseDir, &st);
+    if (!s.is_ok()) {
+        return s;
+    }
+    if (!st.stopped) {
+        return Status::ok();
+    }
+    st.stopped = false;
+    return writeStateFile(fs, superviseDir, st);
+}
+
+bool stopHolds(bool stopped, bool handoverUnfinished) {
+    return stopped && !handoverUnfinished;
+}
+
 void noteIntentionalStopAt(const std::string& superviseDir) {
     if (superviseDir.empty()) {
         return;
