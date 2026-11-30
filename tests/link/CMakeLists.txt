@@ -102,6 +102,7 @@ set_tests_properties(server_home_functional PROPERTIES LABELS functional TIMEOUT
 # The store's lock in the real nexus-server: servers raced on one store, `new` raced, the holder killed with SIGKILL,
 # and `store check` beside a running server (tests/link/server_lock.cpp). HOME is the test's own directory.
 add_executable(server_lock server_lock.cpp)
+target_link_libraries(server_lock PRIVATE nexus_store)
 target_compile_options(server_lock PRIVATE ${warnings})
 add_dependencies(server_lock nexus-server)
 add_test(NAME server_lock_functional COMMAND server_lock ${server} /tmp/nexus-lock-${build_hash})

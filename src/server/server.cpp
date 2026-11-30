@@ -2112,6 +2112,11 @@ int Server::run() {
             const int fd = accept(listen_, nullptr, nullptr);
             if (fd >= 0) {
                 fcntl(fd, F_SETFL, 0);
+                // Each write of a reply waits at most kControlTimeoutMs for the caller to read, then fails: a caller
+                // that stops reading costs the loop that long and no more (writeAll gives up at the first write that
+                // cannot finish).
+                const timeval sendLimit{kControlTimeoutMs / 1000, (kControlTimeoutMs % 1000) * 1000};
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendLimit, sizeof sendLimit);
                 control(fd);
                 close(fd);
             }

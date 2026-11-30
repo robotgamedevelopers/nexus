@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -50,6 +51,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "store/fs.h"
+#include "store/store.h"
 
 extern char** environ;
 
@@ -437,6 +441,54 @@ void readerHeld(const std::string& server, const std::string& top) {
     CHECK(waitExit(pid, 20) == 0);
 }
 
+// A caller of the control socket that asks for a reply bigger than the socket holds and never reads it: the server
+// gives the reply up after its send limit (kControlTimeoutMs, 2 s) and serves the next caller. Before the limit its one
+// loop waited in write for as long as that caller lived, and nothing else was served. The reply is a history page whose
+// first entry is 1 MiB (a page always holds its first entry), past any platform's socket buffer.
+void stalledReader(const std::string& server, const std::string& top) {
+    const std::string dir = top + "/stalled";
+    CHECK(mkdir(dir.c_str(), 0700) == 0);
+    {
+        std::unique_ptr<nexus::store::Fs> fs = nexus::store::make_posix_fs();
+        std::unique_ptr<nexus::store::Store> store;
+        CHECK(nexus::store::Store::open(*fs, dir + "/store", {}, store).is_ok());
+        nexus::store::Change made;
+        made.kind = nexus::store::Change::Kind::SetInfo;
+        made.info.ai_name = "ada";
+        made.info.harness = "claude";
+        nexus::store::Change big;
+        big.kind = nexus::store::Change::Kind::Append;
+        big.entry = nexus::store::Entry{1, std::string(1 << 20, 'x'), true};
+        const nexus::store::Change step[] = {made, big};
+        CHECK(store && store->commit(store->next_session(), step).is_ok());
+    }
+    pid_t pid = spawn({server, "serve", "--dir", dir}, dir + "/serve.log");
+    CHECK(pid > 0 && waitAnswering(dir, 20));
+    const int stalled = connectTo(dir);
+    const char ask[] = "history-page 1 0 0\n";
+    CHECK(stalled >= 0 && write(stalled, ask, sizeof ask - 1) == static_cast<ssize_t>(sizeof ask - 1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the server takes it and starts its reply
+    // The next caller is served once the stalled one is given up: within its 2 s and a margin, not never.
+    const int next = connectTo(dir);
+    const char status[] = "status\n";
+    CHECK(next >= 0 && write(next, status, sizeof status - 1) == static_cast<ssize_t>(sizeof status - 1));
+    std::string reply;
+    const auto end = Clock::now() + std::chrono::seconds(10);
+    for (char c = 0; Clock::now() < end && c != '\n';) {
+        pollfd p{next, POLLIN, 0};
+        if (poll(&p, 1, 100) == 1) {
+            if (read(next, &c, 1) != 1) break;
+            if (c != '\n') reply.push_back(c);
+        }
+    }
+    CHECK(reply == "SERVING");
+    std::printf("stalled reader: the next caller's reply: \"%s\"\n", reply.c_str());
+    close(next);
+    close(stalled);
+    stopServer(server, dir);
+    CHECK(waitExit(pid, 20) == 0);
+}
+
 // The store reached by another name while a server holds it: a second server directory whose store is a symbolic link
 // to the first's (so another socket, and only the lock between them). With the lock on a file found by name, removing
 // that file let a second writer in; the lock is the directory's now, and no file can be removed: the second server
@@ -593,7 +645,7 @@ int main(int argc, char** argv) {
     // What an earlier run left: its servers stopped (each directory's), its directory removed.
     for (const char* sub : {"race-0", "race-1", "race-2", "race-3", "new", "killed", "killed-starting", "check", "held",
                             "reader", "linked", "linked-other", "mv", "mv-old", "stopping", "new-stop", "cfg",
-                            "cfg-old"}) {
+                            "cfg-old", "stalled"}) {
         run("'" + server + "' stop --dir '" + top + "/" + sub + "'", &out);
     }
     run("rm -rf '" + top + "'", &out);
@@ -614,6 +666,7 @@ int main(int argc, char** argv) {
     startDuringStop(server, top);
     newDuringStop(server, top);
     configAfterMove(server, top);
+    stalledReader(server, top);
 
     if (failures != 0) {
         std::fprintf(stderr, "server_lock: %d check(s) failed; the directory %s is kept\n", failures, top.c_str());
