@@ -90,7 +90,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup | ❌ |
 | AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text | ❌ |
 | Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble | ❌ |
-| Bus messages show whole under "message from <sender>", never folded (Glenn, 2026-11-29: "I would like AI messages sent between them just to show up in full."); the server's fold state and SetFold action (`src/sync/folds.h`) are no longer used by the window and wait for a wire version to go | ✅ |
+| Bus messages show whole under "message from <sender>", never folded (Glenn, 2026-11-29); the window no longer folds, and the server's FoldTable, SetFold action and SessionChange.folds are dead wire to remove with a wire version | ❌ |
 | Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed) | ✅ |
 | Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla) | ✅ |
 | Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change (later) | ❌ |
@@ -114,7 +114,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds | ❌ |
 | Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) | ❌ |
 | Linux desktop window: waits on Prax's Wayland backend (asked of Patrick); until then the Linux build is the server only | ❌ |
-| complete | 29% |
+| complete | 25% |
 
 [Source data](roadmap.sexp)
 
@@ -285,6 +285,11 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
 | 12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
 | 13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
+| 14. nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives (waits on every AI doing basic GitHub and ssh work in Nexus) | ❌ |
+| 15. The bus held in Nexus's own store, retiring Redis (waits on the same) | ❌ |
+| 16. Sprint state held in Nexus's own store, retiring Postgres (waits on the same) | ❌ |
+| 17. The Claude driver without Node.js (waits on the same) | ❌ |
+| 18. The remaining sandbox lockdown steps after the MCP tools, each gated by a per-AI readiness check (waits on the same) | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)

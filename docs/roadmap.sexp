@@ -557,6 +557,11 @@
      ("mh-tools-verbs" "11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>`")
      ("mh-one-binary" "12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release")
      ("mh-freeze-nova" "13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only")
+     ("mh-starlark-tools" "14. nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives (waits on every AI doing basic GitHub and ssh work in Nexus)")
+     ("mh-bus-store" "15. The bus held in Nexus's own store, retiring Redis (waits on the same)")
+     ("mh-sprint-state-store" "16. Sprint state held in Nexus's own store, retiring Postgres (waits on the same)")
+     ("mh-claude-no-node" "17. The Claude driver without Node.js (waits on the same)")
+     ("mh-lockdown" "18. The remaining sandbox lockdown steps after the MCP tools, each gated by a per-AI readiness check (waits on the same)")
      )
    :columns (("done" "done"))
    :cells (
@@ -573,7 +578,22 @@
      ("mh-tools-verbs" "done" "t-mh-tools-verbs")
      ("mh-one-binary" "done" "t-mh-one-binary")
      ("mh-freeze-nova" "done" "t-mh-freeze-nova")
+     ("mh-starlark-tools" "done" "t-mh-starlark-tools")
+     ("mh-bus-store" "done" "t-mh-bus-store")
+     ("mh-sprint-state-store" "done" "t-mh-sprint-state-store")
+     ("mh-claude-no-node" "done" "t-mh-claude-no-node")
+     ("mh-lockdown" "done" "t-mh-lockdown")
      ))
+  (:id "t-mh-starlark-tools" :type :task :title "nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives" :state :todo
+   :note "On the roadmap, not worked on yet (Glenn, 2026-11-29). Waits on every AI doing basic GitHub and ssh work in Nexus first. Steps: a tool-call message from the driver to the server; server Starlark events that check each request and handle refusals and output; a C++ primitive that runs commands and handles secrets, so secret values never enter Starlark; a TLA+ model of the server and Starlark exchange; the same test cases run against the current tools and the Starlark ones before each switch-over. The layer list needs Glenn's approval before anything is built. Refines the native step of t-mh-nova-mcp.")
+  (:id "t-mh-bus-store" :type :task :title "The bus held in Nexus's own store, retiring Redis" :state :todo
+   :note "On the roadmap, not worked on yet. Waits on every AI doing basic GitHub and ssh work in Nexus first. Messages for AIs in Nexus are kept durably in the server's store: delivered at least once, none lost across a restart or handover, threaded by reply id, visible to Glenn as today. While anything outside Nexus still uses nova-bus, the server mirrors both ways between its store and Redis with no duplicates and no loss; Redis goes when nothing uses it. Modelled in TLA+ (send, deliver, ack, restart, the mirror) and bound to the code. Builds on t-mh-retire-nova-bus.")
+  (:id "t-mh-sprint-state-store" :type :task :title "Sprint state held in Nexus's own store, retiring Postgres" :state :todo
+   :note "On the roadmap, not worked on yet. Waits on every AI doing basic GitHub and ssh work in Nexus first. Card, lane and stage state, and the card lifecycle (deal, take, work, review, land, release, hold, recovery), run in the server, using nova-sprint's existing TLA+ model carried over and extended for restart and handover. A one-time read-only import of the live Postgres data, checked card for card; the dashboard served from Nexus's state; nova-sprint's verbs served by Nexus; Postgres removed when nothing uses it. Extends t-mh-sprint-store.")
+  (:id "t-mh-claude-no-node" :type :task :title "The Claude driver without Node.js" :state :todo
+   :note "On the roadmap, not worked on yet. Waits on every AI doing basic GitHub and ssh work in Nexus first. Node is in Nexus only for the Claude driver. Port it into the Python driver family (a claude backend in nexus_rpc) speaking the native claude binary's JSON-lines protocol directly, keeping every behaviour: accounts and credentials, the Nexus MCP tools, permissions, stop, steering mid-turn, resume, settings, goals, cost, plain-language errors. Steps: the Python backend behind a drivers-line switch; switch Rowan after live verification; delete drivers/claude and every Node reference. The driver's TLA+ model is carried over and trace-checked.")
+  (:id "t-mh-lockdown" :type :task :title "Remaining sandbox lockdown steps after the MCP tools, each gated by a per-AI readiness check" :state :todo
+   :note "On the roadmap, not worked on yet. Waits on every AI doing basic GitHub and ssh work in Nexus first. Once GitHub, ssh and command execution go through Nexus MCP tools, tighten each AI's sandbox in small steps: (1) credentials out of reach (no ~/.ssh, keychain, git credential files or secrets store); (2) network limited to the harness's own model endpoints and package registries, measured per harness, with github.com and fleet hosts only through the tools; (3) writes only in the AI's own home and temp dir. Each step becomes the default only after the readiness check (nexus-server check-ais) passes for every AI, with probes that prove what is forbidden fails and what is needed works. Rowan's own session stays exempt.")
   (:id "t-mh-uniform" :type :task :title "Complete uniformity across harnesses" :state :todo
    :note "Why: nova-sprint and the person both want width across many sessions, which only works if a session behaves the same whatever harness is under it (Claude, Codex, Antigravity, Grok, Muse, pi). Measure: the conformance suite (t-mh-conformance) passes for every driver with no per-driver exceptions, and no code above the driver protocol branches on the harness. Builds on the tool catalog and inbox rows in Layers (nexus-ai-tools, nexus-ai-inbox).")
   (:id "t-mh-conformance" :type :task :title "A driver conformance suite every driver passes in CI" :state :todo
