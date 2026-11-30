@@ -1001,7 +1001,10 @@ MarkOnlyWhenStopped == s.mark => s.down
 
 \* Red only after repeats: the AI shows down for a failure (a crash, a turn's error) only once the window's
 \* recoveries are spent (or, for TLC, the behaviour's). Every other down says why itself: starting held back, no driver
-\* configured, the instance elsewhere, the AI out of ais.json, the server stopping.
+\* configured, the instance elsewhere, the AI out of ais.json, the server stopping. Not modelled: a turn's error of a
+\* usage or model limit, which the code owes no recovery (Supervisor::receive, turnErrorRecovers_): it is no broken
+\* session but an account out of its quota, whose own paths (rotation, the person's choice) go on from it, and it shows
+\* red until the next turn opens. The walk writes neither, so the trace never meets it.
 RedOnlyAfterRepeatsWith(A(_)) ==
     A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down =>
         s.rec >= MaxRecoveries \/ s.rcs >= MaxRecovered

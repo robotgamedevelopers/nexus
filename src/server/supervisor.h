@@ -459,7 +459,7 @@ private:
     driver::Queue reported_;            // the driver's last whole queue report for the open turn
     std::set<std::uint64_t> everReported_;  // every id it reported for the open turn
     bool settled_ = false;              // the open turn's settled has arrived
-    bool turnErrorRecovers_ = false;    // the open turn's error is one a recovery is owed for (not a login or a limit)
+    bool turnErrorRecovers_ = false;    // the open turn's error is one a recovery is owed for (not a limit)
     int recoveries_ = 0;                // recoveries run in the window that ends at forgetAt_
     Millis forgetAt_ = 0;
     bool owed_ = false;                 // a recovery is owed, run at recoverAt_
