@@ -28,6 +28,7 @@ for mode in ON OFF; do
     echo "no_test_timeouts.cmake, NEXUS_TLC_UNCAPPED=$mode: ${got}as planted"
   else
     echo "::error title=no_test_timeouts.cmake self-test::NEXUS_TLC_UNCAPPED=$mode gave '$got', not '$want'"
+    find "$work/$mode" -name CTestTestfile.cmake -exec cat {} +
     bad=1
   fi
 done
