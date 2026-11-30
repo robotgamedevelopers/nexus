@@ -1065,14 +1065,14 @@ void Server::control(int fd) {
     // `nexus-server reply-image`'s question (replyImageCommand): where session N's reply images may come from. The
     // server answers with the places alone; the command, a process of its own, reads the file, off this loop.
     if (request.starts_with("reply-image-scope ")) {
-        const std::string digits = request.substr(18);
-        if (digits.empty() || digits.size() > 20 || digits.find_first_not_of("0123456789") != std::string::npos) {
+        sync::SessionId session = 0;
+        if (!parseSessionNumber(request.substr(18), &session)) {
             writeAll(fd, "ERROR the session is not a number\n");
             return;
         }
         ImageScope scope;
         std::string why;
-        if (!drivers_ || !drivers_->imageScope(std::stoull(digits), &scope, &why)) {
+        if (!drivers_ || !drivers_->imageScope(session, &scope, &why)) {
             writeAll(fd, "ERROR " + (why.empty() ? std::string("the server runs no drivers") : why) + "\n");
             return;
         }

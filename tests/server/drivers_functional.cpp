@@ -417,6 +417,13 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(!stopTurnTarget(s.store, "99", &id, &why) && why == "no session 99");
     CHECK(!stopTurnTarget(s.store, "bo", &id, &why) && why == "no session bo");
     CHECK(!stopTurnTarget(s.store, "", &id, &why));
+    // A number past 64 bits is no session, said, never an exception out of the serving loop.
+    CHECK(!stopTurnTarget(s.store, "18446744073709551616", &id, &why) && why == "no session 18446744073709551616");
+    CHECK(!stopTurnTarget(s.store, "99999999999999999999", &id, &why));
+    CHECK(!stopTurnTarget(s.store, "000000000000000000001", &id, &why));    // 21 digits
+    CHECK(parseSessionNumber("18446744073709551615", &id) && id == 18446744073709551615ull);
+    CHECK(!parseSessionNumber("18446744073709551616", &id));
+    CHECK(!parseSessionNumber("", &id) && !parseSessionNumber("1 ", &id) && !parseSessionNumber("-1", &id));
 }
 
 // A prompt the person sends while the turn runs goes into it, as a steer, to a driver whose hello named steer: the
