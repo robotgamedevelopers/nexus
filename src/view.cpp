@@ -1012,6 +1012,19 @@ struct Builder {
         const auto layer = modal ? parent : popupLayer(true);
         const auto card = modal ? parent : element(layer, Part::SelectorCard);
         if (!modal) popupShown("account_selector", card);
+        if (!modal) {
+            // The strip stays clear (docs/policy.md: "The tab strip stays available while a selector is open"): the card
+            // and the background that extends past it by vertical_extension at each end fit inside popupLayer's band,
+            // so a tall menu never reaches up over the tabs.
+            const float header = std::min(view.headerHeight, view.extent.y / 2);
+            const float band = std::max(0.0f, view.extent.y - 2 * header);
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+            auto& group = record.groups[PrLayoutGroup_Box];
+            auto box = prLayoutBoxStyleRecord(tree, group);
+            box.maxHeight = px(band / (1 + 2 * look.messageCard.verticalExtension / 100));
+            group = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
+        }
         if (modal) {
             auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
             auto& group = record.groups[PrLayoutGroup_Box];

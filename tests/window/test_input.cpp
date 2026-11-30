@@ -7180,7 +7180,7 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.view.choiceKind == "model" && h.view.accountRows.size() == 2 && link.sent.size() == beforeChoices);
-        CHECK(near(fillOf(h, prLayoutNodeParent(h.tree, h.view.accountMenu)).a, 0.5f));
+        CHECK(near(fillOf(h, prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu))).a, 0.5f));
         CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
         CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
         CHECK(h.active().draft.empty());
@@ -7194,7 +7194,7 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 2);
-        CHECK(near(fillOf(h, prLayoutNodeParent(h.tree, h.view.accountMenu)).a, 0.5f));
+        CHECK(near(fillOf(h, prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu))).a, 0.5f));
         CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
         CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
         CHECK(h.active().draft.empty());
