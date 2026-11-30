@@ -602,7 +602,10 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    without it: Claude's rules let it through, the hook refuses it. The rest: the folder each Glob or Grep file pattern
    starts in; one
    of the directory's files under another name (a hard link); a write that makes a git directory (below); and a fetch
-   of anything but an http or https URL. It reads text, and text can be spelled around; the functional test runs once
+   of anything but an http or https URL. It reads every field named as a path, command, pattern or URL, of any
+   tool, at any depth of its arguments and as a list (`paths`, `file_paths`), and a Glob or Grep with no path as a
+   search of the working directory; a call it cannot judge (its check throws) is refused with the cause. It reads text,
+   and text can be spelled around; the functional test runs once
    without it to show layers 1 to 5 hold alone against the same routes.
 
 The logins' directory holds secrets only: Claude's own state is kept in `~/.nexus/server/harness/claude/<name>/`
