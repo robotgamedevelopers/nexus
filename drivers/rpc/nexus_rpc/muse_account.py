@@ -18,7 +18,18 @@ def login_command(binary, home):
     return [str(binary), "login"]
 
 
-def chat_command(binary, home, cwd):
+# Muse's sub-agent tools (its MSP: a child agent of the session, with the session's tools and the same approvals).
+SUBAGENT_TOOLS = ("subagent_spawn", "subagent_status", "subagent_send_message", "subagent_wait",
+                  "subagent_read_result", "subagent_cancel")
+# Every other built-in tool of Muse 1.4.25's default toolset with its shell and writes off
+# (fixtures/muse-1.4.25-default-tools.json). An excluded tool is gone from the session, not only from the model's
+# list: a call to one is "unknown tool". write_todos, a plan kept in the session, cannot be excluded by name.
+_EXCLUDED = ("workflow", "read_file", "search", "read_memory", "work_stop", "work_list", "monitor", "cron_create",
+             "cron_delete", "cron_list", "get_goal", "create_goal", "update_goal", "report_progress", "read_skill",
+             "snooze_reminder")
+
+
+def chat_command(binary, home, cwd, *, project_socket=None):
     room = home / "room"
     room.mkdir(mode=0o700, exist_ok=True)
     info = room.lstat()
@@ -27,13 +38,25 @@ def chat_command(binary, home, cwd):
     # The runtime supplies a private HOME/XDG tree and intentionally omits API keys.
     # --trust-workspace: Muse withholds a session's MCP servers (the tools the driver serves) from an untrusted
     # workspace. The workspace is this private chat room, which holds no skills or rules but the driver's.
-    # The empty preset removes built-in tools; the explicit roster also removes
-    # reminder agents that would otherwise run their own model turns.
-    return [
-        str(binary), "serve", "--trust-workspace", "--provider", "meta", "--preset", "empty",
+    # The explicit roster removes reminder agents that would otherwise run their own model turns.
+    command = [
+        str(binary), "serve", "--trust-workspace", "--provider", "meta",
         "--disable-shell", "--disable-write", "--sandbox-network", "restricted",
         "--disable-request-user-input", "--contributor-mode", "off",
-        "-c", "run.toolset=[]",
+    ]
+    if project_socket:
+        # With the served tools the AI may start sub-agents, which have the same served tools and nothing else
+        # (each served call is approved on this session, project_tools.muse_choice). Muse 1.4.25 drops a session's
+        # MCP tools from any named run.toolset that lists a built-in tool, so the default toolset stays and every
+        # built-in tool but the sub-agent ones is excluded by name. Muse finds no agent definitions but its own
+        # general-purpose one: the room and the account's config hold none.
+        command += ["-c", 'run.subagent_delegation_mode="auto"',
+                    "-c", "run.context_slimming.excluded_tool_names=" + json.dumps(list(_EXCLUDED))]
+    else:
+        # The empty preset and toolset remove every built-in tool.
+        command[5:5] = ["--preset", "empty"]
+        command += ["-c", "run.toolset=[]"]
+    return command + [
         "-c", "run.reminder_roster=[]",
         "-c", "local_session_messaging.enabled=false",
         "-c", "feature_config.enabled=false",

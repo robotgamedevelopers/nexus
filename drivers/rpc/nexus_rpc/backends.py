@@ -306,16 +306,19 @@ class CodexAgents:
 class MuseAgents:
     """The child agents a Muse turn runs (models/RpcChildAgents.tla).
 
-    Muse puts each on the spawning session's transcript as an item of kind "subagent" (or "reminderChild", a
-    reminder agent running its own model turns), with item/started, item/updated and item/completed each carrying the
-    whole item (its MSP schema, muse schema generate-json-schema). An item counts while its status is "inProgress";
-    any other status, or its item/completed, ends it. An end Muse never reports leaves it counted until the turn
-    ends, when the driver reaps the host and every agent with it (Turn.run then reports zero). The nexus profile
-    gives the model no tool that starts one (chat_command: --preset empty, run.toolset=[], run.reminder_roster=[]),
-    so this counts only what a wider toolset would start."""
+    Muse puts each on the root session's transcript, a sub-agent's own sub-agents among them, as an item of kind
+    "subagent" (or "reminderChild", a reminder agent running its own model turns), with item/started, item/updated
+    and item/completed each carrying the whole item (its MSP schema, muse schema generate-json-schema). An item
+    counts while its status is "inProgress"; any other status, or its item/completed, ends it. A sub-agent's item
+    also ends at its controlStatus: Muse 1.4.25 keeps the item inProgress once the child's result is ready
+    (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running or closing. An end
+    Muse never reports leaves it counted until the turn ends, when the driver reaps the host and every agent with it
+    (Turn.run then reports zero). A Muse AI with the served tools starts sub-agents with Muse's subagent_spawn
+    (muse_account.chat_command); the reminder roster is empty, so it starts no reminder agent."""
 
     KINDS = {"subagent", "reminderChild"}
     METHODS = {"item/started", "item/updated", "item/completed"}
+    RUNNING = {"accepted", "starting", "running", "closing"}
 
     def __init__(self):
         self.running = set()
@@ -327,6 +330,8 @@ class MuseAgents:
             key = item.get("itemId")
             if isinstance(key, str):
                 live = method != "item/completed" and item.get("status", "inProgress") == "inProgress"
+                if live and item.get("kind") == "subagent" and "controlStatus" in item:
+                    live = item["controlStatus"] in self.RUNNING
                 (self.running.add if live else self.running.discard)(key)
         return len(self.running)
 

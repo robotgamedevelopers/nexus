@@ -1,0 +1,28 @@
+{
+  "source": "muse 1.4.25 serve --trust-workspace --provider meta --disable-shell --disable-write --sandbox-network restricted --disable-request-user-input --contributor-mode off, no preset and no run.toolset: the built-in tools of the session's toolset (its session.jsonl toolset, source default, mode all), the session MCP tools left out",
+  "tools": [
+    "workflow",
+    "read_file",
+    "search",
+    "read_memory",
+    "work_stop",
+    "work_list",
+    "monitor",
+    "cron_create",
+    "cron_delete",
+    "cron_list",
+    "get_goal",
+    "create_goal",
+    "update_goal",
+    "report_progress",
+    "subagent_spawn",
+    "subagent_status",
+    "subagent_send_message",
+    "subagent_wait",
+    "subagent_read_result",
+    "subagent_cancel",
+    "read_skill",
+    "snooze_reminder",
+    "write_todos"
+  ]
+}

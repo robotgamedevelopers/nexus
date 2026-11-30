@@ -14,6 +14,8 @@
 \*
 \* Grok reports its sub-agents the same way (subagent_spawned, then subagent_finished, which may never come, on the
 \* parent's session; backends.GrokAgents), so this spec covers it too.
+\* Muse too: a subagent item on the root session whose controlStatus goes accepted or running (a start, or new work
+\* given by subagent_send_message), then resultReady or closed, which may never come (backends.MuseAgents).
 \*
 \* backends.CodexAgents is the driver's set (known), Turn.child_agents its report (written when the number changes),
 \* and Turn.run's finally its zero after the harness is reaped, written before the turn's done.
