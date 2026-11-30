@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,22 @@ from unittest import mock
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc.git_grant import GitGrant, git_env, parse_alias, parse_repository, ssh_argv
+
+
+FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
+
+
+def registry(context, arguments):
+    """nexus_registry's answer to machine list --json, as nova-config prints it."""
+    assert arguments == {"args": ["machine", "list", "--json"]}
+    items = [{"fields": {"name": name, "address": address}} for name, address in FLEET]
+    return {"isError": False, "content": [{"type": "text", "text": json.dumps({"result": {"status": "ok"},
+                                                                               "items": items})}]}
+
+
+def fleet_ssh_argv(arguments, home, cwd):
+    """ssh_argv with FLEET as the registry's machines, and studio as this machine."""
+    return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"))
 
 
 class FakeGrant:
@@ -244,18 +261,18 @@ class Broker(unittest.TestCase):
         (root / ".git" / "hooks").mkdir(parents=True)
         (root / "out.txt").write_text("x")
         (root / "sub").mkdir()
-        argv, finish = broker_tools.ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root, cwd)
+        argv, finish = fleet_ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root, cwd)
         self.assertEqual(argv[0], "/usr/bin/ssh")
         self.assertEqual(argv[-3:], ["--", "hetzner2", "uptime"])
         self.assertIsNone(finish)
-        argv, _ = broker_tools.ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"},
+        argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"},
                                         root, cwd)
         self.assertEqual(argv[-1], "mini-m5:/tmp/o")
         self.assertEqual((Path(argv[-2]).name, Path(argv[-2]).read_text()), ("out.txt", "x"))
         self.assertTrue(Path(argv[-2]).is_relative_to(cwd))
         (root / "link").symlink_to("/etc/hosts")
         (root / "inside").symlink_to(root / "out.txt")
-        argv, _ = broker_tools.ssh_argv({"action": "copy_to", "host": "h", "path": "inside", "remote": "/tmp"}, root, cwd)
+        argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "h", "path": "inside", "remote": "/tmp"}, root, cwd)
         self.assertEqual(Path(argv[-2]).read_text(), "x")
         for bad in ({"action": "run", "host": "-oProxyCommand=sh", "command": "x"},
                     {"action": "copy_to", "host": "h", "path": "../escape", "remote": "/tmp"},
@@ -269,7 +286,7 @@ class Broker(unittest.TestCase):
                     {"action": "copy_from", "host": "h", "path": "sub/", "remote": "/x"},
                     {"action": "copy_to", "host": "h", "path": "out.txt", "remote": "-oProxyCommand=x"}):
             with self.assertRaises(ValueError, msg=bad):
-                broker_tools.ssh_argv(bad, root, cwd)
+                fleet_ssh_argv(bad, root, cwd)
 
     def test_a_copy_lands_only_in_the_home_even_if_the_home_changes_under_it(self):
         root = Path(tempfile.mkdtemp()).resolve()
@@ -280,14 +297,14 @@ class Broker(unittest.TestCase):
         home.mkdir()
         cwd.mkdir()
         (home / "sub").mkdir()
-        argv, finish = broker_tools.ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
+        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
                                              home, cwd)
         self.assertEqual(argv[-2:], ["h:/r", str(cwd / "incoming")])
         (cwd / "incoming").write_text("fetched")
         finish()
         self.assertEqual((home / "sub" / "got.txt").read_text(), "fetched")
         # The folder checked before the copy is swapped for a link out of the home before the file is written.
-        argv, finish = broker_tools.ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
+        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
                                              home, cwd)
         shutil.rmtree(home / "sub")
         (home / "sub").symlink_to(outside)
@@ -298,8 +315,8 @@ class Broker(unittest.TestCase):
         (outside / "key").write_text("secret")
         os.link(outside / "key", home / "hard")
         with self.assertRaises(ValueError):
-            broker_tools.ssh_argv({"action": "copy_to", "host": "h", "path": "hard", "remote": "/r"}, home, cwd)
-        argv, finish = broker_tools.ssh_argv({"action": "copy_from", "host": "h", "path": "hard", "remote": "/r"},
+            fleet_ssh_argv({"action": "copy_to", "host": "h", "path": "hard", "remote": "/r"}, home, cwd)
+        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "hard", "remote": "/r"},
                                              home, cwd)
         with self.assertRaises(ValueError):
             finish()
@@ -313,12 +330,79 @@ class Broker(unittest.TestCase):
             Path(argv[-1]).write_text("fetched")
             return 0, b"", False
 
-        with mock.patch("sys.stderr"):
+        with mock.patch("sys.stderr"), mock.patch.object(broker_tools.registry_tool, "call", registry), \
+                mock.patch.object(broker_tools, "this_machine", lambda host: False):
             result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_from", "host": "hetzner2",
                                                                  "path": "got.txt", "remote": "/r"},
-                                                   ai="stella", home=str(home), runner=runner))
-        self.assertFalse(result["isError"])
+                                                   ai="stella", home=str(home), registry=("/v",), runner=runner))
+        self.assertFalse(result["isError"], result)
         self.assertEqual((home / "got.txt").read_text(), "fetched")
+
+    def test_ssh_reaches_only_the_fleets_other_machines(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        for host in ("hetzner2", "HETZNER2", "hetzner2.tail1234.ts.net", "100.64.0.2", "hetzner2."):
+            argv, _ = fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
+            self.assertEqual(argv[-2:], [host, "uptime"])
+        for host in ("localhost", "127.0.0.1", "github.com", "evil.example", "hetzner2.evil.example", "studio",
+                     "studio.tail1234.ts.net", "hetzner2.a.b.ts.net"):
+            with self.assertRaises(ValueError, msg=host):
+                fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
+
+        async def runner(argv, cwd):
+            raise AssertionError("ssh ran")
+
+        with mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "run", "host": "hetzner2", "command": "x"},
+                                                   ai="stella", home=str(root), registry=None, runner=runner))
+        self.assertTrue(result["isError"])
+        self.assertIn("registry", result["content"][0]["text"])
+        with mock.patch.object(broker_tools.registry_tool, "call", registry):
+            self.assertEqual(broker_tools.fleet_machines(("/v",)), FLEET)
+        with mock.patch.object(broker_tools.registry_tool, "call",
+                               lambda context, arguments: {"isError": True, "content": [{"text": "no password"}]}):
+            with self.assertRaises(ValueError):
+                broker_tools.fleet_machines(("/v",))
+
+    def test_this_machine_by_its_names_and_its_addresses(self):
+        class Probe:
+            local = ()
+
+            def __init__(self, family, kind):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def bind(self, address):
+                if address[0] not in Probe.local:
+                    raise OSError("not here")
+
+        def ssh_says(hostname):
+            return mock.patch.object(broker_tools.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+                a, 0, stdout=f"user glenn\nhostname {hostname}\nport 22\n"))
+
+        def resolves(address):
+            return mock.patch.object(broker_tools.socket, "getaddrinfo",
+                                     lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 22))])
+
+        with mock.patch.object(broker_tools.socket, "gethostname", lambda: "studio.local"), \
+                mock.patch.object(broker_tools.socket, "socket", Probe):
+            for alias, hostname, address, local, expected in (
+                    ("hetzner2", "100.64.0.2", "100.64.0.2", (), False),
+                    ("box", "localhost", "127.0.0.1", (), True),
+                    ("box", "studio", "100.64.0.1", (), True),
+                    ("studio.local", "studio.local", "100.64.0.1", (), True),
+                    ("box", "box.example", "127.0.0.2", (), True),
+                    ("box", "box.example", "0.0.0.0", (), True),
+                    ("box", "box.example", "169.254.1.1", (), True),
+                    ("box", "box.example", "100.64.0.1", ("100.64.0.1",), True)):
+                with ssh_says(hostname), resolves(address):
+                    Probe.local = local
+                    self.assertEqual(broker_tools.this_machine(alias), expected, msg=(alias, hostname, address))
 
     def test_each_call_is_one_line_in_the_server_log(self):
         async def runner(argv, cwd):
