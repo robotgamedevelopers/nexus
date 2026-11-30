@@ -70,7 +70,13 @@ A frame that is not over again is reported as held up by the host. The budget st
 **A window's first frame keeps half the budget, 4 ms.** Each case reports its first frame's work, CPU time and phases.
 A first frame over 4 ms in every run fails the case, by the same three-run rule, so that a host doing the same work at
 half the speed (every core busy) still keeps 8.3 ms. With the faces made before it (`warmShaper`) a first frame needs
-0.2 to 1.1 ms on an unloaded studio; without, 4.3 to 5.5 ms, and the check failed in every run. On macOS the
+0.2 to 1.1 ms on an unloaded studio; without, 4.3 to 5.5 ms, and the check failed in every run. The test's window also
+opens as the app's does in its other step before the first frame (`main.cpp`): the client policy compiled and watched
+(`policy::Host::watch`) and the window application decided once, so that a frame only evaluates the policy and adopts
+a program its own thread compiled. Its first frame once compiled the whole client policy, which no frame of the app does
+(the app moved it off the frame on 2026-11-21): 2.4 ms of a 3 ms first frame, growing with the policy (3 KB then, 59 KB
+on 2026-11-30), until 5 to 11 of 17 cases failed it. Now a first frame needs 0.6 to 0.9 ms, and 1.6 to 2.2 ms over a
+long history, most of it setting the text in sight for the first time. On macOS the
 test's frames run at the QoS of an app's main thread (user-interactive), as the window's do; at the default QoS a loaded
 host moves the thread to the efficiency cores, where the same work takes about twice the CPU time.
 
