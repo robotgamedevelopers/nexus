@@ -44,6 +44,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `claude-driver`: the Claude driver's own unit tests.
 - `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
 - `schema-generated`: the checked-in generated code is what the schema pin makes.
+- `roadmap`: `docs/roadmap.sexp` parses and `docs/ROADMAP.md`'s tables are what it renders (the repository's own `tools/roadmap`), after a planted roadmap missing its last parenthesis is refused.
 
 By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and
 

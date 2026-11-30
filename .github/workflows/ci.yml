@@ -353,6 +353,44 @@ jobs:
   # always what the pin makes of the schema files, and schema/tables.baseline has refused any edit that changes what
   # stored data means. Go comes from the runner's machine (the fleet's sdk/bin); the compiler is built once per pin and
   # runner, and kept outside the workspace under ~/.cache/nexus-ci/<runner>/schema.
+  # The roadmap (docs/roadmap.sexp) parses and docs/ROADMAP.md's tables are what it renders: the repository's own
+  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. First a copy of
+  # the roadmap with its last parenthesis cut, which the check must refuse.
+  roadmap:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the roadmap tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
+      - name: The check refuses a roadmap that does not parse, as planted
+        shell: bash
+        run: |
+          set -uo pipefail
+          planted="$RUNNER_TEMP/roadmap-planted.sexp"
+          sed '$ s/)[[:space:]]*$//' docs/roadmap.sexp > "$planted"
+          if cmp -s docs/roadmap.sexp "$planted"; then
+            echo "::error::could not plant: the roadmap's last line does not end in a parenthesis"
+            exit 1
+          fi
+          set +e
+          "$RUNNER_TEMP/nexus-roadmap" check --file "$planted" --out docs/ROADMAP.md
+          rc=$?
+          # 2 is refused: the data does not parse (1 would be drift, 0 up to date).
+          if [ "$rc" != 2 ]; then
+            echo "::error::the roadmap check exited $rc on a roadmap with its last parenthesis cut, not 2 (refused)"
+            exit 1
+          fi
+          echo "the check refused the planted roadmap (exit 2), as it should"
+      - name: The roadmap parses and ROADMAP.md matches it
+        run: '"$RUNNER_TEMP/nexus-roadmap" check --file docs/roadmap.sexp --out docs/ROADMAP.md'
+
   schema-generated:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
