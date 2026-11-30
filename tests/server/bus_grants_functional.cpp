@@ -34,6 +34,10 @@ int main() {
     table.drivers["muse"] = table.drivers["codex"];
     table.drivers["muse"][5] = "/other";
     table.ais["writer"] = {"muse", "/other-work"};
+    // The push guard wraps a launcher in one absolute program; its AI's inbox is still the server's.
+    table.drivers["guarded"] = table.drivers["codex"];
+    table.drivers["guarded"].insert(table.drivers["guarded"].begin(), "/push-guard/with-push-guard");
+    table.ais["guard"] = {"guarded", "/guarded-work"};
 
     enum Revision { Initial, HeldOld, Updated, Legacy, Invalid };
     std::atomic<Revision> revision{Initial};
@@ -52,7 +56,7 @@ int main() {
                 oldQueryCaptured = true;
                 if (gate.wait_for(3s) != std::future_status::ready) return CommandResult{};
                 [[fallthrough]];
-            case Initial: return success(header + owners + "former\tmuse\t\n");
+            case Initial: return success(header + owners + "former\tmuse\t\nguard\tguarded\t127.0.0.1:6381\n");
             case Updated: return success(header + owners + "admin\tclaude\t\tno-sandbox\nnew-peer\tclaude\t\n");
             case Legacy: return success(owners);
             case Invalid: return success(header + owners + "extra\tclaude\t192.0.2.1:6379\n");
@@ -79,7 +83,8 @@ int main() {
     };
 
     CHECK(subscriptions.knownSenders().empty());
-    CHECK(until(1, [&] { return subscriptions.addresses().size() == 2; }));
+    CHECK(until(1, [&] { return subscriptions.addresses().size() == 3; }));
+    CHECK(subscriptions.addresses().at("guard") == "127.0.0.1:6381");
     CHECK(subscriptions.addresses().at("review") == "127.0.0.1:6379");
     CHECK(subscriptions.addresses().at("writer") == "127.0.0.1:6380");
     CHECK(!subscriptions.addresses().contains("author"));
