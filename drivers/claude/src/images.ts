@@ -7,7 +7,7 @@
 // image Claude cannot take (past its size or side, or one too many) is not sent as one: the prompt says so to the AI,
 // and the driver tells the person (an `error` line without a turn, which the server shows as a notice).
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** What Claude takes as one image: its encoded size (5 MB of base64, so 3.75 MiB of bytes), its side, and a count. */
@@ -22,19 +22,64 @@ export interface ImageBlock {
     source: { type: 'base64'; media_type: ImageMediaType; data: string };
 }
 
+/** One file read through a single open of it: what that open found, and at most `max` of its first bytes. */
+export interface ImageRead { isFile: boolean; nlink: number; size: number; bytes: Buffer }
+
 /** The files a prompt's images are read from: the real ones, or a test's. */
 export interface ImageFiles {
     realpath(path: string): string;
     lstat(path: string): { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean; size: number; nlink: number };
     readdir(path: string): string[];
-    read(path: string): Buffer;
+    /** `root/parts...` opened once, through no symbolic link anywhere below `root`, checked and read on that handle. */
+    readInside(root: string, parts: string[], max: number): ImageRead;
+}
+
+// macOS's O_NOFOLLOW_ANY (sys/fcntl.h): no symbolic link anywhere in the path; it refuses O_NOFOLLOW beside it.
+const kNoFollowAny = 0x20000000;
+
+/** The descriptor of `root/parts...`, opened through no link below `root` (which is a real path): on macOS one open
+ * with O_NOFOLLOW_ANY; on Linux each folder held by descriptor and the next opened inside it through /proc. */
+function openInside(root: string, parts: string[]): number {
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY } = constants;
+    if (process.platform === 'darwin') return openSync(join(root, ...parts), O_RDONLY | O_NONBLOCK | kNoFollowAny);
+    let fd = openSync(root, O_RDONLY | O_DIRECTORY);
+    try {
+        for (const [i, part] of parts.entries()) {
+            const flags = O_RDONLY | O_NOFOLLOW | (i === parts.length - 1 ? O_NONBLOCK : O_DIRECTORY);
+            const next = openSync(`/proc/self/fd/${String(fd)}/${part}`, flags);
+            closeSync(fd);
+            fd = next;
+        }
+    } catch (e) {
+        closeSync(fd);
+        throw e;
+    }
+    return fd;
 }
 
 export const kNodeFiles: ImageFiles = {
     realpath: (p) => realpathSync(p),
     lstat: (p) => lstatSync(p),
     readdir: (p) => readdirSync(p),
-    read: (p) => readFileSync(p),
+    readInside: (root, parts, max) => {
+        const fd = openInside(root, parts);
+        try {
+            const st = fstatSync(fd);
+            const out: ImageRead = { isFile: st.isFile(), nlink: st.nlink, size: st.size, bytes: Buffer.alloc(0) };
+            if (!out.isFile) return out;
+            const buf = Buffer.alloc(Math.min(max, st.size));
+            let got = 0;
+            while (got < buf.length) {
+                const n = readSync(fd, buf, got, buf.length - got, null);
+                if (n === 0) break;
+                got += n;
+            }
+            out.bytes = buf.subarray(0, got);
+            return out;
+        } finally {
+            closeSync(fd);
+        }
+    },
 };
 
 export interface PromptImages {
@@ -113,7 +158,7 @@ export function promptImages(prompt: string, cwd: string, files: ImageFiles = kN
         const start = m.index + m[0].indexOf('incoming/');
         folders.set(hex, [...(folders.get(hex) ?? []), start]);
     }
-    const named: { at: number; relative: string; full: string }[] = [];
+    const named: { at: number; relative: string; parts: string[] }[] = [];
     for (const [hex, starts] of folders) {
         const folder = join(root, 'incoming', hex);
         let names: string[];
@@ -128,23 +173,24 @@ export function promptImages(prompt: string, cwd: string, files: ImageFiles = kN
             if (name.startsWith('.') || name.includes('/')) continue;
             const relative = `incoming/${hex}/${name}`;
             const at = starts.find((s) => prompt.startsWith(relative, s));
-            if (at !== undefined) named.push({ at, relative, full: join(folder, name) });
+            if (at !== undefined) named.push({ at, relative, parts: ['incoming', hex, name] });
         }
     }
     named.sort((a, b) => a.at - b.at);
-    for (const { relative, full } of named) {
+    for (const { relative, parts } of named) {
+        // The AI may change its workspace meanwhile: the file is opened once, through no link, and checked and read on
+        // that one handle, never past the cap (one byte more says it is past).
         let bytes: Buffer;
         try {
-            const st = files.lstat(full);
-            if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) continue;
-            if (st.size > kMaxImageBytes) {
-                // Only an image is refused for its size: read its first bytes to know.
-                const head = files.read(full).subarray(0, 64);
-                if (sniff(head) !== undefined)
-                    out.refused.push(`${relative} is ${String(st.size)} bytes, past the ${String(kMaxImageBytes)} Claude takes as an image`);
+            const got = files.readInside(root, parts, kMaxImageBytes + 1);
+            if (!got.isFile || got.nlink !== 1) continue;
+            if (got.bytes.length > kMaxImageBytes) {
+                // Only an image is refused for its size: its first bytes say.
+                if (sniff(got.bytes.subarray(0, 64)) !== undefined)
+                    out.refused.push(`${relative} is ${String(got.size)} bytes, past the ${String(kMaxImageBytes)} Claude takes as an image`);
                 continue;
             }
-            bytes = files.read(full);
+            bytes = got.bytes;
         } catch {
             continue;
         }

@@ -1,6 +1,7 @@
 """Vendor session protocols. Each invocation owns one provider process and one Nexus turn."""
 
 import base64
+import os
 import re
 import secrets
 import stat
@@ -163,7 +164,9 @@ def image_extent(data, kind):
 
 
 def pasted_images(prompt, cwd):
-    """[(relative path, media type, bytes)] of the images to give with `prompt`, and why each other pasted image is not."""
+    """[(relative path, media type, bytes)] of the images to give with `prompt`, and why each other pasted image is not.
+    The AI may change its workspace while this reads: each folder is held by descriptor, never through a link, and each
+    file opened once, never through a link, and checked and read (at most one byte past the cap) on that handle."""
     images, refused = [], []
     try:
         root = Path(cwd).resolve(strict=True)
@@ -172,44 +175,54 @@ def pasted_images(prompt, cwd):
     starts = {}
     for m in INCOMING.finditer(prompt):
         starts.setdefault(m.group(1), []).append(m.start() + m.group(0).index("incoming/"))
-    named = []
-    for hex_name, at in starts.items():
-        folder = root / "incoming" / hex_name
-        try:
-            if folder.is_symlink() or not folder.is_dir() or folder.resolve(strict=True) != folder:
+    named, folders = [], {}
+    held = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        for hex_name, at in starts.items():
+            try:
+                fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                for part in ("incoming", hex_name):
+                    try:
+                        child = os.open(part, held, dir_fd=fd)
+                    finally:
+                        os.close(fd)
+                    fd = child
+                folders[hex_name] = fd
+                names = sorted(os.listdir(fd))
+            except OSError:
                 continue
-            names = sorted(p.name for p in folder.iterdir())
-        except OSError:
-            continue
-        for name in names:
-            relative = f"incoming/{hex_name}/{name}"
-            where = [s for s in at if prompt.startswith(relative, s)]
-            if not name.startswith(".") and where:
-                named.append((where[0], relative, folder / name))
-    for _, relative, path in sorted(named):
-        try:
-            st = path.lstat()
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            for name in names:
+                relative = f"incoming/{hex_name}/{name}"
+                where = [s for s in at if prompt.startswith(relative, s)]
+                if not name.startswith(".") and where:
+                    named.append((where[0], relative, hex_name, name))
+        for _, relative, hex_name, name in sorted(named):
+            try:
+                with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folders[hex_name]), "rb") as f:
+                    st = os.fstat(f.fileno())
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                        continue
+                    data = f.read(IMAGE_BYTES + 1)
+            except OSError:
                 continue
-            with open(path, "rb") as f:
-                data = f.read(IMAGE_BYTES + 1)
-        except OSError:
-            continue
-        kind = image_type(data)
-        if kind is None:
-            continue
-        if st.st_size > IMAGE_BYTES:
-            refused.append(f"{relative} is {st.st_size} bytes, past the {IMAGE_BYTES} an image may be")
-            continue
-        size = image_extent(data, kind)
-        if not size or not size[0] or not size[1]:
-            refused.append(f"{relative} is a damaged {kind[6:].upper()}: no size could be read")
-        elif max(size) > IMAGE_SIDE:
-            refused.append(f"{relative} is {size[0]} x {size[1]} pixels, past the {IMAGE_SIDE} a side an image may be")
-        elif len(images) >= IMAGE_COUNT:
-            refused.append(f"{relative} is past the {IMAGE_COUNT} images one prompt gives")
-        else:
-            images.append((relative, kind, data))
+            kind = image_type(data)
+            if kind is None:
+                continue
+            if len(data) > IMAGE_BYTES:
+                refused.append(f"{relative} is {st.st_size} bytes, past the {IMAGE_BYTES} an image may be")
+                continue
+            size = image_extent(data, kind)
+            if not size or not size[0] or not size[1]:
+                refused.append(f"{relative} is a damaged {kind[6:].upper()}: no size could be read")
+            elif max(size) > IMAGE_SIDE:
+                refused.append(f"{relative} is {size[0]} x {size[1]} pixels, past the {IMAGE_SIDE} a side an image may be")
+            elif len(images) >= IMAGE_COUNT:
+                refused.append(f"{relative} is past the {IMAGE_COUNT} images one prompt gives")
+            else:
+                images.append((relative, kind, data))
+    finally:
+        for fd in folders.values():
+            os.close(fd)
     return images, refused
 
 

@@ -28,7 +28,7 @@ export class TestHost implements Host {
         realpath: () => { throw new Error('no files in a unit test'); },
         lstat: () => { throw new Error('no files in a unit test'); },
         readdir: () => [],
-        read: () => { throw new Error('no files in a unit test'); },
+        readInside: () => { throw new Error('no files in a unit test'); },
     };
     readonly trace = new Trace();
     /** Why this test's trace is not checked against the model: it goes where the model does not (a line the driver
