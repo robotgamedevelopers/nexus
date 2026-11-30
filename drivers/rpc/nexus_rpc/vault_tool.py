@@ -14,7 +14,7 @@ TOOL = {
         "only": {"type": "array", "items": {"type": "string"}, "description": "exec: the secret names to hand the command"},
         "command": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "exec: the command and its arguments"},
         "cwd": {"type": "string", "description": "exec: an absolute directory to run in; the session's by default"},
-        "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "exec: stop the command after this long (default 120)"},
+        "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600, "description": "exec: stop the command after this long (default 120)"},
     }},
 }
 

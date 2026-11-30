@@ -7,7 +7,7 @@ import sys
 
 
 # The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin.
-LONG_CALLS = {"nexus-reserve": {"run": 10815, "sandbox": 10815}, "nexus-secrets": {"exec": 3615}}
+LONG_CALLS = {"nexus-reserve": {"run": 10815, "sandbox": 10815}, "nexus-secrets": {"exec": 615, "registry": 615}}
 
 
 def log_line(helper, arguments, code):

@@ -397,7 +397,7 @@ class HelperLog(unittest.TestCase):
             args = {"action": "exec", "only": ["GH_TOKEN"], "command": ["git", "push"]}
             result = vault_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct", "/work/project"), args)
         self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/srv/vault/ai/acct", "/work/project"])
-        self.assertEqual(run.call_args.kwargs["timeout"], 3615)
+        self.assertEqual(run.call_args.kwargs["timeout"], 615)
         self.assertEqual(run.call_args.kwargs["env"], {})
         self.assertEqual(result, {"isError": True, "content": [{"type": "text", "text": failed.stderr.decode()}]})
         with mock.patch.object(tool_helper.subprocess, "run", return_value=failed) as run, \

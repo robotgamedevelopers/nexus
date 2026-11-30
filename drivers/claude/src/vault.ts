@@ -19,7 +19,7 @@ export function vaultTool(getContext: () => VaultContext | undefined) {
         only: z.array(z.string()).optional().describe('exec: the secret names to hand the command'),
         command: z.array(z.string()).min(1).optional().describe('exec: the command and its arguments'),
         cwd: z.string().optional().describe("exec: an absolute directory to run in; the session's by default"),
-        timeoutSeconds: z.number().int().min(1).max(3600).optional().describe('exec: stop the command after this long (default 120)'),
+        timeoutSeconds: z.number().int().min(1).max(600).optional().describe('exec: stop the command after this long (default 120)'),
     }, async args => {
         const context = getContext();
         if (!context) return {isError: true, content: [{type: 'text' as const, text: 'Account vault unavailable'}]};

@@ -23,7 +23,7 @@ import (
 
 const (
 	storeExecDefaultSeconds = 120
-	storeExecMaxSeconds     = 3600
+	storeExecMaxSeconds     = 600 // under the Claude driver's 11 minutes for a tool call
 	storeExecOutput         = 1 << 20
 )
 
