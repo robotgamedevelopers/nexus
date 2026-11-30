@@ -410,10 +410,10 @@ foreach(seed 1 2 3 4 5)
     tlc_test(tlc_take_queue_trace_seed_${seed} TakeQueueTrace TakeQueueTrace.cfg pass SIMPLEWALK take_queue_walk
              DATA TakeQueueTraceData SEED ${seed} STEPS 600)
 endforeach()
-tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace.cfg invariant PROPERTY TraceMatches
+tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
          SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop)
-tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQueueTrace.cfg invariant
-         PROPERTY TraceMatches SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop-agents)
+tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
+         SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop-agents)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the

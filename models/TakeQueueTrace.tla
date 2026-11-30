@@ -10,9 +10,10 @@
 (* module. Each record names the step and the supervisor's state after it: *)
 (* its phase, the open turn's prompts, the prompts waiting and queued and  *)
 (* written into the turn (by id), whether the next take is joined, the     *)
-(* driver's exits and child agents, and whether it steers. TraceMatches    *)
-(* requires the spec's to equal the code's; a step the spec cannot take is *)
-(* a deadlock. The model's invariants are checked on the trace.            *)
+(* driver's exits and child agents, and whether it steers. Each step is    *)
+(* the spec's, by the branch that ends in the code's state; a step that    *)
+(* no branch of the spec takes there is a deadlock. TraceMatches holds on  *)
+(* every state, and the model's invariants are checked on the trace.       *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, TakeQueueTraceData
 
@@ -35,18 +36,22 @@ Step(r) ==
       [] r.op = "hello"  -> Q!Hello
       [] OTHER           -> FALSE
 
+\* The supervisor state x is the code's in record r.
+Is(x, r) ==
+    /\ x.phase = r.phase /\ x.turns = r.turns /\ x.waiting = r.waiting /\ x.queue = r.queue
+    /\ x.join = r.join /\ x.exits = r.exits /\ x.agents = r.agents /\ x.steers = r.steers
+    /\ x.into = r.into
+
 \* The code's state after record i - 1 (none before the first).
-TraceMatches ==
-    i > 1 => LET r == Trace[i - 1] IN
-             /\ s.phase = r.phase /\ s.turns = r.turns /\ s.waiting = r.waiting /\ s.queue = r.queue
-             /\ s.join = r.join /\ s.exits = r.exits /\ s.agents = r.agents /\ s.steers = r.steers
-             /\ s.into = r.into
+TraceMatches == i > 1 => Is(s, Trace[i - 1])
 
 traceVars == <<s, ids, queued, written, killed, i>>
 
 TraceInit == Q!Init /\ i = 1
 
-TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
+\* The spec's step, by the one of its branches (a hello that steers or not, a done that took in what was written into
+\* the turn or not) that ends in the code's state: a step none of whose branches does is a deadlock.
+TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Is(s', Trace[i]) /\ i' = i + 1
 
 \* the end of the trace: stutter, so that a trace read to its end is no deadlock
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
