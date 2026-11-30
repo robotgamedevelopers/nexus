@@ -1856,8 +1856,10 @@ void testRestart() {
     open.sessionAccount = std::string();    // the harness session is this account's: the start resumes it
     Output first;
     Supervisor s = make(open, &first);
-    // A turn left open by a server from before the working mark: it was working, so it is told to go on.
-    CHECK((whats(first) == std::vector<What>{What::Cut, What::Prompt}) && first.effects[0].turn == 4 && first.durable);
+    // A turn left open by a server from before the working mark: it was working, so it is told to go on, by a system
+    // prompt that makes no effect.
+    CHECK((whats(first) == std::vector<What>{What::Cut}) && first.effects[0].turn == 4 && first.durable);
+    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
     CHECK(contains(first.effects[0].text, "nexus-server restarted"));
     CHECK(s.state().openTurn == 0 && s.state().nextTurn == 5 && s.state().session == "s");
     CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !s.state().working);
@@ -2110,7 +2112,7 @@ void testRecover() {
     CHECK(c.phase() == Phase::None && c.owed() && c.owedWork() && c.activity() == sync::Activity::Busy);
     CHECK(o.commands.empty());
     o = c.tick(kStart + 12);
-    CHECK(whats(o) == std::vector<What>{What::Prompt} && kinds(o) == std::vector<Kind>{Kind::Start});
+    CHECK(o.effects.empty() && kinds(o) == std::vector<Kind>{Kind::Start});
     CHECK(argvHas(o.commands[0], "--resume", "h-1"));
     o = c.message(Hello{1, "h"}, kStart + 13);
     CHECK(sends(o, 2, resume));
