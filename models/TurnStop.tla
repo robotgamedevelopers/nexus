@@ -12,17 +12,27 @@
 \*   "stopdropsqueue" a stop discards the prompts queued for the next turn (only /clear may, on purpose)
 \*   "heldtoend"      a message written into the running turn waits past a tool boundary for the turn's end
 \*                    (2026-11-29: Glenn could not talk with Emma while she worked)
-\*   "losesonstop"    a message written into the turn that no boundary took in is dropped when the turn ends
+\*   "losesonstop"    a message written into the turn that the harness did not take in is dropped when the turn ends
+\*   "endsunanswered" the turn ends without waiting for the harness's answer to a message written into it: it is
+\*                    given back for the next turn, and the harness takes it in as well (Grok runs a late interject
+\*                    as a turn of its own), so the AI reads it twice
+\*   "interruptkills" a message the harness refused is delivered by interrupting the turn, and the interrupt ends the
+\*                    harness and its sub-agents (2026-11-30: an empty Enter ended Rowan's child agents)
 \*
 \* Delivery into a running turn (docs/driver-protocol.md "Steering a turn"): a message the person or another AI sends
-\* while the turn runs is written into it (`inbox`); the driver gives every one waiting to the AI with the next result
-\* of a tool it serves (drivers/rpc/nexus_rpc/project_tools.py inbox), each once. One no boundary took in by the turn's
-\* end is the next turn's prompt, first in the queue. /clear discards them with the rest, on purpose.
+\* while the turn runs is written by the driver straight into the harness's running turn (`flight`: Codex and Muse
+\* turn/steer, Grok _x.ai/interject, Antigravity a second session/prompt; drivers/rpc/nexus_rpc/driver.py
+\* Turn.push_steers), or waits in the driver (`inbox`) while the turn is being stopped. The harness answers each:
+\* taken in (`delivered`) or refused (`refused`, e.g. its turn had just ended). The driver ends the turn only once every
+\* message written into it is answered (Turn.steered_end); what the harness did not take in is given back and is the
+\* next turn's prompt, first in the queue, started at once, and the harness's sub-agents run on (`agents`): nothing but
+\* the person's stop ends them. /clear discards them with the rest, on purpose.
 EXTENDS Naturals
 
 CONSTANTS MaxQueue, Fault
 
-Faults == {"none", "keylost", "toolsurvives", "pipeheld", "stopdropsqueue", "heldtoend", "losesonstop"}
+Faults == {"none", "keylost", "toolsurvives", "pipeheld", "stopdropsqueue", "heldtoend", "losesonstop",
+           "endsunanswered", "interruptkills"}
 ASSUME Fault \in Faults /\ MaxQueue \in Nat
 
 VARIABLES
@@ -33,15 +43,19 @@ VARIABLES
     tool,       \* a tool command in a process group of its own: "none", "running"
     queue,      \* prompts queued for the next turn
     cut,        \* history: a turn ended by the supervisor's stop deadline, not by the driver's done
-    inbox,      \* messages written into the running turn, not yet given the AI
+    inbox,      \* messages written into the running turn, waiting in the driver
+    flight,     \* messages written into the harness's turn, not yet answered
+    refused,    \* messages the harness refused, to be given back at the turn's end
+    agents,     \* the harness's sub-agents: "none", "running"
+    lost,       \* history: sub-agents ended by something other than the person's stop
     written,    \* history: messages written into turns, in all
-    delivered,  \* history: given the AI at a tool boundary
+    delivered,  \* history: taken in by the harness's running turn
     requeued,   \* history: kept for the next turn at a turn's end, untaken
     discarded,  \* history: discarded by /clear
     missed      \* history: a tool boundary passed while a message waited in the turn
 
-msgs == <<inbox, written, delivered, requeued, discarded, missed>>
-vars == <<turn, asked, driver, harness, tool, queue, cut, msgs>>
+msgs == <<inbox, flight, refused, written, delivered, requeued, discarded, missed>>
+vars == <<turn, asked, driver, harness, tool, queue, cut, agents, lost, msgs>>
 
 TypeOK ==
     /\ turn \in {"idle", "running", "stopping"}
@@ -52,68 +66,120 @@ TypeOK ==
     /\ queue \in 0..(2 * MaxQueue)
     /\ cut \in BOOLEAN
     /\ inbox \in 0..MaxQueue /\ written \in 0..MaxQueue
+    /\ flight \in 0..MaxQueue /\ refused \in 0..MaxQueue /\ agents \in {"none", "running"} /\ lost \in BOOLEAN
     /\ delivered \in Nat /\ requeued \in Nat /\ discarded \in Nat /\ missed \in BOOLEAN
 
 Init ==
     /\ turn = "idle" /\ asked = FALSE /\ driver = "idle" /\ harness = "none" /\ tool = "none" /\ queue = 0
-    /\ cut = FALSE
-    /\ inbox = 0 /\ written = 0 /\ delivered = 0 /\ requeued = 0 /\ discarded = 0 /\ missed = FALSE
+    /\ cut = FALSE /\ agents = "none" /\ lost = FALSE
+    /\ inbox = 0 /\ flight = 0 /\ refused = 0
+    /\ written = 0 /\ delivered = 0 /\ requeued = 0 /\ discarded = 0 /\ missed = FALSE
 
-\* A turn starts: the oldest queued prompt, if any, else one the person sent.
+\* A turn starts: the oldest queued prompt, if any, else one the person sent. Sub-agents of the turn before run on.
 Start ==
     /\ turn = "idle" /\ driver = "idle"
     /\ turn' = "running" /\ driver' = "working" /\ harness' = "up" /\ tool' = "none"
     /\ queue' = IF queue > 0 THEN queue - 1 ELSE queue
-    /\ UNCHANGED <<asked, cut>>
+    /\ UNCHANGED <<asked, cut, agents, lost>>
     /\ UNCHANGED msgs
 
 \* The person queues a prompt for the next turn.
 Queue ==
     /\ queue < MaxQueue
     /\ queue' = queue + 1
-    /\ UNCHANGED <<turn, asked, driver, harness, tool, cut>>
+    /\ UNCHANGED <<turn, asked, driver, harness, tool, cut, agents, lost>>
     /\ UNCHANGED msgs
 
 \* The harness runs a tool command (a shell command, an ssh that may never return).
 RunTool ==
     /\ driver = "working" /\ harness = "up" /\ tool = "none"
     /\ tool' = "running"
-    /\ UNCHANGED <<turn, asked, driver, harness, queue, cut>>
+    /\ UNCHANGED <<turn, asked, driver, harness, queue, cut, agents, lost>>
     /\ UNCHANGED msgs
 
-\* A tool command ends by itself, whether or not its harness still runs. Never assumed (no fairness).
+\* The harness starts a sub-agent (a Codex or Muse agent, a Grok or Antigravity worker), which may outlive the turn.
+Spawn ==
+    /\ driver = "working" /\ harness = "up" /\ agents = "none"
+    /\ agents' = "running"
+    /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, lost>>
+    /\ UNCHANGED msgs
+
+\* A sub-agent finishes by itself. Never assumed (no fairness).
+AgentEnds ==
+    /\ agents = "running"
+    /\ agents' = "none"
+    /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, lost>>
+    /\ UNCHANGED msgs
+
+\* A tool command ends by itself, whether or not its harness still runs. Never assumed (no fairness). A message still
+\* waiting in the driver while the turn works has passed a boundary it should have gone in at.
 ToolEnds ==
     /\ tool = "running"
     /\ tool' = "none"
-    /\ IF driver = "working" /\ Fault # "heldtoend"
-       THEN /\ delivered' = delivered + inbox /\ inbox' = 0 /\ UNCHANGED missed
-       ELSE /\ missed' = (missed \/ (driver = "working" /\ inbox > 0)) /\ UNCHANGED <<inbox, delivered>>
-    /\ UNCHANGED <<turn, asked, driver, harness, queue, cut, written, requeued, discarded>>
+    /\ missed' = (missed \/ (driver = "working" /\ inbox > 0))
+    /\ UNCHANGED <<turn, asked, driver, harness, queue, cut, agents, lost>>
+    /\ UNCHANGED <<inbox, flight, refused, written, delivered, requeued, discarded>>
 
-\* A message the person or another AI sends while the turn runs, written into it (Drivers::preparePrompt, steer).
+\* A message the person or another AI sends while the turn runs (Drivers::preparePrompt, steer, an empty Enter's
+\* TakeQueue): the driver writes it into the harness's running turn at once, or, while the turn is being stopped, keeps
+\* it for the turn's end. With "heldtoend" the driver holds it.
 Steer ==
     /\ turn = "running" /\ written < MaxQueue
-    /\ inbox' = inbox + 1 /\ written' = written + 1
-    /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, delivered, requeued, discarded, missed>>
+    /\ written' = written + 1
+    /\ IF driver = "working" /\ harness = "up" /\ Fault # "heldtoend"
+       THEN flight' = flight + 1 /\ UNCHANGED inbox
+       ELSE inbox' = inbox + 1 /\ UNCHANGED flight
+    /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, agents, lost>>
+    /\ UNCHANGED <<refused, delivered, requeued, discarded, missed>>
 
-\* At a turn's end, what no boundary took in is the next turn's prompt, first (the supervisor at the done).
-Requeue == /\ queue' = queue + (IF Fault = "losesonstop" THEN 0 ELSE inbox)
-           /\ requeued' = requeued + (IF Fault = "losesonstop" THEN 0 ELSE inbox)
-           /\ inbox' = 0
-           /\ UNCHANGED <<written, delivered, discarded, missed>>
+\* The harness takes a message into its running turn (Codex and Muse: the turn/steer result; Grok: interject queued;
+\* Antigravity: the new prompt answered in the running turn).
+Accept ==
+    /\ flight > 0 /\ harness = "up" /\ driver = "working"
+    /\ flight' = flight - 1 /\ delivered' = delivered + 1
+    /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, agents, lost>>
+    /\ UNCHANGED <<inbox, refused, written, requeued, discarded, missed>>
 
-\* The turn ends by itself: the harness completed it.
+\* The harness refuses one (Codex "no active turn to steer", Muse already_terminal): it stays the driver's, untaken.
+Refuse ==
+    /\ flight > 0 /\ harness = "up"
+    /\ flight' = flight - 1 /\ refused' = refused + 1
+    /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, agents, lost>>
+    /\ UNCHANGED <<inbox, written, delivered, requeued, discarded, missed>>
+
+\* "interruptkills": the driver delivers a refused message by interrupting the turn, and the interrupt ends the harness
+\* with its sub-agents. Without the fault nothing interrupts a turn but the person's stop.
+Interrupt ==
+    /\ Fault = "interruptkills"
+    /\ turn = "running" /\ driver = "working" /\ refused > 0
+    /\ turn' = "stopping" /\ driver' = "cancelling"
+    /\ lost' = (lost \/ agents = "running")
+    /\ UNCHANGED <<asked, harness, tool, queue, cut, agents>>
+    /\ UNCHANGED msgs
+
+\* At a turn's end, what the harness did not take in (waiting in the driver, written but unanswered, or refused) is the
+\* next turn's prompt, first (the server's giveBack at the done), and that turn starts at once.
+Back == inbox + refused + flight
+Requeue == /\ queue' = queue + (IF Fault = "losesonstop" THEN 0 ELSE Back)
+           /\ requeued' = requeued + (IF Fault = "losesonstop" THEN 0 ELSE Back)
+           /\ inbox' = 0 /\ flight' = 0 /\ refused' = 0
+           /\ delivered' = delivered + (IF Fault = "endsunanswered" THEN flight ELSE 0)
+           /\ UNCHANGED <<written, discarded, missed>>
+
+\* The turn ends by itself: the harness completed it, and the driver has every answer to what it wrote into it
+\* (Turn.steered_end; "endsunanswered" does not wait). Its sub-agents run on.
 Finish ==
     /\ turn = "running" /\ driver = "working" /\ tool = "none"
+    /\ flight = 0 \/ Fault = "endsunanswered"
     /\ turn' = "idle" /\ driver' = "idle" /\ harness' = "none"
     /\ Requeue
-    /\ UNCHANGED <<asked, tool, cut>>
+    /\ UNCHANGED <<asked, tool, cut, agents, lost>>
 
 \* Command-Escape (or a typed /stop) on the AI's tab while its turn runs.
 Press ==
     /\ turn = "running" /\ ~asked
     /\ asked' = TRUE
-    /\ UNCHANGED <<turn, driver, harness, tool, queue, cut>>
+    /\ UNCHANGED <<turn, driver, harness, tool, queue, cut, agents, lost>>
     /\ UNCHANGED msgs
 
 \* The stop reaches the server (Hub::apply, Drivers::stop, Supervisor::stop) and the supervisor writes it to the driver,
@@ -126,7 +192,7 @@ Arrive ==
             /\ driver' = IF driver = "working" THEN "cancelling" ELSE driver
        ELSE UNCHANGED <<turn, driver>>
     /\ queue' = IF Fault = "stopdropsqueue" THEN 0 ELSE queue
-    /\ UNCHANGED <<harness, tool, cut>>
+    /\ UNCHANGED <<harness, tool, cut, agents, lost>>
     /\ UNCHANGED msgs
 
 \* /clear: the one deliberate exception to keeping the queue. It stops a running turn through the same stop and
@@ -138,16 +204,16 @@ Clear ==
        THEN /\ turn' = "stopping"
             /\ driver' = IF driver = "working" THEN "cancelling" ELSE driver
        ELSE UNCHANGED <<turn, driver>>
-    /\ inbox' = 0 /\ discarded' = discarded + inbox
-    /\ UNCHANGED <<asked, harness, tool, cut, written, delivered, requeued, missed>>
+    /\ inbox' = 0 /\ flight' = 0 /\ refused' = 0 /\ discarded' = discarded + inbox + flight + refused
+    /\ UNCHANGED <<asked, harness, tool, cut, agents, lost, written, delivered, requeued, missed>>
 
 \* The driver ends the harness (its interrupt, then SIGKILL to its group) and, but for the planted faults, every process
-\* group the harness started, read before the harness was ended.
+\* group the harness started, read before the harness was ended. The person's full stop ends the sub-agents too.
 Cancel ==
     /\ driver = "cancelling"
-    /\ driver' = "reaping" /\ harness' = "dead"
+    /\ driver' = "reaping" /\ harness' = "dead" /\ agents' = "none"
     /\ tool' = IF Fault \in {"toolsurvives", "pipeheld"} THEN tool ELSE "none"
-    /\ UNCHANGED <<turn, asked, queue, cut>>
+    /\ UNCHANGED <<turn, asked, queue, cut, lost>>
     /\ UNCHANGED msgs
 
 \* The driver reaps the harness and writes the turn's done. With "pipeheld" it first waits for the harness's output to
@@ -158,7 +224,7 @@ Reap ==
     /\ driver' = "idle" /\ harness' = "none"
     /\ turn' = IF turn = "stopping" THEN "idle" ELSE turn
     /\ Requeue
-    /\ UNCHANGED <<asked, tool, cut>>
+    /\ UNCHANGED <<asked, tool, cut, agents, lost>>
 
 \* The supervisor's stop deadline (Timing::stop): a driver that has not written the stopped turn's done is ended, and the
 \* turn is cut. Only a driver stuck in its reaping reaches it.
@@ -166,12 +232,13 @@ Deadline ==
     /\ turn = "stopping" /\ driver = "reaping" /\ ~ENABLED Reap
     /\ turn' = "idle" /\ driver' = "idle" /\ harness' = "none" /\ cut' = TRUE
     /\ Requeue
-    /\ UNCHANGED <<asked, tool>>
+    /\ UNCHANGED <<asked, tool, agents, lost>>
 
-Next == Start \/ Queue \/ RunTool \/ ToolEnds \/ Steer \/ Finish \/ Press \/ Arrive \/ Clear \/ Cancel \/ Reap \/ Deadline
+Next == Start \/ Queue \/ RunTool \/ Spawn \/ AgentEnds \/ ToolEnds \/ Steer \/ Accept \/ Refuse \/ Interrupt \/ Finish
+        \/ Press \/ Arrive \/ Clear \/ Cancel \/ Reap \/ Deadline
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Arrive) /\ WF_vars(Cancel) /\ WF_vars(Reap) /\ WF_vars(Deadline)
-        /\ WF_vars(Finish)
+        /\ WF_vars(Finish) /\ WF_vars(Accept \/ Refuse)
 
 \* ---- properties ----
 
@@ -187,10 +254,14 @@ StopHonoured == asked ~> (turn = "idle")
 \* A stop keeps the queued prompts: only /clear, on purpose, and a turn's start, taking one, make the queue shorter.
 StopKeepsQueue == [][queue' < queue => (Clear \/ (Start /\ queue' = queue - 1))]_vars
 
-\* No message written into a running turn waits past a tool boundary: it goes to the AI there.
+\* No message written into a running turn waits in the driver past a tool boundary: it went into the harness's turn.
 NotHeldAtBoundary == ~missed
 
-\* Every message written into a turn is, exactly once, given the AI, kept for the next turn, discarded by /clear (the
-\* one deliberate exception), or still waits in the turn that runs.
-DeliveredOnce == written = delivered + requeued + discarded + inbox
+\* Every message written into a turn is, exactly once, taken in by the harness, kept for the next turn, discarded by
+\* /clear (the one deliberate exception), or still on its way in the turn that runs.
+DeliveredOnce == written = delivered + requeued + discarded + inbox + flight + refused
+
+\* Nothing but the person's stop (Command-Escape, /stop, /clear) ends the harness's sub-agents: a message written into a
+\* turn, taken in or refused, never does.
+KeepsAgents == ~lost
 =============================================================================

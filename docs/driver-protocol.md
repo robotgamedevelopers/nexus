@@ -252,11 +252,15 @@ the person's message waits as the next prompt.
   second `settled`, anything of the turn but its `done` after `settled`, and a `done` before `settled` are the
   driver's: the server ends it.
 
-The rpc driver (drivers/rpc) names `"steer"` and `"settled"` for Antigravity, whose ACP has no way to take input
-into a turn: it gives every steer waiting to the AI with the next result of a tool the driver serves itself (the
-project shell, the bus, cairn, reserve and the other `nexus_project` tools), framed as messages that arrived meanwhile,
-and reports the queue empty. A turn with no such boundary before its end settles with them still queued, and the
-server makes them the next turn's prompt (models/TurnStop.tla Deliver, NotHeldAtBoundary, DeliveredOnce).
+The rpc driver (drivers/rpc) names `"steer"` and `"settled"` for Codex, Muse, Grok and Antigravity, and writes each
+steer into the harness's running turn at once by the harness's own method, stopping nothing, so the harness's
+sub-agents run on: Codex and Muse `turn/steer` naming the running turn; Grok `_x.ai/interject`, which needs no
+feature flag; Antigravity a second `session/prompt` while one runs, which it answers in the running turn, its
+sub-agent's tool call running on (drivers/rpc/fixtures, recorded on mini-m5). A steer the harness takes in leaves the
+queue the driver reports. One it refuses (Codex "no active turn to steer", Muse `already_terminal`: its turn had just
+ended) stays queued; the driver ends the turn only once the harness has answered every steer written into it, and the
+server makes what the harness did not take in the next turn's prompt, started at once (models/TurnStop.tla Steer,
+Accept, Refuse, DeliveredOnce, KeepsAgents).
 
 The Claude driver names `"steer"` and `"settled"`: it pushes each steer into the query at once, as a user message with
 a uuid, once the turn's own prompt is in. Claude Code takes it in at the next tool boundary, folded into the running

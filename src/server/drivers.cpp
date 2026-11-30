@@ -729,7 +729,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     Supervisor& sup = pending(id, r, now);
     // Into the turn that runs when its driver takes a message there (its hello named steer): the person, or another
     // AI over the bus, reaches the AI at its next tool boundary instead of after the whole turn (models/Steering.tla
-    // Steer; models/TurnStop.tla Deliver). Otherwise, or when the turn cannot take it, it waits as the next prompt.
+    // Steer; models/TurnStop.tla Steer, Accept). Otherwise, or when the turn cannot take it, it waits as the next prompt.
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
     auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now);
     if (busRefusal) {

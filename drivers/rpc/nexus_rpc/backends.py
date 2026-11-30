@@ -494,6 +494,9 @@ async def codex_prompt(rpc, turn):
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
+    # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
+    await turn.steering(rpc, "turn/steer",
+                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": [text(said)]})
     failure_notice = None
     while True:
         method, params = await rpc.event()
@@ -514,6 +517,7 @@ async def codex_prompt(rpc, turn):
         if method == "error" and params.get("turnId") == tid and params.get("willRetry") is False:
             failure_notice = params.get("error")
         if method == "turn/completed" and params["turn"]["id"] == tid:
+            await turn.steered_end(rpc)
             # Turn.run reaps the app server, and its agents with it, then reports zero.
             completed = params["turn"]
             if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
@@ -751,9 +755,16 @@ async def acp_prompt(rpc, turn):
             },
         )
 
-    result = await rpc.call(
-        "session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None, quota_provider=turn.harness
-    )
+    # Messages the server writes into the turn go to the harness as they come: Grok takes them with _x.ai/interject
+    # (fixtures/grok-1.0.88-interject-wait.json), Antigravity as a session/prompt it answers in the running turn, so
+    # the turn runs on until that one is answered (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
+    if turn.harness == "grok":
+        into = ("_x.ai/interject", lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
+    else:
+        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": [text(said)]})
+    result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
+                            quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
+    await turn.steered_end(rpc, update)
     metadata = result.get("_meta")
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
@@ -819,8 +830,11 @@ async def muse(rpc, turn):
 
 
 async def muse_turn(rpc, turn, tid):
-    """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota."""
+    """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
+    server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
+    await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
+                                                         "expectedTurnId": tid, "input": [text(said)]})
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -834,6 +848,7 @@ async def muse_turn(rpc, turn, tid):
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":
                 turn.block(item["text"])
         if method == "turn/completed" and params["turnId"] == tid:
+            await turn.steered_end(rpc)
             if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
                 raise usage_limit()
             if params["terminal"] != "completed":

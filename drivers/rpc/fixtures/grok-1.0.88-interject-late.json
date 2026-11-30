@@ -1,0 +1,4418 @@
+{
+ "messages": [
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "auth",
+    "sessionId": null
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "resolve_workspace",
+    "sessionId": null
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "folder_trust",
+    "sessionId": null
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "plugin_registry",
+    "sessionId": null
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "mcp_merge",
+    "sessionId": null
+   }
+  ],
+  [
+   "_x.ai/mcp/servers_updated",
+   {
+    "mcpServers": []
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "persistence_init",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "spawn_session_actor",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "agent_build",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "git_discovery",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "finalize_response",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "tool_overrides",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session/setup",
+   {
+    "method": "session/new",
+    "phase": "response_ready",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/mcp/init_progress",
+   {
+    "connected": 0,
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "total": 1
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056317967,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-0",
+     "requestTrimmedTokens": 0,
+     "totalTokens": 950,
+     "updateParams": {
+      "commandsCount": 6
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "task",
+       "get_task_output",
+       "wait_tasks",
+       "kill_task"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Send feedback about the current session",
+       "input": {
+        "hint": "feedback text"
+       },
+       "name": "feedback"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056317971,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-1",
+     "requestTrimmedTokens": 0,
+     "totalTokens": 950,
+     "updateParams": {
+      "commandsCount": 6
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "task",
+       "get_task_output",
+       "wait_tasks",
+       "kill_task"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Send feedback about the current session",
+       "input": {
+        "hint": "feedback text"
+       },
+       "name": "feedback"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/sessions/changed",
+   {
+    "removed": [],
+    "upserted": [
+     {
+      "activity": "working",
+      "cwd": "/tmp/grok-fixture/room",
+      "isWorktree": false,
+      "lastChangeUnixMs": 1796056317975,
+      "modelId": "grok-fake",
+      "origin": {
+       "kind": "local"
+      },
+      "resident": true,
+      "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+      "title": null,
+      "yolo": false
+     }
+    ]
+   }
+  ],
+  [
+   "_x.ai/mcp/init_progress",
+   {
+    "connected": 1,
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "total": 1
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [
+     {
+      "id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "kind": "prompt",
+      "position": 0,
+      "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+      "version": 0
+     }
+    ],
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "runningKind": "prompt",
+    "runningPromptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+    "runningText": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/mcp_initialized",
+   {
+    "elapsedMs": 6,
+    "mcpToolCount": 1,
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/mcp/server_status",
+   {
+    "name": "nexus_project",
+    "reason": "initialized",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "source": "local",
+    "status": "ready",
+    "tools": null
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "session_summary_generated",
+     "session_summary": "PARENT-TASK: Start a sub-agent to run hostname, then end your"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "session_info_update",
+     "title": "PARENT-TASK: Start a sub-agent to run hostname, then end your"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "arguments_delta": "{\"prompt\":\"Run hostname with project_shell and report it.\",\"description\":\"hostname probe\",\"subagent_type\":\"nexus-worker\",\"run_in_background\":true}",
+     "name": "task",
+     "sessionUpdate": "tool_call_delta_chunk",
+     "tool_call_id": "call_6",
+     "tool_index": 0
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318100,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-4",
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318098,
+     "totalTokens": 15,
+     "turnStartMs": 1796056317982,
+     "updateParams": {
+      "commandsCount": 6
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "task",
+       "get_task_output",
+       "wait_tasks",
+       "kill_task",
+       "nexus_project__project_shell"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Send feedback about the current session",
+       "input": {
+        "hint": "feedback text"
+       },
+       "name": "feedback"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "response_completed",
+     "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "reasoning_tokens": 0
+     }
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318103,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-5",
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318098,
+     "totalTokens": 15,
+     "turnStartMs": 1796056317982,
+     "updateParams": {
+      "kind": "Other",
+      "status": "Pending",
+      "title": "task",
+      "toolCallId": "call_6"
+     },
+     "updateType": "ToolCall"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "subagentBackground": true,
+      "x.ai/tool": {
+       "kind": "task",
+       "label": "Subagent",
+       "name": "task",
+       "namespace": "grok_build",
+       "read_only": false,
+       "version": 1
+      }
+     },
+     "rawInput": {
+      "description": "hostname probe",
+      "prompt": "Run hostname with project_shell and report it.",
+      "run_in_background": true,
+      "subagent_type": "nexus-worker"
+     },
+     "sessionUpdate": "tool_call",
+     "title": "task",
+     "toolCallId": "call_6"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "kind": "permission",
+     "sessionUpdate": "pending_interaction",
+     "tool_call_id": "call_6"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318103,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-6",
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318098,
+     "totalTokens": 15,
+     "turnStartMs": 1796056317982,
+     "updateParams": {
+      "status": null,
+      "toolCallId": "call_6"
+     },
+     "updateType": "ToolCallUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "x.ai/tool": {
+       "kind": "task",
+       "label": "Subagent",
+       "name": "task",
+       "namespace": "grok_build",
+       "read_only": false,
+       "version": 1
+      }
+     },
+     "kind": "other",
+     "locations": [],
+     "rawInput": {
+      "description": "hostname probe",
+      "prompt": "Run hostname with project_shell and report it.",
+      "run_in_background": true,
+      "subagent_type": "nexus-worker",
+      "task_id": null,
+      "variant": "Task"
+     },
+     "sessionUpdate": "tool_call_update",
+     "title": "hostname probe",
+     "toolCallId": "call_6"
+    }
+   }
+  ],
+  [
+   "session/request_permission",
+   {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Yes, run this subagent",
+      "optionId": "allow-once"
+     },
+     {
+      "kind": "reject_once",
+      "name": "No, and tell Grok what to do differently",
+      "optionId": "reject-once"
+     }
+    ],
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "toolCall": {
+     "_meta": {
+      "x.ai/requestingSessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+      "x.ai/tool": {
+       "kind": "task",
+       "label": "Subagent",
+       "name": "task",
+       "namespace": "grok_build",
+       "read_only": false,
+       "version": 1
+      }
+     },
+     "kind": "other",
+     "rawInput": {
+      "description": "hostname probe",
+      "prompt": "Run hostname with project_shell and report it.",
+      "run_in_background": true,
+      "subagent_type": "nexus-worker",
+      "task_id": null,
+      "variant": "Task"
+     },
+     "title": "hostname probe",
+     "toolCallId": "call_6"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "interaction_resolved",
+     "tool_call_id": "call_6"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318107,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-7",
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318098,
+     "totalTokens": 15,
+     "turnStartMs": 1796056317982,
+     "updateParams": {
+      "status": "Completed",
+      "toolCallId": "call_6"
+     },
+     "updateType": "ToolCallUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "content": [
+      {
+       "content": {
+        "text": "Subagent started in background.\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\ndescription: hostname probe\n\nWhen you need its result, use get_task_output with task_ids=[\"01a22d4c-8097-7812-89af-0f20bebb7512\"] and a positive timeout_ms.",
+        "type": "text"
+       },
+       "type": "content"
+      }
+     ],
+     "rawOutput": {
+      "text": "Subagent started in background.\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\ndescription: hostname probe\n\nWhen you need its result, use get_task_output with task_ids=[\"01a22d4c-8097-7812-89af-0f20bebb7512\"] and a positive timeout_ms.",
+      "type": "Text"
+     },
+     "sessionUpdate": "tool_call_update",
+     "status": "completed",
+     "toolCallId": "call_6"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318116,
+     "chunkId": 1,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-9",
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318114,
+     "totalTokens": 74,
+     "turnStartMs": 1796056317982,
+     "updateType": "AgentMessageChunk"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "content": {
+      "text": "parent-reply-7",
+      "type": "text"
+     },
+     "sessionUpdate": "agent_message_chunk"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318117,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-10"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "agentAddress": "aa1.c06fcd88a9534cd589cf93448d1e2418",
+     "attempt_id": "at1.d0bee9a0fc1b460bba96e8078ddd0dbb",
+     "child_session_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "description": "hostname probe",
+     "effective_context_source": "new",
+     "model": "grok-fake",
+     "parent_prompt_id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "parent_session_id": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "sessionUpdate": "subagent_spawned",
+     "subagent_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "subagent_type": "nexus-worker"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318118,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-11",
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318114,
+     "totalTokens": 15,
+     "turnStartMs": 1796056317982,
+     "updateParams": {
+      "commandsCount": 6
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "task",
+       "get_task_output",
+       "wait_tasks",
+       "kill_task",
+       "nexus_project__project_shell"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Send feedback about the current session",
+       "input": {
+        "hint": "feedback text"
+       },
+       "name": "feedback"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "response_completed",
+     "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "reasoning_tokens": 0
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/mcp_initialized",
+   {
+    "elapsedMs": 0,
+    "mcpToolCount": 0,
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [
+     {
+      "id": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "kind": "prompt",
+      "position": 0,
+      "text": "Run hostname with project_shell and report it.",
+      "version": 0
+     }
+    ],
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "runningKind": "prompt",
+    "runningPromptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+    "runningText": "Run hostname with project_shell and report it.",
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318244,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-14"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "_meta": {
+      "modelId": "grok-fake",
+      "promptIndex": 0
+     },
+     "content": {
+      "text": "Run hostname with project_shell and report it.",
+      "type": "text"
+     },
+     "sessionUpdate": "user_message_chunk"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "arguments_delta": "{\"tool_name\":\"nexus_project__project_shell\",\"tool_input\":{\"command\":\"hostname\"}}",
+     "name": "use_tool",
+     "sessionUpdate": "tool_call_delta_chunk",
+     "tool_call_id": "call_9",
+     "tool_index": 0
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318360,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-16",
+     "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318359,
+     "totalTokens": 15,
+     "turnStartMs": 1796056318240,
+     "updateParams": {
+      "commandsCount": 5
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "nexus_project__project_shell"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "sessionUpdate": "response_completed",
+     "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "reasoning_tokens": 0
+     }
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318360,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-17",
+     "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318359,
+     "totalTokens": 15,
+     "turnStartMs": 1796056318240,
+     "updateParams": {
+      "kind": "Other",
+      "status": "Pending",
+      "title": "use_tool",
+      "toolCallId": "call_9"
+     },
+     "updateType": "ToolCall"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "_meta": {
+      "x.ai/tool": {
+       "kind": "use_tool",
+       "label": "Use Tool",
+       "name": "use_tool",
+       "namespace": "grok_build",
+       "read_only": false,
+       "version": 1
+      }
+     },
+     "rawInput": {
+      "tool_input": {
+       "command": "hostname"
+      },
+      "tool_name": "nexus_project__project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "title": "use_tool",
+     "toolCallId": "call_9"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "kind": "permission",
+     "sessionUpdate": "pending_interaction",
+     "tool_call_id": "call_9"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318360,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-18",
+     "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318359,
+     "totalTokens": 15,
+     "turnStartMs": 1796056318240,
+     "updateParams": {
+      "status": null,
+      "toolCallId": "call_9"
+     },
+     "updateType": "ToolCallUpdate"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "_meta": {
+      "x.ai/tool": {
+       "kind": "use_tool",
+       "label": "Use Tool",
+       "name": "use_tool",
+       "namespace": "grok_build",
+       "read_only": false,
+       "version": 1
+      }
+     },
+     "kind": "other",
+     "locations": [],
+     "rawInput": {
+      "tool_input": {
+       "command": "hostname"
+      },
+      "tool_name": "nexus_project__project_shell",
+      "variant": "UseTool"
+     },
+     "sessionUpdate": "tool_call_update",
+     "title": "nexus_project__project_shell",
+     "toolCallId": "call_9"
+    }
+   }
+  ],
+  [
+   "session/request_permission",
+   {
+    "options": [
+     {
+      "kind": "allow_always",
+      "name": "always allow",
+      "optionId": "always-allow"
+     },
+     {
+      "kind": "allow_once",
+      "name": "allow once",
+      "optionId": "allow-once"
+     },
+     {
+      "kind": "reject_once",
+      "name": "reject once",
+      "optionId": "reject-once"
+     }
+    ],
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "toolCall": {
+     "_meta": {
+      "x.ai/requestingSessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "x.ai/tool": {
+       "kind": "use_tool",
+       "label": "Use Tool",
+       "name": "use_tool",
+       "namespace": "grok_build",
+       "read_only": false,
+       "version": 1
+      }
+     },
+     "kind": "other",
+     "rawInput": {
+      "tool_input": {
+       "command": "hostname"
+      },
+      "tool_name": "nexus_project__project_shell",
+      "variant": "UseTool"
+     },
+     "title": "nexus_project__project_shell",
+     "toolCallId": "call_9"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "sessionUpdate": "interaction_resolved",
+     "tool_call_id": "call_9"
+    }
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318397,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-19"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "elapsed_ms": 415,
+     "prompt_id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "sessionUpdate": "turn_completed",
+     "stop_reason": "end_turn",
+     "usage": {
+      "apiDurationMs": 10,
+      "cacheCreationTokens": 0,
+      "cachedReadTokens": 0,
+      "inputTokens": 20,
+      "modelCalls": 2,
+      "modelUsage": {
+       "grok-fake": {
+        "apiDurationMs": 10,
+        "cacheCreationTokens": 0,
+        "cachedReadTokens": 0,
+        "inputTokens": 20,
+        "modelCalls": 2,
+        "outputTokens": 10,
+        "reasoningTokens": 0,
+        "totalTokens": 30
+       }
+      },
+      "numTurns": 2,
+      "outputTokens": 10,
+      "reasoningTokens": 0,
+      "totalTokens": 30,
+      "usageIsIncomplete": true
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/session/prompt_complete",
+   {
+    "agentResult": null,
+    "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "stopReason": "end_turn"
+   }
+  ],
+  [
+   "_x.ai/sessions/changed",
+   {
+    "removed": [],
+    "upserted": [
+     {
+      "activity": "idle",
+      "cwd": "/tmp/grok-fixture/room",
+      "isWorktree": false,
+      "lastChangeUnixMs": 1796056318397,
+      "modelId": "grok-fake",
+      "origin": {
+       "kind": "local"
+      },
+      "resident": true,
+      "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+      "title": null,
+      "yolo": false
+     }
+    ]
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056318401
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "prompt_id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "sessionUpdate": "last_turn_summary",
+     "summary": "parent-reply-10"
+    }
+   }
+  ],
+  [
+   "_x.ai/session/interjection",
+   {
+    "interjectionId": "01a22d4c-85aa-712c-a3fc-15bb9f54c14e",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "text": "STEERED-LATE"
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "runningKind": "prompt",
+    "runningPromptId": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+    "runningText": "STEERED-LATE",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056319426,
+     "chunkId": 1,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-22",
+     "promptId": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056319425,
+     "totalTokens": 69,
+     "turnStartMs": 1796056319402,
+     "updateType": "AgentMessageChunk"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "content": {
+      "text": "parent-reply-11",
+      "type": "text"
+     },
+     "sessionUpdate": "agent_message_chunk"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056319428,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-23",
+     "promptId": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056319425,
+     "totalTokens": 15,
+     "turnStartMs": 1796056319402,
+     "updateParams": {
+      "commandsCount": 6
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "task",
+       "get_task_output",
+       "wait_tasks",
+       "kill_task",
+       "nexus_project__project_shell"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Send feedback about the current session",
+       "input": {
+        "hint": "feedback text"
+       },
+       "name": "feedback"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "response_completed",
+     "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "reasoning_tokens": 0
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056319487,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-26"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "elapsed_ms": 84,
+     "prompt_id": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+     "sessionUpdate": "turn_completed",
+     "stop_reason": "end_turn",
+     "usage": {
+      "apiDurationMs": 4,
+      "cacheCreationTokens": 0,
+      "cachedReadTokens": 0,
+      "inputTokens": 10,
+      "modelCalls": 1,
+      "modelUsage": {
+       "grok-fake": {
+        "apiDurationMs": 4,
+        "cacheCreationTokens": 0,
+        "cachedReadTokens": 0,
+        "inputTokens": 10,
+        "modelCalls": 1,
+        "outputTokens": 5,
+        "reasoningTokens": 0,
+        "totalTokens": 15
+       }
+      },
+      "numTurns": 1,
+      "outputTokens": 5,
+      "reasoningTokens": 0,
+      "totalTokens": 15
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056319491
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "prompt_id": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+     "sessionUpdate": "last_turn_summary",
+     "summary": "parent-reply-12"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "session_summary_generated",
+     "session_summary": "parent-reply-13"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "session_info_update",
+     "title": "parent-reply-13"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "attempt_id": "at1.d0bee9a0fc1b460bba96e8078ddd0dbb",
+     "child_session_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "context_usage_pct": 0,
+     "context_window_tokens": 256000,
+     "duration_ms": 2136,
+     "error_count": 0,
+     "parent_session_id": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "sessionUpdate": "subagent_progress",
+     "subagent_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "tokens_used": 869,
+     "tool_call_count": 0,
+     "tools_used": [],
+     "turn_count": 1
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326365,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-28",
+     "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056318359,
+     "totalTokens": 15,
+     "turnStartMs": 1796056318240,
+     "updateParams": {
+      "status": "Completed",
+      "toolCallId": "call_9"
+     },
+     "updateType": "ToolCallUpdate"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "rawOutput": {
+      "output": {
+       "OkayOutput": "fakehost"
+      },
+      "server_name": "nexus_project",
+      "tool_name": "project_shell",
+      "type": "MCP"
+     },
+     "sessionUpdate": "tool_call_update",
+     "status": "completed",
+     "toolCallId": "call_9"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326375,
+     "chunkId": 1,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-30",
+     "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056326372,
+     "totalTokens": 17,
+     "turnStartMs": 1796056318240,
+     "updateType": "AgentMessageChunk"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "content": {
+      "text": "SUBAGENT-RESULT-14",
+      "type": "text"
+     },
+     "sessionUpdate": "agent_message_chunk"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326378,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-31",
+     "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056326372,
+     "totalTokens": 15,
+     "turnStartMs": 1796056318240,
+     "updateParams": {
+      "commandsCount": 5
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "nexus_project__project_shell"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "sessionUpdate": "response_completed",
+     "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "reasoning_tokens": 0
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326462,
+     "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-34"
+    },
+    "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+    "update": {
+     "elapsed_ms": 8222,
+     "prompt_id": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "sessionUpdate": "turn_completed",
+     "stop_reason": "end_turn",
+     "usage": {
+      "apiDurationMs": 12,
+      "cacheCreationTokens": 0,
+      "cachedReadTokens": 0,
+      "inputTokens": 20,
+      "modelCalls": 2,
+      "modelUsage": {
+       "grok-fake": {
+        "apiDurationMs": 12,
+        "cacheCreationTokens": 0,
+        "cachedReadTokens": 0,
+        "inputTokens": 20,
+        "modelCalls": 2,
+        "outputTokens": 10,
+        "reasoningTokens": 0,
+        "totalTokens": 30
+       }
+      },
+      "numTurns": 2,
+      "outputTokens": 10,
+      "reasoningTokens": 0,
+      "totalTokens": 30
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326504,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-35"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "attempt_id": "at1.d0bee9a0fc1b460bba96e8078ddd0dbb",
+     "child_session_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "duration_ms": 8355,
+     "output": "SUBAGENT-RESULT-14",
+     "sessionUpdate": "subagent_finished",
+     "status": "completed",
+     "subagent_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "tokens_used": 15,
+     "tool_calls": 1,
+     "turns": 1,
+     "will_wake": true
+    }
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "_x.ai/queue/changed",
+   {
+    "entries": [],
+    "runningKind": "prompt",
+    "runningPromptId": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+    "runningText": "\u003csystem-reminder\u003e\nBackground subagent \"01a22d4c-8097-7812-89af-0f20bebb7512\" (nexus-worker: \"hostname probe\") completed successfully.\n=== Task 01a22d4c-8097-7812-89af-0f20bebb7512 ===\nCommand: [subagent:nexus-worker] hostname probe\nStatus: completed\nDuration: 8.36s\nExit Code: 0\n\n=== Output ===\nSUBAGENT-RESULT-14\n\n\u003csubagent_meta\u003eid=01a22d4c-8097-7812-89af-0f20bebb7512, tool_calls=1, turns=1, duration_ms=8355\u003c/subagent_meta\u003e\n\n\u003csubagent_result\u003e\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\nTo continue this subagent's conversation, use resume_from=\"01a22d4c-8097-7812-89af-0f20bebb7512\".\n\u003c/subagent_result\u003e\n\u003c/system-reminder\u003e",
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326544,
+     "chunkId": 1,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-38",
+     "promptId": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056326544,
+     "totalTokens": 178,
+     "turnStartMs": 1796056326505,
+     "updateType": "AgentMessageChunk"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "content": {
+      "text": "parent-reply-15",
+      "type": "text"
+     },
+     "sessionUpdate": "agent_message_chunk"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326546,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-39",
+     "promptId": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+     "requestTrimmedTokens": 0,
+     "streamStartMs": 1796056326544,
+     "totalTokens": 15,
+     "turnStartMs": 1796056326505,
+     "updateParams": {
+      "commandsCount": 6
+     },
+     "updateType": "AvailableCommandsUpdate"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "_meta": {
+      "tools": [
+       "search_tool",
+       "use_tool",
+       "task",
+       "get_task_output",
+       "wait_tasks",
+       "kill_task",
+       "nexus_project__project_shell"
+      ]
+     },
+     "availableCommands": [
+      {
+       "description": "Compress conversation history to save context window",
+       "input": null,
+       "name": "compact"
+      },
+      {
+       "description": "Toggle always-approve mode (skip all permission prompts)",
+       "input": {
+        "hint": "on|off"
+       },
+       "name": "always-approve"
+      },
+      {
+       "description": "Show context window usage and session stats",
+       "input": null,
+       "name": "context"
+      },
+      {
+       "description": "Show session details (model, turns, context usage)",
+       "input": null,
+       "name": "session-info"
+      },
+      {
+       "description": "Send feedback about the current session",
+       "input": {
+        "hint": "feedback text"
+       },
+       "name": "feedback"
+      },
+      {
+       "description": "Set, manage, or check an autonomous goal",
+       "input": {
+        "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+       },
+       "name": "goal"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "sessionUpdate": "response_completed",
+     "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "reasoning_tokens": 0
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326611,
+     "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-42"
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "elapsed_ms": 106,
+     "prompt_id": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+     "sessionUpdate": "turn_completed",
+     "stop_reason": "end_turn",
+     "usage": {
+      "apiDurationMs": 4,
+      "cacheCreationTokens": 0,
+      "cachedReadTokens": 0,
+      "inputTokens": 10,
+      "modelCalls": 1,
+      "modelUsage": {
+       "grok-fake": {
+        "apiDurationMs": 4,
+        "cacheCreationTokens": 0,
+        "cachedReadTokens": 0,
+        "inputTokens": 10,
+        "modelCalls": 1,
+        "outputTokens": 5,
+        "reasoningTokens": 0,
+        "totalTokens": 15
+       }
+      },
+      "numTurns": 1,
+      "outputTokens": 5,
+      "reasoningTokens": 0,
+      "totalTokens": 15
+     }
+    }
+   }
+  ],
+  [
+   "_x.ai/session_notification",
+   {
+    "_meta": {
+     "agentTimestampMs": 1796056326616
+    },
+    "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+    "update": {
+     "prompt_id": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+     "sessionUpdate": "last_turn_summary",
+     "summary": "parent-reply-16"
+    }
+   }
+  ]
+ ],
+ "model_requests": [
+  {
+   "contains": null,
+   "line": "GET /v1/models",
+   "request": "req-001.json"
+  },
+  {
+   "contains": null,
+   "line": "GET /v1/api-key",
+   "request": "req-002.json"
+  },
+  {
+   "contains": null,
+   "line": "GET /",
+   "request": "req-003.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-004.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-005.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-006.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-007.json"
+  },
+  {
+   "contains": null,
+   "line": "POST /v1/chat/completions",
+   "request": "req-008.json"
+  },
+  {
+   "contains": null,
+   "line": "POST /v1/chat/completions",
+   "request": "req-009.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "parent-reply-7"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-010.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "parent-reply-7"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-011.json"
+  },
+  {
+   "contains": [
+    "parent-reply-11"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-012.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "parent-reply-7",
+    "parent-reply-11"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-013.json"
+  },
+  {
+   "contains": [
+    "fakehost"
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-014.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "parent-reply-7",
+    "parent-reply-11",
+    "SUBAGENT-RESULT-14"
+   ],
+   "items_with_subagent_result": [
+    {
+     "content": "\u003csystem-reminder\u003e\nWhile you were idle, 1 background subagent completed:\n- [nexus-worker] \"hostname probe\" — completed successfully (8.4s, 1 tool calls)\n=== Task 01a22d4c-8097-7812-89af-0f20bebb7512 ===\nCommand: [subagent:nexus-worker] hostname probe\nStatus: completed\nDuration: 8.36s\nExit Code: 0\n\n=== Output ===\nSUBAGENT-RESULT-14\n\n\u003csubagent_meta\u003eid=01a22d4c-8097-7812-89af-0f20bebb7512, tool_calls=1, turns=1, duration_ms=8355\u003c/subagent_meta\u003e\n\n\u003csubagent_result\u003e\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\nTo continue this subagent's conversation, use resume_from=\"01a22d4c-8097-7812-89af-0f20bebb7512\".\n\u003c/subagent_result\u003e\n\n\u003c/system-reminder\u003e",
+     "role": "user"
+    }
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-015.json"
+  },
+  {
+   "contains": [
+    "SUBAGENT-RESULT-14",
+    "parent-reply-15"
+   ],
+   "items_with_subagent_result": [
+    {
+     "content": "\u003cuser_message\u003e\n\u003csystem-reminder\u003e\nWhile you were idle, 1 background subagent completed:\n- [nexus-worker] \"hostname probe\" — completed successfully (8.4s, 1 tool calls)\n=== Task 01a22d4c-8097-7812-89af-0f20bebb7512 ===\nCommand: [subagent:nexus-worker] hostname probe\nStatus: completed\nDuration: 8.36s\nExit Code: 0\n\n=== Output ===\nSUBAGENT-RESULT-14\n\n\u003csubagent_meta\u003eid=01a22d4c-8097-7812-89af-0f20bebb7512, tool_calls=1, turns=1, duration_ms=8355\u003c/subagent_meta\u003e\n\n\u003csubagent_result\u003e\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\nTo continue this subagent's conversation, use resume_from=\"01a22d4c-8097-7812-89af-0f20bebb7512\".\n\u003c/subagent_result\u003e\n\n\u003c/system-reminder\u003e\n\u003c/user_message\u003e\n\n\u003cagent_reply\u003e\nparent-reply-15\n\u003c/agent_reply\u003e",
+     "role": "user"
+    }
+   ],
+   "line": "POST /v1/chat/completions",
+   "request": "req-016.json"
+  }
+ ],
+ "session": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+ "source": "grok 1.0.88 (2fe3608f7398, from x.ai/cli/grok-1.0.88-macos-aarch64.gz) agent --no-leader -m grok-fake --agent-profile \u003cthe driver's nexus-bus-agent.md, grok_account._BUS_AGENT\u003e stdio, the driver's nexus-worker agent in GROK_HOME/agents, the fake nexus_project MCP server (mcpslow) in session/new, XAI_API_KEY fixture and --xai-api-base-url/--cli-chat-proxy-base-url at a scripted Responses/chat API (fakeresp), fake HOME and GROK_HOME, keychain denied by sandbox-exec; the parent calls task with run_in_background; the harness process kept alive after the turn (stdin open), the steerprobe client (bench/subagents-after/src/steerprobe on mini-m5: keepprobe with turn/steer and _x.ai/interject actions) approving every permission once; the sub-agent's one project_shell call goes to a fake MCP server that sleeps 8 s before answering fakehost; the scripted model answers a sub-agent's last step SUBAGENT-RESULT-\u003cn\u003e and the parent parent-reply-\u003cn\u003e. messages: every message the harness sent with a method, in order; wire: every line both ways with ms since start and the client's marks; model_requests: what the fake model received, the markers each held and the input items that carry the sub-agent's result. Scenario: the parent starts a background nexus-worker and ends its prompt; 1 s later, no prompt running, the client sends _x.ai/interject with the text STEERED-LATE; then only reads",
+ "wire": [
+  [
+   2,
+   "out",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "initialize",
+    "params": {
+     "clientCapabilities": {},
+     "protocolVersion": 1
+    }
+   }
+  ],
+  [
+   326,
+   "in",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+     "_meta": {
+      "agentId": "2906d5ab-af79-505f-b2ab-4964f84372c2",
+      "agentInstanceId": "041ef130-bc9d-458f-9717-aaf201154e7c",
+      "agentVersion": "1.0.88",
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Research with bounded parallel agents, cross-check evidence, and write a cited report",
+        "input": {
+         "hint": "\u003cquery\u003e"
+        },
+        "name": "deep-research"
+       },
+       {
+        "description": "Launch a saved workflow, list runs, or manage a run (pause, resume, stop, save)",
+        "input": {
+         "hint": "\u003cname\u003e [--agent-budget N] [--effort LEVEL] [args] | runs | pause|resume|stop|save [name]"
+        },
+        "name": "workflow"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "cancelRewind": true,
+      "currentWorkingDirectory": "/tmp/grok-fixture/room",
+      "defaultAuthMethodId": "xai.api_key",
+      "feedbackTraceOffer": false,
+      "grokShell": true,
+      "hostname": "mini-m5",
+      "mcpApps": false,
+      "mcpServers": [],
+      "metadata": null,
+      "modelState": {
+       "availableModels": [
+        {
+         "_meta": {
+          "agentType": "grok-build-plan",
+          "totalContextTokens": 256000
+         },
+         "modelId": "grok-fake",
+         "name": "grok-fake"
+        }
+       ],
+       "currentModelId": "grok-fake"
+      },
+      "sessionRecap": true,
+      "voiceMode": true,
+      "x.ai/mcp/sdk": true,
+      "x.ai/pluginDirs": true
+     },
+     "agentCapabilities": {
+      "_meta": {
+       "x.ai/capabilities": {
+        "toolOverrides": {
+         "x_keyword_search": true,
+         "x_semantic_search": true,
+         "x_thread_fetch": false,
+         "x_user_search": false
+        }
+       },
+       "x.ai/fs_notify": true,
+       "x.ai/hooks": {
+        "blockingEvents": [
+         "pre_tool_use",
+         "stop",
+         "subagent_stop"
+        ],
+        "decisions": [
+         "deny",
+         "block"
+        ],
+        "stopSignals": [
+         "continue",
+         "stopReason",
+         "additionalContext"
+        ]
+       }
+      },
+      "auth": {},
+      "loadSession": true,
+      "mcpCapabilities": {
+       "http": true,
+       "sse": true
+      },
+      "promptCapabilities": {
+       "audio": false,
+       "embeddedContext": true,
+       "image": true
+      },
+      "sessionCapabilities": {
+       "close": {},
+       "list": {},
+       "resume": {}
+      }
+     },
+     "authMethods": [
+      {
+       "description": "XAI_API_KEY or api_key/env_key in config.toml",
+       "id": "xai.api_key",
+       "name": "xai.api_key"
+      },
+      {
+       "description": "Sign in with Grok",
+       "id": "grok.com",
+       "name": "Grok"
+      }
+     ],
+     "protocolVersion": 1
+    }
+   }
+  ],
+  [
+   326,
+   "out",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "method": "session/new",
+    "params": {
+     "cwd": "/tmp/grok-fixture/room",
+     "mcpServers": [
+      {
+       "args": [],
+       "command": "/tmp/probe/bin/mcpslow",
+       "env": [],
+       "name": "nexus_project"
+      }
+     ]
+    }
+   }
+  ],
+  [
+   329,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "auth",
+     "sessionId": null
+    }
+   }
+  ],
+  [
+   329,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "resolve_workspace",
+     "sessionId": null
+    }
+   }
+  ],
+  [
+   329,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "folder_trust",
+     "sessionId": null
+    }
+   }
+  ],
+  [
+   355,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "plugin_registry",
+     "sessionId": null
+    }
+   }
+  ],
+  [
+   355,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "mcp_merge",
+     "sessionId": null
+    }
+   }
+  ],
+  [
+   355,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/mcp/servers_updated",
+    "params": {
+     "mcpServers": []
+    }
+   }
+  ],
+  [
+   355,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "persistence_init",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   364,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "spawn_session_actor",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   364,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "agent_build",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   386,
+   "in",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "result": {
+     "_meta": {
+      "codebaseIndexed": [],
+      "currentWorkingDirectory": "/tmp/grok-fixture/room",
+      "feedbackEnabled": true,
+      "gitRoot": null,
+      "isGitRepo": false,
+      "showNonGitWarning": false,
+      "x.ai/memoryNotesWritable": false,
+      "x.ai/sessionConfig": {
+       "options": [
+        {
+         "category": "model",
+         "id": "grok-fake",
+         "label": "grok-fake",
+         "selected": true
+        }
+       ]
+      },
+      "x.ai/sessionDetail": {
+       "currentModelId": "grok-fake",
+       "cwd": "/tmp/grok-fixture/room",
+       "kind": "build",
+       "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+      }
+     },
+     "configOptions": [
+      {
+       "category": "model",
+       "currentValue": "grok-fake",
+       "id": "model",
+       "name": "Model",
+       "options": [
+        {
+         "name": "grok-fake",
+         "value": "grok-fake"
+        }
+       ],
+       "type": "select"
+      }
+     ],
+     "models": {
+      "availableModels": [
+       {
+        "_meta": {
+         "agentType": "grok-build-plan",
+         "totalContextTokens": 256000
+        },
+        "modelId": "grok-fake",
+        "name": "grok-fake"
+       }
+      ],
+      "currentModelId": "grok-fake"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   386,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "git_discovery",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   386,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "finalize_response",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   386,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "tool_overrides",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   386,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/setup",
+    "params": {
+     "method": "session/new",
+     "phase": "response_ready",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   387,
+   "mark",
+   "turn1"
+  ],
+  [
+   387,
+   "out",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "session/prompt",
+    "params": {
+     "prompt": [
+      {
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "type": "text"
+      }
+     ],
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   391,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/mcp/init_progress",
+    "params": {
+     "connected": 0,
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "total": 1
+    }
+   }
+  ],
+  [
+   392,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056317967,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-0",
+      "requestTrimmedTokens": 0,
+      "totalTokens": 950,
+      "updateParams": {
+       "commandsCount": 6
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "task",
+        "get_task_output",
+        "wait_tasks",
+        "kill_task"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Send feedback about the current session",
+        "input": {
+         "hint": "feedback text"
+        },
+        "name": "feedback"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   395,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056317971,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-1",
+      "requestTrimmedTokens": 0,
+      "totalTokens": 950,
+      "updateParams": {
+       "commandsCount": 6
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "task",
+        "get_task_output",
+        "wait_tasks",
+        "kill_task"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Send feedback about the current session",
+        "input": {
+         "hint": "feedback text"
+        },
+        "name": "feedback"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   399,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/sessions/changed",
+    "params": {
+     "removed": [],
+     "upserted": [
+      {
+       "activity": "working",
+       "cwd": "/tmp/grok-fixture/room",
+       "isWorktree": false,
+       "lastChangeUnixMs": 1796056317975,
+       "modelId": "grok-fake",
+       "origin": {
+        "kind": "local"
+       },
+       "resident": true,
+       "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+       "title": null,
+       "yolo": false
+      }
+     ]
+    }
+   }
+  ],
+  [
+   403,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/mcp/init_progress",
+    "params": {
+     "connected": 1,
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "total": 1
+    }
+   }
+  ],
+  [
+   406,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [
+      {
+       "id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+       "kind": "prompt",
+       "position": 0,
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "version": 0
+      }
+     ],
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   406,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "runningKind": "prompt",
+     "runningPromptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "runningText": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   406,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/mcp_initialized",
+    "params": {
+     "elapsedMs": 6,
+     "mcpToolCount": 1,
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   456,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/mcp/server_status",
+    "params": {
+     "name": "nexus_project",
+     "reason": "initialized",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "source": "local",
+     "status": "ready",
+     "tools": null
+    }
+   }
+  ],
+  [
+   514,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "session_summary_generated",
+      "session_summary": "PARENT-TASK: Start a sub-agent to run hostname, then end your"
+     }
+    }
+   }
+  ],
+  [
+   514,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "session_info_update",
+      "title": "PARENT-TASK: Start a sub-agent to run hostname, then end your"
+     }
+    }
+   }
+  ],
+  [
+   524,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "arguments_delta": "{\"prompt\":\"Run hostname with project_shell and report it.\",\"description\":\"hostname probe\",\"subagent_type\":\"nexus-worker\",\"run_in_background\":true}",
+      "name": "task",
+      "sessionUpdate": "tool_call_delta_chunk",
+      "tool_call_id": "call_6",
+      "tool_index": 0
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318100,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-4",
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318098,
+      "totalTokens": 15,
+      "turnStartMs": 1796056317982,
+      "updateParams": {
+       "commandsCount": 6
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "task",
+        "get_task_output",
+        "wait_tasks",
+        "kill_task",
+        "nexus_project__project_shell"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Send feedback about the current session",
+        "input": {
+         "hint": "feedback text"
+        },
+        "name": "feedback"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "response_completed",
+      "usage": {
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "input_tokens": 10,
+       "output_tokens": 5,
+       "reasoning_tokens": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318103,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-5",
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318098,
+      "totalTokens": 15,
+      "turnStartMs": 1796056317982,
+      "updateParams": {
+       "kind": "Other",
+       "status": "Pending",
+       "title": "task",
+       "toolCallId": "call_6"
+      },
+      "updateType": "ToolCall"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "subagentBackground": true,
+       "x.ai/tool": {
+        "kind": "task",
+        "label": "Subagent",
+        "name": "task",
+        "namespace": "grok_build",
+        "read_only": false,
+        "version": 1
+       }
+      },
+      "rawInput": {
+       "description": "hostname probe",
+       "prompt": "Run hostname with project_shell and report it.",
+       "run_in_background": true,
+       "subagent_type": "nexus-worker"
+      },
+      "sessionUpdate": "tool_call",
+      "title": "task",
+      "toolCallId": "call_6"
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "kind": "permission",
+      "sessionUpdate": "pending_interaction",
+      "tool_call_id": "call_6"
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318103,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-6",
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318098,
+      "totalTokens": 15,
+      "turnStartMs": 1796056317982,
+      "updateParams": {
+       "status": null,
+       "toolCallId": "call_6"
+      },
+      "updateType": "ToolCallUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "x.ai/tool": {
+        "kind": "task",
+        "label": "Subagent",
+        "name": "task",
+        "namespace": "grok_build",
+        "read_only": false,
+        "version": 1
+       }
+      },
+      "kind": "other",
+      "locations": [],
+      "rawInput": {
+       "description": "hostname probe",
+       "prompt": "Run hostname with project_shell and report it.",
+       "run_in_background": true,
+       "subagent_type": "nexus-worker",
+       "task_id": null,
+       "variant": "Task"
+      },
+      "sessionUpdate": "tool_call_update",
+      "title": "hostname probe",
+      "toolCallId": "call_6"
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "id": 0,
+    "jsonrpc": "2.0",
+    "method": "session/request_permission",
+    "params": {
+     "options": [
+      {
+       "kind": "allow_once",
+       "name": "Yes, run this subagent",
+       "optionId": "allow-once"
+      },
+      {
+       "kind": "reject_once",
+       "name": "No, and tell Grok what to do differently",
+       "optionId": "reject-once"
+      }
+     ],
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "toolCall": {
+      "_meta": {
+       "x.ai/requestingSessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+       "x.ai/tool": {
+        "kind": "task",
+        "label": "Subagent",
+        "name": "task",
+        "namespace": "grok_build",
+        "read_only": false,
+        "version": 1
+       }
+      },
+      "kind": "other",
+      "rawInput": {
+       "description": "hostname probe",
+       "prompt": "Run hostname with project_shell and report it.",
+       "run_in_background": true,
+       "subagent_type": "nexus-worker",
+       "task_id": null,
+       "variant": "Task"
+      },
+      "title": "hostname probe",
+      "toolCallId": "call_6"
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "out",
+   {
+    "id": 0,
+    "jsonrpc": "2.0",
+    "result": {
+     "outcome": {
+      "optionId": "allow-once",
+      "outcome": "selected"
+     }
+    }
+   }
+  ],
+  [
+   527,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "interaction_resolved",
+      "tool_call_id": "call_6"
+     }
+    }
+   }
+  ],
+  [
+   531,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318107,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-7",
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318098,
+      "totalTokens": 15,
+      "turnStartMs": 1796056317982,
+      "updateParams": {
+       "status": "Completed",
+       "toolCallId": "call_6"
+      },
+      "updateType": "ToolCallUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "content": [
+       {
+        "content": {
+         "text": "Subagent started in background.\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\ndescription: hostname probe\n\nWhen you need its result, use get_task_output with task_ids=[\"01a22d4c-8097-7812-89af-0f20bebb7512\"] and a positive timeout_ms.",
+         "type": "text"
+        },
+        "type": "content"
+       }
+      ],
+      "rawOutput": {
+       "text": "Subagent started in background.\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\ndescription: hostname probe\n\nWhen you need its result, use get_task_output with task_ids=[\"01a22d4c-8097-7812-89af-0f20bebb7512\"] and a positive timeout_ms.",
+       "type": "Text"
+      },
+      "sessionUpdate": "tool_call_update",
+      "status": "completed",
+      "toolCallId": "call_6"
+     }
+    }
+   }
+  ],
+  [
+   541,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318116,
+      "chunkId": 1,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-9",
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318114,
+      "totalTokens": 74,
+      "turnStartMs": 1796056317982,
+      "updateType": "AgentMessageChunk"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "content": {
+       "text": "parent-reply-7",
+       "type": "text"
+      },
+      "sessionUpdate": "agent_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   541,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318117,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-10"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "agentAddress": "aa1.c06fcd88a9534cd589cf93448d1e2418",
+      "attempt_id": "at1.d0bee9a0fc1b460bba96e8078ddd0dbb",
+      "child_session_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "description": "hostname probe",
+      "effective_context_source": "new",
+      "model": "grok-fake",
+      "parent_prompt_id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "parent_session_id": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+      "sessionUpdate": "subagent_spawned",
+      "subagent_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "subagent_type": "nexus-worker"
+     }
+    }
+   }
+  ],
+  [
+   542,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318118,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-11",
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318114,
+      "totalTokens": 15,
+      "turnStartMs": 1796056317982,
+      "updateParams": {
+       "commandsCount": 6
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "task",
+        "get_task_output",
+        "wait_tasks",
+        "kill_task",
+        "nexus_project__project_shell"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Send feedback about the current session",
+        "input": {
+         "hint": "feedback text"
+        },
+        "name": "feedback"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   545,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "response_completed",
+      "usage": {
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "input_tokens": 10,
+       "output_tokens": 5,
+       "reasoning_tokens": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   659,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/mcp_initialized",
+    "params": {
+     "elapsedMs": 0,
+     "mcpToolCount": 0,
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+    }
+   }
+  ],
+  [
+   664,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [
+      {
+       "id": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+       "kind": "prompt",
+       "position": 0,
+       "text": "Run hostname with project_shell and report it.",
+       "version": 0
+      }
+     ],
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+    }
+   }
+  ],
+  [
+   664,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "runningKind": "prompt",
+     "runningPromptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+     "runningText": "Run hostname with project_shell and report it.",
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+    }
+   }
+  ],
+  [
+   668,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318244,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-14"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "_meta": {
+       "modelId": "grok-fake",
+       "promptIndex": 0
+      },
+      "content": {
+       "text": "Run hostname with project_shell and report it.",
+       "type": "text"
+      },
+      "sessionUpdate": "user_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "arguments_delta": "{\"tool_name\":\"nexus_project__project_shell\",\"tool_input\":{\"command\":\"hostname\"}}",
+      "name": "use_tool",
+      "sessionUpdate": "tool_call_delta_chunk",
+      "tool_call_id": "call_9",
+      "tool_index": 0
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318360,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-16",
+      "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318359,
+      "totalTokens": 15,
+      "turnStartMs": 1796056318240,
+      "updateParams": {
+       "commandsCount": 5
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "nexus_project__project_shell"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "sessionUpdate": "response_completed",
+      "usage": {
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "input_tokens": 10,
+       "output_tokens": 5,
+       "reasoning_tokens": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318360,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-17",
+      "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318359,
+      "totalTokens": 15,
+      "turnStartMs": 1796056318240,
+      "updateParams": {
+       "kind": "Other",
+       "status": "Pending",
+       "title": "use_tool",
+       "toolCallId": "call_9"
+      },
+      "updateType": "ToolCall"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "_meta": {
+       "x.ai/tool": {
+        "kind": "use_tool",
+        "label": "Use Tool",
+        "name": "use_tool",
+        "namespace": "grok_build",
+        "read_only": false,
+        "version": 1
+       }
+      },
+      "rawInput": {
+       "tool_input": {
+        "command": "hostname"
+       },
+       "tool_name": "nexus_project__project_shell"
+      },
+      "sessionUpdate": "tool_call",
+      "title": "use_tool",
+      "toolCallId": "call_9"
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "kind": "permission",
+      "sessionUpdate": "pending_interaction",
+      "tool_call_id": "call_9"
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318360,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-18",
+      "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318359,
+      "totalTokens": 15,
+      "turnStartMs": 1796056318240,
+      "updateParams": {
+       "status": null,
+       "toolCallId": "call_9"
+      },
+      "updateType": "ToolCallUpdate"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "_meta": {
+       "x.ai/tool": {
+        "kind": "use_tool",
+        "label": "Use Tool",
+        "name": "use_tool",
+        "namespace": "grok_build",
+        "read_only": false,
+        "version": 1
+       }
+      },
+      "kind": "other",
+      "locations": [],
+      "rawInput": {
+       "tool_input": {
+        "command": "hostname"
+       },
+       "tool_name": "nexus_project__project_shell",
+       "variant": "UseTool"
+      },
+      "sessionUpdate": "tool_call_update",
+      "title": "nexus_project__project_shell",
+      "toolCallId": "call_9"
+     }
+    }
+   }
+  ],
+  [
+   784,
+   "in",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "session/request_permission",
+    "params": {
+     "options": [
+      {
+       "kind": "allow_always",
+       "name": "always allow",
+       "optionId": "always-allow"
+      },
+      {
+       "kind": "allow_once",
+       "name": "allow once",
+       "optionId": "allow-once"
+      },
+      {
+       "kind": "reject_once",
+       "name": "reject once",
+       "optionId": "reject-once"
+      }
+     ],
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "toolCall": {
+      "_meta": {
+       "x.ai/requestingSessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+       "x.ai/tool": {
+        "kind": "use_tool",
+        "label": "Use Tool",
+        "name": "use_tool",
+        "namespace": "grok_build",
+        "read_only": false,
+        "version": 1
+       }
+      },
+      "kind": "other",
+      "rawInput": {
+       "tool_input": {
+        "command": "hostname"
+       },
+       "tool_name": "nexus_project__project_shell",
+       "variant": "UseTool"
+      },
+      "title": "nexus_project__project_shell",
+      "toolCallId": "call_9"
+     }
+    }
+   }
+  ],
+  [
+   785,
+   "out",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+     "outcome": {
+      "optionId": "allow-once",
+      "outcome": "selected"
+     }
+    }
+   }
+  ],
+  [
+   785,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "sessionUpdate": "interaction_resolved",
+      "tool_call_id": "call_9"
+     }
+    }
+   }
+  ],
+  [
+   821,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   821,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318397,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-19"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "elapsed_ms": 415,
+      "prompt_id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "sessionUpdate": "turn_completed",
+      "stop_reason": "end_turn",
+      "usage": {
+       "apiDurationMs": 10,
+       "cacheCreationTokens": 0,
+       "cachedReadTokens": 0,
+       "inputTokens": 20,
+       "modelCalls": 2,
+       "modelUsage": {
+        "grok-fake": {
+         "apiDurationMs": 10,
+         "cacheCreationTokens": 0,
+         "cachedReadTokens": 0,
+         "inputTokens": 20,
+         "modelCalls": 2,
+         "outputTokens": 10,
+         "reasoningTokens": 0,
+         "totalTokens": 30
+        }
+       },
+       "numTurns": 2,
+       "outputTokens": 10,
+       "reasoningTokens": 0,
+       "totalTokens": 30,
+       "usageIsIncomplete": true
+      }
+     }
+    }
+   }
+  ],
+  [
+   821,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/prompt_complete",
+    "params": {
+     "agentResult": null,
+     "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "stopReason": "end_turn"
+    }
+   }
+  ],
+  [
+   821,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/sessions/changed",
+    "params": {
+     "removed": [],
+     "upserted": [
+      {
+       "activity": "idle",
+       "cwd": "/tmp/grok-fixture/room",
+       "isWorktree": false,
+       "lastChangeUnixMs": 1796056318397,
+       "modelId": "grok-fake",
+       "origin": {
+        "kind": "local"
+       },
+       "resident": true,
+       "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+       "title": null,
+       "yolo": false
+      }
+     ]
+    }
+   }
+  ],
+  [
+   821,
+   "in",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "result": {
+     "_meta": {
+      "cachedReadTokens": 0,
+      "inputTokens": 10,
+      "modelId": "grok-fake",
+      "outputTokens": 5,
+      "promptId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "reasoningTokens": 0,
+      "requestId": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+      "totalTokens": 15,
+      "usage": {
+       "apiDurationMs": 10,
+       "cacheCreationTokens": 0,
+       "cachedReadTokens": 0,
+       "inputTokens": 20,
+       "modelCalls": 2,
+       "modelUsage": {
+        "grok-fake": {
+         "apiDurationMs": 10,
+         "cacheCreationTokens": 0,
+         "cachedReadTokens": 0,
+         "inputTokens": 20,
+         "modelCalls": 2,
+         "outputTokens": 10,
+         "reasoningTokens": 0,
+         "totalTokens": 30
+        }
+       },
+       "numTurns": 2,
+       "outputTokens": 10,
+       "reasoningTokens": 0,
+       "totalTokens": 30,
+       "usageIsIncomplete": true
+      }
+     },
+     "stopReason": "end_turn"
+    }
+   }
+  ],
+  [
+   825,
+   "mark",
+   "turn1-ended"
+  ],
+  [
+   825,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056318401
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "prompt_id": "09911009-ccbe-40d2-89e3-2661d1de6319",
+      "sessionUpdate": "last_turn_summary",
+      "summary": "parent-reply-10"
+     }
+    }
+   }
+  ],
+  [
+   1826,
+   "mark",
+   "act interject"
+  ],
+  [
+   1826,
+   "out",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "method": "_x.ai/interject",
+    "params": {
+     "interjectionId": "01a22d4c-85aa-712c-a3fc-15bb9f54c14e",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "text": "STEERED-LATE"
+    }
+   }
+  ],
+  [
+   1827,
+   "in",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "result": {
+     "result": {
+      "status": "queued"
+     }
+    }
+   }
+  ],
+  [
+   1827,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session/interjection",
+    "params": {
+     "interjectionId": "01a22d4c-85aa-712c-a3fc-15bb9f54c14e",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "text": "STEERED-LATE"
+    }
+   }
+  ],
+  [
+   1827,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "runningKind": "prompt",
+     "runningPromptId": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+     "runningText": "STEERED-LATE",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   1850,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056319426,
+      "chunkId": 1,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-22",
+      "promptId": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056319425,
+      "totalTokens": 69,
+      "turnStartMs": 1796056319402,
+      "updateType": "AgentMessageChunk"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "content": {
+       "text": "parent-reply-11",
+       "type": "text"
+      },
+      "sessionUpdate": "agent_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   1852,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056319428,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-23",
+      "promptId": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056319425,
+      "totalTokens": 15,
+      "turnStartMs": 1796056319402,
+      "updateParams": {
+       "commandsCount": 6
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "task",
+        "get_task_output",
+        "wait_tasks",
+        "kill_task",
+        "nexus_project__project_shell"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Send feedback about the current session",
+        "input": {
+         "hint": "feedback text"
+        },
+        "name": "feedback"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   1852,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "response_completed",
+      "usage": {
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "input_tokens": 10,
+       "output_tokens": 5,
+       "reasoning_tokens": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   1911,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056319487,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-26"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "elapsed_ms": 84,
+      "prompt_id": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+      "sessionUpdate": "turn_completed",
+      "stop_reason": "end_turn",
+      "usage": {
+       "apiDurationMs": 4,
+       "cacheCreationTokens": 0,
+       "cachedReadTokens": 0,
+       "inputTokens": 10,
+       "modelCalls": 1,
+       "modelUsage": {
+        "grok-fake": {
+         "apiDurationMs": 4,
+         "cacheCreationTokens": 0,
+         "cachedReadTokens": 0,
+         "inputTokens": 10,
+         "modelCalls": 1,
+         "outputTokens": 5,
+         "reasoningTokens": 0,
+         "totalTokens": 15
+        }
+       },
+       "numTurns": 1,
+       "outputTokens": 5,
+       "reasoningTokens": 0,
+       "totalTokens": 15
+      }
+     }
+    }
+   }
+  ],
+  [
+   1915,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056319491
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "prompt_id": "interject-fallback-01a22d4c-85aa-7a91-a8ed-0f7be572a143",
+      "sessionUpdate": "last_turn_summary",
+      "summary": "parent-reply-12"
+     }
+    }
+   }
+  ],
+  [
+   1960,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "session_summary_generated",
+      "session_summary": "parent-reply-13"
+     }
+    }
+   }
+  ],
+  [
+   1960,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "session_info_update",
+      "title": "parent-reply-13"
+     }
+    }
+   }
+  ],
+  [
+   2668,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "attempt_id": "at1.d0bee9a0fc1b460bba96e8078ddd0dbb",
+      "child_session_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "context_usage_pct": 0,
+      "context_window_tokens": 256000,
+      "duration_ms": 2136,
+      "error_count": 0,
+      "parent_session_id": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+      "sessionUpdate": "subagent_progress",
+      "subagent_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "tokens_used": 869,
+      "tool_call_count": 0,
+      "tools_used": [],
+      "turn_count": 1
+     }
+    }
+   }
+  ],
+  [
+   8790,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326365,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-28",
+      "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056318359,
+      "totalTokens": 15,
+      "turnStartMs": 1796056318240,
+      "updateParams": {
+       "status": "Completed",
+       "toolCallId": "call_9"
+      },
+      "updateType": "ToolCallUpdate"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "rawOutput": {
+       "output": {
+        "OkayOutput": "fakehost"
+       },
+       "server_name": "nexus_project",
+       "tool_name": "project_shell",
+       "type": "MCP"
+      },
+      "sessionUpdate": "tool_call_update",
+      "status": "completed",
+      "toolCallId": "call_9"
+     }
+    }
+   }
+  ],
+  [
+   8800,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326375,
+      "chunkId": 1,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-30",
+      "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056326372,
+      "totalTokens": 17,
+      "turnStartMs": 1796056318240,
+      "updateType": "AgentMessageChunk"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "content": {
+       "text": "SUBAGENT-RESULT-14",
+       "type": "text"
+      },
+      "sessionUpdate": "agent_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   8802,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326378,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-31",
+      "promptId": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056326372,
+      "totalTokens": 15,
+      "turnStartMs": 1796056318240,
+      "updateParams": {
+       "commandsCount": 5
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "nexus_project__project_shell"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   8803,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "sessionUpdate": "response_completed",
+      "usage": {
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "input_tokens": 10,
+       "output_tokens": 5,
+       "reasoning_tokens": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   8886,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512"
+    }
+   }
+  ],
+  [
+   8887,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326462,
+      "eventId": "01a22d4c-8097-7812-89af-0f20bebb7512-34"
+     },
+     "sessionId": "01a22d4c-8097-7812-89af-0f20bebb7512",
+     "update": {
+      "elapsed_ms": 8222,
+      "prompt_id": "01a22d4c-811c-73f0-8b61-dd6e817c6ced",
+      "sessionUpdate": "turn_completed",
+      "stop_reason": "end_turn",
+      "usage": {
+       "apiDurationMs": 12,
+       "cacheCreationTokens": 0,
+       "cachedReadTokens": 0,
+       "inputTokens": 20,
+       "modelCalls": 2,
+       "modelUsage": {
+        "grok-fake": {
+         "apiDurationMs": 12,
+         "cacheCreationTokens": 0,
+         "cachedReadTokens": 0,
+         "inputTokens": 20,
+         "modelCalls": 2,
+         "outputTokens": 10,
+         "reasoningTokens": 0,
+         "totalTokens": 30
+        }
+       },
+       "numTurns": 2,
+       "outputTokens": 10,
+       "reasoningTokens": 0,
+       "totalTokens": 30
+      }
+     }
+    }
+   }
+  ],
+  [
+   8928,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326504,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-35"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "attempt_id": "at1.d0bee9a0fc1b460bba96e8078ddd0dbb",
+      "child_session_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "duration_ms": 8355,
+      "output": "SUBAGENT-RESULT-14",
+      "sessionUpdate": "subagent_finished",
+      "status": "completed",
+      "subagent_id": "01a22d4c-8097-7812-89af-0f20bebb7512",
+      "tokens_used": 15,
+      "tool_calls": 1,
+      "turns": 1,
+      "will_wake": true
+     }
+    }
+   }
+  ],
+  [
+   8930,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   8930,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/queue/changed",
+    "params": {
+     "entries": [],
+     "runningKind": "prompt",
+     "runningPromptId": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+     "runningText": "\u003csystem-reminder\u003e\nBackground subagent \"01a22d4c-8097-7812-89af-0f20bebb7512\" (nexus-worker: \"hostname probe\") completed successfully.\n=== Task 01a22d4c-8097-7812-89af-0f20bebb7512 ===\nCommand: [subagent:nexus-worker] hostname probe\nStatus: completed\nDuration: 8.36s\nExit Code: 0\n\n=== Output ===\nSUBAGENT-RESULT-14\n\n\u003csubagent_meta\u003eid=01a22d4c-8097-7812-89af-0f20bebb7512, tool_calls=1, turns=1, duration_ms=8355\u003c/subagent_meta\u003e\n\n\u003csubagent_result\u003e\nsubagent_id: 01a22d4c-8097-7812-89af-0f20bebb7512\nTo continue this subagent's conversation, use resume_from=\"01a22d4c-8097-7812-89af-0f20bebb7512\".\n\u003c/subagent_result\u003e\n\u003c/system-reminder\u003e",
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8"
+    }
+   }
+  ],
+  [
+   8968,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326544,
+      "chunkId": 1,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-38",
+      "promptId": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056326544,
+      "totalTokens": 178,
+      "turnStartMs": 1796056326505,
+      "updateType": "AgentMessageChunk"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "content": {
+       "text": "parent-reply-15",
+       "type": "text"
+      },
+      "sessionUpdate": "agent_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   8970,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326546,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-39",
+      "promptId": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+      "requestTrimmedTokens": 0,
+      "streamStartMs": 1796056326544,
+      "totalTokens": 15,
+      "turnStartMs": 1796056326505,
+      "updateParams": {
+       "commandsCount": 6
+      },
+      "updateType": "AvailableCommandsUpdate"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "_meta": {
+       "tools": [
+        "search_tool",
+        "use_tool",
+        "task",
+        "get_task_output",
+        "wait_tasks",
+        "kill_task",
+        "nexus_project__project_shell"
+       ]
+      },
+      "availableCommands": [
+       {
+        "description": "Compress conversation history to save context window",
+        "input": null,
+        "name": "compact"
+       },
+       {
+        "description": "Toggle always-approve mode (skip all permission prompts)",
+        "input": {
+         "hint": "on|off"
+        },
+        "name": "always-approve"
+       },
+       {
+        "description": "Show context window usage and session stats",
+        "input": null,
+        "name": "context"
+       },
+       {
+        "description": "Show session details (model, turns, context usage)",
+        "input": null,
+        "name": "session-info"
+       },
+       {
+        "description": "Send feedback about the current session",
+        "input": {
+         "hint": "feedback text"
+        },
+        "name": "feedback"
+       },
+       {
+        "description": "Set, manage, or check an autonomous goal",
+        "input": {
+         "hint": "\u003cobjective\u003e [--budget \u003ctokens\u003e] | status | pause | resume | clear"
+        },
+        "name": "goal"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   8971,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "sessionUpdate": "response_completed",
+      "usage": {
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "input_tokens": 10,
+       "output_tokens": 5,
+       "reasoning_tokens": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   9036,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326611,
+      "eventId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8-42"
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "elapsed_ms": 106,
+      "prompt_id": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+      "sessionUpdate": "turn_completed",
+      "stop_reason": "end_turn",
+      "usage": {
+       "apiDurationMs": 4,
+       "cacheCreationTokens": 0,
+       "cachedReadTokens": 0,
+       "inputTokens": 10,
+       "modelCalls": 1,
+       "modelUsage": {
+        "grok-fake": {
+         "apiDurationMs": 4,
+         "cacheCreationTokens": 0,
+         "cachedReadTokens": 0,
+         "inputTokens": 10,
+         "modelCalls": 1,
+         "outputTokens": 5,
+         "reasoningTokens": 0,
+         "totalTokens": 15
+        }
+       },
+       "numTurns": 1,
+       "outputTokens": 5,
+       "reasoningTokens": 0,
+       "totalTokens": 15
+      }
+     }
+    }
+   }
+  ],
+  [
+   9040,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/session_notification",
+    "params": {
+     "_meta": {
+      "agentTimestampMs": 1796056326616
+     },
+     "sessionId": "01a22d4c-7fd0-7d30-86c4-9aee9db122d8",
+     "update": {
+      "prompt_id": "subagent-completed-01a22d4c-8097-7812-89af-0f20bebb7512",
+      "sessionUpdate": "last_turn_summary",
+      "summary": "parent-reply-16"
+     }
+    }
+   }
+  ],
+  [
+   14827,
+   "mark",
+   "end"
+  ]
+ ]
+}

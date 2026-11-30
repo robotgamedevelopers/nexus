@@ -2,7 +2,6 @@
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -24,6 +23,9 @@ elif mode == "antigravity":
     assert os.environ["TMPDIR"] == str(home / "tmp")
 session = "provider-session" if home.name == "sample" else "provider-second-session"
 pending = []
+held = None         # a steered turn's end, until its steers came (turn/steer)
+steers_left, refuse = 0, False
+acp_held = None     # the id of an ACP prompt held open until its steers came
 session_open = False
 bad = (home / "signed-out").exists()
 
@@ -156,6 +158,48 @@ for line in sys.stdin:
             assert p["configId"] == "thought_level" and p["value"] in LEVELS[model]
             effort = p["value"]
         result = {"configOptions": config_options()}
+    elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
+        # Into the running prompt, recorded for the test: Grok's interject answers at once
+        # (fixtures/grok-1.0.88-interject-wait.json); a second prompt makes Antigravity answer the first one and run
+        # on in this one, which it answers when that turn ends
+        # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). The held prompt ends once the expected steers came.
+        assert p["sessionId"] == session
+        said = p["text"] if m == "_x.ai/interject" else [x["text"] for x in p["prompt"]]
+        with open(home / "steered.jsonl", "a") as f:
+            f.write(json.dumps(said) + "\n")
+        if m == "_x.ai/interject":
+            assert mode == "grok" and isinstance(p["interjectionId"], str)
+            print(json.dumps({"id": msg["id"], "result": {"result": {"status": "queued"}}}), flush=True)
+        else:
+            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            acp_held = msg["id"]
+        steers_left -= 1
+        if steers_left == 0:
+            event("session/update", sessionId=session,
+                  update={"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Steered ✅"}})
+            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            acp_held = None
+        continue
+    elif m == "turn/steer" and mode in {"codex", "muse"}:
+        # Into the running turn, naming it; recorded for the test. A refusal is as for a turn that ended first
+        # (fixtures/codex-0.167.2-steer-late.json, fixtures/muse-1.4.25-steer-late.json).
+        assert p["expectedTurnId"] == "t" and p.get("threadId" if mode == "codex" else "sessionId") == session
+        assert held is not None
+        with open(home / "steered.jsonl", "a") as f:
+            f.write(json.dumps([x["text"] for x in p["input"]]) + "\n")
+        steers_left -= 1
+        if steers_left == 0:
+            pending, held = held, None
+        if refuse:
+            print(json.dumps({"id": msg["id"], "error": {"code": -32600, "message": "no active turn to steer"}}),
+                  flush=True)
+            for method, params in pending:
+                event(method, **params)
+            pending = []
+            continue
+        result = {"turnId": "t"}
+        if mode == "muse":
+            result = {"commandId": p["commandId"], "status": "accepted", "turnId": "t"}
     elif m in {"session/prompt", "turn/start"}:
         parts = p.get("input", p.get("prompt"))
         if mode == "grok":
@@ -164,7 +208,7 @@ for line in sys.stdin:
             check_context(parts[0]["text"])
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
-        assert prompt in ("Example?", "hold", "hold-tool", "tool-steer") or (home / "any-prompt").exists()
+        assert prompt in ("Example?", "hold", "hold-tool", "steer-wait", "steer-refuse") or (home / "any-prompt").exists()
         prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
@@ -183,23 +227,14 @@ for line in sys.stdin:
             # A tool command started in a process group of its own, as Codex starts a shell command.
             tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
             (home / "tool-pid").write_text(str(tool.pid))
-        if prompt == "tool-steer":
-            # Once the test says so, a call of a tool the driver serves (its bus send), and the reply kept for the test.
-            for _ in range(2000):
-                if (home / "go").exists():
-                    break
-                time.sleep(0.005)
-            with socket.socket(socket.AF_UNIX) as tools:
-                tools.connect((home / "mcp-socket").read_text())
-                tools.sendall(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                    "name": "nexus_bus_send", "arguments": {"to": "rowan", "subject": "status", "body": "working"}}}).encode() + b"\n")
-                reply = b""
-                while not reply.endswith(b"\n"):
-                    reply += tools.recv(65536)
-            (home / "tool-reply.json").write_bytes(reply)
         if prompt in ("hold", "hold-tool"):
             time.sleep(50)
         if m == "session/prompt":
+            if prompt == "steer-wait":
+                # The prompt stays open until the steers the test expects come (above).
+                acp_held = msg["id"]
+                steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
+                continue
             # A test's notifications for the prompt (a Grok turn's sub-agents, say), sent before its result.
             scripted = home / "acp-events.json"
             for e in json.loads(scripted.read_text()) if scripted.exists() else []:
@@ -238,6 +273,12 @@ for line in sys.stdin:
             pending = [(e["method"], e["params"]) for e in json.loads(scripted.read_text())] if scripted.exists() else []
             pending.append(("turn/completed", {"sessionId": session, "turnId": "t", "terminal": "completed"}))
             result = {"turnId": "t"}
+        if prompt in ("steer-wait", "steer-refuse"):
+            # The turn stays open until the steers the test expects come (turn/steer, above), as a turn waiting on a
+            # sub-agent does (fixtures/codex-0.167.2-steer-wait.json, fixtures/muse-1.4.25-steer-wait.json).
+            held, pending = pending, []
+            steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
+            refuse = prompt == "steer-refuse"
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
         event(method, **params)

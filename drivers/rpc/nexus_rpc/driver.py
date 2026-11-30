@@ -22,13 +22,17 @@ LIMIT = 1 << 20
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
 # output among them, so a long build's can be many megabytes. A line past it ends the turn with a cause that says so.
 RPC_LINE_LIMIT = 64 << 20
-# The harnesses whose driver takes a message into a turn that runs (docs/driver-protocol.md "Steering a turn"): it goes
-# to the AI with the next result of a tool the driver serves (project_tools inbox). The others name no "steer", and
-# the server keeps such a message for the next turn.
-STEERS = {"antigravity"}
-ARRIVED = ("Messages arrived for you while you were working, each once; the header of a message from another AI "
-           "names it, and the rest are from the person. Read them now, answer or change course as they ask at a "
-           "natural point, then carry on.\n\n")
+# The harnesses whose driver takes a message into a turn that runs (docs/driver-protocol.md "Steering a turn"): each
+# message goes to the harness at once, by the harness's own method (Turn.steering, as backends names it), and nothing
+# is stopped, so sub-agents run on. Codex and Muse take it with turn/steer naming the running turn
+# (fixtures/codex-0.167.2-steer-*.json, fixtures/muse-1.4.25-steer-*.json); Grok with _x.ai/interject, which needs
+# no feature flag (fixtures/grok-1.0.88-interject-*.json); Antigravity as a session/prompt sent while one runs, which
+# it answers in the running turn, its sub-agent's tool call running on
+# (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
+STEERS = {"antigravity", "codex", "grok", "muse"}
+# The JSON-RPC id prefix of the steer commands the driver sends, by the message's id; their answers are routed to
+# the turn (Rpc.read, Turn.steer_answer), never to a call.
+STEER = "nexus-steer-"
 SESSION_ID = re.compile(r"(?!-)[!-~]{1,256}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 # The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
@@ -108,6 +112,7 @@ class Rpc:
         self.decisions = 0
         self.interrupt = None
         self.events = deque()
+        self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -116,7 +121,8 @@ class Rpc:
     async def notify(self, method, params):
         await self.write({"method": method, "params": params})
 
-    async def read(self):
+    async def read(self, answered=None):
+        # answered: returns {} once it holds, after a steer's answer is routed (Turn.steered_end, which waits for them).
         while True:
             try:
                 line = await self.proc.stdout.readline()
@@ -153,6 +159,12 @@ class Rpc:
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
                 continue    # the answer to one of our approval/decide commands: the outcome comes as events
+            if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
+                if self.steered:
+                    self.steered(int(msg["id"][len(STEER):]), "error" not in msg)
+                if answered and answered():
+                    return {}
+                continue
             return msg
 
     async def event(self):
@@ -161,9 +173,14 @@ class Rpc:
         msg = await self.read()
         return msg.get("method"), msg.get("params") or {}
 
-    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False):
+    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
+                   written=None):
+        # written: awaited once the request is written, before its answer is read (a turn's steering, which must
+        # follow its prompt).
         self.seq += 1
         await self.write({"id": self.seq, "method": method, "params": params})
+        if written:
+            await written()
         async with asyncio.timeout(timeout):
             while True:
                 msg = await self.read()
@@ -221,6 +238,9 @@ class Turn:
         self.busy = False       # the last busy line: the host is kept between turns (models/RpcWake.tla GreyMeansStopped)
         self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
         self.settled = False
+        self.target = None      # (rpc, params of a turn/steer for a text) while a turn the harness steers runs
+        self.flight = set()     # ids of the steers written to the harness, not yet answered
+        self.refused = set()    # ids the harness refused: never written again, kept for the next turn
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
         self.host = None
@@ -236,6 +256,8 @@ class Turn:
         self.prompt, self.number, self.wake = prompt, number, wake
         self.writing = self.abandoned = self.settled = False
         self.steers = []
+        self.target = None
+        self.flight, self.refused = set(), set()
 
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
@@ -289,14 +311,51 @@ class Turn:
         self.steers.append((ident, text))
         self.queue_report()
 
-    def inbox(self):
-        """The messages waiting for the AI, framed, now taken in; None when there are none or the turn settled."""
-        if not self.steers or self.settled:
-            return None
-        texts = [text for _, text in self.steers]
-        self.steers = []
-        self.queue_report()
-        return ARRIVED + "\n\n---\n\n".join(texts)
+    async def steering(self, rpc, method, params):
+        """The harness's turn runs and takes a message by `method`, its params `params(text)`: every one waiting goes to
+        it now, and each the server writes later as it comes (push_steers). models/TurnStop.tla Steer."""
+        self.target = (rpc, method, params)
+        rpc.steered = self.steer_answer
+        await self.push_steers()
+
+    async def push_steers(self):
+        """Writes each message not yet written to the harness, into the running turn; the harness's answer says whether
+        it took it in (steer_answer)."""
+        if self.target is None or self.settled:
+            return
+        rpc, method, params = self.target
+        for ident, text in self.steers:
+            if ident not in self.flight and ident not in self.refused:
+                self.flight.add(ident)
+                await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
+
+    def steer_answer(self, ident, ok):
+        """The harness took the message in (it leaves the queue: TurnStop.tla Accept) or refused it, as for a turn that
+        ended first (it stays, for the next turn: Refuse). Antigravity answers its session/prompt when the turn that
+        took it in ends."""
+        if ident not in self.flight:
+            return
+        self.flight.discard(ident)
+        if ok:
+            self.steers = [(i, t) for i, t in self.steers if i != ident]
+            self.queue_report()
+        else:
+            self.refused.add(ident)
+
+    async def steered_end(self, rpc, handle=None):
+        """The harness's turn ended: nothing more is written into it, and each steer written is answered before the
+        turn's done, so that the queue the driver settles with is exact (TurnStop.tla Finish). The harness answers every
+        command. The notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent
+        into it are answered), else wait for the next reader."""
+        self.target = None
+        while self.flight:
+            msg = await rpc.read(answered=lambda: not self.flight)
+            if "method" not in msg:
+                continue
+            if handle:
+                handle(msg["method"], msg.get("params") or {})
+            else:
+                rpc.events.append((msg["method"], msg.get("params") or {}))
 
     async def send_mail(self, args):
         def result(message, failed=False):
@@ -461,7 +520,6 @@ class Turn:
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
-                    inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker))
                 self.project_socket = socket
@@ -715,6 +773,7 @@ async def serve(args, reader=None):
                 # One for a turn already ended or settled crossed its end on the way: ignored, answered by nothing.
                 if active and turn and n == turn.number and not turn.settled:
                     turn.take_steer(ident, text)
+                    await turn.push_steers()
             elif kind == "follow-up":
                 raise ValueError("This driver takes no follow-up.")
             elif kind == "bus-result" and turn:
