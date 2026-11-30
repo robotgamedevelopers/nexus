@@ -85,15 +85,17 @@ class Helper(unittest.TestCase):
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
                                "--email",email], capture_output=True, env=self.env, timeout=timeout)
 
-    def test_subscription_windows(self):
-        import runpy
-        windows = runpy.run_path(str(HELPER))["included_windows"]
-        scoped = {"kind": "weekly_scoped", "scope": {"model": {"display_name": "Fable"}},
-                  "is_active": False, "percent": 11}
-        self.assertEqual(windows({"seven_day": {"utilization": 27}, "limits": [scoped]}), (27, 11, -1))
-        self.assertEqual(windows({"limits": [dict(scoped, percent=0)]}), (-1, 0, -1))
-        self.assertEqual(windows({"seven_day": {"utilization": 100}}), (100, -1, -1))
-        self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, -1, -1))
+    def test_reads_no_usage_of_its_own(self):
+        # Nexus learns an account's usage only from what Claude itself reports during the person's turns: the helper
+        # has no usage operation, and asks no provider address of its own.
+        self.assertEqual(self.call("enroll").returncode, 0)
+        before = self.path.read_bytes()
+        out = self.call("usage")
+        self.assertEqual((out.returncode, out.stdout), (2, b""))
+        self.assertEqual(self.path.read_bytes(), before)
+        source = HELPER.read_text()
+        self.assertNotIn("http.client", source)
+        self.assertNotIn("api.anthropic.com", source)
 
     def test_enroll(self):
         out = self.call("enroll",email="WORK@example.test")
@@ -151,36 +153,6 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.call("access","outage").returncode,13)
         self.assertEqual(self.call("access").stdout,b"rotated-access\n")
         self.assertEqual(json.loads(self.path.read_text())["credential"]["refreshToken"],"rotated-refresh")
-
-    def test_usage_never_renews_the_login(self):
-        # A renewal ends the access token it replaces (the login service revokes it), and a running Claude holds only
-        # that token, on a descriptor, with no refresh grant of its own. Reading usage near the token's end therefore
-        # must not renew: only access does, for the driver, which then starts Claude again on the new token. The
-        # usage query is replaced here, in this process, so that nothing reaches the network.
-        import contextlib, io, runpy
-        self.assertEqual(self.call("enroll").returncode,0)
-        data = json.loads(self.path.read_text())
-        data["credential"]["expiresAt"] = int(time.time()*1000) + 120000    # in the renewal window, still good
-        self.path.write_text(json.dumps(data))
-        before = self.path.read_bytes()
-        cli = self.root / "match"
-        cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
-        cli.chmod(0o700)
-        helper = runpy.run_path(str(HELPER))["main"].__globals__
-        read = []
-        helper["subscription_usage"] = lambda bearer: read.append(bearer) or (1, 2, 3)
-        argv, mask = sys.argv, os.umask(0o077)
-        sys.argv = [str(HELPER), "usage", "--claude", str(cli), "--account-dir", str(self.account), "--email", EMAIL]
-        try:
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                helper["main"]()
-        finally:
-            sys.argv = argv
-            os.umask(mask)
-        self.assertEqual(self.path.read_bytes(), before, "reading usage renewed the login")
-        self.assertEqual((read, out.getvalue()), (["fake-access"], "1 2 3\n"))
-        # The driver's access renews it.
-        self.assertEqual(self.call("access").stdout, b"rotated-access\n")
 
     def test_can_recover_native_refresh_after_interruption(self):
         self.assertEqual(self.call("enroll").returncode,0)

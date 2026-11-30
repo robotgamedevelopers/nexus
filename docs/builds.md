@@ -467,12 +467,12 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   before the swap answers the request as unknown, and is drained as before. A target without `server-swap` is never
   swapped to: its image would leave the drivers it was handed running with nothing holding them and start new ones
   beside them (`NoOrphanDriver`, witness `HSwapToOlder`).
-  A swap asked of a server already draining (a supervisor's drain) sets the drain aside: a draining server never
-  finishes a usage refresh, so its swap point would never come (`SwapNotDraining`, witness `HSwapKeepsDrain`; the
+  A swap asked of a server already draining (a supervisor's drain) sets the drain aside: a draining server once never
+  finished a usage refresh (removed since), so its swap point would never come (`SwapNotDraining`, witness `HSwapKeepsDrain`; the
   studio, 2026-11-30, where a rollback's swap back waited until the supervisor killed the server).
 - **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
   for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no pasted value held
-  until its file is written, no sign-in running (one being cancelled included), no usage refresh or config push
+  until its file is written, no sign-in running (one being cancelled included), no config push
   running, no `stop-turn` waiting and no stop taken (its swap point; it waits for one up to the drain's deadline), it
   closes and removes its control socket, ends
   its bus listeners (delivery retries through nova-bus, as at any stop), writes the swap record to an unlinked file,
@@ -513,8 +513,8 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   with ` swapping <hash>` while a swap it took waits for its swap point; it is not `draining` then (it ends only by the
   swap, or, the swap given up at the deadline, by draining). A drain asked before the swap (by a supervisor, or a
   handover before this one) is set aside when the swap is accepted, as Handover.tla's DrainStep has it: a swapping
-  server goes on serving everything a draining one stops (the usage refresh, the bus listeners, the health check), and
-  a usage refresh already running is always finished, so nothing it holds keeps the swap point away. Until 2026-11-30 a
+  server goes on serving everything a draining one stops (the bus listeners, the health check), so nothing it holds
+  keeps the swap point away. Until 2026-11-30 a
   swap asked of a draining server waited for a usage refresh nothing would ever finish, and never came. The handover waits while it says `swapping`, and while
   the control socket is gone during the exec it waits on that pid rather than concluding the server is down.
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale

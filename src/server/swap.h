@@ -53,7 +53,6 @@ struct SwapPoint {
     bool secretOpen = false;    // a secret request is open (its asker waits on the dialog)
     bool secretHeld = false;    // a pasted value is held, its file not written yet (one chance: never dropped)
     bool signInRunning = false; // a sign-in's process runs, one being cancelled included
-    bool usageRunning = false;  // a usage refresh's command runs on a thread of this process
     bool stopsQueued = false;   // a `stop-turn` taken and not yet applied
     bool lockHeld = true;       // the store's lock is held on a descriptor that can be handed on
     bool pushRunning = false;   // a config push's child runs (the record does not carry it)
