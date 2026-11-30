@@ -205,11 +205,33 @@ void SecretDesk::end(std::size_t index, SecretState state, SecretEffects& out) {
     out.changed = true;
 }
 
+// Past kKeptEnded (keptEnded_), the oldest ended request is forgotten, unless it is an expired one that is still the
+// newest of its account among those remembered: an answer for it is still taken (answer()), so it stays, at most one
+// per account (models/SecretsEnded.tla KeptAgrees). Oldest first: an expired request that a later one of its account
+// superseded is forgotten before that later one, so it never looks the newest again.
 void SecretDesk::remember(const SecretRequest& r, SecretState state, const SecretAsker& asker) {
     ended_[r.id] = Ended{state, r, asker};
-    while (ended_.size() > kKeptEnded) {
-        ended_.erase(ended_.begin());
+    auto it = ended_.begin();
+    while (ended_.size() > keptEnded_ && it != ended_.end()) {
+        const bool pinned =
+            it->second.state == SecretState::Expired && newestEnded(it->first, it->second.request.account);
+        if (pinned && !oldestFault_) {
+            ++it;
+        } else {
+            it = ended_.erase(it);
+        }
     }
+}
+
+// No request of `account` after `id` that ended was stored, held or expired: each one since was refused (at its ask,
+// or cancelled).
+bool SecretDesk::newestEnded(std::uint64_t id, const std::string& account) const {
+    for (auto it = ended_.upper_bound(id); it != ended_.end(); ++it) {
+        if (it->second.request.account == account && it->second.state != SecretState::Refused) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // No request of `account` after `id` was open, held, stored or expired: each one asked since was refused (at its ask,
@@ -218,12 +240,7 @@ bool SecretDesk::newest(std::uint64_t id, const std::string& account) const {
     if (busy(account)) {
         return false;   // one open or held for the account is newer than any that ended
     }
-    for (auto it = ended_.upper_bound(id); it != ended_.end(); ++it) {
-        if (it->second.request.account == account && it->second.state != SecretState::Refused) {
-            return false;
-        }
-    }
-    return true;
+    return newestEnded(id, account);
 }
 
 // Writes `value` to `r`'s file: stored once durable; else held, to be written again at now + backoff.
