@@ -746,6 +746,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             const auto* row = accounts_->account(session.info.account);
             if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
                 state.creditsAvailable = creditsAvailable_.contains(row->name);
+                // The person looks: the server looks the account's usage up now (Server::refreshSubscriptionUsage),
+                // and the next /usage shows what it found.
+                usageAsked_.insert(row->name);
                 const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
                     state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});

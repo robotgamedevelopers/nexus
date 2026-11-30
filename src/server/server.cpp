@@ -428,6 +428,7 @@ private:
     std::future<CommandResult> pendingUsage_;
     std::pair<std::string, std::string> usageSlot_;
     std::string usageProvider_;
+    std::set<std::string> usageAsked_;     // accounts a person asked about, waiting for their lookup
     std::string verifiedHelper_;
     std::string authClaude_;
     std::unique_ptr<store::Fs> fs_;
@@ -1657,7 +1658,10 @@ void Server::checkLogins() {
     }
 }
 
-// A subscription lookup runs outside the serving loop, once per signed-in subscription slot per five minutes.
+// A subscription lookup runs outside the serving loop, only for an account a person asked about with /usage (the
+// owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or try
+// to put any additional load onto anthropic's services."), and at most once per account per five minutes: never on
+// a timer, at a start, a swap or a deploy, so an account no one uses or asks about is never contacted.
 void Server::refreshSubscriptionUsage(Millis now, bool startNew) {
     const auto* registry = hub_->accounts();
     if (pendingUsage_.valid()) {
@@ -1676,12 +1680,16 @@ void Server::refreshSubscriptionUsage(Millis now, bool startNew) {
             }
         }
     }
+    auto asked = hub_->takeUsageAsked();
+    usageAsked_.insert(asked.begin(), asked.end());
     if (!registry || !startNew) return;
     std::erase_if(nextUsage_, [&](const auto& item) {
         const auto* slot = registry->account(item.first.first);
         return !slot || slot->email != item.first.second || !hub_->signedIn().contains(slot->name);
     });
     for (const auto& slot : registry->accounts) {
+        if (!usageAsked_.contains(slot.name)) continue;
+        usageAsked_.erase(slot.name);
         if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
             slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) continue;
         const auto key = std::pair{slot.name, slot.email};

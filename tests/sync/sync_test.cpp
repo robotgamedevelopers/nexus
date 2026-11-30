@@ -1019,6 +1019,9 @@ void conversation_commands() {
     CHECK(summary.find("Using API Rate") == std::string::npos);
     CHECK(summary.find("codex") == std::string::npos && summary.find("two") == std::string::npos);
     CHECK(store.find(2)->transcript.size() == siblingSize);
+    // Only the account the person asked about is looked up: "one" (signed in, used by another session) and "two" (not
+    // signed in) are not, and nothing is asked again until the person asks again (the owner, 2026-11-30).
+    CHECK(hub.takeUsageAsked() == std::set<std::string>{"three"} && hub.takeUsageAsked().empty());
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
     const auto& reply = store.find(2)->transcript.back()->text;
     CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.ends_with("\nUsing API Rate"));
