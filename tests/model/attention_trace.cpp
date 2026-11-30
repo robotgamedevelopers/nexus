@@ -1,7 +1,7 @@
 // The attention walk (models/AttentionTrace.tla): src/sync/attention.h's AttentionDesk as the server and one
 // AttentionReporter per window, over a fake link that holds each window's unapplied View actions in order (kept across
 // a drop, as the window's link sends them again), driven by a seeded random walk of the person (select a tab, show or
-// hide: what the window views), the AIs (a reply, a question), the link (deliver, drop, relink) and the server
+// hide: what the window views), the AIs (a question), the link (deliver, drop, relink) and the server
 // (restart). Each step is written as a record of AttentionTraceData.tla with the code's state after it.
 //
 //   attention_trace <seed> <steps> <out.tla> [--faulty-local | --faulty-nomend | --faulty-postviewed]
@@ -40,7 +40,7 @@ struct Window {
 std::string clientOf(int w) { return "w" + std::to_string(w); }
 
 const char* levelName(AttentionLevel l) {
-    return l == AttentionLevel::None ? "none" : l == AttentionLevel::Unread ? "unread" : "needs";
+    return l == AttentionLevel::None ? "none" : "needs";
 }
 
 } // namespace
@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
         o << "[" << event << ", mark |-> <<";
         for (int s = 1; s <= kSessions; ++s) {
             const char* level = levelName(desk.mark(static_cast<SessionId>(s)).level);
-            if (viewedMarked && s == 1) level = "unread";
+            if (viewedMarked && s == 1) level = "needs";
             o << (s > 1 ? ", " : "") << '"' << level << '"';
         }
         o << ">>, viewer |-> <<";
@@ -122,14 +122,12 @@ int main(int argc, char** argv) {
                 record("op |-> \"deliver\", w |-> " + std::to_string(w));
                 break;
             }
-            case 6: case 7: {             // an AI replies, or asks the person something
+            case 6: case 7: {             // an AI asks the person something, or a long turn ends, or it errors
                 const SessionId s = static_cast<SessionId>(1 + pick(kSessions));
-                const bool needs = pick(2) == 0;
                 if (fault == "--faulty-postviewed" && s == 1 && desk.viewed(1) &&
                         desk.mark(1).level == AttentionLevel::None) viewedMarked = true;
-                desk.event(s, needs ? AttentionReason::Question : AttentionReason::Posted, "?");
-                record("op |-> \"event\", s |-> " + std::to_string(s) + ", lv |-> \"" + (needs ? "needs" : "unread") +
-                       "\"");
+                desk.event(s, AttentionReason::Question, "?");
+                record("op |-> \"event\", s |-> " + std::to_string(s));
                 break;
             }
             case 8: {                     // the window's link ends

@@ -19,7 +19,7 @@ allVars == <<cursor, vars>>
 Step(r) ==
     CASE r.op = "select"  -> Select(r.w, r.v)
       [] r.op = "deliver" -> Deliver(r.w)
-      [] r.op = "event"   -> Event(r.s, r.lv)
+      [] r.op = "event"   -> Event(r.s)
       [] r.op = "drop"    -> Drop(r.w)
       [] r.op = "relink"  -> Relink(r.w)
       [] r.op = "restart" -> Restart

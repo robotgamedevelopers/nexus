@@ -1293,10 +1293,6 @@ void FrameHost::wire() {
         return open != nullptr ? &open->text : nullptr;
     };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
-    view->tabMark = [this](std::size_t id) {
-        const auto* session = accountState_.find(mirror.session(id));
-        return session ? static_cast<int>(session->attention.level) : 0;
-    };
     view->cursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->goal = [this](std::size_t id) {
         const auto* session = accountState_.find(mirror.session(id));

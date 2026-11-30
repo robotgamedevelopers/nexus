@@ -1355,27 +1355,6 @@ struct Builder {
         model.select_tab(index);
     }
 
-    // An attention mark: a round dot of `color`, ui_style.tab_mark_size across, ui_style.tab_mark_gap after the tab's
-    // name, centred on it; it takes no pointer, so a click on it is the tab's.
-    void tabMarkDot(PrLayoutNode tab, unsigned color) {
-        const float size = look.ui.tab_mark_size * k();
-        auto box = prLayoutBoxStyleDefault();
-        box.width = px(size);
-        box.height = px(size);
-        box.minWidth = px(size);
-        box.margin[PrRectSide_Left] = px(look.ui.tab_mark_gap * k());
-        auto decoration = prLayoutDecorationStyleDefault();
-        decoration.background = prColor16FromColor(rgb(color));
-        radius(decoration, size / 2);
-        auto hit = prLayoutColorStyleDefault();
-        hit.pointerEvents = PrLayoutPointerEvents_None;
-        auto record = prLayoutStyleDefault();
-        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
-        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-        prLayoutTreeFrameElement(tree, tab, 0, prLayoutStyleIntern(tree, &record));
-    }
-
     // A driver's error in plain words (sync::SessionEntry::detailStart): the sentence, and under it ui_text.show_details;
     // a click there shows the technical text after it (and hide_details hides it again). Only the sentence's own text
     // when the detail does not start between two characters.
@@ -1446,16 +1425,13 @@ struct Builder {
             tabPlace.margin.left = (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
-            // The server's attention mark (sync/attention.h): a dot after the name, its room reserved with the name's.
-            const int mark = model.tab(i).kind == TabKind::AI && view.tabMark ? view.tabMark(model.tab(i).id) : 0;
-            const float markRoom = mark ? (look.ui.tab_mark_gap + look.ui.tab_mark_size) * k() : 0;
             if (current.empty() && look.tabs.reserveWidth) {
                 const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
                 const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
                 const auto inset = [&](PrRectSide side) {
                     return prLayoutUnitToPx(prLayoutWordPxValue(box.padding[side].bits) + box.border[side]);
                 };
-                tabPlace.width = prKitPx(tabAdvance(i, titleText) + markRoom + inset(PrRectSide_Left) +
+                tabPlace.width = prKitPx(tabAdvance(i, titleText) + inset(PrRectSide_Left) +
                     inset(PrRectSide_Right));
             }
             prKitPlace(kit, tab, tabPlace);
@@ -1468,7 +1444,6 @@ struct Builder {
             ink.color = prColor16FromColor(rgb(active ? look.tabs.selectedInk : look.tabs.ink));
             colors = prLayoutColorStyleIntern(tree, &ink);
             prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &titleStyle));
-            if (mark) tabMarkDot(title, mark == 2 ? look.colors.needs_mark : look.colors.unread_mark);
             if (!current.empty()) accountDropdown(title, current);
             if (active && model.tab(i).kind == TabKind::AI) {
                 view.menuAnchor = tab;          // a press here opens the account menu (routeAccountMenu)

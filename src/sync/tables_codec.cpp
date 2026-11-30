@@ -285,8 +285,8 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.activity = activityIn(x.activity);
             s.activeAgents = x.active_agents;
             // A level or reason this build does not know reads None (schema's rule): no mark, or a mark of no reason.
-            if (x.attention.level == wire::Attention::Unread || x.attention.level == wire::Attention::NeedsYou) {
-                s.attention.level = static_cast<AttentionLevel>(x.attention.level);
+            if (x.attention.level == wire::Attention::NeedsYou) {      // an Unread from an older server is no mark
+                s.attention.level = AttentionLevel::NeedsYou;
                 const auto reason = static_cast<std::uint8_t>(x.attention.reason);
                 s.attention.reason = reason <= static_cast<std::uint8_t>(AttentionReason::Failed)
                     ? static_cast<AttentionReason>(reason) : AttentionReason::None;
