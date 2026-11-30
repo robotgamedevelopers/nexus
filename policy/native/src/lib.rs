@@ -359,6 +359,48 @@ pub struct Host {
     generation: u64,
 }
 
+// What the window's policy reader last read: the bundle and the Nova AI directory beside it.
+type Input = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+// The reader's memory between reads. It compiles an input once: one it applied is not compiled again, and neither is
+// one it rejected, until the files change (an invalid bundle was compiled every 250 ms until it was edited).
+struct Reader {
+    applied: Input,
+    rejected: Option<Input>,
+}
+
+impl Reader {
+    fn new(applied: Input) -> Self {
+        Self {
+            applied,
+            rejected: None,
+        }
+    }
+
+    // Some(program) when `now` is new and compiles; None when there is nothing new to compile; the error when `now` is
+    // new and does not compile, which is said once.
+    fn read<P>(
+        &mut self,
+        now: Input,
+        compile: impl FnOnce(&Input) -> Result<P>,
+    ) -> Result<Option<P>> {
+        if now == self.applied || self.rejected.as_ref() == Some(&now) {
+            return Ok(None);
+        }
+        match compile(&now) {
+            Ok(program) => {
+                self.applied = now;
+                self.rejected = None;
+                Ok(Some(program))
+            }
+            Err(e) => {
+                self.rejected = Some(now);
+                Err(e)
+            }
+        }
+    }
+}
+
 struct Watch {
     stop: mpsc::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -464,21 +506,17 @@ impl Host {
         let worker = thread::Builder::new()
             .name("nexus-policy".into())
             .spawn(move || {
-                let mut previous_directory = initial_directory;
-                let mut previous = initial;
+                let mut reader = Reader::new((initial, initial_directory));
                 let mut last_error = None;
                 while matches!(
                     stopping.recv_timeout(Duration::from_millis(250)),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
                     let result = (|| -> Result<()> {
-                        let bytes = read_revision(&path)?;
-                        let directory = read_revision(&directory_path)?;
-                        if previous != bytes || previous_directory != directory {
-                            let program =
-                                compile_directory_revision(&bytes, &side, directory.as_deref())?;
-                            previous_directory = directory;
-                            previous = bytes;
+                        let now = (read_revision(&path)?, read_revision(&directory_path)?);
+                        if let Some(program) = reader.read(now, |(bytes, directory)| {
+                            compile_directory_revision(bytes, &side, directory.as_deref())
+                        })? {
                             *publish.lock().unwrap() = Some(program);
                         }
                         Ok(())
@@ -631,5 +669,59 @@ pub unsafe extern "C" fn nexus_star_close_v1(p: *mut Host) {
 pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
     if !p.is_null() {
         drop(unsafe { CString::from_raw(p) });
+    }
+}
+
+// The window's policy reader (Reader): no files, no time, no threads. Run by ctest policy_unit_native.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(bundle: &str) -> Input {
+        (Some(bundle.as_bytes().to_vec()), None)
+    }
+
+    // A compiler that counts its calls and refuses any bundle that says "bad".
+    fn compile(calls: &mut u32) -> impl FnOnce(&Input) -> Result<String> + '_ {
+        move |(bytes, _)| {
+            *calls += 1;
+            let text = String::from_utf8(bytes.clone().unwrap_or_default())?;
+            ensure!(!text.contains("bad"), "invalid bundle");
+            Ok(text)
+        }
+    }
+
+    #[test]
+    fn a_rejected_input_is_compiled_once_until_it_changes() {
+        let mut reader = Reader::new(input("good"));
+        let mut calls = 0;
+        assert!(reader.read(input("good"), compile(&mut calls)).unwrap().is_none());
+        assert_eq!(calls, 0, "the applied input is not compiled again");
+
+        assert!(reader.read(input("bad 1"), compile(&mut calls)).is_err());
+        for _ in 0..10 {
+            assert!(reader.read(input("bad 1"), compile(&mut calls)).unwrap().is_none());
+        }
+        assert_eq!(calls, 1, "a rejected input is compiled once");
+
+        assert!(reader.read(input("bad 2"), compile(&mut calls)).is_err());
+        assert_eq!(calls, 2, "an edit that is still invalid is compiled, and said");
+
+        let program = reader.read(input("good again"), compile(&mut calls)).unwrap();
+        assert_eq!(program.as_deref(), Some("good again"), "a fix is applied at once");
+        assert_eq!(calls, 3);
+
+        assert!(reader.read(input("bad 2"), compile(&mut calls)).is_err());
+        assert_eq!(calls, 4, "going back to a rejected input after a fix compiles it again");
+    }
+
+    #[test]
+    fn a_change_to_the_directory_alone_is_compiled() {
+        let mut reader = Reader::new(input("good"));
+        let mut calls = 0;
+        let with_directory = (Some(b"good".to_vec()), Some(b"{}".to_vec()));
+        assert!(reader.read(with_directory.clone(), compile(&mut calls)).unwrap().is_some());
+        assert!(reader.read(with_directory, compile(&mut calls)).unwrap().is_none());
+        assert_eq!(calls, 1);
     }
 }
