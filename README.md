@@ -1,6 +1,6 @@
 # ![nexus](docs/nexus-banner.png)
 
-**Talk to all your AIs in one keyboard-driven window.** On macOS, press ⌘ and the backtick key from any app. Your AIs are right there. Type `/help` in any AI’s prompt for keyboard shortcuts and slash commands.
+**Talk to all your AIs in one keyboard-driven window.** On macOS, press ⌘-tilde and your AIs are right there. Type `/help` in any AI’s prompt for keyboard shortcuts and slash commands.
 
 Bring a supported subscription to use a connected AI. [Build and platform details](docs/README.md)
 
