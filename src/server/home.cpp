@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 
 #include "accounts/registry.h"
@@ -120,6 +122,51 @@ std::string sandboxBinOf(const std::string& self) {
         return std::string();
     }
     return self.substr(0, slash) + "/sandbox";
+}
+
+std::string serverBundleProgramOf(const std::string& self) {
+    const std::string tail = "/bin/nexus-server";
+    if (self.empty() || self.front() != '/' || self.size() < tail.size() ||
+        self.compare(self.size() - tail.size(), tail.size(), tail) != 0) {
+        return std::string();
+    }
+    return self.substr(0, self.size() - std::strlen("nexus-server")) + kServerBundleProgram;
+}
+
+std::string machOUuid(const std::string& image) {
+    // mach_header_64: magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved (8 x 4 bytes); then
+    // each load command: cmd, cmdsize, its body. Little-endian (arm64 and x86_64).
+    const auto u32 = [&image](std::size_t at) {
+        return std::uint32_t(std::uint8_t(image[at])) | std::uint32_t(std::uint8_t(image[at + 1])) << 8 |
+               std::uint32_t(std::uint8_t(image[at + 2])) << 16 | std::uint32_t(std::uint8_t(image[at + 3])) << 24;
+    };
+    constexpr std::uint32_t kMagic64 = 0xfeedfacf;
+    constexpr std::uint32_t kLcUuid = 0x1b;
+    constexpr std::size_t kHeader = 32;
+    if (image.size() < kHeader || u32(0) != kMagic64) {
+        return std::string();
+    }
+    const std::uint32_t ncmds = u32(16);
+    std::size_t at = kHeader;
+    for (std::uint32_t i = 0; i < ncmds; ++i) {
+        if (image.size() - at < 8) {
+            return std::string();
+        }
+        const std::uint32_t cmd = u32(at);
+        const std::uint32_t size = u32(at + 4);
+        if (size < 8 || size > image.size() - at) {
+            return std::string();
+        }
+        if (cmd == kLcUuid) {
+            return size >= 24 ? image.substr(at + 8, 16) : std::string();
+        }
+        at += size;
+    }
+    return std::string();
+}
+
+bool entersServerBundle(const std::string& self, const std::string& selfUuid, const std::string& bundleUuid) {
+    return !serverBundleProgramOf(self).empty() && selfUuid.size() == 16 && selfUuid == bundleUuid;
 }
 
 } // namespace nexus::server

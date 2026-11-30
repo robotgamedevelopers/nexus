@@ -72,6 +72,29 @@ inline const char* const kSandboxBinVariable = "NEXUS_SANDBOX_BIN";
 // file: the server then unsets the variable rather than keep one it was started with.
 std::string sandboxBinOf(const std::string& self);
 
+// The server as a macOS application bundle (cmake/server_bundle.cmake, docs/builds.md "The privacy grant"): TCC
+// records a grant to a program outside a bundle by its path, and a placed build's path is builds/<hash>/bin/..., so
+// every build was a new program and asked again for Removable Volumes. The dialog (UserNotificationCenter) took the
+// keyboard from whatever had it, the nexus window included, after each build was placed. A bundle is recorded by its
+// bundle identifier and requirement, wherever it is, so the supervisor launchd starts runs as the bundle's copy: it is
+// the process responsible for the server and everything it starts.
+inline const char* const kServerBundleProgram = "nexus-server.app/Contents/MacOS/nexus-server";
+
+// The bundle's copy of the program beside `self` (an absolute, resolved path ending /bin/nexus-server):
+// <dir>/nexus-server.app/Contents/MacOS/nexus-server. Empty for any other path, the bundle's own copy included, so the
+// copy never enters itself.
+std::string serverBundleProgramOf(const std::string& self);
+
+// The 16 bytes of the LC_UUID load command of the 64-bit Mach-O image whose first bytes are `image` (the header and
+// its load commands; the rest may be cut off). Empty when `image` is not one, or has no LC_UUID. The linker writes it;
+// signing leaves it alone, so the bundle's copy and bin/nexus-server of one link have the same one.
+std::string machOUuid(const std::string& image);
+
+// Whether the supervisor at `self` runs as its bundle's copy: only from bin/nexus-server, and only when the copy is
+// of the same link (`selfUuid` == `bundleUuid`, both present). A copy left from another build (a tree assembled from
+// an older one) differs and is not run: the supervisor stays the program that was asked for.
+bool entersServerBundle(const std::string& self, const std::string& selfUuid, const std::string& bundleUuid);
+
 // `home` (HOME) with .nexus/server added in `dir`, the ~/.nexus above it in `top`, and HOME itself, without a trailing
 // '/', in `resolved`: the one place the server resolves its home. False, with why, when `home` is null or empty.
 bool serverHome(const char* home, std::string* resolved, std::string* top, std::string* dir, std::string* why);
