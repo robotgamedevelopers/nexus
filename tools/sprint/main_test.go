@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -333,7 +335,7 @@ func TestPathArgumentsStayInTheCallersDirectory(t *testing.T) {
 		`{"action":"restore","args":["~/x.dump"]}`,
 		`{"action":"stream add","args":["s","--repo","/etc"]}`,
 		`{"action":"stream add","args":["s","--repo","file:///etc"]}`,
-		`{"action":"work add","args":["--file","/etc/hosts"]}`,
+		`{"action":"bundle add","args":["--file","/etc/hosts"]}`,
 	} {
 		f := &fake{}
 		if _, err := callAs(t, f, emma, body); err == nil || len(f.calls) != 0 {
@@ -416,5 +418,83 @@ func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
 	f = &fake{answers: []result{asWorker, {Output: []byte("SPRINT REFUSED help: no verb hold\n"), Code: 1}}}
 	if r, _ := callWith(t, f, "stella", `{"action":"hold","args":["x"]}`); len(f.calls) != 2 || string(r.Output) != string(asWorker.Output) {
 		t.Fatalf("no who: %d runs, %q", len(f.calls), r.Output)
+	}
+}
+
+// The work board's verbs, exactly as nova-sprint gives them, pass as written, take no file, and never hook anyone in:
+// they need no sprint hook.
+func TestWorkBoardVerbsPassAndNeverHook(t *testing.T) {
+	project := t.TempDir()
+	stella := caller{Name: "stella", Project: project}
+	for _, c := range []struct {
+		verb string
+		args []string
+	}{
+		{"work add", []string{"/tmp/x is flaky: find out why", "--note", "/var/log says so", "--for", "kim"}},
+		{"work next", nil},
+		{"work done", []string{"w1", "--result", "/etc/hosts was the cause; fixed"}},
+		{"work block", []string{"w1", "--on", "a key from glenn"}},
+		{"work unblock", []string{"w1"}},
+		{"work list", []string{"--blocked", "--all"}},
+		{"work drop", []string{"w1", "--reason", "done elsewhere"}},
+		{"work renew", []string{"w1"}},
+	} {
+		body, _ := json.Marshal(map[string]any{"action": c.verb, "args": c.args})
+		want := append(append(strings.Fields(c.verb), c.args...), "--as", "stella")
+		f := &fake{}
+		if _, err := callAs(t, f, stella, string(body)); err != nil || len(f.calls) != 1 {
+			t.Fatalf("%s: %v", c.verb, err)
+		}
+		if got := f.calls[0].argv[len(f.calls[0].argv)-len(want):]; !slices.Equal(got, want) {
+			t.Fatalf("%s:\n got %q\nwant %q", c.verb, got, want)
+		}
+		for _, e := range []string{"NOVA_SPRINT_AS=stella", "NOVA_SPRINT_BUS_OWNER=nexus-server"} {
+			if !slices.Contains(f.calls[0].env, e) {
+				t.Fatalf("%s: env lacks %s: %q", c.verb, e, f.calls[0].env)
+			}
+		}
+		// Even a "hook in first" refusal hooks no one in for the work board.
+		f = &fake{answers: []result{{Output: []byte("SPRINT REFUSED x: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}}}
+		if _, err := callAs(t, f, stella, string(body)); err != nil || len(f.calls) != 1 {
+			t.Fatalf("%s: %v, %d runs", c.verb, err, len(f.calls))
+		}
+	}
+}
+
+// help and version, which take no acting name, get no bus owner either; every verb that acts as the AI does.
+func TestBusOwnerBesideTheActingName(t *testing.T) {
+	for _, c := range []struct {
+		body  string
+		owner bool
+	}{{`{"action":"take","args":["c1@1"]}`, true}, {`{"action":"next"}`, true}, {`{"action":"help"}`, false}, {`{"action":"version"}`, false}} {
+		f := &fake{}
+		if _, err := callWith(t, f, "stella", c.body); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(f.calls[0].env, "NOVA_SPRINT_BUS_OWNER=nexus-server"); got != c.owner {
+			t.Fatalf("%s: bus owner %v", c.body, got)
+		}
+	}
+}
+
+// nova-secrets exec's own first line never reaches the AI: it goes to the helper's standard error, the server's log.
+func TestTheSecretsExecLineGoesToTheLogNotTheAI(t *testing.T) {
+	rest, line := withoutStarted([]byte("SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\nTAKEN c1@1\n"))
+	if string(rest) != "TAKEN c1@1\n" || string(line) != "SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\n" {
+		t.Fatalf("%q %q", rest, line)
+	}
+	if rest, line := withoutStarted([]byte("TAKEN c1@1\nSECRETS EXEC STARTING as=x\n")); line != nil || string(rest) != "TAKEN c1@1\nSECRETS EXEC STARTING as=x\n" {
+		t.Fatalf("only a first line is nova-secrets': %q %q", rest, line)
+	}
+	var log bytes.Buffer
+	startedLog = &log
+	defer func() { startedLog = os.Stderr }()
+	script := `echo "SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint" >&2; echo "SPRINT REFUSED take: no"; exit 1`
+	r, err := execRun(context.Background(), []string{"/bin/sh", "-c", script}, nil, t.TempDir(), nil)
+	if err != nil || r.Code != 1 || string(r.Output) != "SPRINT REFUSED take: no\n" {
+		t.Fatalf("%v %+v", err, r)
+	}
+	if log.String() != "SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\n" {
+		t.Fatalf("log %q", log.String())
 	}
 }

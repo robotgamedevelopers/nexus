@@ -150,7 +150,7 @@ var (
 	// pathFlags take a path, and every plain argument after them up to the next flag is one too (--brief-file a b).
 	pathFlags = []string{"--brief-file", "--out"}
 	// textFlags take free text that is never read as a path: a reason, and a gate command run on a bench.
-	textFlags = []string{"--reason", "--gate"}
+	textFlags = []string{"--reason", "--gate", "--note", "--result", "--on"}
 	// pathVerbs take a path as their first plain argument; policy check's may be a version instead.
 	pathVerbs = []string{"policy set", "policy check", "restore"}
 )
@@ -163,9 +163,9 @@ func local(v string) bool {
 // confine returns args with every host path in them resolved and checked to be inside the caller's directory, so an
 // AI's call reads and writes only its own files: the files the verbs name (pathFlags, pathVerbs, a local --repo),
 // and any other argument that starts with / or ~ or file:, for a verb added later. A relative path is taken from the
-// caller's directory. The admin's arguments go as given.
+// caller's directory. The admin's arguments go as given, and so do the work board's, which take no file.
 func confine(c caller, verb string, args []string) ([]string, error) {
-	if c.Admin {
+	if c.Admin || workBoard(verb) {
 		return args, nil
 	}
 	out := slices.Clone(args)
@@ -342,14 +342,14 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	}
 	env := l.Env
 	if !slices.Contains(cold, r.Verb) {
-		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai)
+		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai, "NOVA_SPRINT_BUS_OWNER=nexus-server")
 	}
 	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
 	if err != nil || first.Code != 1 || r.Verb == "hook" {
 		return first, err
 	}
 	role := hookIn(first.Output, ai)
-	if role == "" || role == "worker" && !forWorkers(ctx, l, r.Verb, run) {
+	if role == "" || workBoard(r.Verb) || role == "worker" && !forWorkers(ctx, l, r.Verb, run) {
 		return first, nil
 	}
 	hooked, err := run(ctx, l.argv(ai, "hook", []string{"--role", role}), env, l.Dir, nil)
@@ -380,14 +380,18 @@ func execRun(ctx context.Context, argv, env []string, dir string, stdin []byte) 
 	if ctx.Err() != nil {
 		return result{}, fmt.Errorf("nova-sprint did not finish within %s and was ended", kDeadline)
 	}
+	rest, line := withoutStarted(out.Bytes())
+	if line != nil {
+		_, _ = startedLog.Write(line)
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return result{Output: out.Bytes(), Code: exit.ExitCode()}, nil
+		return result{Output: rest, Code: exit.ExitCode()}, nil
 	}
 	if err != nil {
 		return result{}, fmt.Errorf("nova-sprint could not be run: %v", err)
 	}
-	return result{Output: out.Bytes()}, nil
+	return result{Output: rest}, nil
 }
 
 func main() {
@@ -444,4 +448,29 @@ func forWorkers(ctx context.Context, l launcher, verb string, run runner) bool {
 	}
 	m := whoLine.FindSubmatch(help.Output)
 	return m != nil && slices.Contains(strings.Fields(string(m[1])), "worker")
+}
+
+// workBoard is whether verb is the work board's (work add, next, done, block, unblock, list, drop, renew): its verbs
+// take no file and need no sprint hook, only the caller on the bus, so the helper never hooks anyone in for them.
+func workBoard(verb string) bool {
+	return strings.HasPrefix(verb, "work ")
+}
+
+// kStarted begins the line nova-secrets exec prints on standard error before it becomes nova-sprint.
+const kStarted = "SECRETS EXEC STARTING "
+
+// startedLog is where that line goes instead of the AI's output: the helper's standard error, which the driver
+// writes to the server's log.
+var startedLog io.Writer = os.Stderr
+
+// withoutStarted is out with nova-secrets' own first line taken off, and that line: the AI gets nova-sprint's
+// output only.
+func withoutStarted(out []byte) (rest, line []byte) {
+	if !bytes.HasPrefix(out, []byte(kStarted)) {
+		return out, nil
+	}
+	if i := bytes.IndexByte(out, '\n'); i >= 0 {
+		return out[i+1:], out[:i+1]
+	}
+	return nil, out
 }

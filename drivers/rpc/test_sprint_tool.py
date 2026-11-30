@@ -2,6 +2,7 @@
 given, nova-sprint's refusal comes back as written, and the call logs its verb and exit. The helper is a fake: the
 subprocess call is replaced, so nothing runs."""
 import io
+import json
 import re
 import subprocess
 import unittest
@@ -55,6 +56,26 @@ class SprintTool(unittest.TestCase):
             sprint_tool.call(("/srv/bin/nexus-sprint", "--admin", "rowan", "/srv/services.json", "/w/rowan"), {"action": "next"})
         self.assertEqual(run.call_args.args[0],
                          ["/srv/bin/nexus-sprint", "mcp-call", "--admin", "rowan", "/srv/services.json", "/w/rowan"])
+
+    def test_the_secrets_exec_line_goes_to_the_log_never_to_the_ai(self):
+        line = b"SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\n"
+        run, log, result = self.call(1, b"", line + b"SPRINT REFUSED take: no\nnova-sprint exited 1\n", {"action": "take", "args": ["c1@1"]})
+        self.assertEqual(result["content"][0]["text"], "SPRINT REFUSED take: no\nnova-sprint exited 1")
+        self.assertIn("nexus-mcp: nexus-sprint SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\n", log)
+        _, log, result = self.call(0, b"TAKEN c1@1\n", line, {"action": "take", "args": ["c1@1"]})
+        self.assertEqual(result["content"][0]["text"], "TAKEN c1@1\n")
+        self.assertIn("SECRETS EXEC STARTING as=studio", log)
+
+    def test_the_work_board_verbs_pass_as_written(self):
+        verb = re.compile(sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"])
+        for action, args in (("work add", ["a title", "--note", "text", "--for", "kim"]), ("work next", []),
+                             ("work done", ["w1", "--result", "one line"]), ("work block", ["w1", "--on", "a key"]),
+                             ("work unblock", ["w1"]), ("work list", ["--blocked", "--all"]),
+                             ("work drop", ["w1", "--reason", "why"]), ("work renew", ["w1"])):
+            self.assertIsNotNone(verb.match(action), action)
+            run, log, _ = self.call(0, b"", b"", {"action": action, "args": args})
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"action": action, "args": args})
+            self.assertEqual(log, f"nexus-mcp: nexus-sprint {action} exit 0\n")
 
 
 if __name__ == "__main__":
