@@ -2363,6 +2363,29 @@ void testTakeQueueKeepsAgents() {
         const Output o = s.takeQueue("\n\n", kStart + 5);
         CHECK(o.commands.empty() && s.phase() == Phase::Working && s.joining());
     }
+    {
+        // A prompt given back waits ahead of the queue: the queue is not written into the turn past it, or it would
+        // reach the AI first (models/TakeQueue.tla QueuedOnceInOrder, TLC's counterexample of 2026-11-30). With no
+        // child agent running the turn is stopped, and the waiting prompt and then the queue follow in order.
+        Supervisor s = steered({"steer", "settled"});
+        s.queued("a", kStart + 2);
+        s.takeQueue("+", kStart + 2);
+        s.queued("b", kStart + 3);
+        s.takeQueue("+", kStart + 3);
+        s.message(driver::Queue{1, {1, 2}, {}}, kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        Output o = s.message(doneOf(1), kStart + 6);
+        CHECK(sends(o, 2, "a") && s.state().waiting == std::vector<std::string>{"b"});
+        s.queued("c", kStart + 7);
+        o = s.takeQueue("+", kStart + 8);
+        CHECK(written(o) == std::vector<ServerMessage>{driver::Stop{2}} && s.phase() == Phase::Stopping && s.joining());
+        s.message(Settled{2, true}, kStart + 9);
+        o = s.message(doneOf(2, Outcome::Stopped), kStart + 10);
+        CHECK(sends(o, 3, "b") && s.queue() == std::vector<std::string>{"c"});
+        s.message(Settled{3, false}, kStart + 11);
+        o = s.message(doneOf(3), kStart + 12);
+        CHECK(sends(o, 4, "c") && s.queue().empty());
+    }
 }
 
 bool noticeHas(const Output& o, const std::string& part) {

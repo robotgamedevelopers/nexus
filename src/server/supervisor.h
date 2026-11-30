@@ -395,7 +395,8 @@ private:
     void cutOpen();
     Output into(const std::string& text, bool followUp, Millis now);
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
-    // driver takes it there now (takeQueue). Whether it was.
+    // driver takes it there now and nothing waits ahead of it (a prompt given back waits first, and the queue after it:
+    // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
     bool queueIntoTurn(const std::string& join);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
     void giveBack();

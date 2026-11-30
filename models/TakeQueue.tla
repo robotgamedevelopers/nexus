@@ -124,7 +124,7 @@ Stop == /\ s.phase = "working"
 \* The empty Enter, with a turn open and something queued; otherwise nothing.
 TakeQueue ==
     /\ IF s.phase \in {"working", "stopping"} /\ s.queue # <<>>
-       THEN IF s.phase = "working" /\ s.steers /\ Fault \in {"none", "single"}
+       THEN IF s.phase = "working" /\ s.steers /\ s.waiting = <<>> /\ Fault \in {"none", "single"}
             THEN s' = [s EXCEPT !.into = Append(@, s.queue), !.queue = <<>>] /\ UNCHANGED <<written, killed>>
             ELSE CASE Fault = "drop"   -> /\ s' = [s EXCEPT !.phase = "stopping", !.queue = <<>>]
                                           /\ UNCHANGED <<written, killed>>
@@ -201,8 +201,9 @@ WrittenOnce == LET w == Flat(written) IN Cardinality(Range(w)) = Len(w)
 \* The empty Enter never ends the AI's child agents: it stops no turn while one runs (Glenn, 2026-11-30).
 KeepsAgents == ~killed
 
-\* To a driver that steers, with the turn working, the empty Enter writes the queue into the turn now, and stops nothing.
-SteersNow == [][TakeQueue /\ s.phase = "working" /\ s.steers /\ s.queue # <<>> =>
+\* To a driver that steers, with the turn working and nothing waiting ahead of the queue, the empty Enter writes the
+\* queue into the turn now, and stops nothing.
+SteersNow == [][TakeQueue /\ s.phase = "working" /\ s.steers /\ s.waiting = <<>> /\ s.queue # <<>> =>
                  s'.queue = <<>> /\ s'.phase = "working" /\ s'.into = Append(s.into, s.queue)]_vars
 
 \* A joined take is the whole queue, as one waiting prompt.

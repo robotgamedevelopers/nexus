@@ -480,7 +480,7 @@ Output Supervisor::takeQueue(const std::string& join, Millis now) {
 }
 
 bool Supervisor::queueIntoTurn(const std::string& join) {
-    if (!driverSteers_ || settled_ || written_.size() >= kMaxQueued) {
+    if (!driverSteers_ || settled_ || !state_.waiting.empty() || written_.size() >= kMaxQueued) {
         return false;
     }
     std::string joined;
