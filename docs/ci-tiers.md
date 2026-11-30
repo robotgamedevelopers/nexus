@@ -42,6 +42,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
 - `server-policy`: the Python tests.
 - `claude-driver`: the Claude driver's own unit tests.
+- `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
 - `schema-generated`: the checked-in generated code is what the schema pin makes.
 
 By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and

@@ -26,7 +26,7 @@ run() {
   echo "$dir: $passed passed, $failed failed, $skipped skipped"
   if [ "$rc" -ne 0 ] || [ "$failed" -ne 0 ]; then
     grep -v '^{' "$log" | head -50
-    grep '"Action":"output"' "$log" | sed -E 's/.*"Output":"(.*)"}$/\1/' | sed 's/\\n$//; s/\\t/\t/g; s/\\"/"/g' | tail -80
+    grep -E '"Action":"(build-)?output"' "$log" | sed -E 's/.*"Output":"(.*)"}$/\1/' | sed 's/\\n$//; s/\\t/\t/g; s/\\"/"/g' | tail -80
     echo "::error title=go test failed::$dir: go test exited $rc, $failed failed"
     rm -f "$log"; return 1
   fi

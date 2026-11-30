@@ -215,6 +215,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
 
+  # The sandbox's macOS wall (sandbox-exec), on a fleet Mac: its functional tests there, as go-functional runs the Linux
+  # wall's. A test for one system is in that system's file (functional_darwin_test.go, functional_linux_test.go), never
+  # skipped on the other.
+  go-functional-macos:
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The sandbox's functional tests
+        run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
+
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run
   # against it as a process (ctest -L claude_driver) in the nightly, on Linux and macOS, as do its token walls. Node

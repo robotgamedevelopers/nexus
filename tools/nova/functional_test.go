@@ -21,7 +21,7 @@ func TestExecRunnerKeepsExitAndOutput(t *testing.T) {
 		{"kill -9 $$", 137, ""},
 	} {
 		var out strings.Builder
-		code, err := execRunner(t.Context(), "/bin/sh", []string{"-c", c.script}, []string{"PATH=/usr/bin:/bin"}, &out)
+		code, err := execRunner(t.Context(), "/bin/sh", t.TempDir(), []string{"-c", c.script}, []string{"PATH=/usr/bin:/bin"}, &out)
 		if err != nil || code != c.code || out.String() != c.out {
 			t.Errorf("%q: exit %d %q %v", c.script, code, out.String(), err)
 		}
