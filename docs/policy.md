@@ -678,6 +678,28 @@ the remaining count numerically. `scanner_gap` sets the space between cells in p
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. Reduced motion
 disables the sweep and collapse. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
 
+#### The four states of the activity cursor
+
+Glenn, 2026-11-30: "It's vitally important that I can trust the grey prompt literally means 'This AI is stopped and
+waiting for input'". The cursor under an AI's last text has four looks (`src/cursor.h` `cursorLook`), and each means
+one thing:
+
+| Look | State | Means |
+|---|---|---|
+| Solid grey cell, in the prompt fill, steady | Idle | The AI is stopped and waiting for input: no turn open or starting, no prompt waiting, no sub-agent or harness work, no interrupted work held. Nothing else is ever drawn this way. |
+| Blue, pulsing (one cell per active agent) | Busy, Working | The AI is at work: a turn open or about to open, prompts waiting for it, sub-agents running, or its harness's own work. |
+| Solid red cell, steady | Down | Broken, or held for you: the driver crashed, will not start or has no login, the last turn ended in an error or a limit, or work is held behind a model limit for your choice (`modelLimitPending`, also after a server restart). |
+| Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | Nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
+
+A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state last heard, so a working AI stays blue
+through a short gap and turns to the outline only once the link is lost. A change of state never flickers: the new look
+shows whole on the next frame, and Idle and Lost stand in the same place. `models/GreyCursor.tla` states it
+(`IdleMeansStopped`, `GreyMeansStopped`, `LostIsOutline`, `QuietKeepsBlue`), with reversed witnesses for the two ways
+it was broken (`WGreyLimitIdle`, `WGreyLostSolid`), and is bound to the code by `GreyCursorTrace.tla`
+(`grey_cursor_walk` drives the real supervisor, `cursorFrom` and `cursorLook`); `window_functional_cursor_states`, `model_unit` `cursor_looks`,
+`sync_unit` `cursor_from_the_servers_state` and `supervisor_unit_continuation` test it, and
+`nexus_input_tests --cursor-states-shot DIR` draws the four side by side.
+
 ### Editing motion in the client profile
 
 Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript.

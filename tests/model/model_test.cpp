@@ -1021,6 +1021,23 @@ void cursor_colours() {
     CHECK(lost.c == 0 && lost.l < idle.l && lost.l < dim.l);
 }
 
+// Each state's look (cursor.h cursorLook; models/GreyCursor.tla LookOf): the solid grey cell is Idle's alone, so grey
+// always means stopped and waiting for input; Lost is the hollow outline, never grey and never the pulse; working
+// pulses; down is red.
+void cursor_looks() {
+    using nexus::CursorLook;
+    using nexus::CursorState;
+    using nexus::cursorLook;
+    CHECK(cursorLook(CursorState::Idle) == CursorLook::Grey);
+    CHECK(cursorLook(CursorState::Lost) == CursorLook::Outline);
+    CHECK(cursorLook(CursorState::Busy) == CursorLook::Pulse && cursorLook(CursorState::Working) == CursorLook::Pulse);
+    CHECK(cursorLook(CursorState::Down) == CursorLook::Red);
+    CHECK(cursorLook(CursorState::None) == CursorLook::None);
+    for (const auto s : {CursorState::None, CursorState::Busy, CursorState::Working, CursorState::Down, CursorState::Lost})
+        CHECK(cursorLook(s) != CursorLook::Grey);
+    CHECK(nexus::kLostOutlinePoints == 1.5f);
+}
+
 void fork_restore_accepts_only_reachable_groups() {
     std::vector<nexus::TabGroup> groups{{"A", {"ai"}, false, {"B"}}, {"B", {"left"}, false, {"A"}},
                                         {"C", {"right"}, false, {"B"}}};
@@ -1119,6 +1136,7 @@ const Case kCases[] = {
     {"remove_ai_refuses_every_other_tab", remove_ai_refuses_every_other_tab},
     {"cursor_breathes_once_a_breath", cursor_breathes_once_a_breath},
     {"cursor_colours", cursor_colours},
+    {"cursor_looks", cursor_looks},
 };
 
 } // namespace

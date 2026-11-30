@@ -15,8 +15,25 @@ enum class CursorState : std::uint8_t {
     Working, // the harness is waiting for one or more tools
     Idle,   // waiting for the person: steady dark blue
     Down,   // the AI is down (its driver crashed, keeps failing to start, or has no login): steady red
-    Lost,   // the window has lost the server: dim grey, and never blue, since what it holds is stale
+    Lost,   // the window has lost the server: a hollow outline, never blue and never the idle square (stale)
 };
+
+// How the window draws each state (view.cpp; docs/policy.md "The state cursor"; models/GreyCursor.tla LookOf). Grey,
+// the solid prompt-grey cell, is drawn for Idle alone, so it always means "stopped and waiting for input" (Glenn,
+// 2026-11-30); the pulse is the AI at work; red is broken; the outline is "nexus does not know right now".
+enum class CursorLook : std::uint8_t {
+    None,       // nothing drawn
+    Grey,       // a solid cell in the prompt's grey, steady: stopped, waiting for input
+    Pulse,      // the pulsing strip, one cell per active agent: working
+    Red,        // a solid red cell, steady: broken
+    Outline,    // a hollow cell, a kLostOutlinePoints stroke in the prompt's grey, steady, where Grey stands: unknown
+};
+
+// The look of `state`.
+CursorLook cursorLook(CursorState state);
+
+// The stroke of the Lost outline, in points before zoom (Glenn, 2026-11-30: "a 1.5 pt stroke, no fill").
+constexpr float kLostOutlinePoints = 1.5f;
 
 // One breath of the busy cursor, in seconds: about 1.5 s (the owner, 2026-11-11).
 constexpr double kBreathSeconds = 1.5;

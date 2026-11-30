@@ -80,6 +80,11 @@ _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
 # or empties them with hide_mode_keys in its config.
 _HIDE_MODE_KEYS = ["Command+H"]
 
+# The keys that reload a dashboard tab's page, as a browser's reload does: its page and code fetched again from the
+# server (Glenn, 2026-11-30: "add this functionality for any dashboard with cmd-r"). Bound on dashboard tabs only, so an
+# AI's or a terminal's tab never sees them. A fork changes or empties them with reload_dashboard_keys in its config.
+_RELOAD_DASHBOARD_KEYS = ["Command+R"]
+
 # What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
 # close_session in its config.
 _CLOSE_SESSION = {
@@ -130,6 +135,9 @@ def _help(config):
         (_key("Command+T / Command+W"), "Open a terminal / close a closable tab."),
         ("Terminal tabs", "Ordinary typing and terminal control keys go to the terminal; Nexus shortcuts remain available."),
     ]
+    reload_keys = config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS)
+    if reload_keys:
+        tabs.append((" / ".join(["`" + k + "`" for k in reload_keys]), "On a dashboard tab: reload its page, fetching the page and its code from the server again, as a browser's reload. The page on screen stays until the new one has drawn."))
     prompt = []
     if config.get("hold_on_enter", False):
         prompt += [(_key(submit), "Hold the current message. The same key on an empty prompt sends held messages."),
@@ -290,6 +298,9 @@ def handle(event, state, config):
                 shortcuts = _bind(shortcuts, chord, ["select_tab", target])
             for chord, direction in config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}).items():
                 shortcuts = _bind(shortcuts, chord, ["move_tab", direction])
+        if state["tab"] == "dashboard":
+            for chord in config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS):
+                shortcuts = _bind(shortcuts, chord, ["reload_dashboard"])
         if state["tab"] == "ai":
             for chord, edge in config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}).items():
                 shortcuts = _bind(shortcuts, chord, ["select_prompt", edge])

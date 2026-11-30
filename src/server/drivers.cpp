@@ -1157,8 +1157,8 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered());
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
-    // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries).
-    const sync::Activity shown = t.sup.activity();
+    // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
+    const sync::Activity shown = t.sup.shownActivity();
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     return open || activity;
 }
