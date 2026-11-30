@@ -64,7 +64,7 @@ def git_env(directory):
 class GitGrant:
     """Serves the two sockets while open (`async with`); `directory`, `sockets` and `env` are what the sandbox gets."""
 
-    def __init__(self, alias="github.com", *, ai="", spawn=None, base="/private/tmp"):
+    def __init__(self, alias="github.com", *, ai="", spawn=None, base="/tmp"):
         self.alias = parse_alias(alias)
         self.ai = ai
         self._spawn = spawn or self._ssh
