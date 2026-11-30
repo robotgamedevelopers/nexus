@@ -15,11 +15,17 @@
 //
 // Usage: handover_walk <seed> <steps> [--fault <no-lock|no-sync|in-memory-only|overwrite-prev|no-rollback|stop-cuts|
 //                                               allow-untested|serve-broken|cut-at-deadline|agents-ignored|
-//                                               defer-stops|hold-lock-start|stop-marks>] [--agent] <out.tla>
+//                                               defer-stops|hold-lock-start|stop-marks|
+//                                               swap-to-older|swap-drops|swap-resends|swap-as-person>]
+//                     [--agent] <out.tla>
+//
+// From seed 20 (and under the swap faults) builds 1 and 2 take a swap and 3 does not: a server of 1 or 2 is asked to
+// swap, and the simulated server carries it out, gives it up, or crashes in the target (Handover.tla SrvSwap).
 
 #include "server/builds.h"
 #include "server/handover.h"
 #include "server/supervise_state.h"
+#include "server/swap.h"
 #include "store/fs.h"
 
 #include <algorithm>
@@ -91,6 +97,19 @@ void removeAllSafe(const fs::path& root) {
     fs::remove_all(root, ec);
 }
 
+// The formats file with its server-swap line taken out: a build from before the swap.
+std::string withoutSwap(const std::string& formats) {
+    std::istringstream in(formats);
+    std::string out;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(std::string("format ") + kSwapFormatName + " ", 0) != 0) {
+            out += line + "\n";
+        }
+    }
+    return out;
+}
+
 void writeTreeFile(const fs::path& p, const std::string& content, bool exec) {
     fs::create_directories(p.parent_path());
     std::ofstream out(p, std::ios::binary);
@@ -108,7 +127,17 @@ struct SimServer {
     bool turn = false;
     bool agents = false;  // a background agent runs in some session (the driver's child-agents count)
     bool late = false;
+    int to = 0;     // the build a swap was asked to and not yet carried out (0: none): Handover.tla srv.to
+    int sent = 0;   // how many times the open turn's prompt was written to its driver (a ghost: PromptOnce)
 };
+
+// The swap's ghosts (Handover.tla asPerson, orphan): something shown as the person's act, a driver left unowned.
+struct SwapGhosts {
+    bool asPerson = false;
+    bool orphan = false;
+};
+
+constexpr pid_t kSimPid = 4242;
 
 class WalkServerPort final : public ServerPort {
 public:
@@ -120,6 +149,8 @@ public:
     bool throughAgent = false;  // starts kick the launch agent, whose supervisor (`sup`) forks the server
     bool kicked = false;
     std::string superviseDir;   // <server dir>/supervise: an old server's `stop` writes supervise/stopped there
+    std::string serverDir;      // the server's directory: the server's own check of a swap's target (server/swap.h)
+    std::set<int> swaps;        // the builds that take a swap (TSwaps: their formats state server-swap)
 
     WalkServerPort(SimServer& s, const std::map<std::string, int>& toId, const std::map<int, std::string>& toHash,
                    const std::set<int>& brk, Fault f, bool agent)
@@ -138,8 +169,42 @@ public:
         const auto it = hashById.find(srv.b);
         out->build = (it == hashById.end()) ? std::string() : it->second;
         out->draining = srv.draining;
+        if (swaps.count(srv.b) > 0) {
+            out->pid = kSimPid;
+            out->swapping = srv.to == 0 ? std::string() : hashById.at(srv.to);
+        }
         return nexus::store::Status::ok();
     }
+
+    // `swap <hash>`: a server of a build that takes a swap checks the target as server.cpp does (server/swap.h
+    // swapTarget, over the real placed builds); taken, it swaps (srv.to), not draining (Handover.tla DrainStep).
+    // Refused, it drains. Under swap-to-older its check of the target's formats is gone, as before the swap had one.
+    SwapReply requestSwap(const std::string& hash, std::string* why) override {
+        if (srv.b == 0) {
+            return SwapReply::Closed;
+        }
+        if (srv.b == kLegacyBuild || swaps.count(srv.b) == 0) {
+            return SwapReply::UnknownRequest;
+        }
+        std::string binary;
+        bool ok = swapTarget(serverDir, hashById.at(srv.b), hash, &binary, why);
+        if (!ok && fault == Fault::SwapToOlder && why->find("does not take a swap") != std::string::npos) {
+            ok = true;
+        }
+        if (!ok) {
+            if (!srv.draining) {
+                srv.draining = true;
+                srv.late = false;
+            }
+            return SwapReply::Refused;
+        }
+        srv.to = idByHash.at(hash);
+        srv.draining = false;
+        srv.late = false;
+        return SwapReply::Accepted;
+    }
+
+    bool alive(pid_t pid) override { return pid == kSimPid && srv.b != 0; }
 
     DrainReply requestDrain(std::string*) override {
         if (srv.b == 0) {
@@ -188,6 +253,8 @@ public:
         srv.turn = false;
         srv.agents = false;
         srv.late = false;
+        srv.to = 0;
+        srv.sent = 0;
         return StartReply::Waiting;
     }
 
@@ -341,6 +408,18 @@ Fault parseFault(const std::string& name) {
     if (name == "stop-marks") {
         return Fault::StopMarks;
     }
+    if (name == "swap-to-older") {
+        return Fault::SwapToOlder;
+    }
+    if (name == "swap-drops") {
+        return Fault::SwapDrops;
+    }
+    if (name == "swap-resends") {
+        return Fault::SwapResends;
+    }
+    if (name == "swap-as-person") {
+        return Fault::SwapAsPerson;
+    }
     throw std::runtime_error("unknown fault `" + name + "`");
 }
 
@@ -366,6 +445,16 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
     std::set<int> broken = (seed == 1 || fault == Fault::AllowUntested) ? std::set<int>{2} : std::set<int>{3};
     const int initial = 1;
     const int startSrv = (seed == 3 && fault == Fault::None) ? kLegacyBuild : initial;
+    // The swap (Handover.tla Swaps): from seed 20, and under the swap faults, builds 1 and 2 take a swap and 3 does not
+    // (its formats state no server-swap). Below 20 none does, and every server is drained as before.
+    const bool swapFault = fault == Fault::SwapToOlder || fault == Fault::SwapDrops || fault == Fault::SwapResends ||
+                           fault == Fault::SwapAsPerson;
+    const std::set<int> swaps = (seed >= 20 || swapFault) ? std::set<int>{1, 2} : std::set<int>{};
+    // An odd swap seed has no broken build, so a swap to 3 (which takes none) runs it fresh beside the drivers it was
+    // handed (HSwapToOlder); an even one keeps 3 broken, so a swap to it crashes in the target.
+    if (!swaps.empty() && seed % 2 == 1) {
+        broken.clear();
+    }
 
     std::map<int, std::string> hashOf;
     std::map<std::string, int> idOf;
@@ -376,7 +465,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
             const fs::path src = work / ("src-" + std::to_string(b));
             writeTreeFile(src / "bin/nexus-server", "#!/bin/sh\n# build " + std::to_string(b) + "\nexit 0\n", true);
             writeTreeFile(src / "drivers/claude/main.js", "// driver " + std::to_string(b) + "\n", false);
-            writeTreeFile(src / "formats", formats, false);
+            writeTreeFile(src / "formats", swaps.count(b) > 0 ? formats : withoutSwap(formats), false);
             std::string h;
             const nexus::store::Status hs = builds::hashTree(src.string(), &h);
             if (!hs.is_ok()) {
@@ -403,6 +492,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
 
     SimServer srv;
     srv.b = startSrv;
+    SwapGhosts ghosts;
 
     constexpr int kActors = 3;
     const int nActors = agent ? 3 : 2;
@@ -420,6 +510,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         {
             auto port = std::make_unique<WalkServerPort>(srv, idOf, hashOf, broken, fault, agent && a.name != "sup");
             port->superviseDir = superviseDir;
+            port->serverDir = serverDir;
+            port->swaps = swaps;
             a.server = std::move(port);
         }
 
@@ -528,8 +620,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         pcs += ">>";
         const std::string srvRec = "[b |-> " + std::to_string(srv.b) + ", draining |-> " + boolLiteral(srv.draining) +
                                    ", turn |-> " + boolLiteral(srv.turn) + ", agents |-> " + boolLiteral(srv.agents) +
-                                   ", late |-> " + boolLiteral(srv.late) + ", to |-> 0, sent |-> " +
-                                   (srv.turn ? "1" : "0") + "]";
+                                   ", late |-> " + boolLiteral(srv.late) + ", to |-> " + std::to_string(srv.to) +
+                                   ", sent |-> " + std::to_string(srv.sent) + "]";
 
         std::ostringstream line;
         line << "[op |-> \"" << op << "\""
@@ -546,6 +638,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
              << ", stStage |-> \"" << stStage << "\""
              << ", left |-> " << left
              << ", srv |-> " << srvRec
+             << ", asPerson |-> " << boolLiteral(ghosts.asPerson)
+             << ", orphan |-> " << boolLiteral(ghosts.orphan)
              << ", stopped |-> " << boolLiteral(fs::exists(stoppedPath, ec)) << "]";
         records.push_back(line.str());
     };
@@ -557,6 +651,41 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         // and the server's own drain verdict: server/drain.h drainVerdict, as server.cpp's loop takes it). The faults
         // put back the server before no-interrupt: busy without agents, and an exit at the deadline.
         const std::uint64_t draw = below(100);
+        // A swap asked is carried out at the end of a round of the server's loop (Handover.tla SrvSwap): exec'd in place
+        // with its work as it was, or given up at its deadline (it drains instead, with a new deadline), or the target
+        // crashes once exec'd. The faults put back a target that drops its drivers, writes the open turn's prompt
+        // again, or re-applies each session's settings; and one with no swap, which starts fresh beside the drivers.
+        if (srv.b != 0 && srv.to != 0 && draw < 50) {
+            const int t = srv.to;
+            if (broken.count(t) > 0) {
+                srv = SimServer{};
+            } else if (swaps.count(t) == 0) {
+                srv = SimServer{};
+                srv.b = t;
+                ghosts.orphan = true;
+            } else if (below(5) == 0) {
+                srv.to = 0;
+                srv.draining = true;
+                srv.late = false;
+            } else {
+                srv.b = t;
+                srv.to = 0;
+                srv.draining = false;
+                srv.late = false;
+                if (fault == Fault::SwapDrops) {
+                    srv.turn = false;
+                    srv.agents = false;
+                    srv.sent = 0;
+                } else if (fault == Fault::SwapResends && srv.turn) {
+                    ++srv.sent;
+                }
+                if (fault == Fault::SwapAsPerson) {
+                    ghosts.asPerson = true;
+                }
+            }
+            record("srv_swap");
+            continue;
+        }
         const bool busy = srv.turn || (srv.agents && fault != Fault::AgentsIgnored);
         DrainVerdict verdict = drainVerdict(srv.draining, busy, srv.late);
         if (fault == Fault::CutAtDeadline && verdict == DrainVerdict::Withdraw) {
@@ -579,11 +708,13 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         }
         if (srv.b != 0 && !srv.turn && draw < 12) {
             srv.turn = true;
+            srv.sent = 1;
             record("turn_open");
             continue;
         }
         if (srv.turn && draw >= 12 && draw < 24) {
             srv.turn = false;
+            srv.sent = 0;
             record("turn_end");
             continue;
         }
@@ -644,7 +775,9 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
                 });
                 record("start", a.name, "resume", 0);
             } else {
-                const int target = static_cast<int>(below(3)) + 1;
+                // Swap seeds aim mostly at the builds that take a swap (3, once serving, takes none and drains).
+                const int target = swaps.empty() || below(6) == 0 ? static_cast<int>(below(3)) + 1
+                                                                 : static_cast<int>(below(2)) + 1;
                 const bool interrupt = (below(3) == 0);
                 const std::string h = hashOf[target];
                 a.clockMs = 0;
@@ -684,6 +817,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         << "TInitial == " << initial << "\n"
         << "TStartSrv == " << startSrv << "\n"
         << "TAgent == " << boolLiteral(agent) << "\n"
+        << "TSwaps == " << setLiteral(swaps) << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "    " << records[i] << (i + 1 < records.size() ? "," : "") << "\n";

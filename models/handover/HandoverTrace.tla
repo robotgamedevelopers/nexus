@@ -6,7 +6,8 @@
 (* Handover.tla with `Bug = "none"`.                                       *)
 (*                                                                         *)
 (* tests/server/handover_walk.cpp writes HandoverTraceData.tla beside this *)
-(* module: TTested, TBroken, TInitial, TStartSrv, TAgent, and Trace, one  *)
+(* module: TTested, TBroken, TInitial, TStartSrv, TAgent, TSwaps (the     *)
+(* builds that take a swap: Handover.tla Swaps), and Trace, one          *)
 (* record per step. With TAgent (`handover_walk --agent`) the actors'     *)
 (* starts go to a simulated launch agent, and a third actor, the agent's  *)
 (* supervisor `sup`, resumes them (Handover.tla Sup, SupStart, Await).    *)
@@ -37,7 +38,7 @@ S == INSTANCE Handover WITH
     MaxTurns <- Unbounded,
     Agent <- TAgent,
     MaxStops <- 0,
-    Swaps <- {},
+    Swaps <- TSwaps,
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -61,6 +62,8 @@ Matches(k) ==
     /\ Cardinality({n \in DOMAIN hdir : n.k = "t"}) = r.left
     /\ srv = r.srv
     /\ (stopMark # "none") = r.stopped
+    /\ asPerson = r.asPerson
+    /\ orphan = r.orphan
 
 TraceMatches == Matches(l)
 TraceUnfinished == l < Len(Trace)
@@ -99,6 +102,7 @@ Step(r) ==
       [] r.op = "withdraw"   -> S!Withdraw
       [] r.op = "drain_late" -> S!DrainLate
       [] r.op = "srv_exit"   -> S!SrvDrainExit
+      [] r.op = "srv_swap"   -> S!SrvSwap
       [] r.op = "die"        -> S!Die(r.p)
       [] r.op = "crash"      -> S!Crash
       [] OTHER               -> FALSE
@@ -129,5 +133,9 @@ DrainCutsOnlyLate == S!DrainCutsOnlyLate
 StopOnlyLegacy == S!StopOnlyLegacy
 NeverCutsWork == S!NeverCutsWork
 ServingOrRestarting == S!ServingOrRestarting
+PromptOnce == S!PromptOnce
+NothingAsPerson == S!NothingAsPerson
+NoOrphanDriver == S!NoOrphanDriver
+SwapKeepsWork == S!SwapKeepsWork
 
 =============================================================================
