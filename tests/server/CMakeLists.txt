@@ -229,6 +229,41 @@ if(NEXUS_LINK)
         add_test(NAME ${test} COMMAND ${test})
         set_tests_properties(${test} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # Mail from the sprint (src/server/bus_sprint.h, models/BusSprintMail.tla, docs/accounts.md "Mail from the
+    # sprint"): the unit tests (bus_sprint_test) run the desk in memory with a fake sprint helper. The spec on three
+    # messages and a restart, its reversed witnesses (an unlisted sender shown, a nag shown, a deal shown before its take
+    # ended, a failed take acknowledged with nothing shown), the code's walks (bus_sprint_walk) checked against it, and
+    # its four faulty walks rejected. End to end: bus_chat_functional's sprint-mail scenario.
+    add_executable(bus_sprint_test bus_sprint_test.cpp)
+    target_compile_options(bus_sprint_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_sprint_test PRIVATE nexus_bus)
+    foreach(group admit sort takeref request taken desk)
+        add_test(NAME bus_sprint_unit_${group} COMMAND bus_sprint_test ${group})
+        set_tests_properties(bus_sprint_unit_${group} PROPERTIES LABELS unit)
+    endforeach()
+    if(NOT WIN32)
+        add_executable(bus_sprint_walk bus_sprint_walk.cpp)
+        target_compile_options(bus_sprint_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(bus_sprint_walk PRIVATE nexus_bus)
+        add_dependencies(model_checks bus_sprint_walk)
+        tlc_test(tlc_bus_sprint_spec BusSprintMail BusSprintMail.cfg pass)
+        tlc_test(tlc_bus_sprint_witness_admit_other WBusSprintAdmitOther witnesses/WBusSprintAdmitOther.cfg invariant
+                 PROPERTY OnlyRosterOrSprintShown)
+        tlc_test(tlc_bus_sprint_witness_nag_turn WBusSprintNagTurn witnesses/WBusSprintNagTurn.cfg invariant
+                 PROPERTY NagsNeverShownOrKept)
+        tlc_test(tlc_bus_sprint_witness_show_early WBusSprintShowEarly witnesses/WBusSprintShowEarly.cfg invariant
+                 PROPERTY DealShownAfterTake)
+        tlc_test(tlc_bus_sprint_witness_drop_failed WBusSprintDropFailed witnesses/WBusSprintDropFailed.cfg invariant
+                 PROPERTY AckedIsHandled)
+        foreach(seed 1 2 3 4 5 6)
+            tlc_test(tlc_bus_sprint_trace_seed_${seed} BusSprintMailTrace BusSprintMailTrace.cfg pass
+                     SIMPLEWALK bus_sprint_walk DATA BusSprintMailTraceData SEED ${seed} STEPS 60)
+        endforeach()
+        foreach(fault nag-turn show-early admit-other drop-failed)
+            tlc_test(tlc_bus_sprint_trace_faulty_${fault}_rejected BusSprintMailTrace BusSprintMailTrace.cfg deadlock
+                     SIMPLEWALK bus_sprint_walk DATA BusSprintMailTraceData SEED 1 STEPS 20 FAULTY ${fault})
+        endforeach()
+    endif()
     if(Python3_Interpreter_FOUND)
         add_executable(bus_chat_probe bus_chat_probe.cpp)
         target_compile_options(bus_chat_probe PRIVATE ${NEXUS_WARNINGS})

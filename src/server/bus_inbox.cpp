@@ -19,11 +19,15 @@ void reportBus(const std::string& reason) {
 
 BusInbox::BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd)
     : listeners(home, self, reportBus), serverDirFd_(::fcntl(serverDirFd, F_DUPFD_CLOEXEC, 3)),
-      home_(home), machine_(std::move(machine)), host_(std::move(host)) {}
+      home_(home), machine_(std::move(machine)), host_(std::move(host)), sprint_({}, {}, {}, {}, reportBus) {}
 
 BusInbox::~BusInbox() {
     writing_.clear(); // wait for the private writers before releasing their directory
     if (serverDirFd_ >= 0) ::close(serverDirFd_);
+}
+
+void BusInbox::sprintWith(std::string helper, std::string services, SprintDesk::Runner run, SprintDesk::Spawn spawn) {
+    sprint_ = SprintDesk(std::move(helper), std::move(services), std::move(run), std::move(spawn), reportBus);
 }
 
 void BusInbox::refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now,
@@ -88,22 +92,39 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     // A sender whose name holds '/': no AI outside Nexus may have one (owner, 2026-11-30), so its mail is refused,
     // never delivered. It is retained and acknowledged as filtered mail is, so nothing behind it waits on it.
     const bool slashed = message.from.find('/') != std::string::npos;
-    const auto peer = retained || slashed ? BusPeer::Other : grants_.sender(recipient, message.id, message.from);
+    // The sprint's mail is admitted for every AI of this server, whatever its roster says (server/bus_sprint.h); every
+    // other sender's is the roster's to decide (models/BusSprintMail.tla Pass, OnlyRosterOrSprintShown).
+    const BusAdmit admit = busAdmit(message.from, retained);
+    const auto peer = admit == BusAdmit::Filter   ? BusPeer::Other
+                      : admit == BusAdmit::Sprint ? BusPeer::AI
+                                                  : grants_.sender(recipient, message.id, message.from);
     if (peer == BusPeer::Pending) return BusAccept::Wait;
     const bool filtered = peer == BusPeer::Other;
     if (!filtered && hub.hasBusReceipt(recipient, message.id)) return BusAccept::Admit;
+    // The sprint's message as the AI is shown it: a nag is acknowledged with nothing shown or kept, and a deal is taken
+    // first (its take runs off the poll loop: asked again on a later pass).
+    BusMessage sprintShown;
+    if (admit == BusAdmit::Sprint) {
+        sprintShown = message;
+        switch (sprint_.receive(recipient, workspace->second, message, &sprintShown.body)) {
+        case SprintDesk::Step::Quiet: errors_.erase(recipient); return BusAccept::Admit;
+        case SprintDesk::Step::Wait: return BusAccept::Wait;
+        case SprintDesk::Step::Show: break;
+        }
+    }
+    const BusMessage& mail = admit == BusAdmit::Sprint ? sprintShown : message;
     Prepared prepared;
-    if (!filtered && message.body.size() <= kBusInlineBytes) {
+    if (!filtered && mail.body.size() <= kBusInlineBytes) {
         // The bus permits subjects with empty bodies. Give these messages a visible label as well.
-        const auto& label = message.body.find_first_not_of(" \t\r\n") == std::string::npos
-            ? message.subject : message.body;
-        prepared.body = {label, message.body};
+        const auto& label = mail.body.find_first_not_of(" \t\r\n") == std::string::npos
+            ? mail.subject : mail.body;
+        prepared.body = {label, mail.body};
     } else {
         // A slow disk may take several frames to sync an attachment. Never wait for it in the server's poll loop.
         auto it = writing_.find(recipient);
         if (it == writing_.end()) {
             try {
-                auto result = std::async(std::launch::async, [dir = workspace->second, recipient, address, message,
+                auto result = std::async(std::launch::async, [dir = workspace->second, recipient, address, message = mail,
                                                               filtered, fd = serverDirFd_] {
                     Prepared staged;
                     if (filtered) retainFilteredBus(fd, address, recipient, message, staged.problem);
@@ -136,7 +157,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     if (!message.replyTo.empty()) prompt += "\nIn reply to: " + message.replyTo;
     if (!message.subject.empty()) prompt += "\nSubject: " + message.subject;
     prompt += "\n\n";
-    if (message.body.size() > kBusInlineBytes) prompt += "Text attachment: ";
+    if (mail.body.size() > kBusInlineBytes) prompt += "Text attachment: ";
     prompt += prepared.body.promptBody;
 
     std::string why;

@@ -520,7 +520,7 @@ if(NEXUS_LINK)
 
     # The server the window talks to with --server: headless, on the machine that keeps going.
     add_library(nexus_bus STATIC src/server/bus_listener.cpp src/server/bus_attachment.cpp
-        src/server/bus_grants.cpp src/server/bus_inbox.cpp)
+        src/server/bus_grants.cpp src/server/bus_inbox.cpp src/server/bus_sprint.cpp)
     target_compile_options(nexus_bus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
