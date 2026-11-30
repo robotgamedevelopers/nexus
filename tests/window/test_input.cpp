@@ -3776,11 +3776,20 @@ struct QuoteHarness {
         h.frame(); h.frame();
     }
     PrLayoutNode leaf() const { return textStarting(h.tree, h.view.prompt, ""); }
+    // The text of every leaf of the prompt in order: a prompt with a quote has one for each style run.
+    static void gather(PrLayoutTree* tree, PrLayoutNode node, std::string& text) {
+        if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(tree, node);
+            if (t.data) text.append(t.data, t.size);
+            return;
+        }
+        for (auto n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            gather(tree, n, text);
+    }
     std::string shown() const {
-        const auto node = leaf();
-        if (!node) return {};
-        const auto t = prLayoutNodeText(h.tree, node);
-        std::string text(t.data, t.size);
+        if (!leaf()) return {};
+        std::string text;
+        gather(h.tree, h.view.prompt, text);
         // The area shows a space after a last line feed, and in an empty prompt, for the line's height.
         if (text.ends_with("\n ") || text == " ") text.pop_back();
         return text;
@@ -4025,6 +4034,106 @@ void transcriptQuoteLooksLikeThePrompts() {
         if (!same) std::fprintf(stderr, "  \"%s\" is not drawn as the prompt's quote\n", quotedText);
         CHECK(same);
     }
+}
+
+// The weight of the font a text node draws in: the first font in the styles from its parent up.
+float weightOf(const Harness& h, PrLayoutNode text) {
+    for (auto n = prLayoutNodeParent(h.tree, text); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        if (PrTextFont* font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font)
+            return float(prTextFontStyle(font).weight);
+    }
+    return 0.f;
+}
+
+// The text leaves under `node`, in order.
+void leavesUnder(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>& out) {
+    if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) { out.push_back(node); return; }
+    for (auto n = prLayoutNodeFirstChild(h.tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+        leavesUnder(h, n, out);
+}
+
+// Quoted text is the regular weight, in the prompt and in the person's sent bubble, as in the AI's (Glenn, 2026-11-30:
+// "Please do not do quoted text in bold when i double click in my prompt window, nor in my bubble after i go enter");
+// what the person types outside the quote stays bold. One style (view.cpp quoteLook) gives it to all three.
+void quoteTextIsTheRegularWeight() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    h.type("Why?");
+    h.frame(); h.frame();
+    h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
+    h.model.append(0, {EntryKind::AI, "> Quoted by the AI.\n\nHere is why."});
+    h.frame(); h.frame();
+    std::vector<PrLayoutNode> leaves;
+    leavesUnder(h, h.view.prompt, leaves);
+    CHECK(leaves.size() == 2);
+    if (leaves.size() != 2) return;
+    const auto inPrompt = weightOf(h, leaves[0]), typed = weightOf(h, leaves[1]);
+    const auto sent = h.findText(h.view.transcript, "Picked line."), sentReply = h.findText(h.view.transcript, "Why that one?");
+    const auto ai = h.findText(h.view.transcript, "Quoted by the AI.");
+    CHECK(sent && sentReply && ai);
+    if (!sent || !sentReply || !ai) return;
+    const auto inBubble = weightOf(h, sent), reply = weightOf(h, sentReply), inAI = weightOf(h, ai);
+    if (!(inPrompt < typed && inBubble < reply && inBubble == inAI && inPrompt == inAI))
+        std::fprintf(stderr, "  weights: prompt quote %g, typed %g, sent quote %g, sent reply %g, AI quote %g\n",
+                     double(inPrompt), double(typed), double(inBubble), double(reply), double(inAI));
+    CHECK(inPrompt < typed);        // the typed text is bold, the quote is not
+    CHECK(inBubble < reply);        // so in the sent bubble
+    CHECK(inBubble == inAI);        // and the AI's quote and the person's are one weight
+    CHECK(inPrompt == inAI);        // as is the prompt's
+}
+
+// The quote's bar stands on the prompt's one left edge, the caret's, and nothing sits in the padding left of it; the
+// quoted text starts after the bar and its gap, on every line it wraps to (Glenn, 2026-11-30: "The quote in the prompt
+// should align left with the cursor, not be set back further left." and "align the line left with left edge of
+// cursor"). The sent bubble's bar stands on the left edge of the bubble's text.
+void quoteBarStandsOnTheTextEdge() {
+    const std::string longQuote = "Quoted words that run on and on until they have to wrap onto a second line and then a third "
+        "line of the prompt, which must start after the bar every time, wrapped or not, and never under it.";
+    QuoteHarness q;
+    auto& h = q.h;
+    h.model.append(0, {EntryKind::AI, longQuote});
+    h.frame(); h.frame();
+    q.doubleClick(longQuote.c_str());
+    h.type("Why?");
+    h.frame(); h.frame();
+    CHECK(h.view.promptQuoteBars.size() == 1);
+    std::vector<PrLayoutNode> leaves;
+    leavesUnder(h, h.view.prompt, leaves);
+    CHECK(leaves.size() == 2);
+    if (h.view.promptQuoteBars.size() != 1 || leaves.size() != 2) return;
+    const auto bar = h.bounds(h.view.promptQuoteBars[0]);
+    // The caret's left edge: where the typed text starts, after the line feed that ends the quote.
+    PrLayoutRect caret{};
+    CHECK(prLayoutNodeTextCaret(h.tree, leaves[1], 1, PrLayoutTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &caret));
+    const auto cursorLeft = prLayoutRectToPx(caret).left;
+    if (!near(bar.left, cursorLeft)) std::fprintf(stderr, "  the bar is at %g, the cursor at %g\n", double(bar.left), double(cursorLeft));
+    CHECK(near(bar.left, cursorLeft));
+    // Every line of the quote starts past the bar, at the one indent.
+    PrLayoutRect lines[16]{};
+    const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, leaves[0], 0,
+        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, lines, 16), 16);
+    CHECK(count >= 2);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto left = prLayoutRectToPx(lines[i]).left;
+        if (!(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left)))
+            std::fprintf(stderr, "  line %u starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
+        CHECK(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left));
+    }
+    // Sent, the bar is on the left edge of the bubble's text: the reply under it starts where the bar does.
+    h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
+    h.frame(); h.frame();
+    const auto picked = h.findText(h.view.transcript, "Picked line."), reply = h.findText(h.view.transcript, "Why that one?");
+    CHECK(picked && reply);
+    if (!picked || !reply) return;
+    const auto drawn = transcriptQuote(h, picked);
+    CHECK(drawn.bar);
+    if (!drawn.bar) return;
+    if (!near(h.bounds(drawn.bar).left, h.bounds(reply).left))
+        std::fprintf(stderr, "  the sent bar is at %g, the bubble's text at %g\n", double(h.bounds(drawn.bar).left), double(h.bounds(reply).left));
+    CHECK(near(h.bounds(drawn.bar).left, h.bounds(reply).left));
+    CHECK(h.bounds(picked).left >= h.bounds(drawn.bar).right);
 }
 
 // A sent message with a quote and the reply typed under it, and an AI's reply holding a quote, drawn offscreen at 2x
@@ -7270,6 +7379,8 @@ int main(int argc, char** argv) {
         promptQuotesKeepTheirOrder();
         transcriptQuoteIsABarNotABox();
         transcriptQuoteLooksLikeThePrompts();
+        quoteTextIsTheRegularWeight();
+        quoteBarStandsOnTheTextEdge();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
     }
