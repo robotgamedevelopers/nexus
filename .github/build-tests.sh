@@ -4,12 +4,21 @@
 # test-targets.txt, every test with the targets it runs, at the end of the configure).
 #
 #   bash .github/build-tests.sh <build-dir> <ctest selection...>   e.g. -L '^model$' -R '^tlc_link_' -E '^tlc_link_tabs$'
+#   bash .github/build-tests.sh --list <build-dir> <ctest selection...>   prints the targets, one a line, builds nothing
+#   bash .github/build-tests.sh --pack <tar> <build-dir> <ctest selection...>   puts the files those targets made (paths
+#                                         relative to the build directory, from target-files.txt) in <tar>, builds nothing
 #
 # Builds with $JOBS parallel jobs (all cores when unset). Fails when the selection names no test, when a selected test
 # has no line in test-targets.txt (a configure from before it, or a test registered outside the wrapper), or when the
 # build fails; a selection whose tests run no program of this build builds nothing and says so. Runs under macOS's
 # bash 3.2 too.
 set -euo pipefail
+mode=build
+tar=""
+case "${1-}" in
+  --list) mode=list; shift ;;
+  --pack) mode=pack; tar=$2; shift 2 ;;
+esac
 dir=$1
 shift
 table="$dir/test-targets.txt"
@@ -33,6 +42,37 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 targets=$(printf '%s\n' "$found" | sed '/^$/d' | sort -u | tr '\n' ' ')
+if [ "$mode" = list ]; then
+  # shellcheck disable=SC2086 # one word per target
+  printf '%s\n' $targets
+  exit 0
+fi
+if [ "$mode" = pack ]; then
+  files="$dir/target-files.txt"
+  if [ ! -f "$files" ]; then echo "::error::no $files: configure $dir first (cmake/tiers.cmake writes it)"; exit 1; fi
+  abs=$(cd "$dir" && pwd -P)
+  paths=$(printf '%s\n' $targets | awk 'NR == FNR { file[$1] = $2; next }
+    $1 == "" { next }
+    !($1 in file) { print "MISSING " $1; next }
+    file[$1] == "-" { print "NOFILE " $1; next }
+    { print file[$1] }' "$files" -)
+  bad=$(printf '%s\n' "$paths" | sed -n 's/^\(MISSING\|NOFILE\) //p')
+  if [ -n "$bad" ]; then
+    echo "::error::these targets make no one file to hand on, or are missing from $files: $(echo $bad)"
+    exit 1
+  fi
+  rel=""
+  for path in $paths; do
+    real=$(cd "$(dirname "$path")" && pwd -P)/$(basename "$path")
+    case "$real" in "$abs"/*) ;; *) echo "::error::$path is outside $dir"; exit 1 ;; esac
+    if [ ! -f "$real" ]; then echo "::error::$path was not built"; exit 1; fi
+    rel="$rel ${real#"$abs"/}"
+  done
+  # shellcheck disable=SC2086 # one word per path
+  tar -C "$abs" -cf "$tar" $rel
+  echo "packed $(echo $rel | wc -w | tr -d ' ') programs into $tar ($(du -h "$tar" | cut -f1))"
+  exit 0
+fi
 if [ -z "${targets// /}" ]; then
   echo "$count tests selected; they run no program of this build, so nothing is built"
   exit 0

@@ -81,8 +81,56 @@ jobs:
           echo "matrix={\"include\":[$rows]}" >> "$GITHUB_OUTPUT"
           echo "shards: $(printf '%s' "$rows" | grep -o '"shard":"[^"]*"' | cut -d'"' -f4 | xargs)"
 
+  # Every program the model tests run, built once for all the shards, in this runner's own build directory with the
+  # machine's ccache (.github/actions/fleet-build: a change compiles only what it touches), then handed to the shards
+  # as an artifact. Building in each shard compiled the same libraries in every one of them at once: 104 s for
+  # supervisor-rest alone on PR #350's first run, past its 2 minutes.
+  build:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: models
+      # The shards' configure, in the runner's own build directory (Ninja once it exists; ccache).
+      - name: Configure (Release)
+        shell: bash
+        env:
+          UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}
+        run: |
+          set -euo pipefail
+          generator=()
+          if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
+          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
+            -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build what the model tests run
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          bash .github/build-tests.sh "$NEXUS_BUILD" -L '^model$'
+          echo "built in $(( $(date +%s) - start )) s"
+          ccache --show-log-stats || true
+          bash .github/build-tests.sh --pack "$RUNNER_TEMP/model-programs.tar" "$NEXUS_BUILD" -L '^model$'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: model-programs
+          path: ${{ runner.temp }}/model-programs.tar
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
   model:
-    needs: shards
+    needs: [shards, build]
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
     strategy:
@@ -174,31 +222,37 @@ jobs:
           npm run build
       # Without the window, its logic and the link's transport, which no check program uses. NEXUS_TLC_UNCAPPED is ON
       # for the nightly (no TLC cap, no ctest TIMEOUT) and OFF for a pull request (the caps tests/model sets).
+      # The build job's configure (the same options, so its programs land where these tests look), compiling nothing.
       - name: Configure (Release)
         shell: bash
         env:
           UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}
         run: |
           set -euo pipefail
-          launcher=()
-          if command -v ccache >/dev/null; then
-            launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
-          fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF \
-            -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED" "${launcher[@]}"
-      # What this shard's tests run, from the configure's own record (cmake/tiers.cmake, test-targets.txt), and nothing
-      # else; a shard of specs and witnesses alone builds nothing.
-      - name: Build what the shard's tests run
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+            -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: model-programs
+          path: ${{ runner.temp }}/model-programs
+      # The build job's programs into this build directory; then every program this shard's tests run must be there
+      # (--pack refuses one that is not).
+      - name: The programs the shard's tests run
         shell: bash
         env:
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
         run: |
           set -euo pipefail
+          tar -C build -xf "$RUNNER_TEMP/model-programs/model-programs.tar"
           select=(-L '^model$')
           if [ -n "$RUN" ]; then select+=(-R "$RUN"); fi
           if [ -n "$SKIP" ]; then select+=(-E "$SKIP"); fi
-          bash .github/build-tests.sh build "${select[@]}"
+          if [ -n "$(bash .github/build-tests.sh --list build "${select[@]}")" ]; then
+            bash .github/build-tests.sh --pack "$RUNNER_TEMP/shard-check.tar" build "${select[@]}"
+          else
+            echo "this shard's tests run no program of the build"
+          fi
       # One TLC worker per core: the instances with tens of thousands of states run eight workers each and ctest counts
       # them as eight of its slots (PROCESSORS in tests/model/CMakeLists.txt).
       - name: Models and trace checks

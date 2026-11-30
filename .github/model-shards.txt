@@ -4,8 +4,8 @@
 # model_nightly) and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
 #
 # A row is `<shard> <run> <node> <skip>`: run and skip are ctest regexes (-R and -E over the model label; `-` for
-# none), node is `node` for a shard whose traces run the Claude driver under Node, `-` otherwise. A shard builds what
-# its tests run and nothing else (.github/build-tests.sh), never a list of its own. A model test no row names runs in
+# none), node is `node` for a shard whose traces run the Claude driver under Node, `-` otherwise. The programs come
+# from models.yml's build job, which builds what the model tests run (.github/build-tests.sh). A model test no row names runs in
 # the last row, window.
 # The five supervisor instances' temporal property (Settles), in two halves, each half in a shard of its own;
 # their invariants and action properties (`_rest`, seconds each) run in supervisor-rest

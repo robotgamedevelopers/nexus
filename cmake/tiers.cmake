@@ -16,7 +16,9 @@
 # test-targets.txt in the build directory: every test of this build, one line each, `<test> <target>...` (the
 # buildable targets it runs, found the same way; none after the name when it runs no program of this build). A CI job
 # that runs a selection of tests other than a tier (a model shard) builds what its tests run from it
-# (.github/build-tests.sh), never from a list of its own.
+# (.github/build-tests.sh), never from a list of its own. target-files.txt beside it: each of those targets with the
+# file it makes (`<target> <path>`, or `-` for a target that makes no one file), so a job can hand the programs it built to
+# the jobs that run them (.github/workflows/models.yml).
 
 # The table; the planted cases (.github/tiers-selftest.sh) give their own.
 if(NOT DEFINED NEXUS_TIERS_TABLE)
@@ -130,6 +132,7 @@ function(nexus_test_tiers)
     set(nightly 0)
     set(pr_targets "")
     set(test_targets "")
+    set(all_targets "")
     foreach(entry IN LISTS entries)
         string(REGEX MATCH "^[^|]*" dir "${entry}")
         string(REGEX MATCH "[^|]*$" name "${entry}")
@@ -154,8 +157,20 @@ function(nexus_test_tiers)
         if(tier STREQUAL "pr")
             list(APPEND pr_targets ${needs})
         endif()
+        list(APPEND all_targets ${needs})
     endforeach()
     file(WRITE "${CMAKE_BINARY_DIR}/test-targets.txt" "${test_targets}")
+    list(REMOVE_DUPLICATES all_targets)
+    set(target_files "")
+    foreach(target IN LISTS all_targets)
+        get_target_property(type "${target}" TYPE)
+        if(type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY|STATIC_LIBRARY)$")
+            string(APPEND target_files "${target} $<TARGET_FILE:${target}>\n")
+        else()
+            string(APPEND target_files "${target} -\n")
+        endif()
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-files.txt" CONTENT "${target_files}")
     list(REMOVE_DUPLICATES pr_targets)
     add_custom_target(tier_pr_build)
     if(pr_targets)
