@@ -33,6 +33,7 @@
      ("win-one-relay" "Windows depth: one relay at a time holds for wsl.exe, not for the Linux relay; fix the comments and OneRelay to say so, and bind the port's real check in the trace, which relay_walk.cpp:204 re-implements" :later t)
      ("win-trace-binding" "Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds" :later t)
      ("win-watchdog-hooks" "Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783)" :later t)
+     ("ios-ssh-edges" "iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each)" :later t)
      ("platforms-back" "Bring Windows, iOS and watch back to per-pull-request CI and main pushes once Nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: \"Please punt on all platforms for the moment. We focus on releasing first with MacOS only.\"); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md \"Parked platforms\"). The macOS app and the Linux server are always supported and never parked." :later t)
      )
    :columns (("done" "done"))
@@ -61,6 +62,7 @@
      ("win-one-relay" "done" "t-win-one-relay")
      ("win-trace-binding" "done" "t-win-trace-binding")
      ("win-watchdog-hooks" "done" "t-win-watchdog-hooks")
+     ("ios-ssh-edges" "done" "ios-ssh-edges")
      ("platforms-back" "done" "t-platforms-back")
      ))
   (:id "t-watch-turn" :type :task :title "The watch's voice turn, modelled and bound to the code" :state :done
@@ -534,6 +536,11 @@
   (:id "t-ios-client" :type :task :title "iOS client: one universal iPhone and iPad app, a second client of the server (docs/ios.md): the window over Prax's UIKit backend, the link with an in-app ssh, signed for a device by tools/ios-device-run" :state :doing
    :note "Built and tested in CI (.github/workflows/ios.yml): tests/ios (window_ios_state_shot_*, window_ios_status_no_tabs, ios_ssh_unit, ios_ssh_gate, ios_ssh_functional). Next: the iPhone's form (a menu of tabs), voice in and out, and the iPhone's side of the watch's relay (docs/watch.md).")
   (:id "t-install-through-ai" :type :task :title "Install through AI: README as the installer, one AI (the installing AI), proven by a cold run on a clean Mac" :state :todo)
+  (:id "ios-ssh-edges" :type :work-set :children ("t-edge-1" "t-edge-3" "t-edge-4" "t-edge-18"))
+  (:id "t-edge-1" :type :task :title "EDGE-1: the in-app ssh accepts a host key of a type it has not pinned yet for a host it already knows; pin per host, not per key type" :state :todo)
+  (:id "t-edge-3" :type :task :title "EDGE-3: nexus-ios-gate admits any argument and any NEXUS_ variable; admit only the exact command shapes and the variables the link sends" :state :todo)
+  (:id "t-edge-4" :type :task :title "EDGE-4: the device's ssh key is a plain file that goes into backups; keep it in the Keychain, this device only" :state :todo)
+  (:id "t-edge-18" :type :task :title "EDGE-18: the device's key file is written without O_NOFOLLOW, fchmod, a full-write loop or fsync; write it the way the journal writes" :state :todo)
   (:id "t-platforms-back" :type :task :title "Windows, iOS and watch back on per-pull-request CI after Nexus is feature complete on macOS" :state :todo)
   (:id "t-real-isolation" :type :task :title "Real isolation: AIs, API-billed fleet workers and CI workers in a sandboxed microVM, VM or container (local hypervisor, or GCP or AWS)" :state :todo)
   (:id "t-win-hold-until-hello" :type :task :title "Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets" :state :todo)
