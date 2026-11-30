@@ -87,6 +87,16 @@ def record(call):
         f.write(json.dumps(call) + "\n")
 
 
+def chose(model):
+    """A model the driver selected on the session (Muse's setModel, ACP's set_model) or gave with a Codex turn."""
+    with open(home / "model-calls.jsonl", "a") as f:
+        f.write(json.dumps(model) + "\n")
+
+
+# Grok lists its model as a config option (fixtures/grok-1.0.88-*.json); with this file it lists the levels above too.
+acp_options = mode == "antigravity" or (home / "acp-config-options").exists()
+
+
 prompts = 0
 for line in sys.stdin:
     msg = json.loads(line)
@@ -177,10 +187,10 @@ for line in sys.stdin:
             # Codex 0.167 sends a resumed thread's whole history in this one response line unless excludeTurns is
             # set: past 4 MiB for Stella's thread on 2026-11-30, the driver's old line limit.
             result["thread"]["turns"] = [{"id": "old", "items": [{"type": "agentMessage", "text": "x" * (5 << 20)}]}]
-        if mode == "antigravity":
+        if acp_options:
             model, effort = "gemini-4-neon", None
             result["configOptions"] = config_options()
-    elif m == "session/set_config_option" and mode == "antigravity":
+    elif m == "session/set_config_option" and acp_options:
         assert p["sessionId"] == session
         record({"on": model, p["configId"]: p["value"]})
         if p["configId"] == "model":
@@ -190,6 +200,8 @@ for line in sys.stdin:
             assert p["configId"] == "thought_level" and p["value"] in LEVELS[model]
             effort = p["value"]
         result = {"configOptions": config_options()}
+    elif m == "session/set_model" or m == "session/setModel":
+        chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
         # Into the running prompt, recorded for the test: Grok's interject answers at once
         # (fixtures/grok-1.0.88-interject-wait.json); a second prompt makes Antigravity answer the first one and run
@@ -246,10 +258,12 @@ for line in sys.stdin:
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
+        if mode == "codex" and "model" in p:
+            chose(p["model"])
         if mode in {"codex", "muse"} and m == "turn/start":
             with open(home / "turn-efforts.jsonl", "a") as f:
                 f.write(json.dumps(p.get("effort", p.get("reasoningEffort"))) + "\n")
-        if mode == "antigravity":
+        if acp_options:
             record({"prompt": model, "effort": effort})
         scenario = home / "prompt-errors.json"
         if scenario.exists():

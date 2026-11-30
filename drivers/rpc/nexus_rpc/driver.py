@@ -275,11 +275,16 @@ class Turn:
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
         self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
+        # The model (and, on ACP, the effort) the harness session was set to; a kept host's next turn sets what the
+        # server has chosen since (renew, backends).
+        self.session_model = self.session_effort = None
+        self.configs = []
 
     def renew(self, prompt, number, wake):
-        """The next Nexus turn on the host this one kept, at the effort the server last set: Codex and Muse take it with
-        each turn."""
+        """The next Nexus turn on the host this one kept, at the model and effort the server last set: the harness's
+        prompt selects either one that changed (backends.PROMPTS)."""
         self.prompt, self.number, self.wake = prompt, number, wake
+        self.model = self.args.model or self.model
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
         self.steers = []

@@ -482,6 +482,7 @@ async def codex(rpc, turn):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
     turn.sid = sid
+    turn.session_model = turn.model
     turn.agents = CodexAgents(sid)
     await codex_prompt(rpc, turn)
 
@@ -502,10 +503,14 @@ async def codex_prompt(rpc, turn):
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
+    if turn.model and turn.model != turn.session_model:
+        # A model chosen since the host started: Codex runs this turn and those after it on it.
+        opts["model"] = turn.model
     if turn.effort:
         opts["effort"] = turn.effort
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
+    turn.session_model = turn.model
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
     # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
     await turn.steering(rpc, "turn/steer",
@@ -675,7 +680,16 @@ async def acp(rpc, turn):
             logging.warning("antigravity did not report the effort levels of each model")
             turn.model = turn.model or (acp_option(result.get("configOptions", []), "model") or {}).get("currentValue")
             known = False
-    if turn.model:
+    await acp_select(rpc, turn, sid, configs, known)
+    turn.sid, turn.caps = sid, caps
+    turn.agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
+    await acp_prompt(rpc, turn)
+
+
+async def acp_select(rpc, turn, sid, configs, known, model=True):
+    """Selects the turn's model on the ACP session (unless `model` is false: it runs it already), then its effort.
+    `known`: the configs say which model the session runs. The session then runs what the turn names."""
+    if model and turn.model:
         choice = acp_option(configs, "model")
         if choice:
             current = choice.get("currentValue") if known else None
@@ -709,9 +723,7 @@ async def acp(rpc, turn):
         await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
-    turn.sid, turn.caps = sid, caps
-    turn.agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
-    await acp_prompt(rpc, turn)
+    turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
 
 
 def acp_update(turn):
@@ -752,6 +764,9 @@ async def acp_prompt(rpc, turn):
             break
     if turn.wake:
         return
+    if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
+        # A model or effort chosen since the host started.
+        await acp_select(rpc, turn, sid, turn.configs, False, model=turn.model != turn.session_model)
     prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
     parts = [text(prompt)] + [
         {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
@@ -836,6 +851,7 @@ async def muse(rpc, turn):
         await rpc.call("session/setApprovalMode", {"commandId": uuid7(), "sessionId": sid, "mode": MUSE_APPROVAL})
     if turn.model and result["session"].get("modelId") != turn.model:
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
+    turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
     turn.sid = sid
     turn.agents = MuseAgents()
@@ -887,6 +903,10 @@ async def muse_prompt(rpc, turn):
         "input": [text(turn.instructions + "\n\n"), text(with_images(turn, False)[0])],
         "displayText": turn.prompt,
     }
+    if turn.model and turn.model != turn.session_model:
+        # A model chosen since the host started.
+        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
+        turn.session_model = turn.model
     if turn.effort:
         opts["reasoningEffort"] = turn.effort
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
