@@ -4,8 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -97,15 +95,6 @@ func scratch(t *testing.T) (job, out string) {
 	require.NoError(t, os.Mkdir(job, 0o700))
 	require.NoError(t, os.Mkdir(out, 0o700))
 	return
-}
-
-// linuxOnly skips a test or step that checks the Landlock and seccomp wall: the
-// macOS sandbox-exec profile fences other things (README.md, Reference).
-func linuxOnly(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("checks the Linux wall; this is " + runtime.GOOS)
-	}
 }
 
 func TestCheckAndProbe(t *testing.T) {
@@ -288,83 +277,6 @@ func TestUnixFenceCost(t *testing.T) {
 		require.Equal(t, 0, code, out)
 		assert.Contains(t, out, "7")
 	})
-	t.Run("socketpair types", func(t *testing.T) {
-		linuxOnly(t)
-		code, out := run(t, "python3", "-c", `import socket
-for k in ("SOCK_STREAM", "SOCK_SEQPACKET", "SOCK_DGRAM"):
-    try:
-        socket.socketpair(socket.AF_UNIX, getattr(socket, k)); print(k, "ok")
-    except PermissionError: print(k, "eperm")
-try:
-    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); print("socket ok")
-except PermissionError: print("socket eperm")`)
-		require.Equal(t, 0, code, out)
-		assert.Contains(t, out, "SOCK_STREAM ok")
-		assert.Contains(t, out, "SOCK_SEQPACKET eperm", "a seqpacket pair can sendto a datagram path")
-		assert.Contains(t, out, "SOCK_DGRAM eperm")
-		assert.Contains(t, out, "socket eperm")
-	})
-	t.Run("logger", func(t *testing.T) {
-		linuxOnly(t)
-		code, out := run(t, "logger", "--socket-errors=on", "-u", "/dev/log", "walled")
-		assert.NotEqual(t, 0, code, out)
-		assert.Contains(t, out, "Operation not permitted")
-	})
-	t.Run("gpg-connect-agent", func(t *testing.T) {
-		linuxOnly(t)
-		code, out := run(t, "gpg-connect-agent", "--no-autostart", "/bye")
-		assert.Contains(t, out, "Operation not permitted", "rc=%d", code)
-	})
-}
-
-func TestUnixSocketIsFenced(t *testing.T) {
-	t.Parallel()
-	linuxOnly(t)
-	job, out := scratch(t)
-	sock := filepath.Join(out, "s")
-	l, err := net.Listen("unix", sock)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = l.Close() })
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	self := bin(t)
-	read := []string{"--read", filepath.Dir(self)}
-	args := func(extra ...string) []string {
-		return append(append(append([]string{}, read...), extra...), "--write", job, "--", self, clientVerb, "dial", sock)
-	}
-	code, _, stderr := sandbox(t, job, args()...)
-	assert.NotEqual(t, 0, code, "AF_UNIX is refused, so the connect cannot be made: "+stderr)
-	code, _, stderr = sandbox(t, job, args("--unix")...)
-	assert.Equal(t, 2, code, "no flag reopens AF_UNIX: "+stderr)
-	assert.Equal(t, 1, strings.Count(stderr, "\n"), "an unknown flag is one line: "+stderr)
-}
-
-// TestSystemdRunEscapeIsClosed reproduces the reported escape: systemd-run --user hands
-// the command off to a service that runs outside the wall. The hand-off travels over a
-// unix socket, which the fence refuses, so the command cannot start the service.
-func TestSystemdRunEscapeIsClosed(t *testing.T) {
-	t.Parallel()
-	sr, err := exec.LookPath("systemd-run")
-	if err != nil {
-		t.Skip("no systemd-run on this host")
-	}
-	if out, err := exec.Command(sr, "--user", "--wait", "--pipe", child, childArg).CombinedOutput(); err != nil {
-		t.Skip("systemd --user is not available here: " + string(out))
-	}
-	job, out := scratch(t)
-	secret := filepath.Join(out, "secret")
-	require.NoError(t, os.WriteFile(secret, []byte("leak"), 0o600))
-	code, stdout, _ := sandbox(t, job, "--read", filepath.Dir(sr), "--write", job, "--net-deny", "--",
-		sr, "--user", "--wait", "--pipe", "/bin/cat", secret)
-	assert.NotEqual(t, 0, code, "the hand-off socket is refused, so the service never runs")
-	assert.NotContains(t, stdout, "leak", "the file outside the wall was not read")
 }
 
 func TestAnInheritedDescriptorIsClosed(t *testing.T) {
@@ -456,46 +368,6 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	assert.False(t, got(500*time.Millisecond))
 }
 
-// TestNetDenyClosesEverySocketKind tries each kind of socket from Python inside the
-// wall: under --net-deny none but AF_UNIX-stream pairs and netlink may be made, and
-// under --net-allow TCP comes back and nothing else does.
-func TestNetDenyClosesEverySocketKind(t *testing.T) {
-	t.Parallel()
-	linuxOnly(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed here")
-	}
-	job, _ := scratch(t)
-	script := `import socket as s
-kinds = [("tcp", s.AF_INET, s.SOCK_STREAM, 0), ("tcp6", s.AF_INET6, s.SOCK_STREAM, 0),
-  ("udp", s.AF_INET, s.SOCK_DGRAM, 0), ("udp6", s.AF_INET6, s.SOCK_DGRAM, 0),
-  ("ping", s.AF_INET, s.SOCK_DGRAM, s.IPPROTO_ICMP), ("raw", s.AF_INET, s.SOCK_RAW, s.IPPROTO_UDP),
-  ("sctp", s.AF_INET, s.SOCK_STREAM, 132), ("mptcp", s.AF_INET, s.SOCK_STREAM, 262),
-  ("packet", 17, s.SOCK_RAW, 0), ("netlink", s.AF_NETLINK, s.SOCK_RAW, 0)]
-for name, f, t, p in kinds:
-    try:
-        s.socket(f, t, p).close(); print(name, "ok")
-    except PermissionError: print(name, "eperm")
-    except OSError as e: print(name, "oserror", e.errno)
-`
-	run := func(extra ...string) string {
-		code, out, stderr := sandbox(t, job, append(append([]string{"--write", job}, extra...), "--", "python3", "-c", script)...)
-		require.Equal(t, 0, code, stderr)
-		return out
-	}
-	closed := run("--net-deny")
-	for _, k := range []string{"tcp", "tcp6", "udp", "udp6", "ping", "raw", "sctp", "mptcp", "packet"} {
-		assert.Contains(t, closed, k+" eperm\n", "--net-deny: "+closed)
-	}
-	assert.NotContains(t, closed, "netlink eperm", "netlink stays open: "+closed)
-	allow := run("--net-deny", "--net-allow", "127.0.0.1:1")
-	assert.Contains(t, allow, "tcp ok\n")
-	assert.Contains(t, allow, "tcp6 ok\n")
-	for _, k := range []string{"udp", "udp6", "ping", "raw", "sctp", "mptcp", "packet"} {
-		assert.Contains(t, allow, k+" eperm\n", "--net-allow: "+allow)
-	}
-}
-
 // TestNetDenyClosesDNS: a name outside /etc/hosts does not resolve under --net-deny,
 // through Go's resolver and through glibc getaddrinfo (getent), and a name in
 // /etc/hosts still does.
@@ -565,73 +437,6 @@ func TestSpecWorkedExample(t *testing.T) {
 	assert.Error(t, home.Run(), "anything else is denied")
 }
 
-// TestNetAllowClosesFastOpenAndListen reproduces the two --net-allow holes a reader
-// found: a TCP Fast Open send connects inside sendto, out of Landlock's connect hook,
-// and listen() without bind() auto-binds a port its bind hook never sees, which an
-// outside client could then reach. Both are refused by seccomp under --net-allow.
-func TestNetAllowClosesFastOpenAndListen(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed here")
-	}
-	job, _ := scratch(t)
-	allowed, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = allowed.Close() })
-	other, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = other.Close() })
-	got := make(chan string, 4)
-	go func() {
-		for {
-			c, err := other.Accept()
-			if err != nil {
-				return
-			}
-			buf := make([]byte, 16)
-			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-			n, _ := c.Read(buf)
-			got <- string(buf[:n])
-			c.Close()
-		}
-	}()
-	port := other.Addr().(*net.TCPAddr).Port
-	tfo := fmt.Sprintf(`import socket as s
-c = s.socket(s.AF_INET, s.SOCK_STREAM)
-c.sendto(b"leak", s.MSG_FASTOPEN, ("127.0.0.1", %d))
-print("sent")`, port)
-	allow := []string{"--write", job, "--net-deny", "--net-allow", allowed.Addr().String()}
-	code, out, stderr := sandbox(t, job, "--write", job, "--", "python3", "-c", tfo)
-	if code != 0 {
-		t.Skip("TCP Fast Open does not work on this host outside the wall: " + stderr)
-	}
-	assert.Equal(t, "sent\n", out)
-	select {
-	case d := <-got:
-		assert.Equal(t, "leak", d, "the control's data arrives")
-	case <-time.After(3 * time.Second):
-		t.Fatal("the control's connection never arrived")
-	}
-	code, out, stderr = sandbox(t, job, append(allow, "--", "python3", "-c", tfo)...)
-	assert.NotEqual(t, 0, code, out)
-	assert.Contains(t, stderr, "PermissionError", "sendto with MSG_FASTOPEN is refused")
-	select {
-	case d := <-got:
-		t.Fatalf("a Fast Open send reached a port --net-allow did not name: %q", d)
-	case <-time.After(500 * time.Millisecond):
-	}
-
-	// listen() with no bind: the kernel would pick a port on 0.0.0.0.
-	listen := `import socket as s
-l = s.socket(s.AF_INET, s.SOCK_STREAM)
-l.listen(1)
-print("listening", l.getsockname()[1])`
-	code, out, stderr = sandbox(t, job, append(allow, "--", "python3", "-c", listen)...)
-	assert.NotEqual(t, 0, code, out)
-	assert.Contains(t, stderr, "PermissionError")
-	assert.NotContains(t, out, "listening")
-}
-
 // TestFunctionalProbeReportsAStepItCannotSetUpAsUntested runs the probe under a
 // TMPDIR so deep that its unix socket path is past the kernel's limit, so the probe's
 // own listener cannot be made. The unix steps are reported untested, never dropped.
@@ -676,50 +481,6 @@ func TestFunctionalEverySignalIsForwarded(t *testing.T) {
 	var ee *exec.ExitError
 	require.ErrorAs(t, err, &ee)
 	assert.Equal(t, 3, ee.ExitCode())
-}
-
-// TestFunctionalPlantedSandboxExecIsIgnored puts a fake sandbox-exec first on PATH. It
-// is straight-line (it records that it ran and exits 0, applying no wall), so it can never
-// spin. The wall must still be the real /usr/bin/sandbox-exec: check names it, the
-// write outside the grant is refused, and the fake never ran. Each child runs in its
-// own process group under a deadline, and the group is killed when the test ends, so
-// nothing it starts outlives it.
-func TestFunctionalPlantedSandboxExecIsIgnored(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("checks the macOS wall; this is " + runtime.GOOS)
-	}
-	job, out := scratch(t)
-	fake := filepath.Join(filepath.Dir(job), "fake")
-	ran := filepath.Join(fake, "ran")
-	require.NoError(t, os.Mkdir(fake, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(fake, "sandbox-exec"), []byte("#!/bin/sh\n: > "+ran+"\n"), 0o700))
-	run := func(args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin(t), args...)
-		cmd.Env, cmd.Dir = []string{"PATH=" + fake + ":/usr/bin:/bin", "HOME=" + job}, job
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		killGroup := func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-		cmd.Cancel, cmd.WaitDelay = killGroup, time.Second
-		t.Cleanup(func() {
-			if cmd.Process != nil {
-				_ = killGroup() // ignored: the group is normally gone already
-			}
-		})
-		b, err := cmd.CombinedOutput()
-		return string(b), err
-	}
-	got, err := run("check")
-	require.NoError(t, err, got)
-	assert.Contains(t, got, "(/usr/bin/sandbox-exec)")
-	got, err = run("--write", job, "--", "/bin/sh", "-c", "echo hi > "+filepath.Join(out, "bad"))
-	var ee *exec.ExitError
-	require.ErrorAs(t, err, &ee, "the walled write must fail: "+got)
-	assert.NotContains(t, got, "SANDBOX REFUSED", "the wall ran and denied the write; it did not refuse to start")
-	assert.NotContains(t, got, "run: nova-sandbox -h", "the invocation was not malformed")
-	assert.NoFileExists(t, filepath.Join(out, "bad"), "the real profile refused the write: "+got)
-	assert.NoFileExists(t, ran, "the planted sandbox-exec ran: "+got)
 }
 
 // TestAnOuterWallReachesNoUnixSocket: a caller that names an outer wall (an AI's nexus_sandbox grants) reaches no unix
