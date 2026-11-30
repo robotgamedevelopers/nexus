@@ -137,7 +137,7 @@ Init ==
             fate |-> [p \in 1 .. Prompts |-> "unsent"], fx |-> <<>>, resumed |-> "", asked |-> FALSE, signin |-> FALSE,
             setting |-> Default, told |-> Default, account |-> "", drv |-> "", retiring |-> FALSE,
             unconf |-> FALSE, dir |-> "", here |-> TRUE, ddir |-> "", sdir |-> "", owner |-> "", summary |-> FALSE,
-            lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE]
+            lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -157,11 +157,11 @@ CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open 
 \* The driver is gone or going: the text gathered, a notice of why, and the open turn cut. It failed (crashed): the
 \* AI shows down until a driver says hello again (Activity).
 Abandon(x) ==
-    LET y == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.crashed = TRUE] IN
+    LET y == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.crashed = TRUE, !.refusing = FALSE] IN
     IF y.open # 0 THEN CutOpen(y) ELSE y
 
 \* End the driver with no turn open: close its input; TERM and KILL follow on deadlines.
-QuietEnd(x) == [x EXCEPT !.phase = "ending", !.stage = "closed"]
+QuietEnd(x) == [x EXCEPT !.phase = "ending", !.stage = "closed", !.refusing = FALSE]
 
 \* End the driver: abandon it and close its input.
 End(x) == QuietEnd(Abandon(x))
@@ -242,7 +242,7 @@ ExitedWith(x) ==
         f == IF count THEN y.failed + 1 ELSE y.failed
         z == [y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
-                       !.ddir = "", !.dlim = FALSE]
+                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE]
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
@@ -255,8 +255,13 @@ NoCredential(m, x) ==
 \* A message from the driver.
 ReceiveWith(x, m, Txt(_, _)) ==
     CASE x.phase = "ending"   -> x
-      [] x.phase = "starting" -> IF m.kind = "hello" /\ (m.v = "1" \/ (m.v = "1n" /\ ~x.dlim))
+      [] x.phase = "starting" -> IF ~x.refusing /\ m.kind = "hello" /\ (m.v = "1" \/ (m.v = "1n" /\ ~x.dlim))
                                  THEN [x EXCEPT !.phase = "idle", !.crashed = FALSE]
+                                 \* Limited, and its hello lacks "limit": the refusal waits for the next line,
+                                 \* whose error (a launcher that could not start the driver) is the cause told;
+                                 \* any line, the exit or the deadline ends it (Supervisor::limitRefusal_).
+                                 ELSE IF ~x.refusing /\ m.kind = "hello" /\ m.v = "1n"
+                                 THEN [x EXCEPT !.refusing = TRUE]
                                  ELSE End(x)
       [] m.kind = "hello"      -> End(x)
       [] m.kind = "credential" -> IF m.v = "subscription" THEN x ELSE [End(x) EXCEPT !.blocked = TRUE]
@@ -401,7 +406,7 @@ Restarted(x) ==
     LET y == IF x.open # 0 THEN CutOpen(x) ELSE x IN
     [y EXCEPT !.phase = "none", !.stage = "none", !.gathered = FALSE, !.finished = FALSE, !.failed = 0,
               !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "", !.told = Default,
-              !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE]
+              !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE]
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -618,6 +623,9 @@ TypeOK ==
     /\ s.rm \in 0 .. MaxRemovals
     /\ s.removing \in BOOLEAN
     /\ s.known \in BOOLEAN
+    \* A limit refusal waits only while the driver is starting, limited, and never on a driver that runs a turn.
+    /\ s.refusing \in BOOLEAN
+    /\ s.refusing => s.phase = "starting" /\ s.dlim
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")

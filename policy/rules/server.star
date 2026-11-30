@@ -2,6 +2,9 @@ load("server/conversation.star", handle_event = "handle")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
+    if event == "long_turn_seconds":
+        # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
+        return config.get("attention", {}).get("long_turn_seconds", 120)
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
     if event == "account_command":

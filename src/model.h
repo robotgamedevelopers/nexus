@@ -26,6 +26,9 @@ struct Entry {
     EntryKind kind;
     std::string text;
     std::uint32_t accountEmailEnd = 0;  // byte offset after the address in an account-switch notice; zero for other entries
+    // A notice in plain words with its technical detail after it (a driver's error): the byte where the detail starts.
+    // The transcript shows the text before it, and the detail when the person clicks the notice. Zero: no detail.
+    std::uint32_t detailStart = 0;
 };
 
 // A change at an index in the original transcript: insert before it, erase it, or replace it.

@@ -301,6 +301,24 @@ public:
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
     bool setActivity(SessionId id, Activity activity, std::uint32_t agents = 0);
 
+    // Attention (sync/attention.h, models/Attention.tla): which sessions want the person. An AI's closed reply marks
+    // its session Unread, and a driver's error in plain words (an entry with a detail) NeedsYou, when no window views
+    // it (commit); a turn's end (setActivity, from running to Idle) marks it NeedsYou when the AI's last text asks the
+    // person something or the turn ran at least the policy's long_turn_seconds. A window's View sets what it views and
+    // clears that session's mark. `clock` is the server's, in ms, for how long a turn ran; unset, no turn is long.
+    // Where a per-session turn status lands (idle, thinking, running a tool, stopping), its end replaces the
+    // running-to-Idle edge read here.
+    void attentionWith(std::function<std::uint64_t()> clock) { attentionClock_ = std::move(clock); }
+    // A window's links all ended: it views nothing.
+    void windowGone(const std::string& client);
+    const AttentionDesk& attention() const { return attention_; }
+
+    // A notice of `kind` worded by the server policy (conversation.star's notice handler) from `fields`; an error in
+    // the policy comes back as its own one line, never as nothing.
+    std::string policyNotice(const std::string& kind, const std::map<std::string, std::string>& fields) const {
+        return policy::noticeText(application_, bundlePath_(), kind, fields);
+    }
+
     // The state every window receives: the sessions, the open secret requests and, once the hub holds a registry
     // (useAccounts(), applyAccounts()), its AIs in order (Sessions::ais); with no registry, none known.
     Sessions historyPage(SessionId id, std::uint64_t epoch, std::uint64_t first) const;
@@ -536,6 +554,10 @@ private:
     void offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo& info);
     bool resolveLimit(const Action& action, std::string* why, const std::string& client);
     void refresh(SessionId id);
+    bool viewAction(const Action& action, std::string* why, const std::string& client);
+    bool attentionEvent(SessionId id, AttentionReason reason, std::string_view text);
+    std::string lastReply(SessionId id) const;
+    std::uint64_t longTurnMs() const;
     void publishSessions(std::vector<SessionRef> sessions);
     SessionStore& store_;
     Limits limits_;
@@ -550,6 +572,9 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    AttentionDesk attention_;                       // the marks and what each window views, in memory only
+    std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)
+    std::function<std::uint64_t()> attentionClock_;
     Sessions state_;
     std::vector<Dashboard> dashboards_;
     std::optional<SessionId> primary_;

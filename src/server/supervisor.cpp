@@ -432,15 +432,33 @@ Output Supervisor::message(const DriverMessage& message, Millis now) {
     if (phase_ == Phase::Ending) {
         return finish();    // being ended: its turn is closed already, and what it says is dropped
     }
+    if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
+        // The line after a hello that lacked "limit" on a limited start: an error is the real reason the driver
+        // cannot run, and is what the session is told; anything else, the limit refusal held back.
+        std::string why = std::exchange(limitRefusal_, {});
+        std::string code, cause;
+        if (const Error* e = std::get_if<Error>(&message)) {
+            lastCause_ = e->cause.substr(0, cutAt(e->cause, kReportBytes));
+            lastFix_ = e->fix.substr(0, cutAt(e->fix, kReportBytes));
+            why = config_.name + "'s driver could not start: " + sentence(lastCause_) + " " + sentence(lastFix_);
+            code = std::string(errorCodeName(e->code));
+            cause = lastCause_;
+        }
+        end(why, now, code, cause);
+        advance(now);
+        return finish();
+    }
     if (phase_ == Phase::Starting) {
         const Hello* hello = std::get_if<Hello>(&message);
         const bool canLimit = hello != nullptr &&
             std::find(hello->features.begin(), hello->features.end(), "limit") != hello->features.end();
         if (hello != nullptr && hello->protocol == kProtocolVersion && driverLimited_ && !canLimit) {
-            // Started limited, and it does not say it keeps to its directory: it is never trusted to.
-            end(config_.name + "'s driver does not support the limit to its directory (its hello lists no \"limit\" "
-                "feature), and " + config_.name + " is limited, so it was ended. Install a driver that supports it ("
-                + config_.configured + "), or set the AI's \"limit\" to false (docs/accounts.md).", now);
+            // Started limited, and it does not say it keeps to its directory: it is never trusted to. The refusal
+            // waits for the driver's next line (limitRefusal_): an error there is the real cause.
+            limitRefusal_ = config_.name + "'s driver does not support the limit to its directory (its hello lists "
+                "no \"limit\" feature), and " + config_.name + " is limited, so it was ended. Install a driver that "
+                "supports it (" + config_.configured + "), or set the AI's \"limit\" to false (docs/accounts.md).";
+            deadline_ = now + std::min(config_.timing.hello, kLimitRefusalGrace);
         } else if (hello != nullptr && hello->protocol == kProtocolVersion &&
                    (names(*hello, kFeatureSteer) || names(*hello, kFeatureFollowUp)) && !names(*hello, kFeatureSettled)) {
             // Without settled the server cannot tell a turn's end from one model run's, nor what the driver never took.
@@ -523,8 +541,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
         if (!e->turn) {
             effect(Effect::What::Notice, std::move(text));
+            problem(std::string(errorCodeName(e->code)), lastCause_);
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
+            problem(std::string(errorCodeName(e->code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next
         if (checkpoint) {
@@ -761,7 +781,9 @@ Output Supervisor::refused(const std::string& cause, Millis now) {
 }
 
 Output Supervisor::closed(const std::string& what, Millis now) {
-    if (phase_ != Phase::None && phase_ != Phase::Ending) {
+    if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
+        end(std::exchange(limitRefusal_, {}), now);
+    } else if (phase_ != Phase::None && phase_ != Phase::Ending) {
         end(config_.name + "'s driver closed its " + what + " while it ran, so it was ended. A driver keeps its "
             "standard input and output open until it exits.", now);
     }
@@ -775,8 +797,9 @@ Output Supervisor::exited(const std::string& how, Millis now) {
         return finish();
     }
     if (phase_ != Phase::Ending) {
-        abandon(config_.name + "'s driver " + how + ".");
+        abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}));
     }
+    limitRefusal_.clear();
     const bool counted = !finished_ && !held_ && !down_ && !retiring_;
     if (counted) {
         ++failed_;
@@ -806,6 +829,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
             std::to_string(failed_) + " failed starts in a row. The last: " +
             sentence(lastCause_.empty() ? lastFailure_ : lastCause_) + " " + fix + " Your next prompt to " +
             config_.name + " tries again.");
+        problem("starts-held", lastCause_.empty() ? lastFailure_ : lastCause_);
         held_ = true;
     }
     advance(now);
@@ -816,7 +840,9 @@ Output Supervisor::tick(Millis now) {
     if (!deadline_ || now < *deadline_) {
         return finish();
     }
-    if (phase_ == Phase::Starting) {
+    if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
+        end(std::exchange(limitRefusal_, {}), now);
+    } else if (phase_ == Phase::Starting) {
         end(config_.name + "'s driver did not say hello within " + secondsText(config_.timing.hello) + ", so it was "
             "ended. Check that " + quoted(config_.command) + " is a nexus driver (docs/driver-protocol.md).", now);
     } else if (phase_ == Phase::Stopping) {
@@ -855,6 +881,13 @@ void Supervisor::effect(Effect::What what, std::string text, std::uint64_t turn)
     out_.effects.push_back(Effect{what, std::move(text), turn});
 }
 
+void Supervisor::problem(const std::string& code, const std::string& cause) {
+    if (!out_.effects.empty()) {
+        out_.effects.back().problemCode = code;
+        out_.effects.back().problemCause = cause;
+    }
+}
+
 void Supervisor::command(Command::Kind kind, std::vector<std::string> argv, std::string line) {
     out_.commands.push_back(Command{kind, std::move(argv), std::move(line)});
 }
@@ -884,9 +917,11 @@ void Supervisor::cutOpen() {
 }
 
 // The driver is gone or going: its gathered text, why, and the open turn cut.
-void Supervisor::abandon(const std::string& why) {
+void Supervisor::abandon(const std::string& why, const std::string& code, const std::string& cause) {
+    limitRefusal_.clear();      // whatever ends the driver ends a refusal that waited
     flush();
     effect(Effect::What::Notice, why);
+    problem(code.empty() ? std::string("server") : code, code.empty() ? why : cause);
     lastFailure_ = why;
     crashed_ = true;
     if (state_.openTurn != 0) {
@@ -894,13 +929,14 @@ void Supervisor::abandon(const std::string& why) {
     }
 }
 
-void Supervisor::end(const std::string& why, Millis now) {
-    abandon(why);
+void Supervisor::end(const std::string& why, Millis now, const std::string& code, const std::string& cause) {
+    abandon(why, code, cause);
     endQuietly(now);
 }
 
 // End the driver with no turn open: its input closed; TERM and KILL follow on deadlines.
 void Supervisor::endQuietly(Millis now) {
+    limitRefusal_.clear();
     phase_ = Phase::Ending;
     stage_ = Stage::Closed;
     command(Command::Kind::CloseInput);

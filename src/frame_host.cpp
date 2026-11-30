@@ -608,6 +608,7 @@ void FrameHost::pollLink() {
         takeDashboards(s.sessions);
     }
     mirror.apply(*model, s.sessions);
+    attentionChanged_ = true;
     if (s.phase == sync::LinkPhase::Connected) {
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             const auto id = model->tab(i).id;
@@ -1271,6 +1272,10 @@ void FrameHost::wire() {
         return open != nullptr ? &open->text : nullptr;
     };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
+    view->tabMark = [this](std::size_t id) {
+        const auto* session = accountState_.find(mirror.session(id));
+        return session ? static_cast<int>(session->attention.level) : 0;
+    };
     view->cursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->goal = [this](std::size_t id) {
         const auto* session = accountState_.find(mirror.session(id));
@@ -1484,6 +1489,7 @@ void FrameHost::showState(const sync::Sessions& state, bool lost) {
 void FrameHost::pollBackground() {
     if (!view || !model) return;
     pollLink();
+    stepAttention(static_cast<std::uint64_t>(std::max(0.0, view->time) * 1000));
     settleLogin();
     const auto id = selectedSession();
     if (const auto it = signInSelections_.find(id); it != signInSelections_.end() && !accountSelections_.contains(id)) {
@@ -1505,6 +1511,66 @@ void FrameHost::pollBackground() {
         signIn.problemAccount.clear();
         signIn.problem.clear();
     }
+}
+
+void FrameHost::stepAttention(std::uint64_t nowMs) {
+    const bool connected = link != nullptr && phase == sync::LinkPhase::Connected;
+    const bool looking = !attending || attending();
+    sync::SessionId desired = 0;
+    if (looking && model->tab_count() != 0 && model->tab(model->active()).kind == TabKind::AI && !view->lockScreen)
+        desired = mirror.session(model->tab(model->active()).id);
+    if (const auto session = viewReporter_.step(desired, accountState_.viewing(), accountState_.nextAction(), connected)) {
+        sync::Action action;
+        action.kind = sync::ActionKind::View;
+        action.session = *session;
+        viewReporter_.sent(*session, link->send(std::move(action)));
+    }
+    if (!connected || (!attentionChanged_ && desired == attended_)) return;
+    attentionChanged_ = false;
+    attended_ = desired;
+    const auto& surface = view->windowApp.surface;
+    const auto& words = surface.words;
+    sync::NotifyRules rules;
+    rules.enabled = surface.flags.notifications;
+    rules.quiet = {surface.quietAIs.begin(), surface.quietAIs.end()};
+    rules.minIntervalMs = static_cast<std::uint64_t>(surface.ui.notification_interval_seconds * 1000);
+    std::vector<sync::NotifySession> sessions;
+    for (const auto& s : accountState_.sessions()) {
+        if (s->attention.level != sync::AttentionLevel::None) sessions.push_back({s->id, s->info.aiName, s->attention});
+    }
+    const sync::NotifyStep step = notifier_.step(sessions, desired, nowMs, rules);
+    for (const sync::SessionId id : step.withdraw) {
+        if (withdrawNotice) withdrawNotice(id);
+    }
+    for (const sync::Notification& n : step.post) {
+        if (!notify) continue;
+        const bool question = n.reason == sync::AttentionReason::Question;
+        const bool finished = n.reason == sync::AttentionReason::Finished;
+        const std::string_view title = question ? words.notification_question_title : finished ?
+            words.notification_finished_title : words.notification_failed_title;
+        const std::string_view body = question ? words.notification_question_body : finished ?
+            words.notification_finished_body : words.notification_failed_body;
+        std::string name = n.ai;
+        if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+        Notice notice;
+        notice.session = n.session;
+        notice.ai = n.ai;
+        notice.title = uiFormat(title, {{"ai", name}});
+        notice.body = n.text.empty() ? uiFormat(body, {{"ai", name}}) : n.text;
+        notify(notice);
+    }
+}
+
+bool FrameHost::showSession(sync::SessionId session) {
+    if (session == 0 || model == nullptr) return false;
+    for (std::size_t i = 0; i < model->tab_count(); ++i) {
+        const Tab& tab = model->tab(i);
+        if (tab.kind == TabKind::AI && mirror.session(tab.id) == session) {
+            model->select_tab(i);
+            return true;
+        }
+    }
+    return false;
 }
 
 void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAppDisplay& display) {

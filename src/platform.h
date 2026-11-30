@@ -11,8 +11,10 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "build_parts.h"
 #include "pr/surface.h"
@@ -63,6 +65,20 @@ void returnOverlayFocus(const PrSurface& surface, bool giveBack);
 #endif
 
 bool coverScreen(const PrSurface& surface);
+
+// macOS system notifications (UserNotifications), for the sessions that need the person (frame_host.h FrameHost::notify,
+// docs/ui-configuration.md "Attention"). notificationsStart, once at launch: the delegate that takes a click, and
+// `wake`, called on any thread when one arrives. postNotification shows one for `session` (replacing that session's
+// earlier one); the first post asks the person's permission, once, and a refusal is said once on stderr.
+// withdrawNotification takes a session's away (its mark was read on some window). takeNotificationClicks: the sessions
+// whose notification the person clicked since the last call, oldest first. Nothing happens in a process with no bundle
+// identifier (a test binary), which the notification centre refuses.
+#if NEXUS_MACOS
+void notificationsStart(std::function<void()> wake);
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body);
+void withdrawNotification(std::uint64_t session);
+std::vector<std::uint64_t> takeNotificationClicks();
+#endif
 
 #if !NEXUS_PROCESSES
 // Whether the UIKit view behind `surface` is laid out in a regular horizontal size class (an iPad's full screen, or a

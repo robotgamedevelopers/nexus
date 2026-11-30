@@ -45,7 +45,7 @@ codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had, bool 
             (!tables || (codec::tableText((*had)->text) && codec::tableText(e.text)))) {
         offset = (*had)->text.size();
     }
-    return codec::EntryChange{e.kind, e.closed, offset, e.text.substr(offset), e.accountEmailEnd};
+    return codec::EntryChange{e.kind, e.closed, offset, e.text.substr(offset), e.accountEmailEnd, e.detailStart};
 }
 
 // One changed session: what it is, its activity, its first index, the index k of the first entry `a` does not hold as
@@ -58,6 +58,7 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     c.activity = b.activity;
     c.activeAgents = b.activeAgents;
     if (tables) c.busSenders = b.busSenders;
+    if (tables) c.attention = b.attention;
     c.first = b.first;
     std::uint64_t k = b.first;
     while (k < b.total()) {
@@ -89,6 +90,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
     t->activity = c.activity;
     t->activeAgents = c.activeAgents;
     t->busSenders = std::move(c.busSenders);
+    t->attention = std::move(c.attention);
     t->first = c.first;
     const std::uint64_t k = c.keepFrom;
     const std::uint64_t count = c.entries.size();
@@ -123,7 +125,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
             }
             text = (*had)->text + text;
         }
-        t->entries.push_back(std::make_shared<const SessionEntry>(SessionEntry{e.kind, std::move(text), e.closed, e.accountEmailEnd}));
+        t->entries.push_back(std::make_shared<const SessionEntry>(SessionEntry{e.kind, std::move(text), e.closed, e.accountEmailEnd, e.detailStart}));
         ++i;
     }
     if (!c.queueChanged) {
@@ -180,7 +182,8 @@ void Sessions::setOffers(std::vector<SignInOffer> offers) {
 
 bool SessionView::operator==(const SessionView& x) const {
     if (id != x.id || !(info == x.info) || activity != x.activity || activeAgents != x.activeAgents || first != x.first ||
-            entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders) {
+            entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders ||
+            !(attention == x.attention)) {
         return false;
     }
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -308,6 +311,7 @@ std::string Sessions::diff_from(const Sessions& existing) const {
         change.nextAction = nextAction_;
     }
     change.dashboards = dashboards_;    // whole in every diff; the tables carry them (format 4 on), the legacy codecs do not
+    change.viewing = viewing_;          // likewise
     return tables ? codec::writeTables(change, format_) : codec::writeLegacy(change, format_);
 }
 
@@ -371,11 +375,12 @@ void Sessions::apply_string(const std::string& diff) {
     setOffers(std::move(change.offers));
     nextAction_ = change.nextAction;
     dashboards_ = std::move(change.dashboards);
+    viewing_ = change.viewing;
     unknown_ = unknown;
 }
 
 bool Sessions::operator==(const Sessions& x) const {
-    if (nextAction_ != x.nextAction_ || dashboards_ != x.dashboards_) return false;
+    if (nextAction_ != x.nextAction_ || dashboards_ != x.dashboards_ || viewing_ != x.viewing_) return false;
     if (requests_ != x.requests_ && *requests_ != *x.requests_) {
         return false;
     }
@@ -410,6 +415,7 @@ std::string stateFile(const Sessions& state) {
     Sessions kept = state;
     kept.setOffers({});
     kept.setNextAction(0);
+    kept.setViewing(0);
     return kStateFileTag + std::to_string(state.format()) + "\n" + kept.init_diff();
 }
 

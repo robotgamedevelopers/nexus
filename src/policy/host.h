@@ -39,6 +39,12 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
 std::string noticeText(Host& host, const std::string& path, const std::string& kind,
     const std::map<std::string, std::string>& fields);
 
+// How long a turn runs before its end wants the person (sync/attention.h): the server policy's
+// decide("long_turn_seconds"), config.json attention.long_turn_seconds. 0 turns it off; a policy that fails or answers
+// anything but a whole number from 0 to one day reads kDefaultLongTurnSeconds.
+constexpr int kDefaultLongTurnSeconds = 120;
+int longTurnSeconds(Host& host, const std::string& path);
+
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high);
 // Returns an empty string when the bundle disables the fallback or returns an invalid model.
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,

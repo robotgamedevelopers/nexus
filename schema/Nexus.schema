@@ -46,6 +46,35 @@ enum Activity
     Working
 }
 
+// Whether a session wants the person (sync/attention.h, models/Attention.tla): Unread, its AI posted while no window
+// viewed it; NeedsYou, its turn ended with a question to the person, a long turn finished, or its AI hit an error,
+// while no window viewed it. Absent or unknown reads None, no mark. The server alone sets and clears it.
+enum Attention
+{
+    Unread,
+    NeedsYou
+}
+
+// Why a session wants the person: what a window's notification says. Absent or unknown reads None.
+enum AttentionReason
+{
+    Posted,
+    Question,
+    Finished,
+    Failed
+}
+
+// A session's mark (sync/attention.h AttentionMark): its level and reason, the number of the event that set it (from
+// 1, never reused in one server's run, so that a window notifies once per event), and a short excerpt of what the
+// AI said (the question, or the error's plain sentence), at most 200 bytes.
+table AttentionMark
+{
+    level  Attention
+    reason AttentionReason
+    seq    uint64
+    text   *string
+}
+
 // What a session is (sync::SessionInfo, store::Info): its AI, harness, account, model and effort, and which of
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
 // AI's default.
@@ -76,6 +105,7 @@ table EntryChange
     offset uint64
     tail   *string
     account_email_end uint32
+    detail_start uint32
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing
@@ -97,6 +127,7 @@ table SessionChange
     bus_senders_known bool
     bus_senders   []string
     primary_account *AccountChoice
+    attention     AttentionMark
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file
@@ -176,6 +207,7 @@ table SessionsDiff
     signins       []SignInOffer
     next_action   uint64
     dashboards    []Dashboard
+    viewing       uint64
 }
 
 // ---- The actions, window to server (src/sync/actions.h) ----
@@ -204,7 +236,8 @@ enum ActionKind
     SignOut,
     ResolveLimit,
     SignInCancel,
-    SignInCode
+    SignInCode,
+    View
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,
@@ -242,6 +275,7 @@ table StoreEntry
     closed bool
     text   *string
     account_email_end uint32
+    detail_start uint32
 }
 
 // A session's driver as the server keeps it across restarts: the next turn number, the turn open (0: none), the last

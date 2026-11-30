@@ -66,7 +66,53 @@ inline const char * EnumName( Activity value )
     }
 }
 
-// enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 23] (SPEC §4.2)
+// enum Attention — None = 0 implicit, variants dense from 1, wire range [0, 2] (SPEC §4.2)
+enum class Attention : uint8_t
+{
+    None = 0,
+    Unread = 1,
+    NeedsYou = 2,
+    Max = 2, // the exported extent (SPEC §4.2)
+};
+
+// EnumName: debug/log name for any Attention value, out-of-set included
+inline const char * EnumName( Attention value )
+{
+    switch ( value )
+    {
+        case Attention::None: return "None";
+        case Attention::Unread: return "Unread";
+        case Attention::NeedsYou: return "NeedsYou";
+        default: return "???";
+    }
+}
+
+// enum AttentionReason — None = 0 implicit, variants dense from 1, wire range [0, 4] (SPEC §4.2)
+enum class AttentionReason : uint8_t
+{
+    None = 0,
+    Posted = 1,
+    Question = 2,
+    Finished = 3,
+    Failed = 4,
+    Max = 4, // the exported extent (SPEC §4.2)
+};
+
+// EnumName: debug/log name for any AttentionReason value, out-of-set included
+inline const char * EnumName( AttentionReason value )
+{
+    switch ( value )
+    {
+        case AttentionReason::None: return "None";
+        case AttentionReason::Posted: return "Posted";
+        case AttentionReason::Question: return "Question";
+        case AttentionReason::Finished: return "Finished";
+        case AttentionReason::Failed: return "Failed";
+        default: return "???";
+    }
+}
+
+// enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 24] (SPEC §4.2)
 enum class ActionKind : uint8_t
 {
     None = 0,
@@ -93,7 +139,8 @@ enum class ActionKind : uint8_t
     ResolveLimit = 21,
     SignInCancel = 22,
     SignInCode = 23,
-    Max = 23, // the exported extent (SPEC §4.2)
+    View = 24,
+    Max = 24, // the exported extent (SPEC §4.2)
 };
 
 // EnumName: debug/log name for any ActionKind value, out-of-set included
@@ -125,6 +172,7 @@ inline const char * EnumName( ActionKind value )
         case ActionKind::ResolveLimit: return "ResolveLimit";
         case ActionKind::SignInCancel: return "SignInCancel";
         case ActionKind::SignInCode: return "SignInCode";
+        case ActionKind::View: return "View";
         default: return "???";
     }
 }

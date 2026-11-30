@@ -740,7 +740,90 @@ void cutActionsAreShown() {
 
 } // namespace
 
+// Attention (sync/attention.h): the window reports the session it views (its selected AI tab while the person can see
+// it, else none) once per change, mends a server that forgot it once, posts a notification for a "needs you" mark the
+// person is not looking at (and never for the first state's old marks or the session in view), withdraws it when the
+// mark is read anywhere, and a click on it selects that AI's tab.
+void attentionReportsViewsAndNotifies() {
+    Window w("ada");
+    bool looking = false;
+    std::vector<FrameHost::Notice> posted;
+    std::vector<sync::SessionId> withdrawn;
+    w.host.attending = [&] { return looking; };
+    w.host.notify = [&](const FrameHost::Notice& n) { posted.push_back(n); };
+    w.host.withdrawNotice = [&](sync::SessionId s) { withdrawn.push_back(s); };
+    sync::AttentionMark adaMark, boMark;
+    sync::SessionId believed = 0;
+    auto publish = [&] {
+        auto ada = std::make_shared<sync::SessionView>();
+        ada->id = 11;
+        ada->info.aiName = "ada";
+        ada->attention = adaMark;
+        auto bo = std::make_shared<sync::SessionView>();
+        bo->id = 12;
+        bo->info.aiName = "bo";
+        bo->attention = boMark;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({ada, bo});
+        w.link.state.sessions.setAIs({{"ada"}, {"bo"}});
+        w.link.state.sessions.setViewing(believed);
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);     // every action applied
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto views = [&] {
+        std::vector<sync::SessionId> out;
+        for (const auto& a : w.link.sent) if (a.kind == sync::ActionKind::View) out.push_back(a.session);
+        return out;
+    };
+    boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 5, "Old question?"};
+    publish();
+    // Hidden: it views nothing, and says nothing; the first state's mark is from before and posts nothing.
+    CHECK(views().empty() && posted.empty());
+    CHECK(w.model.tab(w.model.active()).name == "ada");
+    // Shown: it views ada's session, once.
+    looking = true;
+    w.host.stepAttention(1000);
+    w.host.stepAttention(1001);
+    CHECK((views() == std::vector<sync::SessionId>{11}));
+    believed = 11;
+    publish();
+    CHECK(views().size() == 1);
+    // bo asks something new: posted, in the policy's words, with bo's own question as its body.
+    boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 6, "Which fix should I land?"};
+    publish();
+    CHECK(posted.size() == 1 && posted[0].session == 12 && posted[0].title == "Bo has a question" &&
+          posted[0].body == "Which fix should I land?");
+    // A mark on the session in view posts nothing (the server would not set one; a state in flight may).
+    adaMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Finished, 7, ""};
+    publish();
+    CHECK(posted.size() == 1);
+    adaMark = {};
+    // Read on another window: bo's mark clears, and its notification is withdrawn.
+    boMark = {};
+    publish();
+    CHECK((withdrawn == std::vector<sync::SessionId>{12}));
+    // The server restarted: it believes nothing, having applied everything: mended once.
+    believed = 0;
+    publish();
+    publish();
+    CHECK((views() == std::vector<sync::SessionId>{11, 11}));
+    believed = 11;
+    publish();
+    // A click on a notification of bo's: bo's tab, and the window views it.
+    CHECK(w.host.showSession(12));
+    CHECK(w.model.tab(w.model.active()).name == "bo");
+    w.host.stepAttention(2000);
+    CHECK(views().back() == 12);
+    CHECK(!w.host.showSession(99));
+    // Hidden again: it views nothing.
+    looking = false;
+    w.host.stepAttention(3000);
+    CHECK(views().back() == 0);
+}
+
 int main() {
+    attentionReportsViewsAndNotifies();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();
     cutActionsAreShown();

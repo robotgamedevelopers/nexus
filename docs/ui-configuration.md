@@ -207,6 +207,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `cursor_lost_lightness` | `0.42` |
 | `cursor_lost_chroma` | `0` |
 | `cursor_lost_hue` | `0` |
+| `tab_mark_size` | `7` |
+| `tab_mark_gap` | `6` |
+| `notification_interval_seconds` | `60` |
 
 ## ui_colors
 
@@ -219,6 +222,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `control_muted_ink` | `"#9e9e9e"` |
 | `control_faint_ink` | `"#8c8c8c"` |
 | `clock_ink` | `"#f3f3f3"` |
+| `unread_mark` | `"#86c5ff"` |
+| `needs_mark` | `"#ffa94d"` |
 
 ## ui_keys
 
@@ -239,6 +244,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `foreground_priority` | `true` |
 | `notch_aware` | `true` |
 | `performance_recording` | `true` |
+| `notifications` | `true` |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `hide_on_blur` | `true` |
@@ -318,6 +324,33 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_empty` | `"No files could be read from the clipboard."` |
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
+| `show_details` | `"Details"` |
+| `hide_details` | `"Hide details"` |
+| `notification_question_title` | `"{ai} has a question"` |
+| `notification_finished_title` | `"{ai} finished"` |
+| `notification_failed_title` | `"{ai} needs you"` |
+| `notification_question_body` | `"{ai} asked you something."` |
+| `notification_finished_body` | `"{ai} finished a long turn."` |
+| `notification_failed_body` | `"{ai} ran into a problem."` |
+
+## Attention: tab marks and notifications
+
+The server decides which sessions want the person (`src/sync/attention.h`, `models/Attention.tla`) and every window
+shows the same marks: a small dot after an AI tab's name, `ui_colors.unread_mark` when the AI posted while no window
+viewed it, `ui_colors.needs_mark` when its turn ended with a question to the person, a long turn finished (the server
+policy's `attention.long_turn_seconds`, 120 by default, 0 for never) or it hit an error. Viewing the tab (it is selected
+in a shown window that has the keyboard) clears the mark on every window. `ui_style.tab_mark_size` and `tab_mark_gap`
+size and space the dot.
+
+On macOS a "needs you" mark also posts a system notification when the window is hidden, lacks the keyboard, or shows
+another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. `ui_flags.notifications`
+turns them off; the top-level `notification_quiet_ais` (a list of AI names) turns them off per AI; each AI gets at most one
+in `ui_style.notification_interval_seconds`. The title is `ui_text.notification_<reason>_title` and the body the AI's
+own last line (its question, or the error's plain sentence), or `notification_<reason>_body` when it has none; reasons
+are `question`, `finished` and `failed`, and `{ai}` is the AI's name.
+
+A driver's error shows in the transcript as one plain sentence (the server policy's `driver_messages`,
+`docs/policy.md`), with `ui_text.show_details` under it; clicking it shows the technical text, and `hide_details` hides it.
 
 
 ## Rolling performance capture

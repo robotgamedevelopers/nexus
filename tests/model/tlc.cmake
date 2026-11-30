@@ -69,6 +69,8 @@
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down
 #   GO          with TSWALK: a go command, 1.21 or newer
+#   ATTENTIONWALK optional, in place of WALK: tests/model's attention_trace; it is run first and writes
+#               AttentionTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of local, nomend, postviewed
 #   IMAGEWALK   optional, in place of WALK: tests/model's reply_images_walk; it is run first and writes
 #               ReplyImagesTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of recheck, cap, retry
 #   NOCHECK_DEADLOCK  optional: ON passes -deadlock (TLC then does not report deadlock)
@@ -495,6 +497,18 @@ elseif(DEFINED SERVICEWALK)
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "managed service trace failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED ATTENTIONWALK AND NOT "${ATTENTIONWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}" "${WORK}/AttentionTraceData.tla")
+    if(FAULTY STREQUAL "local" OR FAULTY STREQUAL "nomend" OR FAULTY STREQUAL "postviewed")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not local, nomend or postviewed")
+    endif()
+    execute_process(COMMAND "${ATTENTIONWALK}" ${walk_args}
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "attention_trace failed (${walk_rc}): ${walk_out}")
     endif()
 elseif(DEFINED IMAGEWALK AND NOT "${IMAGEWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}" "${WORK}/ReplyImagesTraceData.tla")

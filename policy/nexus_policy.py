@@ -231,8 +231,10 @@ def cli():
         cause = "Nexus driver policy: " + " ".join(str(error).splitlines())[:500]
         if args.command in ("driver", "ai-driver", "primary-driver"):
             harness = getattr(args, "harness", "claude")
-            print(json.dumps({"kind": "hello", "protocol": 1, "harness": harness,
-                              "features": ["limit"] if harness == "claude" else []}))
+            # A stand-in hello, so that the error after it is read: this launcher runs nothing, so it keeps to any
+            # limit, and says so. A hello without "limit" had the server refuse a limited AI for the limit and
+            # never read the real cause below (src/server/supervisor.cpp limitRefusal_).
+            print(json.dumps({"kind": "hello", "protocol": 1, "harness": harness, "features": ["limit"]}))
             fix = ("Check the primary driver command in the server configuration and retry." if args.command == "primary-driver"
                    else "Check the server profile with nexus_policy check and retry.")
             print(json.dumps({"kind": "error", "code": "other", "cause": cause, "fix": fix}))

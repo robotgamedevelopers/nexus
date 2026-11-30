@@ -341,7 +341,7 @@ void roundtripActions() {
     }
     CHECK(d->start == 9);
     const int kinds = static_cast<int>(ActionKind::Max);
-    CHECK(kinds == 23);     // through SignOut (20), ResolveLimit (21), SignInCancel (22) and SignInCode (23)
+    CHECK(kinds == 24);     // through SignOut (20), ResolveLimit (21), SignInCancel (22), SignInCode (23) and View (24)
     CHECK(d->actions.size() == kinds);
     for (int32_t i = 0; i < d->actions.size(); ++i) {
         const int k = i + 1;

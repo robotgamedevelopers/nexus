@@ -67,10 +67,14 @@ enum class ActionKind : std::uint8_t {
     // reads it as Unknown and counts it; nothing of it is kept. (On the wire each kind rides under its name, so the
     // number here is this build's alone.)
     SignInCode = 23,
+    // The window views session `session` (0: none): its selected AI tab while the window is shown and has the keyboard
+    // (sync/attention.h). The server holds it per window, clears that session's attention mark, and tells the window
+    // what it holds (Sessions::viewing). A server from before it reads it as Unknown and counts it.
+    View = 24,
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::SignInCode;
+constexpr ActionKind kLastActionKind = ActionKind::View;
 
 struct Action {
     std::uint64_t num = 0;  // its place in the list, from 1, never reused

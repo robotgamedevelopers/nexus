@@ -229,7 +229,9 @@ private:
     bool run(sync::SessionId id, Output out, Millis now, bool committed, bool* changed = nullptr);
     Supervisor& pending(sync::SessionId id, const ResolvedDriver& driver, Millis now);
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal);
-    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup) const;
+    // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
+    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
     bool commit(sync::SessionId id, const Output& out, bool* changed = nullptr);

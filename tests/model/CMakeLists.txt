@@ -64,6 +64,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(strip_walk PRIVATE ${warnings})
 
     # The account menu's gesture (src/account_menu.h), for AccountMenuTrace.tla.
+    # Attention's walk (src/sync/attention.h), for AttentionTrace.tla.
+    add_executable(attention_trace attention_trace.cpp)
+    target_link_libraries(attention_trace PRIVATE nexus_sync)
+    target_compile_options(attention_trace PRIVATE ${warnings})
+    add_dependencies(model_checks attention_trace)
+
     add_executable(enrollment_cancel_trace enrollment_cancel_trace.cpp)
     target_link_libraries(enrollment_cancel_trace PRIVATE nexus_sync)
     target_compile_options(enrollment_cancel_trace PRIVATE ${warnings})
@@ -153,7 +159,7 @@ function(tlc_test name module cfg expect)
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
-        IMAGEWALK)
+        IMAGEWALK ATTENTIONWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
@@ -228,6 +234,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DSERVICEWALK=$<TARGET_FILE:service_process_functional>)
     elseif(T_PICKERTRACE)
         list(APPEND defs -DPICKERWALK=$<TARGET_FILE:account_picker_trace>)
+    elseif(T_ATTENTIONWALK)
+        list(APPEND defs -DATTENTIONWALK=$<TARGET_FILE:attention_trace> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_IMAGEWALK)
         list(APPEND defs -DIMAGEWALK=$<TARGET_FILE:reply_images_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PLUGINTRACE)
@@ -806,6 +814,21 @@ tlc_test(tlc_login_preparation_trace LoginPreparationTrace LoginPreparationTrace
 foreach(fault ack receipt)
     tlc_test(tlc_login_preparation_${fault} LoginPreparationTrace LoginPreparationTrace.cfg invariant
              PROPERTY Matches LOGINPREPTRACE FAULTY ${fault})
+endforeach()
+
+# Attention marks (src/sync/attention.h, models/Attention.tla): the spec, its reversed witnesses (a window's local clear,
+# an event that marks a viewed session, no report on a new link), the code's walks on several seeds checked against it,
+# and the walks of the broken code rejected.
+tlc_test(tlc_attention_spec Attention Attention.cfg pass WORKERS 4)
+tlc_test(tlc_attention_local Attention witnesses/WAttentionLocal.cfg liveness)
+tlc_test(tlc_attention_postviewed Attention witnesses/WAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked)
+tlc_test(tlc_attention_nomend Attention witnesses/WAttentionNoMend.cfg invariant PROPERTY Agreed)
+foreach(seed 1 2 3 4 5)
+    tlc_test(tlc_attention_trace_${seed} AttentionTrace AttentionTrace.cfg pass ATTENTIONWALK SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault local nomend postviewed)
+    tlc_test(tlc_attention_trace_faulty_${fault} AttentionTrace AttentionTrace.cfg invariant PROPERTY Matches
+             ATTENTIONWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
 tlc_test(tlc_enrollment_cancel_spec EnrollmentCancel EnrollmentCancel.cfg pass)

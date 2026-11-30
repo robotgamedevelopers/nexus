@@ -30,6 +30,12 @@ table ActionsDiff
     field start id=0xee5d97ad45ad251f kind=9
     field actions id=0xaab8aab6b2814644 kind=14 elem=13 type=Action array=unbounded
 
+table AttentionMark
+    field level id=0xe8ddc90a9d7c709d kind=7 enum=Attention
+    field reason id=0x65e8d7f3474f2639 kind=7 enum=AttentionReason
+    field seq id=0x823b8a195ce2133c kind=9
+    field text id=0xfa04f4ef1995407e kind=17 type=string
+
 table ClientCounter
     field client id=0xc47ea73e7986f3de kind=17 type=string
     field applied id=0x8bf75481a1d237ca kind=9
@@ -52,6 +58,7 @@ table EntryChange
     field offset id=0x0268b0f8129435ca kind=9
     field tail id=0xd94c56ef0798d723 kind=17 type=string
     field account_email_end id=0xb2ac393f2277c4d1 kind=8
+    field detail_start id=0x432e562ffcfc6443 kind=8
 
 table Friend name=AI
     field name id=0xc4bcadba8e631b86 kind=17 type=string
@@ -90,6 +97,7 @@ table SessionChange
     field bus_senders_known id=0x3cd29b5c25941ab8 kind=1
     field bus_senders id=0xcb68e7f0012df3cc kind=14 elem=12 type=SessionChangeBusSendersText array=unbounded
     field primary_account id=0x8fd6d804ece1e65d kind=17 type=AccountChoice
+    field attention id=0xbe5506cb0bb8f779 kind=13 type=AttentionMark
 
 table SessionInfo
     field ai_name id=0x2bcee2fac7bb6eb5 kind=17 type=string was=friend_name
@@ -116,6 +124,7 @@ table SessionsDiff
     field signins id=0x5fbecccd50c74838 kind=14 elem=13 type=SignInOffer array=unbounded
     field next_action id=0xd6bdffc29f42fe4f kind=9
     field dashboards id=0xff5b1282501e1438 kind=14 elem=13 type=Dashboard array=unbounded
+    field viewing id=0x067353acac87ac30 kind=9
 
 table SignInOffer
     field id id=0x08b72e07b55c3ac0 kind=9
@@ -137,6 +146,7 @@ table StoreEntry
     field closed id=0x85530f5090e836c5 kind=1
     field text id=0xfa04f4ef1995407e kind=17 type=string
     field account_email_end id=0xb2ac393f2277c4d1 kind=8
+    field detail_start id=0x432e562ffcfc6443 kind=8
 
 table StoreSession
     field id id=0x08b72e07b55c3ac0 kind=9
@@ -172,12 +182,23 @@ enum ActionKind
     variant ResolveLimit id=0x0610706c3ede743e
     variant SignInCancel id=0xcfdd8cdcbd2e9d1d
     variant SignInCode id=0x40a17ec4a8d3cb42
+    variant View id=0x7f59f507e02a2f38
 
 enum Activity
     variant Idle id=0xc92905d14a9421f3
     variant Busy id=0x2a02d2a7e41d6700
     variant Down id=0x032c13736048bf35
     variant Working id=0x2e0c68be1fa79ae8
+
+enum Attention
+    variant Unread id=0x40044a467a880f82
+    variant NeedsYou id=0x3ba580127a46c375
+
+enum AttentionReason
+    variant Posted id=0xecccf3955adb5826
+    variant Question id=0xb4f593d4c6b311a5
+    variant Finished id=0xbb99d4ec27fbb263
+    variant Failed id=0xbf9c5c5a8e5efad4
 
 enum EntryKind
     variant Person id=0x40d76f1f51639ec0
@@ -243,4 +264,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-11-29 (UTC) — merge of main 0.2.5 and the Studio branch: SignInOffer.cancel_supported, SignInCancel and the session goals beside the pasted sign-in code
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-11-29 (UTC) — attention marks, entry detail start, the window viewing report
 - no compatibility-affecting edits; the wire absorbs the rest

@@ -271,7 +271,7 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/legacy_codec.cpp src/sync/tables_codec.cpp src/sync/tables_actions.cpp
     src/sync/hub.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp
-    src/sync/signin.cpp src/sync/redial.cpp src/sync/dashboards.cpp)
+    src/sync/signin.cpp src/sync/redial.cpp src/sync/dashboards.cpp src/sync/attention.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -304,7 +304,8 @@ if(NEXUS_SERVER_PARTS)
     # The driver supervisor (src/server/supervisor.h): what nexus-server does with one session's driver, as a pure
     # state machine; the drivers file (src/server/driver_table.h); and the server's home and config
     # (src/server/home.h). No OS, no time, no processes.
-    add_library(nexus_supervisor STATIC src/server/supervisor.cpp src/server/driver_table.cpp src/server/home.cpp)
+    add_library(nexus_supervisor STATIC src/server/supervisor.cpp src/server/driver_table.cpp src/server/home.cpp
+        src/server/driver_messages.cpp)
     target_include_directories(nexus_supervisor PUBLIC src)
     target_compile_options(nexus_supervisor PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervisor PUBLIC nexus_sync nexus_driver nexus_config)
@@ -595,7 +596,9 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
         include(cmake/client_module.cmake)
         set_source_files_properties(src/platform_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_source_files_properties(src/lock_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-        target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication")
+        # UserNotifications: the system notifications of the sessions that need the person (platform.h).
+        target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication"
+            "-framework UserNotifications")
         # The app's name is nexus: the bundle's name and display name (cmake/Info.plist.in, CMake's
         # template with CFBundleDisplayName added), the executable (the process's name in Activity Monitor and the app
         # menu's About, Hide and Quit) and the window's title (main.cpp).

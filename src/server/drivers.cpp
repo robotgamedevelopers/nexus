@@ -19,6 +19,7 @@
 #include <memory>
 #include <sstream>
 
+#include "server/driver_messages.h"
 #include "server/home.h"
 
 extern char** environ;
@@ -972,18 +973,44 @@ pid_t Drivers::pid(sync::SessionId id) const {
 
 // An output as the changes of one step of the store: the prompts it took from the queue's head, its entries, and the
 // supervisor's durable state when it changed.
-std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Supervisor& sup) const {
+std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Supervisor& sup, sync::SessionId id) const {
     std::vector<sync::SessionChange> changes;
     for (std::size_t i = 0; i < out.taken; ++i) {
         changes.push_back(sync::takeQueued());
     }
     for (const Effect& e : out.effects) {
-        changes.push_back(sync::SessionChange{entry(entryKind(e.what), e.text), {}});
+        sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
+        changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text), {}});
     }
     if (out.durable) {
         changes.push_back(sync::SessionChange{nullptr, {}, sup.state()});
     }
     return changes;
+}
+
+// A failure told in plain words (server/driver_messages.h): the policy's sentence for its message id, naming the AI and
+// its harness, then a blank line and the technical text, which the window shows one click away (detailStart). Null,
+// and the text goes as it is, when the session is not held or the policy gives nothing usable.
+sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr || hub_ == nullptr) return nullptr;
+    const std::string_view messageId = driverMessageId(e.problemCode, e.problemCause);
+    const std::string plain = hub_->policyNotice("driver_error", {
+        {"id", std::string(messageId)},
+        {"ai", stored->info.aiName},
+        {"harness", harnessName(stored->info.harness)},
+        {"harness_id", stored->info.harness},
+        {"cause", causeInWords(e.problemCause)},
+    });
+    const std::size_t limit = hub_->limits().text;
+    if (plain.empty() || plain.rfind("Notice policy", 0) == 0 || plain.size() + 2 + e.text.size() > limit) {
+        return nullptr;
+    }
+    auto made = std::make_shared<sync::SessionEntry>();
+    made->kind = EntryKind::Notice;
+    made->text = plain + "\n\n" + e.text;
+    made->detailStart = static_cast<std::uint32_t>(plain.size() + 2);
+    return made;
 }
 
 // The AI's text still growing, as the session's open entry, and what the AI is doing (the window's state
@@ -996,7 +1023,7 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
 
 // The step's effects and durable state, in one step of the store.
 bool Drivers::commit(sync::SessionId id, const Output& out, bool* changed) {
-    const std::vector<sync::SessionChange> changes = this->changes(out, slots_.at(id).sup);
+    const std::vector<sync::SessionChange> changes = this->changes(out, slots_.at(id).sup, id);
     if (changes.empty()) {
         return true;
     }

@@ -13,6 +13,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -333,6 +335,12 @@ struct View {
     std::function<std::string(std::size_t id)> goal;
     std::function<void()> cancelGoal;
     std::function<unsigned(std::size_t)> activeAgents;
+    // With a server: an AI tab's (by Tab::id) attention mark, the server's (sync/attention.h): 0 none, 1 unread, 2 needs
+    // you; a dot after the tab's name in ui_colors.unread_mark or needs_mark. Unset: none.
+    std::function<int(std::size_t id)> tabMark;
+    // The notices whose technical detail shows (by Tab::id and transcript index): a click on a notice's
+    // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
+    std::set<std::pair<std::size_t, std::size_t>> openDetails;
     std::string choiceKind, choiceValue;
     std::size_t choiceTab = SIZE_MAX;
     unsigned scannerCount = 1;

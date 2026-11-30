@@ -243,6 +243,17 @@ std::string noticeText(Host& host, const std::string& path, const std::string& k
     return std::string(text.data, text.size);
 }
 
+int longTurnSeconds(Host& host, const std::string& path) {
+    std::string why;
+    const auto answer = host.decide(path, "long_turn_seconds", "{}", why);
+    int seconds = 0;
+    const auto end = answer.data() + answer.size();
+    const auto parsed = std::from_chars(answer.data(), end, seconds);
+    if (!why.empty() || parsed.ec != std::errc() || parsed.ptr != end || seconds < 0 || seconds > 86400)
+        return kDefaultLongTurnSeconds;
+    return seconds;
+}
+
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high) {
     const auto context = "{\"current\":" + std::to_string(current) + ",\"delta\":" + std::to_string(delta) +
         ",\"min\":" + std::to_string(low) + ",\"max\":" + std::to_string(high) + "}";

@@ -1,0 +1,228 @@
+// Unit tests of driver errors in plain words (src/server/driver_messages.h): every error string the drivers emit, read
+// from their sources (drivers/rpc/nexus_rpc, drivers/claude/src, policy), and every report of the server's own about a
+// driver that failed (src/server/supervisor.cpp), maps to a message id other than "unrecognized"; the shipped server
+// policy words every id; and the words name the AI and its harness. Reads files of this checkout, and runs nothing.
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "server/driver_messages.h"
+#include "sync/hub.h"
+
+namespace {
+
+using namespace nexus;
+using namespace nexus::server;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+std::string read(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::stringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+struct Emitted {
+    std::string where;
+    std::string code;
+    std::string cause;
+};
+
+// The error strings a driver's source emits, with their codes where the source says them.
+std::vector<Emitted> emitted() {
+    const std::filesystem::path root = NEXUS_SOURCE_DIR;
+    std::vector<Emitted> out;
+    const auto scan = [&](const std::filesystem::path& file, const std::regex& re, auto code) {
+        const std::string text = read(file);
+        for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) {
+            out.push_back({file.filename().string(), code(*it), (*it)[2].str()});
+        }
+    };
+    // Python (the RPC drivers and the launcher): Failure("...", "code") with harness its default, error("code", "...").
+    const std::regex failure(R"re(Failure\(\s*()f?"((?:[^"\\]|\\.)*)"(?:\s*,\s*"([a-z-]+)")?)re");
+    const std::regex error(R"re(\berror\(\s*"([a-z-]+)",\s*f?"((?:[^"\\]|\\.)*)")re");
+    std::vector<std::filesystem::path> python;
+    for (const auto& e : std::filesystem::directory_iterator(root / "drivers/rpc/nexus_rpc")) {
+        if (e.path().extension() == ".py") python.push_back(e.path());
+    }
+    python.push_back(root / "policy/ai_identity.py");
+    for (const auto& file : python) {
+        scan(file, failure, [](const std::smatch& m) { return m[3].matched ? m[3].str() : std::string("harness"); });
+        scan(file, error, [](const std::smatch& m) { return m[1].str(); });
+    }
+    // The launcher's refusals (policy): "Nexus driver policy: " and the ValueError's words, code other.
+    const std::regex launcher(R"re(raise ValueError\(\s*()f?"((?:[^"\\]|\\.)*)")re");
+    for (const char* file : {"policy/ai_identity.py", "policy/nexus_policy.py"}) {
+        const std::string text = read(root / file);
+        for (std::sregex_iterator it(text.begin(), text.end(), launcher), end; it != end; ++it) {
+            out.push_back({file, "other", "Nexus driver policy: " + (*it)[2].str()});
+        }
+    }
+    // TypeScript (the Claude driver): the methods that emit an error, and the error objects with a cause. A string is
+    // in backticks or single quotes; each quote has its own pattern (libc++'s regex takes no back reference in a
+    // lookahead).
+    for (const auto& e : std::filesystem::directory_iterator(root / "drivers/claude/src")) {
+        if (e.path().extension() != ".ts") continue;
+        const std::string text = read(e.path());
+        for (const char* q : {"`", "'"}) {
+            const std::string lit = std::string(q) + "([^" + q + "]*)" + q;
+            const std::regex call("(refuseCredential|fail|refuse)\\(\\s*" + lit);
+            const std::regex cause("cause:\\s*" + lit);
+            const std::regex direct("this\\.error\\(\\s*" + lit + "[^;]*?'(protocol|no-credential|harness|other|"
+                                    "usage-limit|model-limit|session-not-found)'\\s*[,)]");
+            for (std::sregex_iterator it(text.begin(), text.end(), call), end; it != end; ++it) {
+                const std::string m = (*it)[1].str();
+                out.push_back({e.path().filename().string(),
+                               m == "refuseCredential" ? "no-credential" : m == "fail" ? "harness" : "protocol",
+                               (*it)[2].str()});
+            }
+            for (std::sregex_iterator it(text.begin(), text.end(), cause), end; it != end; ++it) {
+                // The object's code, when it says one before the object ends; else other.
+                const std::string after = text.substr(static_cast<std::size_t>(it->position() + it->length()), 400);
+                std::smatch c;
+                const std::string code = std::regex_search(after, c, std::regex("code:\\s*'([a-z-]+)'")) &&
+                    after.find('}') > static_cast<std::size_t>(c.position()) ? c[1].str() : std::string("other");
+                out.push_back({e.path().filename().string(), code, (*it)[1].str()});
+            }
+            for (std::sregex_iterator it(text.begin(), text.end(), direct), end; it != end; ++it) {
+                out.push_back({e.path().filename().string(), (*it)[2].str(), (*it)[1].str()});
+            }
+        }
+    }
+    return out;
+}
+
+void every_driver_string_is_mapped() {
+    const auto all = emitted();
+    // The scan finds the drivers' errors: if it found few, the sources moved and this test must follow them.
+    CHECK(all.size() >= 80);
+    for (const Emitted& e : all) {
+        const auto id = driverMessageId(e.code, e.cause);
+        if (id == kUnrecognized) {
+            std::fprintf(stderr, "unmapped driver error (%s, code %s): %s\n", e.where.c_str(), e.code.c_str(),
+                         e.cause.c_str());
+            ++failures;
+        }
+    }
+}
+
+void the_servers_reports_are_mapped() {
+    // What Supervisor says of a driver that failed (code "server"), and the held starts' last causes.
+    const std::vector<std::pair<std::string, std::string>> reports = {
+        {"server", "ada's driver did not say hello within 10 s, so it was ended. Check that \"x\" is a nexus driver "
+                   "(docs/driver-protocol.md)."},
+        {"server", "ada's driver speaks driver protocol version 2, and this nexus-server speaks 1, so it was ended."},
+        {"server", "ada's driver names \"steer\" in its hello without \"settled\", which a driver that takes steers or "
+                   "follow-ups must also name, so it was ended."},
+        {"server", "ada's driver wrote text before its hello, which breaks the driver protocol, so it was ended."},
+        {"server", "ada's driver wrote a line the server refused (bad json), so it was ended."},
+        {"server", "ada's driver closed its stdout while it ran, so it was ended."},
+        {"server", "ada's driver exited with status 1."},
+        {"server", "ada's driver was ended by signal 9 (Killed)."},
+        {"server", "ada's driver could not be started: no program is configured."},
+        {"server", "ada's harness is using an API key, and nexus uses subscription logins only, so its driver was "
+                   "ended."},
+        {"server", "nexus-server is stopping, so ada's driver was ended."},
+        {"server", "ada's driver does not support the limit to its directory (its hello lists no \"limit\" feature), "
+                   "and ada is limited, so it was ended."},
+        {"server", "ada's driver did not end the stopped turn within 10 s, so it was ended."},
+        {"starts-held", "ada's driver exited with status 1."},
+    };
+    for (const auto& [code, text] : reports) {
+        const auto id = driverMessageId(code, text);
+        if (id == kUnrecognized) {
+            std::fprintf(stderr, "unmapped server report: %s\n", text.c_str());
+            ++failures;
+        }
+    }
+}
+
+void the_ids_are_the_right_ones() {
+    // The coordinator's two live cases, and the common ones.
+    CHECK(driverMessageId("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
+          "harness_unresponsive");
+    CHECK(driverMessageId("other", "Nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
+                                   "macOS hasn't given nexus-server access to that drive or folder.") ==
+          "home_unreadable");
+    CHECK(driverMessageId("other", "Nexus driver policy: no_sandbox must be boolean") == "launcher_setup");
+    CHECK(driverMessageId("no-credential", "Codex requires a ChatGPT subscription login.") == "sign_in_needed");
+    CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
+    CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
+          == "conversation_too_long");
+    CHECK(driverMessageId("session-not-found", "The harness could not find the saved conversation.") ==
+          "conversation_not_resumed");
+    CHECK(driverMessageId("starts-held", "ada's driver did not say hello within 10 s") == "driver_keeps_failing");
+    // A held start whose last cause was the launcher's unreadable home says that, not that it kept failing.
+    CHECK(driverMessageId("starts-held", "Nexus driver policy: cy's home folder (/x) can't be read") ==
+          "home_unreadable");
+    CHECK(driverMessageId("server", "ada's driver exited with status 1.") == "driver_crashed");
+    CHECK(driverMessageId("other", "something nobody wrote yet") == kUnrecognized);
+    CHECK(causeInWords("Nexus driver policy: cy's home folder") == "Cy's home folder");
+    CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");
+}
+
+void the_policy_words_every_id() {
+    const std::string config = read(std::filesystem::path(NEXUS_SOURCE_DIR) / "policy/rules/config.json");
+    const auto block = config.find("\"driver_messages\"");
+    CHECK(block != std::string::npos);
+    const std::string words = config.substr(block, config.find("\n  }", block) - block);
+    for (const auto id : driverMessageIds()) {
+        if (words.find("\"" + std::string(id) + "\":") == std::string::npos) {
+            std::fprintf(stderr, "policy/rules/config.json driver_messages words no %.*s\n", int(id.size()), id.data());
+            ++failures;
+        }
+    }
+    // Through the shipped policy itself: the AI and the harness by name, and never a hint to turn a limit off.
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    const auto said = [&](std::string_view id, const std::string& ai, const std::string& harness,
+                          const std::string& cause = {}) {
+        return hub.policyNotice("driver_error", {{"id", std::string(id)}, {"ai", ai}, {"harness", harnessName(harness)},
+                                                 {"harness_id", harness}, {"cause", causeInWords(cause)}});
+    };
+    CHECK(said("harness_unresponsive", "ada", "codex") ==
+          "Ada's Codex stopped responding. Your next message starts it again.");
+    CHECK(said("conversation_too_long", "ada", "codex") ==
+          "Ada's Codex couldn't reload this long conversation; /clear starts a fresh one.");
+    const std::string cy = said("home_unreadable", "cy", "grok",
+        "Nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: macOS hasn't given "
+        "nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, "
+        "Privacy & Security, or move cy's home to a folder nexus-server can read.");
+    CHECK(cy.rfind("Cy's home folder (/Volumes/external/cy) can't be read: macOS hasn't given", 0) == 0);
+    CHECK(cy.find("Full Disk Access") != std::string::npos);
+    for (const auto id : driverMessageIds()) {
+        const std::string text = said(id, "ada", "claude", "a cause");
+        CHECK(!text.empty() && text.rfind("Notice policy", 0) != 0);
+        CHECK(text.find("limit\" to false") == std::string::npos && text.find("{") == std::string::npos);
+    }
+    CHECK(said("unrecognized", "ada", "claude") == "Ada's Claude reported a problem. The details have what it said.");
+}
+
+} // namespace
+
+int main() {
+    every_driver_string_is_mapped();
+    the_servers_reports_are_mapped();
+    the_ids_are_the_right_ones();
+    the_policy_words_every_id();
+    if (failures != 0) {
+        std::fprintf(stderr, "%d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("driver_messages_test: ok\n");
+    return 0;
+}

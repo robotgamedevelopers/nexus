@@ -21,7 +21,13 @@ add_executable(redial_test redial_test.cpp)
 target_link_libraries(redial_test PRIVATE nexus_sync)
 target_compile_options(redial_test PRIVATE ${warnings})
 
-add_dependencies(model_checks sync_test redial_test)
+# Attention (src/sync/attention.h): the marks, the windows' views, the view reports and the notifications, and the
+# hub's part. Logic only: the clock is an argument.
+add_executable(attention_test attention_test.cpp)
+target_link_libraries(attention_test PRIVATE nexus_sync)
+target_compile_options(attention_test PRIVATE ${warnings})
+
+add_dependencies(model_checks sync_test redial_test attention_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -66,6 +72,8 @@ add_test(NAME sync_unit COMMAND sync_test)
 set_tests_properties(sync_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_redial COMMAND redial_test)
 set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_attention COMMAND attention_test)
+set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
 
 # Reconnect.tla (models/Reconnect.tla): the spec with every property on three servers in turn, its reversed witnesses
 # (the link that never makes a session again, the one that does only when its server says it ended, a backoff that

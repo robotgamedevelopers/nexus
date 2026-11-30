@@ -144,6 +144,17 @@ def handle(event, state, config):
             if state.get("effort"):
                 reply += " · **" + _text(labels.get("effort", "Effort")) + ":** " + _code(state["effort"])
             return reply
+        if kind == "driver_error":
+            # A driver's error in plain words (src/server/driver_messages.h): the id's sentence, naming the AI and
+            # its harness. The technical text follows it in the transcript, one click away.
+            messages = config.get("driver_messages", {})
+            template = messages.get(state["id"]) or messages.get("unrecognized") or "{AI}'s {harness} reported a problem."
+            ai = state["ai"]
+            names = config.get("harness_names", {})
+            harness = names.get(state.get("harness_id", ""), state["harness"])
+            text = template.replace("{AI}", ai[:1].upper() + ai[1:]).replace("{ai}", ai)
+            text = text.replace("{harness}", harness).replace("{cause}", _text(state.get("cause", "")))
+            return text[:1].upper() + text[1:]
         if kind == "goal_stopped":
             return config.get("goal_stopped_text", "Goal stopped.")
         if kind == "goal_status":
