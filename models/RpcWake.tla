@@ -236,7 +236,7 @@ TypeOK ==
     /\ children \in 0..Cardinality(Agents) /\ sCount \in 0..Cardinality(Agents)
     /\ sOpen \in BOOLEAN /\ prompts \in 0..MaxPrompt /\ waiting \in 0..1 /\ stops \in 0..MaxStop
 
-Sends(q) == {i \in DOMAIN q : q[i].k = "send"}
+Sends(q) == {j \in DOMAIN q : q[j].k = "send"}
 DriverOpen == IF up /\ d = "turn" THEN 1 ELSE 0
 
 \* Never two turns open: the driver's open turn and the sends on their way to it number at most one, and the server
@@ -259,7 +259,7 @@ Accounted == \A a \in spawned : a \in run \/ a \in pend \/ gave[a] = 1 \/ a \in 
 \* server's count is above zero exactly while agents run.
 CountExact ==
     /\ up => children = Cardinality(run)
-    /\ (up /\ \A i \in DOMAIN dq : dq[i].k # "count") => (sCount > 0 <=> run # {})
+    /\ (up /\ \A j \in DOMAIN dq : dq[j].k # "count") => (sCount > 0 <=> run # {})
 
 \* A wake written holds results: the host it keeps reads no further until a send gives them, or a stop ends them.
 WokeHolds == d = "woke" => pend # {}
