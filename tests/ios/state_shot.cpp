@@ -70,10 +70,11 @@ nexus::sync::Sessions withAccounts(const nexus::sync::Sessions& held) {
     return out;
 }
 
-PrAppEvent pointer(PrAppEventKind kind, PrVec2 at) {
+PrAppEvent pointer(PrAppEventKind kind, PrVec2 at, int clicks = 1) {
     PrAppEvent e{};
     e.kind = kind;
     e.pointer.position = at;
+    e.pointer.clicks = clicks;
     e.pointer.primary = true;
     e.pointer.type = PrAppPointerType_Touch;
     return e;
@@ -261,7 +262,8 @@ int main(int argc, char** argv) {
             }
             const PrRect tab = prLayoutRectToPx(prLayoutNodeBounds(tree, view.menuAnchor, PrLayoutCoordinates_Viewport));
             const PrVec2 press{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
-            nexus::routeAccountMenu(view, off.ui(), pointer(PrAppEventKind_PointerDown, press));
+            // The menu opens on a double tap and hold on the tab (routeAccountMenu: clicks == 2; docs/accounts.md).
+            nexus::routeAccountMenu(view, off.ui(), pointer(PrAppEventKind_PointerDown, press, 2));
             off.frame();
             const auto& rows = view.accounts.layout.rows;
             if (rows.size() < 2) {
