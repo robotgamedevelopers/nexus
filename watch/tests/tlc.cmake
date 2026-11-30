@@ -38,7 +38,11 @@ if(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
     endif()
 endif()
 
-execute_process(COMMAND "${JAVA}" -XX:+UseParallelGC -cp "${JAR}" tlc2.TLC -workers 2 -metadir "${WORK}/states"
+# TLC writes the standard modules it reads (Sequences.tla and the rest) into java.io.tmpdir: each run its own, as
+# tests/model/tlc.cmake does, or parallel runs sharing /tmp read one another's half-written files ("File does not
+# exist: /tmp/Sequences.tla", run 46535147914).
+file(MAKE_DIRECTORY "${WORK}/tmp")
+execute_process(COMMAND "${JAVA}" -Xss16m -XX:+UseParallelGC "-Djava.io.tmpdir=${WORK}/tmp" -cp "${JAR}" tlc2.TLC -workers 2 -metadir "${WORK}/states"
                         -config "${CFG}" "${MODULE}"
                 WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE tlc_result OUTPUT_VARIABLE out ERROR_VARIABLE out)
 

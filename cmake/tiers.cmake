@@ -12,6 +12,13 @@
 # change that relinks every program (the policy runtime's archive, say) relinks only those. A tier_pr test whose
 # program would not be built by it fails the configure here; a program it starts by a path of its own and does not
 # declare fails the test itself, never skips it (.github/ctest.sh).
+#
+# test-targets.txt in the build directory: every test of this build, one line each, `<test> <target>...` (the
+# buildable targets it runs, found the same way; none after the name when it runs no program of this build). A CI job
+# that runs a selection of tests other than a tier (a model shard) builds what its tests run from it
+# (.github/build-tests.sh), never from a list of its own. target-files.txt beside it: each of those targets with the
+# file it makes (`<target> <path>`, or `-` for a target that makes no one file), so a job can hand the programs it built to
+# the jobs that run them (.github/workflows/models.yml).
 
 # The table; the planted cases (.github/tiers-selftest.sh) give their own.
 if(NOT DEFINED NEXUS_TIERS_TABLE)
@@ -33,13 +40,14 @@ function(nexus_tiers_collect dir out)
     set(${out} "${found}" PARENT_SCOPE)
 endfunction()
 
-# The buildable targets the tier_pr test <name> (registered in <dir>) runs, into <out>; fails the configure for one
-# that cmake/test_targets.cmake did not record, or whose command is a file in the build tree that no target builds.
-function(nexus_tier_pr_needs dir name out)
+# The buildable targets the test <name> (registered in <dir>) runs, into <out>; fails the configure for one that
+# cmake/test_targets.cmake did not record, whose command is a file in the build tree that no target builds, or that
+# needs a name that is not a target.
+function(nexus_test_needs dir name out)
     get_property(recorded GLOBAL PROPERTY "NEXUS_TEST_RECORDED_${name}")
     if(NOT recorded)
-        message(FATAL_ERROR "${name} is a tier_pr test registered before cmake/test_targets.cmake was included: "
-            "tier_pr_build cannot know what it runs")
+        message(FATAL_ERROR "${name} is a test registered before cmake/test_targets.cmake was included: "
+            "nothing can know what it runs")
     endif()
     get_property(command GLOBAL PROPERTY "NEXUS_TEST_COMMAND_${name}")
     get_property(needs GLOBAL PROPERTY "NEXUS_TEST_NEEDS_${name}")
@@ -50,14 +58,14 @@ function(nexus_tier_pr_needs dir name out)
     elseif(NOT command MATCHES "\\$<" AND IS_ABSOLUTE "${command}")
         cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${command}" NORMALIZE in_build)
         if(in_build)
-            message(FATAL_ERROR "${name} is a tier_pr test whose command, ${command}, is in the build tree but no "
-                "target's: tier_pr_build would not build it. Name the target (or $<TARGET_FILE:...>) instead.")
+            message(FATAL_ERROR "${name} is a test whose command, ${command}, is in the build tree but no "
+                "target's: nothing would build it for its tier or shard. Name the target (or $<TARGET_FILE:...>) instead.")
         endif()
     endif()
     set(buildable "")
     foreach(target IN LISTS needs)
         if(NOT TARGET "${target}")
-            message(FATAL_ERROR "${name} is a tier_pr test that needs ${target}, which is not a target of this build")
+            message(FATAL_ERROR "${name} is a test that needs ${target}, which is not a target of this build")
         endif()
         get_target_property(aliased "${target}" ALIASED_TARGET)
         if(aliased)
@@ -123,6 +131,8 @@ function(nexus_test_tiers)
     set(pr 0)
     set(nightly 0)
     set(pr_targets "")
+    set(test_targets "")
+    set(all_targets "")
     foreach(entry IN LISTS entries)
         string(REGEX MATCH "^[^|]*" dir "${entry}")
         string(REGEX MATCH "[^|]*$" name "${entry}")
@@ -139,11 +149,28 @@ function(nexus_test_tiers)
         endif()
         set_property(TEST "${name}" DIRECTORY "${dir}" APPEND PROPERTY LABELS "tier_${tier}")
         math(EXPR ${tier} "${${tier}} + 1")
+        nexus_test_needs("${dir}" "${name}" needs)
+        list(REMOVE_DUPLICATES needs)
+        list(JOIN needs " " needs_line)
+        string(STRIP "${name} ${needs_line}" needs_line)
+        string(APPEND test_targets "${needs_line}\n")
         if(tier STREQUAL "pr")
-            nexus_tier_pr_needs("${dir}" "${name}" needs)
             list(APPEND pr_targets ${needs})
         endif()
+        list(APPEND all_targets ${needs})
     endforeach()
+    file(WRITE "${CMAKE_BINARY_DIR}/test-targets.txt" "${test_targets}")
+    list(REMOVE_DUPLICATES all_targets)
+    set(target_files "")
+    foreach(target IN LISTS all_targets)
+        get_target_property(type "${target}" TYPE)
+        if(type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY|STATIC_LIBRARY)$")
+            string(APPEND target_files "${target} $<TARGET_FILE:${target}>\n")
+        else()
+            string(APPEND target_files "${target} -\n")
+        endif()
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-files.txt" CONTENT "${target_files}")
     list(REMOVE_DUPLICATES pr_targets)
     add_custom_target(tier_pr_build)
     if(pr_targets)

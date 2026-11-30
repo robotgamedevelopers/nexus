@@ -9,8 +9,9 @@
 # The happy path (docs/ci-tiers.md). A pull request builds each configuration once and runs its tier_pr tests: the fast
 # unit tests and one end-to-end happy path per feature (tests/tiers.txt). Every other test is tier_nightly and runs in
 # the nightly, with no time limit, as do the sanitizers, the Claude driver's conformance and token walls, the Release
-# build with LTO and the model checks. Each test has exactly one tier, and every ctest call goes through
-# .github/ctest.sh, which fails a skipped test and a selection of none.
+# build with LTO and the largest model instances. Each test has exactly one tier, and every ctest call goes through
+# .github/ctest.sh, which fails a skipped test and a selection of none. The model checks (label model: the TLA+ specs,
+# their reversed witnesses and the code's trace checks) run on every pull request too, by shard (models, below).
 # The Tailscale shim is built and its unit tests run separately on macOS and Linux (.github/workflows/tailscale.yml);
 # its functional tests and Windows run in the nightly.
 #
@@ -452,6 +453,14 @@ jobs:
             echo "::error::the generated code differs from what schema at the pin makes of the schema files: run cmake -P cmake/schema.cmake (or build the target schema_generate) and commit schema/gen, tests/wire/next/gen and tests/wire/prev/gen"
             exit 1
           fi
+
+  # The model checks: every reversed witness and trace check labelled model (the trace checks bind the code to its
+  # models), with the smaller specs, one 2-minute job per pr shard of .github/model-shards.txt on the fleet's Linux runners
+  # (.github/workflows/models.yml). The nightly runs every shard with no time limit.
+  models:
+    uses: ./.github/workflows/models.yml
+    with:
+      prime: false
 
   # The Tailscale shim built alone on macOS and Linux, with its unit tests (.github/workflows/tailscale.yml, which says
   # how its caches are kept so that only a pin change is cold; its functional tests and Windows, tailscale-windows.yml,

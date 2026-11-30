@@ -1,0 +1,166 @@
+# The model shards: every test labelled `model` (TLA+ specs, reversed witnesses and the code's trace checks), split so
+# each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows: the pack lines at
+# the end, .github/model-jobs.sh). The largest instances (label
+# model_nightly) and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
+#
+# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (every pull request and push to main, through ci.yml, and
+# the nightly) or nightly (the nightly alone); run and skip are ctest regexes (-R and -E over the model label; `-` for
+# none); node is `node` for a shard whose traces run the Claude driver under Node, `-` otherwise. The programs come
+# from models.yml's build job, which builds what the model tests run (.github/build-tests.sh). A model test no row
+# names runs in the last row, window.
+#
+# Every reversed witness and every trace check is in a pr row. The nightly rows are the large spec instances, each a
+# shard of its own: on a pull request's shared runners they ran past their TLC cap (tlc_supervisor_temporal_2 hit its
+# 80 s on amd-3, PR #350's first run), so they run in the nightly, with no time limit. Their jobs in the nightly of
+# 2026-11-29 (run 46291417413, amd-1, setup and configure included), in seconds: supervisor-1 28, supervisor-2 33,
+# supervisor-switch-1 20, supervisor-switch-2 18, supervisor-place-1 18, supervisor-place-2 19, supervisor-signin-1 28,
+# supervisor-signin-2 31, supervisor-ai-1 24, supervisor-ai-2 25, link-ensure 42, link-one-window 16, link-tabs 29,
+# link-two-windows 27, accounts 46, journal-spec 24, placement-spec 50, handover-spec 12, supervision-spec 12,
+# takeover-spec 11, claude-driver 25, claude-secrets 25, secrets-spec 13, tailscale-spec 14, tailscale-keys 17,
+# tailscale-certs 15, window-ais 18, strip-shared 42, signin-two 15, signin-gate 19, loop-pass-spec 22; and supervisor-recover, in that nightly's supervisor-rest (82 s with the rest),
+# past 100 s alone on a pull request's runner.
+# The five supervisor instances' temporal property (Settles), in two halves, each half in a shard of its own;
+# their invariants and action properties (`_rest`, seconds each) run in supervisor-rest
+# (tests/server/CMakeLists.txt says why).
+supervisor-1         nightly  ^tlc_supervisor_temporal_1$                    -    -
+supervisor-2         nightly  ^tlc_supervisor_temporal_2$                    -    -
+supervisor-switch-1  nightly  ^tlc_supervisor_switch_temporal_1$             -    -
+supervisor-switch-2  nightly  ^tlc_supervisor_switch_temporal_2$             -    -
+supervisor-place-1   nightly  ^tlc_supervisor_place_temporal_1$              -    -
+supervisor-place-2   nightly  ^tlc_supervisor_place_temporal_2$              -    -
+supervisor-signin-1  nightly  ^tlc_supervisor_signin_temporal_1$             -    -
+supervisor-signin-2  nightly  ^tlc_supervisor_signin_temporal_2$             -    -
+supervisor-ai-1      nightly  ^tlc_supervisor_ai_temporal_1$                 -    -
+supervisor-ai-2      nightly  ^tlc_supervisor_ai_temporal_2$                 -    -
+# The large recovery instance (MCSupervisorRecoverOne.cfg, CAP 900): past 100 s on a pull request's shared runner
+# (PR #350), so nightly, in a shard of its own.
+supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    -
+# The AI, limit and steering instances with their witnesses and walks (about 150 s of TLC between them).
+supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -    -
+supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
+supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering)
+link-ensure          nightly  ^tlc_link_ensure$                              -    -
+link-one-window      nightly  ^tlc_link_one_window$                          -    -
+link-tabs            nightly  ^tlc_link_tabs$                                -    -
+link-two-windows     nightly  ^tlc_link_two_windows$                         -    -
+link-rest            pr       ^tlc_link_                                     -    ^tlc_link_(ensure|one_window|tabs|two_windows)$
+accounts             nightly  ^tlc_accounts$                                 -    -
+accounts-rest        pr       ^tlc_accounts_                                 -    -
+# The journal (models/store/Journal.tla): its spec alone (49 s on four workers of an idle 16-thread bench,
+# 2026-11-26), beside the witnesses and the code's walks with their faults, so the two run at once.
+journal-spec         nightly  ^tlc_journal_spec$                             -    -
+journal              pr       ^tlc_journal                                   -    ^tlc_journal_spec$
+# The store's lock and the start-up order (models/store/StoreLock.tla): its instances, witnesses and the
+# code's walks.
+store-lock           pr       ^tlc_store_lock                                -    -
+# Placement (models/placement/Placement.tla): its two-actor instance alone (50 s on four workers), then the
+# one-actor instance, the witnesses and the code's walks with their faults (about 40 s on two cores).
+placement-spec       nightly  ^tlc_placement_spec$                           -    -
+placement-rest       pr       ^tlc_placement_                                -    ^tlc_placement_spec$
+# Handover (models/handover/Handover.tla): its temporal spec instances in a shard of their own (capped at
+# 80 s), then the witnesses and the code's walks with their faults.
+handover-spec        nightly  ^tlc_handover_(spec|cut_resume|legacy)$        -    -
+handover-agent       pr       ^tlc_handover_agent$                           -    -
+handover-agent-swap  pr       ^tlc_handover_agent_swap$                      -    -
+handover-unread      pr       ^tlc_handover_agent_unread$                    -    -
+handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy|agent|agent_swap|agent_unread)$
+# Supervision (models/supervision/Supervision.tla): its temporal spec instances in a shard of their own
+# (capped at 80 s), then the witnesses and the code's walks with their faults.
+supervision-spec     nightly  ^tlc_supervision_(spec|rollback|dual_fail)$    -    -
+supervision-rest     pr       ^tlc_supervision_                              -    ^tlc_supervision_(spec|rollback|dual_fail)$
+# Old-layout migration and store format against rollback (models/migration/Migration.tla): its instances,
+# ten witnesses and the code's walks with their nine faults (about 16 s on four cores).
+migration            pr       ^tlc_migration_                                -    -
+# End-to-end takeover composition across all five layers (models/takeover/Takeover.tla): its temporal spec
+# instances in `takeover-spec`, and its eleven witnesses plus real five-layer walks and eleven faults in
+# `takeover-rest`.
+takeover-spec        nightly  ^tlc_takeover_(spec|format_rollback)$          -    -
+takeover-rest        pr       ^tlc_takeover_                                 -    ^tlc_takeover_(spec|format_rollback)$
+# The Claude driver's turn and ask-secret instances (models/ClaudeDriver.tla), each in a shard of its own
+# with no Node setup, and its twelve witnesses and nine code traces in claude-rest (node: true).
+claude-driver        nightly  ^tlc_claude_driver$                            -    -
+claude-secrets       nightly  ^tlc_claude_driver_secrets$                    -    -
+claude-rest          pr       ^tlc_claude                                    node ^tlc_claude_driver(_secrets)?$
+witnesses            pr       ^tlc_witness                                   -    -
+# The secret dialog's instances and witnesses (models/Secrets.tla), then its code's walks against
+# SecretsTrace.tla (about 90 records each) and their faults.
+secrets-spec         nightly  ^tlc_secrets_spec$                             -    -
+secrets-rest         pr       ^tlc_secrets_                                  -    ^tlc_secrets_(spec$|trace_)
+secrets-trace        pr       ^tlc_secrets_trace_                            -    -
+# The board's scroller, the overlay and terminal foreground synchronization: their specs, witnesses and walks
+# (short tests), split from window, which ran 50 s at p50 and 112 s at worst with them.
+glide-overlay        pr       ^tlc_(glide|overlay|watch)_                    -    -
+# The Apple Watch client (watch/models, docs/watch.md): the voice turn, the relay to the phone and the
+# account switch, their witnesses, and the code's walks against them with each planted fault rejected (short
+# tests).
+watch-app            pr       ^tlc_watchapp_                                 -    -
+# The Tailscale shim's node lifecycle (models/Tailscale.tla): the three liveness instances (47,169 to 74,329
+# states) each in a shard of their own on eight workers, then the witnesses, recorded orders and Go walks.
+tailscale-spec       nightly  ^tlc_tailscale_spec$                           -    -
+tailscale-keys       nightly  ^tlc_tailscale_spec_keys$                      -    -
+tailscale-certs      nightly  ^tlc_tailscale_spec_certs$                     -    -
+tailscale-rest       pr       ^tlc_tailscale_                                -    ^tlc_tailscale_spec(_keys|_certs)?$
+# The window's AIs from the server's list (MCWindowAIs, 39,465 states on four workers), alone: in the
+# window shard it ran past its 60 s.
+window-ais           nightly  ^tlc_spec_ais$                                 -    -
+# The AI strip's shared-file instance (MCAIStripShared, 150,016 states) in its own shard on eight
+# workers, then its single-window spec and its code's walks against AIStripTrace.tla, and their faults.
+strip-shared         nightly  ^tlc_spec_strip_shared$                        -    -
+strip-rest           pr       ^tlc_(strip_|spec_strip)                       -    ^tlc_spec_strip_shared$
+# In-app sign-in (models/SignIn.tla): its two large safety instances (MCSignInTwo, 371,695 states;
+# MCSignInGate, 813,557 states) each in a shard of their own on eight workers, then its one-window spec and
+# witnesses, and its code's walks against SignInTrace.tla (~800 records each) in two halves of four traces.
+signin-two           nightly  ^tlc_signin_spec_two$                          -    -
+signin-gate          nightly  ^tlc_signin_spec_gate$                         -    -
+signin-rest          pr       ^tlc_signin_                                   -    ^tlc_signin_(trace_|spec_two$|spec_gate$)
+signin-trace-1       pr       ^tlc_signin_trace_seed_[1-4]$                  -    -
+signin-trace-2       pr       ^tlc_signin_trace_                             -    ^tlc_signin_trace_seed_[1-4]$
+# The window's link making its session again (models/Reconnect.tla): spec, witnesses and the code's walks.
+reconnect            pr       ^tlc_reconnect                                 -    -
+# The native window's relays in WSL2 (models/RelayLife.tla): spec, witnesses and the code's walks.
+relay                pr       ^tlc_relay                                     -    -
+# One pass of nexus-server's loop (models/LoopPass.tla): its temporal instance in loop-pass-spec (no walk
+# build), and its two-window instance, eleven reversed witnesses, five seeded code walks and five faulty
+# walks in loop-pass-rest.
+bus-delivery         pr       ^tlc_bus_delivery_                             -    -
+loop-pass-spec       nightly  ^tlc_loop_pass_spec$                           -    -
+loop-pass-rest       pr       ^tlc_loop_pass_                                -    ^tlc_loop_pass_spec$
+# The client lock (models/ClientLock.tla): its spec and witnesses, and its code's walks (lock_walk) against
+# ClientLockTrace.tla, and their faults.
+client-lock          pr       ^tlc_client_lock_                              -    -
+# A session's life over the store (models/SessionLife.tla): its spec, witnesses and the code's walks
+# (session_close_walk) with their faults (short tests).
+session-life         pr       ^tlc_session_life_                             -    -
+# The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
+# new family adds its prefix there.
+# The install traces (128 tests, about 115 s of TLC), then the window's traces, take-queue, steering and queue checks
+# (about 210 s), each a shard of their own: together with the rest they ran 95 s in one job (PR #350).
+window-install       pr       ^tlc_install_                                  -    -
+window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
+window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_)
+# Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
+# programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
+# about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
+# leaving the job's setup and the programs' download inside 2 minutes: store-lock 30 + accounts-rest 13 + journal 12 +
+# relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + migration 11; watch-app 24 +
+# claude-rest 23 + link-rest 19; witnesses 9 + loop-pass-rest 7 + glide-overlay 7 + takeover-rest 5 + tailscale-rest 5
+# + supervision-rest 5; handover-rest 55 with secrets-rest 5 + secrets-trace 4 + strip-rest 3 + session-life 2 +
+# reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most). Run 46527939179 measured that pack at 104 s of tests (the
+# handover instances added since): handover-agent 57 s now runs alone, handover-agent-swap 46 s with window-install
+# 22, and handover-unread 26 s with models-short (43 measured). Run 46531727230, with every Linux runner busy, put three jobs past 100 s
+# (tests: supervisor-ai-rest 87, models-store 89, models-short 84) and window at 74: supervisor_ai_rest (73 s) and
+# ai_unknown (47 s) each lead a job, store-lock and relay split from accounts and the journal, the steering and other AI
+# checks join supervisor-rest (35), and the window's three large specs (attention_spec 32, ai_readiness_two 31,
+# spec_no_board 21) run in window-specs. Run 46536119899: the catch-all window at 238 tests took 74 s;
+# the RPC driver's checks (rpc_child_agents_kept 26 s) join window-specs.
+pack models-store            store-lock relay
+pack models-journal          accounts-rest journal
+pack models-supervisor       supervisor-rest supervisor-ai-rest
+pack models-ai-unknown       supervisor-ai-unknown handover-unread
+pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
+pack models-apps             watch-app claude-rest link-rest
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
+pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
+pack models-install          window-install handover-agent-swap

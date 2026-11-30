@@ -1,0 +1,246 @@
+# The model checks: the tests labelled `model` (the TLA+ specs, their reversed witnesses and the code's trace checks),
+# one job per shard of .github/model-shards.txt or per pack of shards (.github/model-jobs.sh; a pull request runs the
+# pr rows: every witness and trace check), on
+# the fleet's Linux nexus-pr runners (amd-3 and intel, where Java and the pinned jar are the machine's; the nightly's
+# own runner group admits nightly.yml alone). ci.yml calls it on every
+# pull request and push to main (prime false: each job 2 minutes, and TLC's caps and ctest's timeouts as
+# tests/model/CMakeLists.txt sets them); nightly.yml calls it with prime true (no time limit: 7200 minutes,
+# NEXUS_TLC_UNCAPPED=ON). The code is bound to its models by these trace checks, so they gate every merge (AGENTS.md,
+# Models). The largest instances (label model_nightly) and the macOS-only label traces stay in the nightly
+# (nightly.yml model-large, model-window).
+#
+# By hand, one or more shards alone: gh workflow run models.yml --ref <branch> -f prime=true -f shards='window signin-rest'
+
+name: models
+
+on:
+  workflow_call:
+    inputs:
+      prime:
+        description: true from nightly.yml (no time limit, TLC uncapped); false from ci.yml (2 minutes a job)
+        type: boolean
+        required: true
+      shards:
+        description: the shards to run, by name (space or comma separated); empty for every shard
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      prime:
+        description: true for the nightly's settings (no time limit, TLC uncapped), false for a pull request's
+        type: boolean
+        default: true
+      shards:
+        description: the shards to run, by name (space or comma separated); empty for every shard
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # The shard table as the matrix: every shard for the nightly (prime), the pr rows for a pull request, or the shards
+  # asked for by name; a name the table lacks fails here.
+  shards:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    outputs:
+      matrix: ${{ steps.table.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: The shard table
+        id: table
+        shell: bash
+        env:
+          WANT: ${{ inputs.shards }}
+          PRIME: ${{ inputs.prime }}
+        run: |
+          set -euo pipefail
+          matrix=$(bash .github/model-jobs.sh "$PRIME" "$WANT")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "jobs: $(printf '%s' "$matrix" | grep -o '"shard":"[^"]*"' | cut -d'"' -f4 | xargs)"
+
+  # Every program the model tests run, built once for all the shards, in this runner's own build directory with the
+  # machine's ccache (.github/actions/fleet-build: a change compiles only what it touches), then handed to the shards
+  # as an artifact. Building in each shard compiled the same libraries in every one of them at once: 104 s for
+  # supervisor-rest alone on PR #350's first run, past its 2 minutes.
+  build:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: models
+      # The shards' configure, in the runner's own build directory (Ninja once it exists; ccache).
+      - name: Configure (Release)
+        shell: bash
+        env:
+          UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}
+        run: |
+          set -euo pipefail
+          generator=()
+          if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
+          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
+            -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build what the model tests run
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          bash .github/build-tests.sh "$NEXUS_BUILD" -L '^model$'
+          echo "built in $(( $(date +%s) - start )) s"
+          ccache --show-stats
+          bash .github/build-tests.sh --pack "$RUNNER_TEMP/model-programs.tar.zst" "$NEXUS_BUILD" -L '^model$'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: model-programs
+          path: ${{ runner.temp }}/model-programs.tar.zst
+          compression-level: 0  # zstd already; zip would spend half a minute on 100 MB
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  model:
+    needs: [shards, build]
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
+    name: model (${{ matrix.shard }})
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Java and the pinned TLC jar from the runner's machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          java=""
+          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
+            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
+          done
+          if [ -z "$java" ]; then
+            echo "::error::no working java on $(hostname -s) (looked on PATH, at \$HOME/sdk/bin/java, /opt/nova/sdk/bin/java and /usr/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
+            exit 1
+          fi
+          "$java" -version
+          dirname "$java" >> "$GITHUB_PATH"
+          jar=""
+          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar; do
+            if [ -f "$c" ]; then jar=$c; break; fi
+          done
+          if [ -z "$jar" ]; then
+            echo "::error::no TLC jar on $(hostname -s) (looked at \$HOME/sdk/tla/tla2tools.jar and /opt/tla/tla2tools.jar): place tla2tools.jar v1.7.4 there (sha256 in .github/tla2tools.sha256; another fleet machine holds one), then re-run"
+            exit 1
+          fi
+          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
+          have=$(sha256sum "$jar" | cut -d' ' -f1)
+          if [ "$want" != "$have" ]; then
+            echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar v1.7.4 (sha256 $have, want $want): replace it with the pinned jar, then re-run"
+            exit 1
+          fi
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Caches outside the workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          caches="$HOME/.cache/nexus-ci"
+          mkdir -p "$caches/ccache" "$caches/$RUNNER_NAME/prax-downloads"
+          {
+            echo "PR_DOWNLOAD_DIR=$caches/$RUNNER_NAME/prax-downloads"
+            echo "CCACHE_DIR=$caches/ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_MAXSIZE=4G"
+            echo "JOBS=$(sh .github/job-cores.sh)"
+            echo "TEST_JOBS=$(nproc)"
+          } >> "$GITHUB_ENV"
+      # The runner's share of its host's cores, read at run time (NOVA_JOB_CORES, which each fleet runner exports; the
+      # core count where it is unset): no TLC run takes more workers than that (tests/model/tlc-workers.cmake), so a
+      # shard asks its host for what the fleet gives it, however many runners the host carries. Never below 4: the
+      # instances with a shard of their own fit their 80 s on four cores (switch 45 s, place 40, link ensure 34, on
+      # four pinned cores of an idle 16-thread host) and not on two (sign-in 94-107 s), so a share under 4 is a fleet
+      # record to change, and the job says so in its log. TEST_JOBS stays the core count: it counts ctest's slots for
+      # the trace checks and witnesses, each a JVM that runs a second or two on one core.
+      - name: The runner's share of cores for TLC
+        shell: bash
+        run: |
+          set -euo pipefail
+          share=$(sh .github/job-cores.sh)
+          if [ "$share" -lt 4 ]; then
+            echo "::warning::this runner's share on $(hostname -s) is $share cores (NOVA_JOB_CORES); the model shards need 4 (models.yml says why), so TLC runs on 4"
+            share=4
+          fi
+          echo "TLC runs take at most $share workers each"
+          echo "NEXUS_TLC_CORES=$share" >> "$GITHUB_ENV"
+      # The Claude driver's trace checks (models/ClaudeDriverTrace.tla) run its unit tests and its walk under Node, from
+      # its build: Node from the runner's machine as in the claude-driver job, the pinned packages, the compile alone.
+      - name: Node from the runner's machine, and the Claude driver built
+        if: matrix.node
+        shell: bash
+        working-directory: drivers/claude
+        run: |
+          set -euo pipefail
+          if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
+            echo "::error::no node or npm on $(hostname -s)'s runner PATH; the fleet installs Node (sdk/bin) on its runners"
+            exit 1
+          fi
+          npm ci --omit=optional --no-audit --no-fund
+          npm run build
+      # Without the window, its logic and the link's transport, which no check program uses. NEXUS_TLC_UNCAPPED is ON
+      # for the nightly (no TLC cap, no ctest TIMEOUT) and OFF for a pull request (the caps tests/model sets).
+      # The build job's configure (the same options, so its programs land where these tests look), compiling nothing.
+      - name: Configure (Release)
+        shell: bash
+        env:
+          UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+            -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: model-programs
+          path: ${{ runner.temp }}/model-programs
+      # The build job's programs into this build directory; then every program this shard's tests run must be there
+      # (--pack refuses one that is not).
+      - name: The programs the shard's tests run
+        shell: bash
+        env:
+          ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          zstd -q -dc "$RUNNER_TEMP/model-programs/model-programs.tar.zst" | tar -C build -xf -
+          # The job's tests by exact name: the union of its shards' rows (.github/model-select.sh).
+          names=$(bash .github/model-select.sh build "$ROWS")
+          echo "MODEL_TESTS=$names" >> "$GITHUB_ENV"
+          select=(-L '^model$' -R "$names")
+          if [ -n "$(bash .github/build-tests.sh --list build "${select[@]}")" ]; then
+            bash .github/build-tests.sh --pack "$RUNNER_TEMP/shard-check.tar" build "${select[@]}"
+          else
+            echo "this shard's tests run no program of the build"
+          fi
+      # One TLC worker per core: the instances with tens of thousands of states run eight workers each and ctest counts
+      # them as eight of its slots (PROCESSORS in tests/model/CMakeLists.txt).
+      - name: Models and trace checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          select=(-L '^model$' -R "$MODEL_TESTS")
+          bash .github/ctest.sh --test-dir build "${select[@]}" -j "$TEST_JOBS" --output-on-failure
