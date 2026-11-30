@@ -360,14 +360,162 @@ while :; do sleep 0.05; done
                     server.wait()
 
 
+def sprint_mail(home, binary, driver):
+    # Mail from the sprint (nova-sprint's run, on the bus as sprint) for an AI of this server (models/BusSprintMail.tla):
+    # a deal is taken first, by nexus-sprint's wake as the AI, and shown with TAKEN's receipt in its place; a nag (a
+    # NUDGE, the MERGING line, and the nags a SPRINT message carries) is acknowledged, counted and logged, and never shown
+    # or kept; WITHDRAWN and a subject nova-sprint adds later are turns as they came; a deal whose take fails is shown as
+    # it came, and why. Any other sender the roster does not list is filtered, and so is a name that holds '/'.
+    deal = ("DEAL card=c1 attempt=1 kind=producer stream=s1 tier=frontier model=none epoch=7 repo=r base=b0 "
+            "branch=sprint/c1 brief=do the thing; in your hand now: run nova-sprint take c1@2 --epoch 7 --as bob "
+            "(acknowledges, prints the whole brief), then do it and run: nova-sprint finish c1@2 --head <sha> --as bob "
+            "--epoch 7")
+    failing = deal.replace("c1", "c6").replace("c6@2", "c6@1")
+    nudge = ("NUDGE you have a new ready card. you have 1 ready cards, you are currently working on 0, and your width "
+             "is 2. Please work to width! card=c9 dealt 40s ago is in your hand, not acknowledged; run: nova-sprint take "
+             "c9@1 --epoch 7 --as bob")
+    merging = ("MERGING 2 cards merging longer than 10m; oldest c3 merging 12m, waiting on ci; run: nova-sprint next "
+               "--as bob")
+    withdrawn = "WITHDRAWN card=c4 reason=superseded; stop the runner and push its work"
+    messages = [("1730900000000-1", "sprint", "", "SPRINT", deal + "\n" + nudge),
+                ("1730900000000-2", "sprint", "", "NUDGE", nudge),
+                ("1730900000000-3", "sprint", "", "NUDGE", merging),
+                ("1730900000000-4", "sprint", "", "WITHDRAWN", withdrawn),
+                ("1730900000000-5", "sprint", "", "SOMETHING NEW", "A notice nova-sprint added later."),
+                ("1730900000000-6", "sprint", "", "DEAL", failing),
+                ("1730900000000-7", "sprinter", "", "DEAL", "Not the sprint: " + deal),
+                ("1730900000000-8", "nexus/sprint", "", "DEAL", "Not the sprint either: " + deal)]
+    ids = [row[0] for row in messages]
+    state, tools, workspace = home / ".nexus/server", home / ".local/bin", home / "workspace"
+    for directory in (state, tools, workspace):
+        directory.mkdir(mode=0o700, parents=True)
+    (state / "config").write_text("machine testbench\n")
+    (home / "fake-driver").symlink_to(driver)
+    (home / "driver-script").write_text(
+        'emit {"kind":"hello","protocol":1,"harness":"codex","features":["limit"]}\n'
+        'emit {"kind":"credential","billing":"subscription","plan":"fixture"}\n'
+        + (f"send\nrecord-send {home}/turns\n" + 'emit {"kind":"done","outcome":"ok"}\n') * 8)
+    (state / "drivers").write_text(
+        f"driver codex {home}/policy -I -m nexus_policy ai-driver {home}/profile "
+        f"{{ai}} {{harness}} {home}/fake-driver --script {home}/driver-script\n"
+        f"ai bob codex {workspace}\n")
+    executable(home / "policy", """\
+[ "$1" = -I ] && [ "$2" = -m ] && [ "$3" = nexus_policy ]
+case "$4" in
+    bus-roster) printf 'nexus-bus-roster-v1\\nbob\\tcodex\\t127.0.0.1:6379\\npeer-a\\tmuse\\t\\n' ;;
+    ai-driver) shift 7; exec "$@" ;;
+    *) exit 2 ;;
+esac
+""")
+    executable(tools / "nova-secrets", """\
+[ "$1" = exec ] && [ "$2" = --only ] && [ "$3" = NOVA_BUS_PASSWORD ] && [ "$4" = -- ]
+shift 4
+export NOVA_BUS_PASSWORD=fixture
+exec "$@"
+""")
+    # nova-bus hook --exec: each message, oldest first, until its helper succeeds; then it is acknowledged.
+    executable(tools / "nova-bus", """\
+[ "$1" = hook ] || exit 2
+shift
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --as) [ "$2" = bob ] || exit 2 ;;
+        --exec) receive=$2 ;;
+        *) exit 2 ;;
+    esac
+    shift 2
+done
+trap 'exit 0' TERM
+for record in "$HOME"/message-*.tsv; do
+    id=$(cut -f1 "$record")
+    if grep -Fqx "$id" "$HOME/handled"; then continue; fi
+    /bin/sh -c "$receive" < "$record"
+    printf '%s\\n' "$id" >> "$HOME/handled"
+    printf '%s\\n' "$id" >> "$HOME/acknowledged"
+done
+while :; do sleep 0.05; done
+""")
+    # nova-sprint: run is the server's service; wake takes the deal of c1 (TAKEN in its line's place) and cannot reach
+    # the sprint's store for c6.
+    executable(home / "nova-sprint", """\
+case "$1" in
+    run) trap 'exit 0' TERM; while :; do sleep 0.05; done ;;
+    wake)
+        printf 'args=%s as=%s owner=%s\\n' "$*" "${NOVA_SPRINT_AS-}" "${NOVA_SPRINT_BUS_OWNER-}" >> "$HOME/wake-calls"
+        line=$(cat)
+        printf '%s\\n' "$line" >> "$HOME/wake-input"
+        case "$line" in
+            *"nova-sprint take c6@1 "*) echo "the sprint's store is not reachable"; exit 3 ;;
+        esac
+        tab=$(printf '\\t')
+        printf '%s\\t%s\\n' "${line%"$tab"*}" \\
+            'TAKEN c1 repo=r base=b0 branch=sprint/c1 deadline=3600s forge=none\\nthe brief: do the thing'
+        ;;
+    *) exit 2 ;;
+esac
+""")
+    (state / "services.json").write_text(json.dumps({"version": 1, "services": [{
+        "name": "sprint-run", "owner": "nexus-server", "enabled": True, "argv": [str(home / "nova-sprint"), "run"],
+        "cwd": str(home), "env": {"HOME": str(home), "PATH": "/usr/bin:/bin", "NOVA_BUS_REDIS": "127.0.0.1:6379"},
+        "log": str(home / "sprint.log"), "every": 0}]}))
+    (state / "services.json").chmod(0o600)
+    (home / "handled").write_text("")
+    for i, fields in enumerate(messages):
+        (home / f"message-{i}.tsv").write_text(wire(*fields), encoding="utf-8")
+    env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1"}
+    shown = ["Message from sprint on the message bus (id 1730900000000-1)",
+             "TAKEN c1 repo=r base=b0 branch=sprint/c1 deadline=3600s forge=none\nthe brief: do the thing", withdrawn,
+             "A notice nova-sprint added later.", failing + "\n\nNexus could not take this deal for you (the sprint "
+             "helper exited 3: the sprint's store is not reachable); take it with nexus_sprint, as it says."]
+    with (home / "server-output").open("ab") as log:
+        server = subprocess.Popen([binary, "serve"], env=env, stdout=log, stderr=log)
+        try:
+            until(server, lambda: read(home / "acknowledged").splitlines() == ids, "every message acknowledged")
+            until(server, lambda: all(part in read(home / "turns") for part in shown), "the sprint's turns")
+            turns = read(home / "turns")
+            for hidden in (nudge, merging, "card=c9", "MERGING", "DEAL card=c1 ", "Not the sprint"):
+                assert hidden not in turns, f"{hidden!r} reached the AI: {turns}"
+            # The deals were taken as the AI, by nova-sprint's wake through nexus-sprint, with no nag on its input.
+            calls = read(home / "wake-calls").splitlines()
+            assert calls == ["args=wake --as bob as=bob owner=nexus-server"] * 2, calls
+            wakes = read(home / "wake-input")
+            assert "1730900000000-1\tsprint\t-\tSPRINT\tDEAL card=c1 " in wakes and "NUDGE" not in wakes, wakes
+            output = read(home / "server-output")
+            for said in ("bob: 1 nag from sprint counted", "bob: 2 nags from sprint counted",
+                         "bob: message 1730900000000-1 from sprint, SPRINT, went to nexus-sprint wake",
+                         "bob: message 1730900000000-6 from sprint, DEAL, went to nexus-sprint wake"):
+                assert said in output, said
+            assert "3 nags" not in output, "a count logged that is not a power of two"
+            # A nag is never written to the store; the sprint's other mail is, as turns; only the two other senders'
+            # mail is retained as filtered.
+            store = [f.read_bytes() for f in (state / "store").rglob("*") if f.is_file()]
+            for nag_id in (b"1730900000000-2", b"1730900000000-3"):
+                assert not any(nag_id in data for data in store), f"{nag_id!r} was written to the store"
+            assert any(b"1730900000000-1" in data for data in store), "the taken deal is not in the store"
+            filtered = list((state / "bus-filtered").glob("*/envelope.bin"))
+            assert len(filtered) == 2 and all(b"sprint" in f.read_bytes() for f in filtered), filtered
+            subprocess.run([binary, "stop"], env=env, stdout=subprocess.DEVNULL, timeout=6, check=True)
+            assert server.wait(timeout=12) == 0
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+
+
 if __name__ == "__main__":
-    for scenario in ("chat", "sprint-prefixed", "sprint-bare"):
+    for scenario in ("chat", "sprint-prefixed", "sprint-bare", "sprint-mail"):
         with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir="/tmp") as directory:
             root = Path(directory).resolve()
             binary, driver, probe = (Path(arg).absolute() for arg in sys.argv[1:])
             try:
                 if scenario == "chat":
                     exercise(root, binary, driver, probe)
+                elif scenario == "sprint-mail":
+                    sprint_mail(root, binary, driver)
                 else:
                     sprint_presence(root, binary, driver, scenario == "sprint-prefixed")
             except Exception:

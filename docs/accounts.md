@@ -747,7 +747,8 @@ AI with the matching harness. The bus connection and credentials stay with the s
 For each new delivery, the server checks the sender named in the bus envelope against a fresh
 `bus-roster` snapshot from the recipient’s nova-config profile. Enabled AIs can send from
 any harness or machine, including AIs who have no Nexus inbox. An unavailable or incomplete
-roster leaves the delivery pending. Mail from other senders, and from any sender whose name holds `/`, goes into the server’s private
+roster leaves the delivery pending. Mail from other senders (but the sprint's: see "Mail from the sprint" below),
+and from any sender whose name holds `/`, goes into the server’s private
 `bus-filtered/` directory under an identity derived from the bus endpoint, recipient and message ID.
 The server preserves the full envelope before acknowledging it. The retained envelope is the delivery's receipt:
 a replay of it stays filtered even if its sender has since become an AI, and nothing about it is written to the
@@ -810,6 +811,35 @@ one or the names are `prefixed`. The admin (no sandbox) is hooked only at its ow
 it only where its registry row asks for it.
 
 One function makes the name a Nexus AI goes by outside Nexus: `outsideBusName` in `src/sync/bus_peer.h`.
+
+### Mail from the sprint
+
+The sprint, nova-sprint's run, is on the message bus as `sprint`, and no roster lists it. Its mail to an AI of this
+server is admitted all the same: it is the one sender outside the roster whose mail is. Any other unlisted sender's
+mail is filtered, as above, and so is a name with `/`, `nexus/sprint` among them. What the AI gets goes by the subject
+nova-sprint gives each message and the word each of its lines starts with (`src/server/bus_sprint.h`):
+
+- A nag, `NUDGE` (a card dealt and not yet taken; the merge queue's `MERGING` line rides as one too), is acknowledged
+  with nothing shown: never a turn, never in the chat, never written to the store or kept with the filtered mail. The
+  server counts them, and logs the count as it reaches 1, 2, 4, 8 and so on for each AI, with the latest nag's line.
+  A `SPRINT` message (one tick's notices of several subjects) has its nag lines dropped the same way, and is
+  acknowledged with nothing shown when it held nothing else.
+- A deal, `DEAL` (or a `SPRINT` message with a `DEAL` line), is taken before it is shown. The server runs the sprint
+  helper's `wake` as the AI (`nexus-sprint mcp-call <ai>`, with no environment, as a driver runs it for
+  `nexus_sprint`), which takes each deal the message makes that AI and puts take's receipt, `TAKEN` with the whole
+  brief, in the deal's place. The AI's turn shows that. A deal not taken is still shown, as the sprint wrote it, with
+  why: nova-sprint's refusal in its place and then the deal; or, when the helper failed, did not finish within 6 s
+  (the take may have run: `nexus_sprint next` shows the AI's hand) or wake had no time left for it, the deal as it came
+  and what to do. The take runs off the server's loop, one at a time for each AI and once for each message, also when
+  the bus gives the message again. After a restart it may run again, and nova-sprint answers a take of a card the AI
+  already holds with the same receipt.
+- Every other subject (`WITHDRAWN`, `STOP`, `RETURNED`, `STREAM LANDED`, `STREAM DONE WITH FAILURES`, `NEEDS YOU`,
+  `EXPIRED`, `ANSWERED`, `TAKEN OVER`, and any subject nova-sprint adds later) is a turn as it came.
+
+`models/BusSprintMail.tla` holds these rules (only a roster AI's mail and the sprint's is shown, a nag is never shown
+or kept, a deal is shown only once its take has ended, and nothing is acknowledged unhandled), bound to the code by
+the traces `tests/server/bus_sprint_walk.cpp` writes. With `prefixed` names nova-sprint (after v2.0.64) sends no nags
+to an AI hooked as `nexus/<name>`; the server keeps any that still come out of the chat all the same.
 
 ### Project tools in a Claude session on macOS
 

@@ -773,6 +773,9 @@ void Server::makeBus() {
     bus_ = std::make_unique<BusInbox>(paths_.home, paths_.self, serverMachine(settings_.machine, host), host, dirFd_);
     bus_->listeners.setLauncher(settings_.busLauncher);
     bus_->listeners.setPrefixedNames(settings_.prefixedBusNames);
+    // The sprint's deals are taken as each is delivered, by nexus-sprint as the AI (server/bus_sprint.h).
+    bus_->sprintWith(paths_.bin.empty() ? "" : paths_.bin + "/nexus-sprint", paths_.dir + "/services.json",
+                     runCommandWithInput);
     nextBusRefresh_ = 0;
 }
 
