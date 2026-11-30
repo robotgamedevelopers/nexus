@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -51,6 +53,13 @@ public:
     bool draining() const { return draining_; }
     // Draining, and the deadline has passed.
     bool late(std::uint64_t now_ms) const { return draining_ && now_ms >= deadline_ms_; }
+    // Draining from `now_ms` with a new deadline, whether or not it was: a swap given up drains as a drain asked then
+    // would (docs/builds.md "The swap"; Handover.tla SrvSwap, its refused branch: draining, not late).
+    void renew(std::uint64_t now_ms) {
+        draining_ = true;
+        deadline_ms_ = now_ms + limit_ms_;
+    }
+    std::uint64_t limit() const { return limit_ms_; }
     // This pass's verdict (drainVerdict) for `busy` at `now_ms`; a withdrawal ends the draining.
     DrainVerdict step(bool busy, std::uint64_t now_ms);
     // Milliseconds remaining until the deadline, or nothing when not draining.
@@ -68,6 +77,9 @@ struct ServerSeen {
     bool legacy = false;    // `status` answered one line only (a server from before builds were placed)
     std::string build;      // the placed build hash, or "" for `build none` or `legacy`
     bool draining = false;  // the server has accepted `drain` and is finishing its open turns
+    pid_t pid = 0;          // its process (`status`' third line), the same across a swap; 0 from a server before
+                            // the swap, which takes none
+    std::string swapping;   // the build it has been asked to swap to and has not yet (empty: none)
 };
 
 // The second line of `status` on the control socket: `build <hash|none>`, with ` draining` appended while draining.
@@ -76,5 +88,11 @@ std::string statusBuildLine(const std::string& build, bool draining);
 // Parses the reply to `status`: `first` is the first line, and `second` (present when `hasSecond`) is the second.
 // Returns true and fills `out` when `first` is `SERVING` and `second` is absent (`legacy`) or well-formed.
 bool parseStatusLines(const std::string& first, const std::string& second, bool hasSecond, ServerSeen* out);
+
+// The third line of `status`, from a server that takes a swap: `pid <n>`, with ` swapping <hash>` appended while a swap
+// it accepted is not yet carried out (docs/builds.md "The swap").
+std::string statusPidLine(pid_t pid, const std::string& swapping);
+// Reads that line into `out`'s pid and swapping. False, leaving them, for anything else.
+bool parseStatusPid(const std::string& third, ServerSeen* out);
 
 } // namespace nexus::server

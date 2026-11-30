@@ -59,10 +59,10 @@ std::string swapPointRefusal(const SwapPoint& p) {
     return std::string();
 }
 
-SwapVerdict swapVerdict(bool asked, bool draining, bool atPoint) {
+SwapVerdict swapVerdict(bool asked, bool late, bool atPoint) {
     if (!asked) return SwapVerdict::None;
-    if (!draining) return SwapVerdict::Abandon;
-    return atPoint ? SwapVerdict::Swap : SwapVerdict::Wait;
+    if (atPoint) return SwapVerdict::Swap;
+    return late ? SwapVerdict::Abandon : SwapVerdict::Wait;
 }
 
 namespace {

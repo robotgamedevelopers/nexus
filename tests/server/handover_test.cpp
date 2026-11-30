@@ -48,6 +48,9 @@ struct FakePlacement final : PlacementPort {
     std::set<std::string> placed;
     std::set<std::string> tested;
     std::set<std::string> badFormats;
+    std::set<std::string> swaps;  // the builds whose formats state server-swap
+
+    bool takesSwap(const std::string& hash) override { return swaps.count(hash) > 0; }
 
     FakePlacement() {
         cur = kB1;
@@ -115,10 +118,25 @@ struct FakeServer final : ServerPort {
     int stopCalls = 0;
     int startCalls = 0;
     int aborts = 0;
+    // The swap (docs/builds.md "The swap"): a server that takes one says its pid; asked `swap <hash>` for a build in
+    // `swapTargets` it takes it, drains until its swap point (the next round), then execs: its socket is away for
+    // `gapPolls` probes, the process alive, and it serves the target with its work as it was. Else it refuses and drains.
+    bool takesSwap = false;
+    std::set<std::string> swapTargets;
+    pid_t pid = 4242;
+    std::string swapTo;
+    int gapPolls = 2;
+    int gapLeft = 0;
+    bool crashInGap = false;
+    int swapRequests = 0;
+    int swaps = 0;
 
     FakeServer(FakePlacement& p, std::uint64_t& clock) : placement(p), now(clock), build(kB1) {}
 
     void tick() {
+        if (gapLeft > 0) {
+            return;
+        }
         if (turnOpen && turnEndsAt > 0 && now >= turnEndsAt) {
             turnOpen = false;
         }
@@ -126,6 +144,10 @@ struct FakeServer final : ServerPort {
             agents = false;
         }
         if (down) {
+            return;
+        }
+        if (!swapTo.empty()) {
+            gapLeft = gapPolls;  // at its swap point (the next round): the exec
             return;
         }
         // The server's own decision (server/drain.h), as its loop takes it.
@@ -147,6 +169,22 @@ struct FakeServer final : ServerPort {
     store::Status probe(ServerSeen* out) override {
         tick();
         *out = ServerSeen{};
+        if (gapLeft > 0) {
+            if (--gapLeft == 0) {
+                if (crashInGap) {
+                    down = true;
+                    turnOpen = false;
+                    agents = false;
+                    build.clear();
+                } else {
+                    build = swapTo;
+                    draining = false;
+                    ++swaps;
+                }
+                swapTo.clear();
+            }
+            return store::Status::ok();
+        }
         if (down) {
             return store::Status::ok();
         }
@@ -154,6 +192,10 @@ struct FakeServer final : ServerPort {
         out->legacy = legacy;
         out->build = legacy ? std::string() : build;
         out->draining = legacy ? false : draining;
+        if (takesSwap && !legacy) {
+            out->pid = pid;
+            out->swapping = swapTo;
+        }
         return store::Status::ok();
     }
 
@@ -173,6 +215,29 @@ struct FakeServer final : ServerPort {
         tick();
         return DrainReply::Accepted;
     }
+
+    SwapReply requestSwap(const std::string& hash, std::string* why) override {
+        ++swapRequests;
+        tick();
+        if (down || gapLeft > 0) {
+            return SwapReply::Closed;
+        }
+        if (!takesSwap) {
+            return SwapReply::UnknownRequest;
+        }
+        if (swapTargets.count(hash) == 0) {
+            if (!draining) {
+                draining = true;
+                drainDeadline = now + drainLimitMs;
+            }
+            *why = "build " + hash + " does not take a swap; draining instead";
+            return SwapReply::Refused;
+        }
+        swapTo = hash;  // swapping, not draining (Handover.tla DrainStep)
+        return SwapReply::Accepted;
+    }
+
+    bool alive(pid_t p) override { return p == pid && !down; }
 
     store::Status stop() override {
         ++stopCalls;
@@ -1102,6 +1167,155 @@ void testAgent() {
     }
 }
 
+// The swap from the handover's side (Handover.tla DrainStep, DrainWait, SrvSwap; docs/builds.md "The swap").
+void testSwap() {
+    struct Rig {
+        store::MemFs fs;
+        FakePlacement pl;
+        std::uint64_t now = 0;
+        FakeServer srv{pl, now};
+        Options opts;
+        Rig() {
+            opts.now_ms = [this] { return now; };
+            opts.sleep_ms = [this](std::uint64_t ms) { now += ms; };
+            srv.takesSwap = true;
+            srv.swapTargets = {kB2, kB3};
+            pl.swaps = {kB2, kB3};
+            srv.turnOpen = true;  // an AI at work: a turn open that never ends by itself, and a background agent
+            srv.agents = true;
+        }
+    };
+
+    // 1. A server that takes a swap, at work, is swapped: asked `swap`, never `drain`, never stopped, no target
+    //    started beside it; it serves B2 with its turn and agents running (SwapKeepsWork), across the exec's gap.
+    {
+        Rig g;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.pl.cur == kB2 && g.pl.prev == kB1);
+        CHECK(g.srv.build == kB2 && !g.srv.down && !g.srv.draining);
+        CHECK(g.srv.turnOpen && g.srv.agents);
+        CHECK(g.srv.swapRequests == 1 && g.srv.swaps == 1);
+        CHECK(g.srv.drainRequests == 0 && g.srv.stopCalls == 0 && g.srv.startCalls == 0);
+        CHECK(!r.out.empty() && r.out.back() == "serving " + kB2 + " (previous " + kB1 + ")");
+        CHECK(r.err.empty());
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 2. A target that does not take a swap (formats with no server-swap: HSwapToOlder) is never asked for: the server
+    //    is drained, and the handover goes on as a drain's: the work outlasts the deadline, the drain is withdrawn,
+    //    nothing is cut, and the handover is deferred.
+    {
+        Rig g;
+        g.pl.swaps = {kB3};
+        g.srv.drainLimitMs = 200;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitDeferred);
+        CHECK(g.srv.swapRequests == 0 && g.srv.swaps == 0 && g.srv.drainRequests == 1);
+        CHECK(g.srv.build == kB1 && g.srv.turnOpen && g.srv.agents && g.srv.stopCalls == 0 && g.srv.startCalls == 0);
+        CHECK(g.pl.cur == kB1);
+    }
+
+    // 3. Refused by the server all the same (its own check of the target), and idle: it drains instead, the drain
+    //    exits, and the target is started, as before the swap; the handover says why.
+    {
+        Rig g;
+        g.srv.swapTargets = {};
+        g.srv.turnOpen = false;
+        g.srv.agents = false;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.build == kB2 && g.srv.swaps == 0 && g.srv.startCalls >= 1 && g.srv.stopCalls == 0);
+        CHECK(g.srv.swapRequests == 1 && !r.err.empty() && r.err[0].find("did not swap to " + kB2) != std::string::npos);
+    }
+
+    // 4. A server from before the swap (no pid in its status) is drained, never asked to swap.
+    {
+        Rig g;
+        g.srv.takesSwap = false;
+        g.srv.turnOpen = false;
+        g.srv.agents = false;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 0 && g.srv.drainRequests == 1 && g.srv.build == kB2);
+    }
+
+    // 5. The exec's gap is never taken for a server gone: with the socket away longer than a few polls, nothing is
+    //    started while the process runs; it serves B2 when it comes back.
+    {
+        Rig g;
+        g.srv.gapPolls = 50;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.startCalls == 0 && g.srv.swaps == 1 && g.srv.build == kB2 && g.srv.turnOpen);
+    }
+
+    // 6. A process that never answers again within the start limit, still running: the handover fails saying so,
+    //    and starts nothing beside it.
+    {
+        Rig g;
+        g.srv.gapPolls = 1000000;
+        g.opts.start_wait_ms = 2000;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) != kExitOk);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0);
+        bool said = false;
+        for (const std::string& e : r.err) {
+            said = said || e.find("still runs, so nothing was started beside it") != std::string::npos;
+        }
+        CHECK(said);
+    }
+
+    // 7. The target crashes once exec'd (SwapCrashed): the process ends, and the handover starts B2 as for any target
+    //    that is down.
+    {
+        Rig g;
+        g.srv.crashInGap = true;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swaps == 0 && g.srv.startCalls >= 1 && g.srv.build == kB2);
+    }
+
+    // 8. A swap asked by a command that ended before it was carried out is waited for, never asked again
+    //    (DrainStep: srv.to # 0).
+    {
+        Rig g;
+        g.srv.swapTo = kB2;
+        g.pl.cur = kB2;
+        g.pl.prev = kB1;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 0 && g.srv.drainRequests == 0 && g.srv.swaps == 1 && g.srv.build == kB2);
+        CHECK(g.srv.turnOpen && g.srv.agents);
+    }
+
+    // 9. Status lines: the third, `pid <n>` and ` swapping <hash>`, read and refused.
+    {
+        ServerSeen seen;
+        CHECK(statusPidLine(77, "") == "pid 77");
+        CHECK(statusPidLine(77, kB2) == "pid 77 swapping " + kB2);
+        CHECK(parseStatusPid("pid 77", &seen) && seen.pid == 77 && seen.swapping.empty());
+        CHECK(parseStatusPid("pid 77 swapping " + kB2, &seen) && seen.pid == 77 && seen.swapping == kB2);
+        ServerSeen kept;
+        kept.pid = 5;
+        for (const std::string& bad : {std::string("pid"), std::string("pid "), std::string("pid 0"),
+                                       std::string("pid 07"), std::string("pid -1"), std::string("pid 9999999999"),
+                                       std::string("pid 3 swapping"), std::string("pid 3 swapping nothash"),
+                                       std::string("pid 3 draining"), std::string("build " + kB2)}) {
+            CHECK(!parseStatusPid(bad, &kept));
+        }
+        CHECK(kept.pid == 5);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1117,6 +1331,7 @@ int main(int argc, char** argv) {
         {"crash", testCrash},
         {"refusals", testRefusals},
         {"agent", testAgent},
+        {"swap", testSwap},
     };
     int ran = 0;
     for (const auto& g : groups) {

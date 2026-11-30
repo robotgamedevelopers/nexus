@@ -125,7 +125,8 @@ std::string placeFakeBuild(const fs::path& work, const fs::path& serverDir, cons
     return hash;
 }
 
-bool askSocket(const std::string& sockPath, const std::string& req, std::string* first, std::string* second = nullptr) {
+bool askSocket(const std::string& sockPath, const std::string& req, std::string* first, std::string* second = nullptr,
+               std::string* third = nullptr) {
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     if (sockPath.size() >= sizeof addr.sun_path) {
@@ -169,7 +170,9 @@ bool askSocket(const std::string& sockPath, const std::string& req, std::string*
     };
     const bool ok1 = readOne(first);
     if (ok1 && second != nullptr && *first == "SERVING") {
-        (void)readOne(second);
+        if (readOne(second) && third != nullptr) {
+            (void)readOne(third);  // a server that takes a swap says its pid third; one from before closes
+        }
     }
     ::close(fd);
     return ok1;
@@ -444,6 +447,68 @@ void caseStartAndStop(const std::string& fakeBin, const fs::path& work) {
     sup4.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
     CHECK(waitForServingBuild(sock, b1, 15000));
     sup4.terminateCleanly(&code);
+    CHECK(code == kExitOk);
+}
+
+// A swap under a supervisor that spawned the server itself (docs/builds.md "The swap", the supervisor;
+// Supervision.tla NeverDrainsCurrent, witness SSwapDrainsCurrent): the handover swaps b1 to b2 in the same process,
+// with a turn open, and the supervisor, judging its child by the build the child reports and not by the one it
+// spawned, never drains it: the same pid serves b2, not draining, its turn open, poll after poll.
+void caseSwapKeepsCurrent(const std::string& fakeBin, const fs::path& work) {
+    const fs::path home = work / "home";
+    const fs::path sdir = work / "srv";
+    ensurePrivateServerDir(home, sdir);
+
+    const std::string b1 = placeFakeBuild(work, sdir, fakeBin, "swap", "1");
+    const std::string b2 = placeFakeBuild(work, sdir, fakeBin, "swap", "2");
+    {
+        builds::Builds b(sdir.string(), {});
+        builds::Result br;
+        CHECK(b.makeCurrent(b1, br, false) == builds::kExitOk);
+    }
+    const std::string supExe = (sdir / "current/bin/nexus-server").string();
+    const std::string sock = (sdir / "server.sock").string();
+    const std::string supLog = (work / "sup.log").string();
+
+    ChildProc sup;
+    sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
+    CHECK(waitForServingBuild(sock, b1, 15000));
+    auto seen = [&](ServerSeen* out) {
+        std::string l1;
+        std::string l2;
+        std::string l3;
+        *out = ServerSeen{};
+        return askSocket(sock, "status", &l1, &l2, &l3) && parseStatusLines(l1, l2, !l2.empty(), out) &&
+               parseStatusPid(l3, out);
+    };
+    ServerSeen before;
+    CHECK(seen(&before));
+    CHECK(before.pid > 0 && before.build == b1);
+    std::string reply;
+    CHECK(askSocket(sock, "turn open", &reply) && reply == "OK");
+
+    handover::Result hr;
+    CHECK(handover::command(sdir.string(), {b2}, {}, hr) == handover::kExitOk);
+    for (const std::string& e : hr.err) {
+        std::fprintf(stderr, "handover: %s\n", e.c_str());
+    }
+    CHECK(waitForServingBuild(sock, b2, 15000));
+
+    // Fifty of the supervisor's polls: never drained, never restarted.
+    const std::uint64_t until = nowMs() + 50 * supervision::kPollMs;
+    int looks = 0;
+    while (nowMs() < until) {
+        ServerSeen s;
+        CHECK(seen(&s));
+        CHECK(s.pid == before.pid && s.build == b2 && !s.draining);
+        ++looks;
+        sleepMs(supervision::kPollMs);
+    }
+    CHECK(looks > 10);
+    CHECK(askSocket(sock, "turn end", &reply) && reply == "OK");  // the turn the swap carried on ends as any does
+    int code = -1;
+    CHECK(!sup.waitExit(&code, 50));
+    sup.terminateCleanly(&code);
     CHECK(code == kExitOk);
 }
 
@@ -817,6 +882,8 @@ int main(int argc, char** argv) {
     try {
         if (which == "start_and_stop") {
             caseStartAndStop(fakeBin, work);
+        } else if (which == "swap_keeps_current") {
+            caseSwapKeepsCurrent(fakeBin, work);
         } else if (which == "drain_handover") {
             caseDrainHandover(fakeBin, work);
         } else if (which == "post_start_rollback") {

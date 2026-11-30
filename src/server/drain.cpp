@@ -72,4 +72,36 @@ bool parseStatusLines(const std::string& first, const std::string& second, bool 
     return true;
 }
 
+std::string statusPidLine(pid_t pid, const std::string& swapping) {
+    return "pid " + std::to_string(pid) + (swapping.empty() ? std::string() : " swapping " + swapping);
+}
+
+bool parseStatusPid(const std::string& third, ServerSeen* out) {
+    if (third.rfind("pid ", 0) != 0) {
+        return false;
+    }
+    const std::string rest = third.substr(4);
+    const std::size_t space = rest.find(' ');
+    const std::string number = space == std::string::npos ? rest : rest.substr(0, space);
+    if (number.empty() || number.size() > 10 || number[0] == '0' ||
+        number.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
+    }
+    const unsigned long long n = std::stoull(number);
+    if (n > 0x7fffffffULL) {
+        return false;
+    }
+    std::string swapping;
+    if (space != std::string::npos) {
+        const std::string tail = rest.substr(space + 1);
+        if (tail.rfind("swapping ", 0) != 0 || !builds::isHash(tail.substr(9))) {
+            return false;
+        }
+        swapping = tail.substr(9);
+    }
+    out->pid = static_cast<pid_t>(n);
+    out->swapping = swapping;
+    return true;
+}
+
 } // namespace nexus::server
