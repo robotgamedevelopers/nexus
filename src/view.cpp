@@ -1145,6 +1145,7 @@ struct Builder {
         trayStyle.place.margin.bottom = 6 * s;
         const auto tray = prKitBox(kit, footer, {.key = prHashString(sv("attachment-tray"), 0)}, trayStyle);
         trayFrame(tray, look.transcriptStyle.codeFill, look.prompt.border, edge, look.ui.output_border_width * s);
+        std::uint64_t clicked = 0;   // removed once the tray is drawn: the removal changes the list drawn from
         const auto pile = prKitBox(kit, tray, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Start});
         for (std::size_t i = from; i < list.size(); ++i) {
             const auto* a = list[i];
@@ -1187,7 +1188,7 @@ struct Builder {
                 prKitIcon(kit, stamp, PrKitIcon{.key = 0, .icon = glyph}, PrKitIconStyle{.size = size / 2, .tone = tone, ._pad = {}});
             prUiSetFlags(ui, stamp, PrUiFlag_Pressable);
             prUiSetCursor(ui, stamp, PrAppCursor_Hand);
-            if (prUiClicked(ui, stamp, 0) && view.removeAttachment) view.removeAttachment(a->id);
+            if (prUiClicked(ui, stamp, 0) && view.removeAttachment) clicked = a->id;
         }
         if (from > 0)
             label(tray, uiFormat(look.words.attachment_more, {{"count", std::to_string(from)}}),
@@ -1201,6 +1202,7 @@ struct Builder {
             place.margin.bottom = 6 * s;
             prKitPlace(kit, line, place);
         }
+        if (clicked) view.removeAttachment(clicked);
     }
 
     // Takes the kit text area's own frame off: the kit draws a text area with a square frame (3 px corners), a border in
