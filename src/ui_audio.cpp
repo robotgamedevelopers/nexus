@@ -63,18 +63,18 @@ void UiAudio::run() {
         wake_.wait(lock, [&] { return quitting_ || session_.wantsOpen(); });
         if (quitting_) break;
         lock.unlock();
-        // A fresh output for each burst: Core Audio's default output, on whatever device is the default now.
-        auto* output = prAudioOutputCreate(PrAudioOutputBackend_Default, {48000, 2});
+        // A fresh output for each burst, on whatever device is the default now. Playback only (src/ui_audio_output.h).
+        auto output = openUiAudioOutput({48000, 2});
         bool started = false;
         if (output) {
-            const auto format = prAudioOutputFormat(output);
+            const auto format = output->format();
             rate_ = format.sampleRate;
             channels_ = format.channels;
             position_ = length_ = 0;
             idle_.store(true);
             pending_.store(0);
             renders_.store(0);
-            started = prAudioOutputStart(output, render, this);
+            started = output->start(render, this);
         }
         lock.lock();
         session_.opened(started, now());
@@ -93,7 +93,7 @@ void UiAudio::run() {
         }
         const uint64_t untaken = pending_.exchange(0);
         lock.unlock();
-        prAudioOutputDestroy(output);
+        output.reset();
         lock.lock();
         if (started) session_.closed(why, untaken);
         if (const auto note = session_.note(); note != UiAudioSession::Note::None) {

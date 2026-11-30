@@ -161,6 +161,14 @@ target_link_libraries(nexus_ui_audio_session_tests PRIVATE nexus_ui_audio_sessio
 add_test(NAME ui_audio_session_unit COMMAND nexus_ui_audio_session_tests)
 set_tests_properties(ui_audio_session_unit PROPERTIES LABELS unit)
 
+# The UI voice's output is playback only (src/ui_audio_output.h): no input surface in the sources that open it.
+add_executable(nexus_ui_audio_output_tests test_ui_audio_output.cpp)
+target_compile_options(nexus_ui_audio_output_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_ui_audio_output_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(nexus_ui_audio_output_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+add_test(NAME ui_audio_output_unit COMMAND nexus_ui_audio_output_tests)
+set_tests_properties(ui_audio_output_unit PROPERTIES LABELS unit)
+
 # The settings files' parsing (src/config.h), the window's and nexus-server's. Pure logic.
 add_executable(nexus_config_tests test_config.cpp)
 target_compile_options(nexus_config_tests PRIVATE ${NEXUS_WARNINGS})
