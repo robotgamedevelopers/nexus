@@ -10,7 +10,8 @@
 # allow: read, but it cannot change the control server, sign-in, logging, uploads, TLS keys or trust, or debugging.
 #
 # Not seen by the scan: what the Go runtime reads by its own means (GODEBUG, GOGC, GOMAXPROCS, GOTRACEBACK, ...), which
-# is why GODEBUG is also refused below.
+# is why GODEBUG is also refused below; and what C code reads (the C library's resolver reads LOCALDOMAIN, RES_OPTIONS
+# and HOSTALIASES, listed below as Go's resolver reads them).
 TS_NO_LOGS_NO_SUPPORT	forced	set to true before every start: nothing is ever uploaded to Tailscale's log service
 TS_DISABLE_PORTMAPPER	refuse	a tailscale knob (networking); nexus sets none (the test build sets it itself, to true, for its loopback tests)
 TS_4VIA6_ALLOW_LOCAL	refuse	a tailscale knob (networking: 4via6 to local addresses); nexus sets none
@@ -55,6 +56,19 @@ DISPLAY	allow	dns: whether a Linux desktop user runs the program; the shim's nod
 HOME	allow	default paths for state and logs; tsnet is always given the state directory, and logs are the shim's
 XDG_DATA_HOME	allow	a default path for state; tsnet is always given the state directory
 LocalAppData	allow	default Windows paths for state and logs; tsnet is always given the state directory
+AppData	allow	os.UserConfigDir on Windows; tsnet is always given the state directory
+XDG_CONFIG_HOME	allow	os.UserConfigDir; tsnet is always given the state directory
+XDG_CACHE_HOME	allow	os.UserCacheDir; tsnet is always given the state directory
+home	allow	os.UserCacheDir and os.UserConfigDir on Plan 9; tsnet is always given the state directory
+TMPDIR	allow	os.TempDir, where temporary files go; tsnet keeps its state and keys in the state directory
+PWD	allow	os.Getwd's shortcut for the working directory; the shim is always given absolute paths
+@os/file.go:UserHomeDir	allow	HOME, USERPROFILE or home, by platform: the home directory; tsnet is always given the state directory
+@os/env.go:Environ	allow	the implementation of os.Environ; its callers' places are scanned
+@golang.org/x/sys/unix/env_unix.go:Environ	allow	the implementation of unix.Environ; its callers' places are scanned
+@golang.org/x/sys/windows/env_windows.go:Environ	allow	the implementation of windows.Environ; its callers' places are scanned
+@internal/syscall/execenv/execenv_default.go:Default	allow	the environment os/exec gives a child process; the shim runs no command
+@internal/syscall/execenv/execenv_windows.go:Default	allow	the environment os/exec gives a child process on Windows; the shim runs no command
+@syscall/env_windows.go:Clearenv	allow	clears the environment (Windows) by the names it lists; it reads no value
 ProgramData	allow	default Windows paths for state, logs and the env file (which the shim never applies)
 STATE_DIRECTORY	allow	a default systemd path for logs; tsnet is always given the state directory
 CACHE_DIRECTORY	allow	a default systemd path for logs; tsnet is always given the state directory

@@ -38,6 +38,12 @@ add_test(NAME tailscale_unit_notices
     WORKING_DIRECTORY ${nexus_ts_source})
 set_tests_properties(tailscale_unit_notices PROPERTIES LABELS "unit;tailscale" TIMEOUT 60)
 
+# The environment scanner's Go unit tests (src/tailscale/environment): every kind of read it must find.
+add_test(NAME tailscale_unit_environment
+    COMMAND ${CMAKE_COMMAND} -E env ${nexus_go_env} CGO_ENABLED=0 ${NEXUS_GO} test -count=1 ./environment
+    WORKING_DIRECTORY ${nexus_ts_source})
+set_tests_properties(tailscale_unit_environment PROPERTIES LABELS "unit;tailscale" TIMEOUT 60)
+
 foreach(group version licences_unit names handles start_checks panics_unit)
     set(work ${CMAKE_CURRENT_BINARY_DIR}/work_${group})
     file(MAKE_DIRECTORY ${work})

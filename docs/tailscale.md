@@ -83,7 +83,12 @@ list. Kept: netstack, the port mapper, DNS, logtail (uploads off), health and wh
   `TS_CLIENT_ID`, `TS_ID_TOKEN`, `TS_AUDIENCE`, `TS_CONTROL_URL`). `nts_start` refuses while any of them is set, as Go
   or the C library sees the environment, naming the variable and never its value. On Tailscale's hosted service the
   sign-in is interactive only; an auth key is taken only with the person's own control server (layer 1, below).
-- **No environment variable steers the node** (layer 1). `src/tailscale/environment.txt` lists every variable the
+- **No environment variable steers the node's control, sign-in, logging, keys or trust** (layer 1). Two things the
+  environment does reach, by design: the standard proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY`, and their lower case) send the node's connections to control and to DERP relays through a proxy, whose
+  TLS is still checked end to end, so a proxy can delay or drop them but not read or change them; and tsnet's peer API
+  serves the process's whole environment to a peer that control grants debug access, so a host must keep no secret in
+  its environment. `src/tailscale/environment.txt` lists every variable the
   code the shim links reads, at the pins and with the omit tags, each with what the shim does with it: refused at every
   start (the sign-in ones above; `TSNET_FORCE_LOGIN`, which would throw the node's identity away; `SSLKEYLOGFILE`,
   which would write the TLS keys of every connection to control to a file; `SSL_CERT_FILE` and `SSL_CERT_DIR`, which
@@ -92,8 +97,10 @@ list. Kept: netstack, the port mapper, DNS, logtail (uploads off), health and wh
   (named with why). The list is re-derived from the pinned modules' source by `src/tailscale/environment`
   (`go run ./environment -check`, the `nexus_tailscale_environment_check` target, a dependency of `tailscale_checks`),
   which fails when the code reads a variable the list does not name or the list names one the code no longer reads, so
-  a pin move that adds a lookup fails the build until it is decided. tsnet's map cache (`ts_omit_cachenetmap`) is left
-  out, so a node's map is always one control sent since this start.
+  a pin move that adds a lookup fails the build until it is decided. It finds the reads of `os`, `syscall` and
+  `golang.org/x/sys` (by import name, and inside those packages by their own), `os.ExpandEnv` and every envknob lookup;
+  reads in C are not scanned (the C library's resolver reads the same names Go's does, listed). tsnet's map cache
+  (`ts_omit_cachenetmap`) is left out, so a node's map is always one control sent since this start.
 - **Every file in the state directory is secret**: never shared, attached to a bug report, committed, printed in CI's
   logs or shown to an AI. Besides the keys, the sign-in URL a node with no state asks for (anyone who opens it can
   claim the node) is written by tsnet to its own `tailscaled.log*.txt` buffers; it goes nowhere outside the
