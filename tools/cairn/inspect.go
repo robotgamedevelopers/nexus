@@ -39,30 +39,20 @@ func inspectNotes(store string, req noteRequest, limit int, out io.Writer) error
 	if len(req.Files) > 256 {
 		return errors.New("at most 256 Markdown documents per call")
 	}
-	if len(req.Files) > 0 {
-		tmp, err := os.MkdirTemp("", "nx-cairn-docs-")
+	// version and self-talk read no corpus. The others build the supplied documents beside the session store, in the
+	// server's own state, never in the shared temporary directory.
+	if len(req.Files) > 0 && req.Action != "version" && req.Action != "self-talk" {
+		if !filepath.IsAbs(store) {
+			return errors.New("missing session store")
+		}
+		tmp, err := os.MkdirTemp(filepath.Dir(store), "."+filepath.Base(store)+"-docs-")
 		if err != nil {
-			return err
+			return errors.New("cannot prepare documents")
 		}
 		defer os.RemoveAll(tmp)
 		root = tmp
-		for name, text := range req.Files {
-			if !fs.ValidPath(name) || strings.Contains(name, "\\") || !strings.HasSuffix(name, ".md") || len(name) > 512 {
-				return errors.New("supply relative Markdown filenames")
-			}
-			dest := filepath.Join(root, name)
-			if err = os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-				return errors.New("invalid document tree")
-			}
-			f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err != nil {
-				return errors.New("duplicate or invalid document name")
-			}
-			_, err = f.WriteString(text)
-			closeErr := f.Close()
-			if err != nil || closeErr != nil {
-				return errors.New("cannot prepare document")
-			}
+		if err := writeCorpus(root, req.Files); err != nil {
+			return err
 		}
 	}
 	var args []string
@@ -119,4 +109,36 @@ func inspectNotes(store string, req noteRequest, limit int, out io.Writer) error
 	}
 	_, err := io.WriteString(out, text)
 	return err
+}
+
+// writeCorpus writes each supplied document as a new regular file under root, making its directories one at a time:
+// a name that meets a link, or anything but a directory this tree holds, is refused, never written through.
+func writeCorpus(root string, files map[string]string) error {
+	for name, text := range files {
+		if !fs.ValidPath(name) || strings.Contains(name, "\\") || !strings.HasSuffix(name, ".md") || len(name) > 512 {
+			return errors.New("supply relative Markdown filenames")
+		}
+		parts := strings.Split(name, "/")
+		dir := root
+		for _, part := range parts[:len(parts)-1] {
+			dir = filepath.Join(dir, part)
+			if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return errors.New("invalid document tree")
+			}
+			if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+				return errors.New("invalid document tree")
+			}
+		}
+		// O_EXCL with O_CREATE refuses a name that is already there, a link included.
+		f, err := os.OpenFile(filepath.Join(dir, parts[len(parts)-1]), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return errors.New("duplicate or invalid document name")
+		}
+		_, err = f.WriteString(text)
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			return errors.New("cannot prepare document")
+		}
+	}
+	return nil
 }
