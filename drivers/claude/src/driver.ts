@@ -1250,8 +1250,10 @@ export class Driver {
             this.held.push(m);
             return;
         }
-        // An interrupt not yet answered may still end what Claude writes: that is the stopped turn's, and dropped.
-        if (turnMessage && this.open === undefined && this.ready && !this.ended && this.interrupting === 0) {
+        // Not before the first turn (no agent ran), nor while an interrupt has not answered: what Claude writes then
+        // may still be the stopped turn's, and is dropped.
+        if (turnMessage && this.open === undefined && this.ready && !this.ended
+            && this.interrupting === 0 && this.lastTurn > 0) {
             this.wake(m);
             return;
         }

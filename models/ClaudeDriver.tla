@@ -525,11 +525,13 @@ OwnEnd ==
     /\ wrote' = CloseText
     /\ UNCHANGED <<phase, resume, open, stopping, intFor, pending, carry, inUse, last, secretVars, woke, ghost>>
 
-\* The harness begins a turn of its own with no Nexus turn open and no interrupt waiting (one still waiting may yet
-\* end what the harness writes): the driver writes one wake and holds the turn for the next send.
+\* The harness begins a turn of its own, after a turn (whose agents it reports), with no Nexus turn open and no
+\* interrupt waiting (one still waiting may yet end what the harness writes): the driver writes one wake and holds the
+\* turn for the next send.
 Wake ==
     /\ phase = "ready"
     /\ open = 0
+    /\ last # 0
     /\ intFor = 0
     /\ ~woke
     /\ woke' = TRUE
@@ -653,10 +655,12 @@ BusGate ==
 
 HasWake(s) == \E i \in 1..Len(s) : s[i].k = "wake"
 
-\* A wake is written alone, only by a driver past its credential check with no turn open, no interrupt waiting, and
-\* none written since the last send: each batch of results opens at most one turn, and none while a turn is open.
+\* A wake is written alone, only by a driver past its credential check, after a turn, with no turn open, no interrupt
+\* waiting, and none written since the last send: each batch of results opens at most one turn, and none while a turn
+\* is open.
 WakeGate ==
-    [][HasWake(wrote') => phase = "ready" /\ open = 0 /\ intFor = 0 /\ ~woke /\ wrote' = <<W("wake", 0)>>]_vars
+    [][HasWake(wrote') => /\ phase = "ready" /\ last # 0 /\ open = 0 /\ intFor = 0 /\ ~woke
+                          /\ wrote' = <<W("wake", 0)>>]_vars
 
 \* The turn a wake opened is the harness's own: no prompt of the driver's goes into it.
 WakeTurnNoPrompt == own = "wake" => stage = "taken"

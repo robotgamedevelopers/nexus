@@ -142,24 +142,28 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     const begun = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', description: 'look' } as const;
     const ended = { ...base, subtype: 'task_notification', task_id: 'a', status: 'completed', output_file: '', summary: 'found it' } as const;
     const { host, driver } = await started();
-    host.harness.emit(begun, ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Look, in the background.' }));
     await settle();
-    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 1 }, { kind: 'child-agents', count: 0 },
-        { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
+    host.harness.emit(begun, result(S));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'done']);
+    host.harness.emit(ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
+    await settle();
+    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
     // The person's prompt crosses the wake: its turn shows Claude's turn, then runs the prompt once that ends.
-    driver.feed(line({ kind: 'send', turn: 1, prompt: 'And now?' }));
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'And now?' }));
     await settle();
-    assert.deepEqual(host.harness.prompts, []);
+    assert.deepEqual(host.harness.prompts, ['Look, in the background.']);
     host.harness.emit(result(S));
     await settle();
-    assert.deepEqual(host.harness.prompts, ['And now?']);
+    assert.deepEqual(host.harness.prompts, ['Look, in the background.', 'And now?']);
     host.harness.emit(...streamedText(S, 'm2', ['Now this.']), result(S));
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind !== 'text-end'), [
-        { kind: 'text', turn: 1, delta: 'Here is ' },
-        { kind: 'text', turn: 1, delta: 'what it found.' },
-        { kind: 'text', turn: 1, delta: 'Now this.' },
-        { kind: 'done', turn: 1, outcome: 'ok', session_cost_usd: 0.01,
+        { kind: 'text', turn: 2, delta: 'Here is ' },
+        { kind: 'text', turn: 2, delta: 'what it found.' },
+        { kind: 'text', turn: 2, delta: 'Now this.' },
+        { kind: 'done', turn: 2, outcome: 'ok', session_cost_usd: 0.01,
             usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } },
     ]);
 });
