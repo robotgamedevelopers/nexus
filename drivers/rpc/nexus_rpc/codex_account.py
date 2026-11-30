@@ -22,6 +22,18 @@ _AUTH = (
 )
 
 
+def user_temp_dir():
+    """The login's own temporary directory (confstr _CS_DARWIN_USER_TEMP_DIR, 65537), resolved; None off macOS."""
+    try:
+        value = os.confstr(65537) if sys.platform == "darwin" else None
+    except (ValueError, OSError):
+        value = None
+    if not value or any(c in value for c in "*?[]"):
+        return None
+    path = Path(value).resolve()
+    return path if path.is_dir() else None
+
+
 # The person's credential stores under HOME no AI but the admin reads: the Claude driver's kCredentialStores
 # (drivers/claude/src/wall.ts) less Library/Keychains, which this profile names already.
 CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets")
@@ -45,7 +57,9 @@ def admin_settings():
 
 
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
-                 admin=False):
+                 tmp_dir=None, git_grant=None, admin=False):
+    """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
+    its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
         settings = admin_settings()
         if project_socket:
@@ -71,8 +85,15 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
                 ".ssh",
                 "Library/Keychains",
                 # Lockdown step 1 (docs/secrets.md, "Lockdown"): the GitHub CLI's login, git's and curl's credential
-                # files, and nova-secrets' store, keys and pins. GitHub and secrets go through the server's tools.
+                # files, and nova-secrets' store, keys and pins. GitHub and secrets go through the server's tools
+                # (git_grant.py, broker_tools.py).
                 *CREDENTIAL_STORES,
+                # The other logins and secret stores under HOME.
+                ".config/sops",
+                ".local/share/nova",
+                ".aws",
+                ".docker",
+                ".kube",
             )
         ),
         *secrets_paths(),
@@ -95,10 +116,51 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
         access[str(path)] = "write"
+    if tmp_dir:
+        tmp = Path(tmp_dir).resolve(strict=True)
+        if not tmp.is_dir() or any(c in str(tmp) for c in "*?[]") or any(
+            tmp.is_relative_to(p) or p.is_relative_to(tmp) for p in resolved
+        ):
+            raise ValueError("Choose a temporary directory separate from the protected directories.")
+        access[str(tmp)] = "write"
+    # The person's temporary directory, as Codex's own workspace-write grants it: macOS mktemp writes there whatever
+    # TMPDIR says (measured 2026-11-29), and scripts call it. /tmp, where the drivers' sockets live, stays read-only.
+    user_tmp = user_temp_dir()
+    # A protected directory inside it stays unreachable: the more specific "none" below wins.
+    if user_tmp and not any(user_tmp.is_relative_to(p) for p in resolved):
+        access[str(user_tmp)] = "write"
+    # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
+    # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
+    # read-only, so nothing the AI writes there runs as the person.
+    git = workspace / ".git"
+    if git.is_dir() and not git.is_symlink():
+        access[str(git)] = "write"
+        for part in ("hooks", "config"):
+            if (git / part).exists():
+                access[str(git / part)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
+    if git_grant:
+        access[str(git_grant.directory)] = "read"
+    # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
+    for name in ("known_hosts", "config", "config.d"):
+        if (operator / ".ssh" / name).exists():
+            access[str((operator / ".ssh" / name).resolve())] = "read"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
+    unix_sockets = ", ".join(f'{json.dumps(str(path), ensure_ascii=False)}="allow"'
+                             for path in (git_grant.sockets if git_grant else ()))
+    shell_env = {}
+    if tmp_dir:
+        shell_env["TMPDIR"] = str(Path(tmp_dir).resolve())
+        # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set.
+        shell_env["TMPPREFIX"] = str(Path(tmp_dir).resolve() / "zsh")
+    if limited:
+        # A limited AI cannot read the person's ~/.gitconfig, and git refuses to run when it cannot: none, so git
+        # runs on the checkout's own config.
+        shell_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    if git_grant:
+        shell_env.update(git_grant.env)
     # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
     # each ancestor too, so a checkout cannot introduce an MCP server or hook.
     projects = ", ".join(
@@ -108,7 +170,15 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     settings = [
         f'default_permissions="{PROFILE}"',
         f"permissions.{PROFILE}.filesystem={{{filesystem}}}",
-        f"permissions.{PROFILE}.network.enabled=false",
+        # The network the AI's work needs (git, GitHub, package registries) through Codex's own proxy: with the proxy
+        # the sandbox reaches only the unix sockets named here, never the server's control socket or another AI's
+        # tools, which a plain enabled network would reach (measured with codex sandbox, 2026-11-29).
+        f"permissions.{PROFILE}.network.enabled=true",
+        "features.network_proxy=true",
+        "suppress_unstable_features_warning=true",
+        f'permissions.{PROFILE}.network.domains={{"*"="allow"}}',
+        f"permissions.{PROFILE}.network.enable_socks5=true",
+        f"permissions.{PROFILE}.network.unix_sockets={{{unix_sockets}}}",
         'approval_policy="never"',
         "allow_login_shell=false",
         f"projects={{{projects}}}",
@@ -118,6 +188,9 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         "features.multi_agent=false",
         "features.skill_mcp_dependency_install=false",
     ]
+    if shell_env:
+        settings.append("shell_environment_policy.set={" + ", ".join(
+            f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in shell_env.items()) + "}")
     if project_socket:
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
@@ -128,7 +201,9 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
                          'mcp_servers.nexus.tools.nexus_config.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_reserve.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_tools.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"'])
+                         'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"',
+                         'mcp_servers.nexus.tools.nexus_github.approval_mode="approve"',
+                         'mcp_servers.nexus.tools.nexus_ssh.approval_mode="approve"'])
     elif bus_sender:
         import sys
         from .bus_tool import validate

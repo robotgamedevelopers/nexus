@@ -243,6 +243,22 @@ class PersonalPolicy(unittest.TestCase):
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"], startup["writable_dirs"])
+        # A Codex AI's git reaches GitHub through its driver on the person's login (git_grant.py), or on the AI's own
+        # ssh alias once it has one; read-only directories stay Claude's.
+        startup["repository"] = "https://github.com/example/review"
+        publish()
+        flags, _ = json.loads(subprocess.check_output(command, text=True))
+        self.assertNotIn("--git-alias", flags)
+        self.assertNotIn("--git-remote", flags)
+        startup["github_ssh_alias"] = "github-review"
+        publish()
+        flags, _ = json.loads(subprocess.check_output(command, text=True))
+        self.assertEqual(flags[flags.index("--git-alias") + 1], "github-review")
+        startup["readable_dirs"] = ["/shared/docs"]
+        publish()
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        for key in ("repository", "github_ssh_alias", "readable_dirs"):
+            startup.pop(key)
         startup["bus_listener"] = "127.0.0.1:6379"
         startup["bus_owner"] = "nexus-server"
         publish()
