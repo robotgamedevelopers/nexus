@@ -784,8 +784,12 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'])];
     // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
     // process wall"): the limit's reads and writes, widened to the wall's directories.
-    const wide = limited ? undefined : processWallDirs(env, home, cwd);
-    const limit = limited || wide ? limitOf(home, cwd, account.configDir, programs, process.platform, env, process.execPath,
+    // Its directory by its real path, as the driver resolves a limited AI's once (run.ts prepare): Claude's file tools
+    // name paths that way (macOS: /tmp is /private/tmp).
+    const realCwd = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
+    const wide = limited ? undefined : processWallDirs(env, home, realCwd);
+    const here = wide ? realCwd : cwd;
+    const limit = limited || wide ? limitOf(home, here, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;
     if (limit && wide) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
@@ -801,7 +805,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         }
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
-    const wideWrites = limit && wide ? limit.roots.filter((r) => r !== cwd) : [];
+    const wideWrites = limit && wide ? limit.roots.filter((r) => r !== here) : [];
     for (const dir of new Set([...directories, ...readDirs.map(d => realpathSync(d))])) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         if (!limit || !statSync(dir).isDirectory() || limitRefusal(dir, home) ||
@@ -824,7 +828,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         ...(directories.length || wideWrites.length ? {additionalDirectories: [...new Set([...directories, ...wideWrites])]} : {}),
         sandbox: wallSandbox(wall, writable, egressPort, limit),
         settings: { permissions: { deny: wallDenyRules(wall, limit), ...permissions }, ...kNoSettingsHooks },
-        hooks: layers.hook ? wallHooks(wall, cwd, home, realFs, limit) : {},
+        hooks: layers.hook ? wallHooks(wall, here, home, realFs, limit) : {},
     };
 }
 
