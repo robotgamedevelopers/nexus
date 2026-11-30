@@ -305,7 +305,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
-                key != "scanner_gap" && key != "scanner_offset" && key != "highlight_seconds" && key != "flash_seconds" &&
+                key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
                 key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "highlight_energy") {
             why = "unknown transcript_style field: " + std::string(key);
             return false;
@@ -402,7 +402,6 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"scanner_ease", 12}, style.scannerEase, 0.005, 2) &&
         readPoints(d, obj, {"scanner_fade", 12}, style.scannerFade, 0.005, 3) &&
         readPoints(d, obj, {"scanner_gap", 11}, style.scannerGap, 0, 128) &&
-        readPoints(d, obj, {"scanner_offset", 14}, style.scannerOffset, -128, 128) &&
         readPoints(d, obj, {"highlight_seconds", 17}, style.highlightSeconds, 0.4, 10) &&
         readPoints(d, obj, {"flash_seconds", 13}, style.flashSeconds, 0.04, 2) &&
         readPoints(d, obj, {"highlight_energy", 16}, style.highlightEnergy, 0, 4) &&

@@ -30,6 +30,7 @@ window_lock_unit                            pr       NEXUS_WINDOW        # the c
 
 # Live profile, local clock and pinned goal presentation.
 window_functional_notch                    pr       NEXUS_WINDOW
+window_functional_edges                    pr       NEXUS_WINDOW        # one left edge for the AI, one right edge for the person
 window_functional_ui_config                pr       NEXUS_WINDOW
 window_functional_goal                     pr       NEXUS_WINDOW
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC

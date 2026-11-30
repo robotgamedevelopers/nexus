@@ -61,7 +61,7 @@ def handle(event, state, config):
     if event == "window" and state["tab"] == "ai":
         window["tab_style"] = {"fill":"#112233","selected_fill":"#f08050","selected_opacity":0.75,"selected_weight":500,"gap":6}
         window["prompt_style"] = {"fill":"#221144","width":72,"show_plus":False,"caret_height":18,"caret_aspect":0.75,"caret_seconds":2,"caret_curve":[[0,0],[0.2,0],[0.7,1],[1,0]]}
-        window["transcript_style"] = {"scanner_gap":8,"scanner_offset":4,"scanner_curve":[[0,1],[0.3,1],[1,0]]}
+        window["transcript_style"] = {"scanner_gap":8,"scanner_curve":[[0,1],[0.3,1],[1,0]]}
         window["message_card"] = {"fill":"#223344","selector_width_em":19,"selected_radius":3}
         window["tab_titles"] = ["Home", "Session"]
         window["panels"] = ["account"]

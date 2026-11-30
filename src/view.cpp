@@ -302,6 +302,8 @@ struct BoxRecipe {
                 if (flushTop) padding(box, look.ui.footer_padding * k, 0, 0, 0);
                 break;
             case Part::AssistantMessage:
+                // Everything from the AI starts on one left edge, the column's, where a command block's box starts: no
+                // margin or inset of its own (docs/policy.md, "One left edge, one right edge").
                 box.display = PrLayoutDisplay_Block;
                 box.width = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 break;
@@ -2647,23 +2649,6 @@ struct Builder {
         prLayoutTreeFrameText(tree, paragraph, 0, sv(text.substr(end)));
     }
 
-    // Where an AI's reply text starts, from the left edge of its row: the same distance in as the text of the bubbles
-    // above it (a bus message's), so the replies are not indented. The scanner (the AI's cursor) starts here too.
-    float replyInset() const {
-        return look.ui.bubble_padding_x * k();
-    }
-
-    PrLayoutNode assistantMessage(PrLayoutNode row) {
-        const auto message = element(row, Part::AssistantMessage);
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, message));
-        auto& group = record.groups[PrLayoutGroup_Box];
-        auto box = prLayoutBoxStyleRecord(tree, group);
-        box.margin[PrRectSide_Left] = px(replyInset());
-        group = prLayoutBoxStyleIntern(tree, &box);
-        prLayoutTreeFrameSetStyle(tree, message, prLayoutStyleIntern(tree, &record));
-        return message;
-    }
-
     // One item, keyed by its tab and place, so that it keeps its node and its set text as the items in sight change.
     PrLayoutNode declareItem(PrLayoutNode column, const Tab& tab, const TranscriptItems& items, std::size_t i,
             uint64_t base) {
@@ -2691,7 +2676,7 @@ struct Builder {
             case EntryKind::AI:
             case EntryKind::Notice: {
                 PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry : Part::ReplyRow, 0, key);
-                PrLayoutNode bubble = e.kind == EntryKind::AI ? assistantMessage(entry) :
+                PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
                     e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) : element(entry, Part::CaptionBubble);
                 if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
@@ -2927,7 +2912,7 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
-            message(assistantMessage(element(column, Part::ReplyRow)), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
+            message(element(element(column, Part::ReplyRow), Part::AssistantMessage), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -2995,9 +2980,8 @@ struct Builder {
             view.breathing |= !reduced && (view.scannerSpread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
             PrKitBoxStyle strip{.direction = PrKitDirection_Row};
             strip.place.align = PrKitAlign_Start;
+            // The strip's first cell starts on the AI's left edge, as its reply text and command blocks do.
             const float panelInset = view.conversation == column ? look.ui.bubble_padding_x : 0;
-            // The scanner starts where the reply text starts, moved by its own offset.
-            strip.place.margin.left = replyInset() + look.transcriptStyle.scannerOffset * k();
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
@@ -3029,7 +3013,7 @@ struct Builder {
             const double phase = cycle - std::floor(cycle);
             // Bound layout work for large fleets. The overflow label preserves the exact count.
             const float cellWidth = look.prompt.segmentSize(1).x;
-            const unsigned lamps = std::min(view.scannerCount, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - 2 * panelInset * k() - std::max(0.f, strip.place.margin.left)) /
+            const unsigned lamps = std::min(view.scannerCount, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - 2 * panelInset * k()) /
                 ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
             const double sweep = sampleMotion(settings.scannerCurve, phase);
             const double head = (lamps - 1) * sweep;

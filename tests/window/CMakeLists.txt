@@ -198,9 +198,11 @@ if(NEXUS_WINDOW)
 
     # The window's input, headless: the view over a Prax UI context with no window and no GPU, fed key events. The clock is
     # made up, but text is set in the system's fonts, an outside service: so a functional test, not a unit test.
-    add_executable(nexus_input_tests test_input.cpp)
+    # With --edges-shot FILE it draws one transcript to a PNG through the window's offscreen frame (src/offscreen.h).
+    add_executable(nexus_input_tests test_input.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png)
+    target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/window.cmake")
@@ -215,7 +217,10 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
+    # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
+    add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
     set_tests_properties(window_functional_notch PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_functional_edges PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_ui_config COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")

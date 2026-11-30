@@ -304,6 +304,24 @@ left-aligned dark bubbles with white text and the shared Markdown renderer, incl
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the
 hidden history. In `transcript_style`, `"tool_prompts": {"Bash": "$ "}` displays Bash activity as a selectable monospace command. Each key matches the tool name exactly. With both `tool_previews` and `tool_prompts` empty, entries use their original tool labels. Apply the client policy to see the changes in a running window.
 
+#### One left edge, one right edge
+
+The transcript has two edges, and nothing in it is indented from its own edge (Glenn, 2026-11-29: "All stuff from AI
+aligns left." and "All stuff from the human aligns right!").
+
+- **Everything from the AI starts on the left edge:** the edge of the column, where a command block's box starts. Its
+  reply paragraphs, headings, list bullets (the item text hangs after the bullet; a nested list steps in by one item
+  indent from its parent's text), quotes, tables, code and command blocks, images, its notices, other AIs' bus messages
+  and the working strip (the scanner) all start there. A box with a fill (a command block, a notice, a bus message, a
+  quote) puts its box on the edge; text with no box puts its first glyph's box there. There is no margin, inset or
+  offset setting that moves any of them off it.
+- **Everything from the person ends on the right edge:** their sent, queued, sending and held messages and the
+  pictures and attachments in them end on one shared right edge, the column's, less the panel's bottom inset when the
+  conversation panel is on, so a bubble sits the same distance from the panel's right side as from its bottom.
+
+The window tests check both edges for every entry kind, at two zooms, and that the edges do not move from one frame to
+the next (`transcriptEdgesAreShared`, tests/window/test_input.cpp).
+
 `tool_inks` maps exact tool names to `#RRGGBB` colors, overriding `command_ink` for those tools. The shipped profile
 uses dark purple (`#aa79dd`) for Edit, MultiEdit, Write, apply_patch and ApplyPatch; shell commands remain orange.
 
@@ -547,7 +565,7 @@ Return these settings in `prompt_style` from the Starlark `window` event, or set
 
 The activity strip uses the tab selection color unless `transcript_style.scanner_ink` supplies another.
 Each segment uses the same dimensions as the prompt cursor. Each active agent gets one cell, including the AI during its own turn. A single cell pulses. Across multiple cells a narrow peak of light sweeps back and forth over a dim strip of the same color, holding briefly at each end. Long strips show
-the remaining count numerically. `scanner_gap` sets the space between cells in points before zoom. `scanner_offset` shifts the strip horizontally from where the AI’s reply text starts (default 0).
+the remaining count numerically. `scanner_gap` sets the space between cells in points before zoom. The strip starts on the AI’s left edge (“One left edge, one right edge”, below); it has no offset of its own.
 `highlight_seconds` sets the duration of a complete selection pulse (default 4 seconds). `flash_seconds` sets the selection flash’s exponential decay time (default 0.22 seconds). Idle settles to one cell in the prompt fill. Set `scanner_seconds`
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. Reduced motion
