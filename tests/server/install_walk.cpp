@@ -2,9 +2,11 @@
 // driven over a world of the walk's own, and each step's state written for TLC to check against Install.tla.
 //
 //   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm |
-//                                          --faulty-swap-stale | --faulty-rollback-stop]
+//                                          --faulty-swap-stale | --faulty-rollback-stop |
+//                                          --faulty-interrupt-swaps | --faulty-keep-unreader]
 //
-// The seed picks the world's start (1 to 56 go through every one: the server under the job, outside it under a
+// The seed picks the world's start (seeds 57 to 112 are 1 to 56 with the job's supervisor of another build than the
+// target, which halts if it starts it; 113 to 168 with --interrupt; 169 to 224 with both; 1 to 56 go through every one: the server under the job, outside it under a
 // supervisor of its own, outside it alone, or none; work running or not; a target that passes the confirm or not; the
 // job's supervisor from before the swap or not; the build before taking a swap or not; 1 to 14 are the worlds before
 // those two, a current supervisor and a build before that swaps) and the walk's choices (work starting and ending
@@ -13,7 +15,8 @@
 // one, else drains at a quiet point (and calls back the engine's start, as the real handover's wrapped port does) or
 // defers while work runs. A swap under a supervisor from before the swap is drained by it (draining). In a rollback
 // it swaps back, or the swap back is given up (the target serves on); a rollback the engine hands over with no swap
-// stops the server, its work with it, as the studio's supervisor did on 2026-11-30.
+// stops the server, its work with it, as the studio's supervisor did on 2026-11-30. With --interrupt the handover
+// stops work that would defer a drain.
 // <steps> bounds the records. Writes InstallTraceData.tla: one record per step, the state after it. Each --faulty-*
 // runs the engine with that reversed fault (install.h Fault), and TLC must reject its trace.
 
@@ -52,6 +55,10 @@ struct World {
     bool forked = false;
     bool cut = false;
     std::string result = "none";
+    bool intr = false;       // install --interrupt
+    bool reads = true;       // the job's supervisor is of the target's build
+    bool halted = false;     // a supervisor that could not read the target started it, and halted
+    bool jobSup = true;      // the job's supervisor runs
     pid_t serverPid = 100;
     std::string pending;   // the build a start brings up
 };
@@ -63,7 +70,8 @@ std::string record(const World& w) {
            boolean(w.sup) + ", stale |-> " + boolean(w.stale) + ", oldSwaps |-> " + boolean(w.oldSwaps) +
            ", draining |-> " + boolean(w.draining) + ", work |-> " + boolean(w.work) + ", repair |-> " + boolean(w.repair) + ", healthy |-> " +
            boolean(w.healthy) + ", forked |-> " + boolean(w.forked) + ", cut |-> " + boolean(w.cut) +
-           ", result |-> \"" + w.result + "\"]";
+           ", result |-> \"" + w.result + "\", intr |-> " + boolean(w.intr) + ", reads |-> " + boolean(w.reads) +
+           ", halted |-> " + boolean(w.halted) + "]";
 }
 
 class Walk;
@@ -77,6 +85,15 @@ public:
     }
     bool start(std::string*) override {
         w_.stale = false;   // the job's supervisor is now of the current build
+        if (!w_.jobSup) {
+            w_.jobSup = true;   // a fresh one, of the current build
+            w_.reads = true;
+        }
+        if (w_.where == "none" && !w_.reads) {
+            // A supervisor of another build starts the target, cannot read its files, stops it and halts.
+            w_.halted = true;
+            return true;
+        }
         if (w_.where == "none") {
             w_.where = "manager";
             w_.serverPid += 100;
@@ -99,21 +116,30 @@ public:
         return pid == kSup && w_.sup ? 1 : 0;
     }
     bool alive(pid_t pid) override {
-        return (pid == kJob && w_.stale) || (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
+        return (pid == kJob && w_.jobSup) || (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
     }
     std::vector<std::string> args(pid_t pid) override {
         if (pid == kSup && w_.sup) {
             return {"/walk/builds/x/bin/nexus-server", "supervise", "--dir", "/walk"};
         }
-        if (pid == kJob && w_.stale) {
+        if (pid == kJob && w_.jobSup) {
             return {"/home/.local/bin/nexus-server", "supervise", "--launchd", "--dir", "/walk"};
         }
         return {};
     }
+    std::string exe(pid_t pid) override {
+        if (pid == kJob && w_.jobSup) {
+            return "/walk/builds/" + (w_.reads ? kNew : kOld) + "/bin/nexus-server";
+        }
+        return std::string();
+    }
     bool signal(pid_t pid, int) override {
-        if (pid == kJob && w_.stale) {
-            // The job's supervisor from before the swap, ended once its server has gone.
+        if (pid == kJob && w_.jobSup) {
+            // The job's supervisor (from before the swap, of another build, or any under --interrupt), ended once its
+            // server has gone.
+            w_.jobSup = false;
             w_.stale = false;
+            w_.reads = true;
             return true;
         }
         if (pid != kSup || !w_.sup) {
@@ -173,11 +199,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-no-confirm") == 0) fault = install::Fault::NoConfirm;
         else if (std::strcmp(argv[i], "--faulty-swap-stale") == 0) fault = install::Fault::SwapStale;
         else if (std::strcmp(argv[i], "--faulty-rollback-stop") == 0) fault = install::Fault::RollbackStop;
+        else if (std::strcmp(argv[i], "--faulty-interrupt-swaps") == 0) fault = install::Fault::InterruptSwaps;
+        else if (std::strcmp(argv[i], "--faulty-keep-unreader") == 0) fault = install::Fault::KeepUnreader;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
-                             "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop]\n");
+                             "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop | --faulty-interrupt-swaps "
+                             "| --faulty-keep-unreader]\n");
         return 2;
     }
     const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
@@ -201,7 +230,10 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        const Start& s = starts[(seed + starts.size() - 1) % starts.size()];
+        const std::size_t index = (seed + 4 * starts.size() - 1) % (4 * starts.size());
+        const Start& s = starts[index % starts.size()];
+        w.reads = (index / starts.size()) % 2 == 0;
+        w.intr = index / starts.size() >= 2;
         w.where = s.where;
         w.build = w.where == "none" ? "none" : "old";
         w.sup = s.sup;
@@ -230,8 +262,8 @@ int main(int argc, char** argv) {
     FakeOs os(w);
     FakeControl control(w);
     install::Engine* engine = nullptr;
-    install::HandoverRun handover = [&](const std::string& hash, bool allowSwap, std::vector<std::string>*,
-                                        std::vector<std::string>*) {
+    install::HandoverRun handover = [&](const std::string& hash, bool allowSwap, bool interrupt,
+                                        std::vector<std::string>*, std::vector<std::string>*) {
         const std::string to = hash == kNew ? "new" : "old";
         w.pending = to;
         if (w.where != "none") {
@@ -259,9 +291,11 @@ int main(int argc, char** argv) {
                 w.draining = w.stale;
                 return handover::kExitOk;
             }
-            if (w.work) {
+            if (w.work && !interrupt) {
                 return handover::kExitDeferred;
             }
+            // Drained at a quiet point, or (--interrupt) the work that outlasted the grace stopped, as asked.
+            w.work = false;
             w.where = "none";
             w.build = "none";
         }
@@ -272,6 +306,7 @@ int main(int argc, char** argv) {
     options.now_ms = [] { return std::uint64_t{0}; };
     options.sleep_ms = [](std::uint64_t) {};
     options.fault = fault;
+    options.interrupt = w.intr;
     options.build_states = [&](const std::string& hash, const char*, std::uint32_t) {
         return hash != kOld || w.oldSwaps;
     };
@@ -291,7 +326,7 @@ int main(int argc, char** argv) {
             w.pc = "handover";
             w.repair = engine->before().outside;
         } else if (e == "drained") {
-            w.pc = (w.sup || w.stale) ? "stopsup" : "start";
+            w.pc = (w.sup || w.stale || !w.reads || w.intr) ? "stopsup" : "start";
         } else if (e == "sup-ended") {
             w.pc = "start";
         } else if (e == "started" || e == "handed") {
@@ -335,6 +370,8 @@ int main(int argc, char** argv) {
             : fault == install::Fault::NoConfirm  ? ", faulty-no-confirm"
             : fault == install::Fault::SwapStale  ? ", faulty-swap-stale"
             : fault == install::Fault::RollbackStop ? ", faulty-rollback-stop"
+            : fault == install::Fault::InterruptSwaps ? ", faulty-interrupt-swaps"
+            : fault == install::Fault::KeepUnreader ? ", faulty-keep-unreader"
                                                   : "")
         << ".\n";
     out << "Trace == <<\n";

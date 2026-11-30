@@ -107,7 +107,8 @@ ASSUME Swaps \subseteq Builds
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
-                "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain"}
+                "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
+                "interrupt_swaps"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -424,7 +425,7 @@ DrainStep(a) ==
        ELSE IF srv.b = rtgt[a] /\ ~srv.draining
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
             /\ UNCHANGED srv
-       ELSE IF Swappable(srv, rtgt[a])
+       ELSE IF Swappable(srv, rtgt[a]) /\ (verb[a] # "to!" \/ Bug = "interrupt_swaps")
        THEN /\ srv' = [srv EXCEPT !.to = rtgt[a], !.draining = (Bug = "swap_keeps_drain" /\ srv.draining), !.late = FALSE]
             /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
        ELSE IF srv.b = LegacyBuild \/ Bug = "stop_cuts"
@@ -880,6 +881,12 @@ SwapKeepsWork ==
 \* A draining server skips the work a swap point waits on (a usage refresh it never finishes), so a swap asked while it
 \* drains never comes: on the studio, 2026-11-30, a rollback's swap back waited until the supervisor killed the server.
 SwapNotDraining == srv.to # 0 => ~srv.draining
+
+\* `handover <build> --interrupt` never asks a swap: the operator's override drains, stops the work once its grace has
+\* passed, and starts the target fresh under the supervisor, so nothing rests on the running build reading the target.
+\* (2026-11-30: an --interrupt handover asked a swap; the old build could not read the target's manifest and refused.)
+InterruptNeverSwaps ==
+    [][\A a \in Actors : (pc[a] = "drain" /\ verb[a] = "to!") => ~(srv.to = 0 /\ srv'.to # 0)]_vars
 
 \* No prompt reaches a driver twice: the open turn's prompt is written once, across any swap (a resume would write it,
 \* or a "please continue", again).

@@ -397,7 +397,9 @@ and inspects `handover/state` first:
    `handover/state`, and exits `6` (deferred), with nothing stopped. `nexus-server handover <hash> --interrupt` is the
    operator's override: it gives a draining server 10 s to reach a quiet point by itself, then stops it and the work it
    kept with `handover-stop`, which exits `75` and leaves no `supervise/stopped` (a server from before `handover-stop`
-   is sent `stop`, and every start clears the marker that leaves). A server from before
+   is sent `stop`, and every start clears the marker that leaves). `--interrupt` never asks a swap: the target is
+   started fresh, so the override never rests on the running build reading the target (`InterruptNeverSwaps`). A
+   server from before
    `drain` is stopped with `stop`. A server from before the quiet point (one that counts only open turns and exits at
    its deadline) still does that: the first handover away from it can end background agents.
 4. **`starting`**: starts `<server dir>/current/bin/nexus-server serve --dir <server dir>` and waits up to 30 s for
@@ -514,7 +516,7 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
 
 ## Install
 
-`nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
+`nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
 `src/server/install.h`; `models/Install.tla`) puts a tested build in place of the running server and leaves it serving
 under the service manager. It replaces the old deploy's `builds current`, `stop` and `supervise --start`, which ended
 every driver, turn and background agent. It is safe to run from ssh or an AI's room: it never starts a server itself.
@@ -553,8 +555,14 @@ The steps:
      drains instead. The handover waits for a quiet point (no turn open, no driver starting, no background agent).
      Work that outlasts the drain's deadline is never cut: the handover defers, and install exits 6 with nothing
      changed. Install again at a quiet point.
+   - `--interrupt`, the operator's override, never asks a swap. The handover runs with `--interrupt`: work that
+     outlasts its grace is stopped, and the job starts the target under a supervisor of the target's own build
+     (the job's supervisor is ended once its server has gone, whatever its build). The rollback is never
+     `--interrupt`.
    - A start never forks. When the server has gone (drained, or none ran), an outside supervisor, and the job's own
-     supervisor from before the swap, are ended first: SIGTERM, then SIGKILL after 10 s. Neither has a server then, so
+     supervisor from before the swap or of another build than the target (it may not read the target's files: on
+     2026-11-30 an older supervisor found the target damaged and halted), are ended first: SIGTERM, then SIGKILL
+     after 10 s. Neither has a server then, so
      nothing it ran ends. A supervisor that outlived its server would otherwise restart it outside again, or keep the
      next install from swapping. Then the job is started (its supervisor now of the current build) (`launchctl kickstart` without `-k`, or
      `systemctl --user start`), and its supervisor finishes the handover. It resumes `handover/state` once the lock is
@@ -598,14 +606,17 @@ The model (`models/Install.tla`) states install's own decisions above the handov
 `models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork` (a rollback too), `OkIsConfirmed`
 (installed means the target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is
 installed or deferred: a server outside the job is repaired, and one that serves the target under the job is confirmed),
+`NeverHalts` (a supervisor that cannot read the target never starts it), `InterruptNeverSwaps`,
 and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
 a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
 (`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
-(`rollback-stop`: the rollback cuts work). `install_walk` drives the real engine (`Engine::run`) over a world of its own
+(`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), and the job's supervisor
+of another build kept to start the target (`keep-unreader`: it halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own
 from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
-a swap or not). TLC checks each trace against `InstallTrace.tla`, and rejects the walks of five faulty engines. The tests:
-`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`
-and `link_e2e_install_stale_supervisor` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
+a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
+and both). TLC checks each trace against `InstallTrace.tla`, and rejects the walks of seven faulty engines. The tests:
+`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
+`link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
 same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
 once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own

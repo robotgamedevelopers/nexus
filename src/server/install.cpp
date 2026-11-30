@@ -248,17 +248,13 @@ bool Engine::supervisorKeepsSwap(const Job& job, std::string* why) {
     }
     // The build of the file the job's process runs: <server dir>/builds/<hash>/..., however it was started (a link to
     // current, the PATH link). A supervisor run from anywhere else is not one install can vouch for.
-    const std::string exe = os_.exe(job.pid);
-    char resolved[PATH_MAX];
-    const std::string buildsDir = serverDir_ + "/builds";
-    const std::string root = ::realpath(buildsDir.c_str(), resolved) != nullptr ? std::string(resolved) : buildsDir;
-    const std::string prefix = root + "/";
-    if (exe.rfind(prefix, 0) != 0) {
+    const std::string hash = buildOf(job.pid);
+    if (hash.empty()) {
+        const std::string exe = os_.exe(job.pid);
         *why = "its process (" + std::to_string(job.pid) + ") runs " + (exe.empty() ? std::string("a file it cannot read") : exe) +
                ", not a placed build";
         return false;
     }
-    const std::string hash = exe.substr(prefix.size(), exe.find('/', prefix.size()) - prefix.size());
     if (!buildStates(hash, kSuperviseSwapFormatName, kSuperviseSwapVersion)) {
         *why = "its process (" + std::to_string(job.pid) + ") runs build " + hash + ", from before the swap (its formats "
                "state no " + kSuperviseSwapFormatName + "): it would drain a swapped server as stale, and end it with its "
@@ -268,11 +264,37 @@ bool Engine::supervisorKeepsSwap(const Job& job, std::string* why) {
     return true;
 }
 
-bool Engine::inspect(const Job& job, Result& r) {
+std::string Engine::buildOf(pid_t pid) {
+    const std::string exe = os_.exe(pid);
+    char resolved[PATH_MAX];
+    const std::string buildsDir = serverDir_ + "/builds";
+    const std::string root = ::realpath(buildsDir.c_str(), resolved) != nullptr ? std::string(resolved) : buildsDir;
+    const std::string prefix = root + "/";
+    if (exe.rfind(prefix, 0) != 0) {
+        return std::string();
+    }
+    return exe.substr(prefix.size(), exe.find('/', prefix.size()) - prefix.size());
+}
+
+bool Engine::inspect(const Job& job, const std::string& target, Result& r) {
     before_ = Before{};
     if (std::string why; !supervisorKeepsSwap(job, &why) && job.pid > 0) {
         before_.staleSupervisor = job.pid;
         before_.staleWhy = why;
+    }
+    // The job's supervisor finishes a start (it resumes handover/state once the handover's lock is free). One of
+    // another build may not read the target's files: on 2026-11-30 an older supervisor found the target damaged,
+    // stopped it and halted, and nothing served. So it is ended once its server has gone, and the job starts a
+    // supervisor of the target's own build; with --interrupt always (models/Install.tla StopSup, NeverHalts).
+    if (job.pid > 0 && before_.staleSupervisor == 0) {
+        const std::string supBuild = buildOf(job.pid);
+        if (options_.interrupt) {
+            before_.otherSupervisor = job.pid;
+            before_.otherWhy = "--interrupt starts the target under a supervisor of its own build";
+        } else if (!supBuild.empty() && supBuild != target && options_.fault != Fault::KeepUnreader) {
+            before_.otherSupervisor = job.pid;
+            before_.otherWhy = "it runs build " + supBuild + ", not the target";
+        }
     }
     ServerSeen seen;
     const Status s = control_.status(&seen);
@@ -353,9 +375,11 @@ bool Engine::startThroughManager(std::string* why) {
     // A supervisor that would take the server back up outside the job, or the job's own from before the swap, is ended
     // now that its server has gone, so nothing it ran ends: the job starts a supervisor of the current build, which
     // finishes the handover (and keeps a swapped server at the next install).
-    if (before_.outsideSupervisor > 0 || before_.staleSupervisor > 0) {
+    // The job's supervisor of another build, or any with --interrupt, likewise: the job starts one of the target's.
+    if (before_.outsideSupervisor > 0 || before_.staleSupervisor > 0 || before_.otherSupervisor > 0) {
         if (!endSupervisor(&before_.outsideSupervisor, "the supervisor running outside the service manager", why) ||
-            !endSupervisor(&before_.staleSupervisor, "the service manager's supervisor from before the swap", why)) {
+            !endSupervisor(&before_.staleSupervisor, "the service manager's supervisor from before the swap", why) ||
+            !endSupervisor(&before_.otherSupervisor, "the service manager's supervisor", why)) {
             return false;
         }
         emit("sup-ended");
@@ -446,7 +470,7 @@ int Engine::run(const std::string& hash, Result& r) {
         emit("refused");
         return r.exit;
     }
-    if (!inspect(*job, r)) {
+    if (!inspect(*job, hash, r)) {
         r.exit = kExitFailed;
         emit("failed");
         return r.exit;
@@ -471,7 +495,15 @@ int Engine::run(const std::string& hash, Result& r) {
     }
     std::vector<std::string> out;
     std::vector<std::string> err;
-    const int hc = handover_(hash, swapAllowed(), &out, &err);
+    if (options_.interrupt) {
+        r.out.push_back("--interrupt: no swap; work that outlasts the drain's grace is stopped, and " + job->name +
+                        " starts the target under a supervisor of its own build");
+    } else if (before_.otherSupervisor > 0) {
+        r.out.push_back(job->name + "'s supervisor " + before_.otherWhy + ": if the server is replaced rather than "
+                        "swapped, the supervisor is ended once the server has gone and " + job->name +
+                        " starts the target under a supervisor of its own build");
+    }
+    const int hc = handover_(hash, swapAllowed(), options_.interrupt, &out, &err);
     r.out.insert(r.out.end(), out.begin(), out.end());
     r.err.insert(r.err.end(), err.begin(), err.end());
     if (hc == handover::kExitDeferred) {
@@ -562,7 +594,7 @@ int Engine::run(const std::string& hash, Result& r) {
     const bool swapBack = seen.serving && cannot.empty();
     std::vector<std::string> rout;
     std::vector<std::string> rerr;
-    const int rc = handover_(before_.build, swapBack, &rout, &rerr);
+    const int rc = handover_(before_.build, swapBack, false, &rout, &rerr);
     r.out.insert(r.out.end(), rout.begin(), rout.end());
     r.err.insert(r.err.end(), rerr.begin(), rerr.end());
     if (rc == handover::kExitOk) {
@@ -1005,7 +1037,7 @@ std::unique_ptr<Control> makeControl(const std::string& serverDir) {
 }
 
 std::string help() {
-    return "nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]\n"
+    return "nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]\n"
            "  puts a tested build in place of the running server, under the service manager, from any session:\n"
            "  1. check: a build directory is placed with its evidence (`builds place`; refused without it), a hash\n"
            "     must be placed and tested\n"
@@ -1015,7 +1047,9 @@ std::string help() {
            "  4. handover: a server under the job swaps in place (every driver, turn, background agent and service goes\n"
            "     on); one outside it, or of a build that takes no swap, drains at a quiet point (never cutting work: a\n"
            "     drain that outlasts its deadline defers, exit 6), an outside supervisor is then ended, and the job\n"
-           "     starts the target\n"
+           "     starts the target; the job's supervisor is ended first when it runs another build than the target\n"
+           "     --interrupt: no swap; a drain whose work outlasts the grace has that work stopped, and the job starts\n"
+           "     the target under a supervisor of its own build\n"
            "  5. confirm: SERVING on the target under the job, in the login session (keychain readable), and after a\n"
            "     swap the same process with every driver and service it had\n"
            "  6. otherwise roll back to the build that served before, through the same path, and exit 5\n"
@@ -1027,9 +1061,12 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     ::signal(SIGPIPE, SIG_IGN);
     std::string target;
     std::string evidence;
+    bool interrupt = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "--evidence" && i + 1 < args.size()) {
             evidence = args[++i];
+        } else if (args[i] == "--interrupt") {
+            interrupt = true;
         } else if (target.empty() && !args[i].empty() && args[i][0] != '-') {
             target = args[i];
         } else {
@@ -1046,7 +1083,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         return r.exit = kExitOk;
     }
     if (target.empty()) {
-        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]");
+        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]");
         return r.exit = kExitUsage;
     }
     const std::string dir = trimSlash(serverDir);
@@ -1101,7 +1138,9 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     }
 #endif
     std::unique_ptr<Manager> manager = makeManager(dir, home);
-    return installPlaced(dir, home, hash, *manager, r);
+    Options options;
+    options.interrupt = interrupt;
+    return installPlaced(dir, home, hash, *manager, r, std::move(options));
 }
 
 int installPlaced(const std::string& serverDir, const std::string& home, const std::string& hash, Manager& manager,
@@ -1110,7 +1149,7 @@ int installPlaced(const std::string& serverDir, const std::string& home, const s
     std::unique_ptr<Os> os = makeOs();
     std::unique_ptr<Control> control = makeControl(dir);
     Engine* enginePtr = nullptr;
-    HandoverRun run = [&](const std::string& h, bool allowSwap, std::vector<std::string>* out,
+    HandoverRun run = [&](const std::string& h, bool allowSwap, bool interrupt, std::vector<std::string>* out,
                           std::vector<std::string>* err) {
         handover::Options ho;
         ho.wrap_placement = [allowSwap](std::unique_ptr<handover::PlacementPort> inner)
@@ -1121,7 +1160,9 @@ int installPlaced(const std::string& serverDir, const std::string& home, const s
             return std::make_unique<ManagedStart>(std::move(inner), *enginePtr);
         };
         handover::Result hr;
-        const int rc = handover::command(dir, {h}, ho, hr);
+        const std::vector<std::string> args =
+            interrupt ? std::vector<std::string>{h, "--interrupt"} : std::vector<std::string>{h};
+        const int rc = handover::command(dir, args, ho, hr);
         out->insert(out->end(), hr.out.begin(), hr.out.end());
         err->insert(err->end(), hr.err.begin(), hr.err.end());
         return rc;

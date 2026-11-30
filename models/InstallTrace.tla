@@ -15,24 +15,29 @@ EXTENDS Integers, Sequences, TLC, InstallTraceData
 
 CONSTANTS Fault
 
-VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, l
+VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
+          halted, l
 
 I == INSTANCE Install
 
-specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result>>
-traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, l>>
+specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
+              reads, halted>>
+traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
+               reads, halted, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ pc = r.pc /\ where = r.where /\ build = r.build /\ sup = r.sup /\ stale = r.stale /\ oldSwaps = r.oldSwaps
     /\ draining = r.draining /\ work = r.work /\ repair = r.repair
     /\ healthy = r.healthy /\ forked = r.forked /\ cut = r.cut /\ result = r.result
+    /\ intr = r.intr /\ reads = r.reads /\ halted = r.halted
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ pc' = r.pc /\ where' = r.where /\ build' = r.build /\ sup' = r.sup /\ stale' = r.stale
     /\ oldSwaps' = r.oldSwaps /\ draining' = r.draining /\ work' = r.work /\ repair' = r.repair
     /\ healthy' = r.healthy /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
+    /\ intr' = r.intr /\ reads' = r.reads /\ halted' = r.halted
 
 TraceMatches == Is(l)
 
@@ -54,5 +59,7 @@ NeverForks == I!NeverForks
 NeverCutsWork == I!NeverCutsWork
 OkIsConfirmed == I!OkIsConfirmed
 HealthyInstalls == I!HealthyInstalls
+NeverHalts == I!NeverHalts
+InterruptNeverSwaps == I!InterruptNeverSwaps
 
 =============================================================================

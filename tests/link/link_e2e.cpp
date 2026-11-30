@@ -2294,23 +2294,56 @@ int olderServer(const std::string& binary, const std::string& dir) {
 
 // ---- install_swap: an install swaps the server under an AI mid-turn, and nothing it ran ends ----
 // ---- install_stale_supervisor: under a supervisor from before the swap, install never swaps, and nothing ends ----
+// ---- install_interrupt: install --interrupt never swaps; the work is stopped, and the job starts the target ----
 
 namespace {
 
 // The service manager's job, for the test: this process, whose child the server is. A swap needs no start; a start
 // asked of it is refused and counted, so the run fails if install asks for one. Its supervisor keeps a swapped server,
 // or (keepsSwap false) is one from before the swap.
+// With `serves` (install_interrupt) a start does what the job's fresh supervisor does: on a thread, it resumes the
+// handover once the install's handover hands it the lock (supervision.cpp resumeIfNeeded), which starts current's server
+// as this process's child.
 struct ThisProcessJob final : server::install::Manager {
     int starts = 0;
     bool keepsSwap = true;
+    std::string serves;   // the server directory a start serves, or empty: a start is refused
+    std::atomic<pid_t> started{0};
+    std::atomic<int> resumed{-1};   // the resume's exit
+    std::thread supervisor;
+    ~ThisProcessJob() {
+        if (supervisor.joinable()) supervisor.join();
+    }
     std::optional<server::install::Job> find(std::string*) override {
         server::install::Job j{"test", "this test's process", true, true, ::getpid(), keepsSwap};
         return j;
     }
     bool start(std::string* why) override {
         ++starts;
-        *why = "the test's job starts nothing: a swap needs no start";
-        return false;
+        if (serves.empty()) {
+            *why = "the test's job starts nothing: a swap needs no start";
+            return false;
+        }
+        if (supervisor.joinable()) return true;   // started already: a start never restarts a running job
+        supervisor = std::thread([this] {
+            const std::string state = serves + "/handover/state";
+            for (int i = 0; i < 3000 && ::access(state.c_str(), F_OK) == 0; ++i) {
+                server::handover::Options hOpts;
+                pid_t pid = -1;
+                hOpts.adopted_pid_out = &pid;
+                hOpts.lock_wait_ms = 50;
+                server::handover::Result hr;
+                const int rc = server::handover::command(serves, {"resume"}, hOpts, hr);
+                for (const std::string& line : hr.err) std::fprintf(stderr, "supervisor's resume: %s\n", line.c_str());
+                if (pid > 0) started = pid;
+                if (rc != server::handover::kExitBusy) {
+                    resumed = rc;
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+        return true;
     }
 };
 
@@ -2364,7 +2397,15 @@ bool handoverFree(const std::string& dir) {
 // with every word, sent once, and the supervisor never drains or kills anything. Before the fix the install swapped,
 // that supervisor drained the swapped server, the confirm refused a server serving the target ("and is draining"),
 // the rollback asked a swap back, and the supervisor killed the server with the turn at its deadline.
-int installSwap(const std::string& binary, const std::string& dir, const std::string& fake, bool stale) {
+//
+// `interrupt` (install_interrupt): `install --interrupt` mid-turn, where a swap would be taken. Never a swap: the
+// server is asked to drain, the turn outlasts the drain (NEXUS_DRAIN_MS 1.5 s under a turn of 4 s), and the operator's
+// override stops it; the job (this process) starts the target, a new process of the second build, and the confirm
+// passes. The server before ends with 75 (a handover's stop), nothing says it swapped, and the person's entries in the
+// transcript are still only the one prompt. Before the fix --interrupt asked a swap, and the swap rested on the running
+// build reading the target (the studio, 2026-11-30: it could not, refused, and a supervisor of that build halted).
+int installSwap(const std::string& binary, const std::string& dir, const std::string& fake, bool stale,
+                bool interrupt = false) {
     Server stopper(binary, dir);
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
     CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
@@ -2383,7 +2424,8 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     // ada streams one long answer: 30 words, 150 ms apart (40, 100 ms apart, under the stale supervisor), and holds it open
     // halfway until the install has ended (go-on), so the turn is open at the swap however long the install takes.
     const std::string sent = dir + "/sent";
-    const int wordCount = stale ? 40 : 30;
+    const bool longTurn = stale || interrupt;
+    const int wordCount = longTurn ? 40 : 30;
     const std::string lastWord = "w" + std::to_string(wordCount) + " ";
     std::string words;
     std::string firstHalf;
@@ -2394,13 +2436,13 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     const std::string secondHalf = words.substr(firstHalf.size());
     const std::string goOn = dir + "/go-on";
     constexpr std::uint64_t kStaleDrainMs = 1500;
-    if (stale) ::setenv("NEXUS_DRAIN_MS", std::to_string(kStaleDrainMs).c_str(), 1);
+    if (longTurn) ::setenv("NEXUS_DRAIN_MS", std::to_string(kStaleDrainMs).c_str(), 1);
     CHECK(writeFile(dir + "/ada.script",
         "option echo-input\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
-        "send\nrecord-send " + sent + "\nstream " + std::string(stale ? "100" : "150") + " \"" + firstHalf + "\"\nawait-file " +
-        goOn + "\nstream " + std::string(stale ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+        "send\nrecord-send " + sent + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + firstHalf + "\"\nawait-file " +
+        goOn + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir + "\n"));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
@@ -2497,6 +2539,14 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     ::setenv("HOME", (dir + "/home").c_str(), 1);
     ThisProcessJob job;
     job.keepsSwap = !stale;
+    if (interrupt) job.serves = dir;
+    // The server before is this process's child: reaped when it ends, with its status.
+    std::atomic<int> beforeExit{-1};
+    std::thread reaper([&] {
+        if (!interrupt) return;
+        int status = 0;
+        if (::waitpid(pid, &status, 0) == pid) beforeExit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    });
     server::install::Result result;
     std::atomic<bool> installed{false};
     int rc = -1;
@@ -2505,6 +2555,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         // or a CI job).
         server::install::Options options;
         options.session = server::install::thisSession();
+        options.interrupt = interrupt;
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
@@ -2517,6 +2568,35 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(writeFile(goOn, "go on\n"));
     for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
     for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
+    if (interrupt) {
+        watching = false;
+        staleSupervisor.join();
+        CHECK(rc == server::install::kExitOk);
+        CHECK(job.starts == 1 && job.resumed == 0 && job.started > 0 && job.started != pid);
+        bool saidInterrupt = false;
+        for (const std::string& line : result.out) saidInterrupt = saidInterrupt || line.find("--interrupt: no swap") == 0;
+        CHECK(saidInterrupt);
+        server::ServerSeen seen;
+        CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashB && seen.pid == job.started);
+        reaper.join();
+        CHECK(beforeExit == 75);
+        const std::string log = readFile(dir + "/server.log");
+        CHECK(log.find("swapped from") == std::string::npos);
+        // The window's link reaches the new server; the person's entries are still only the one prompt.
+        CHECK(until([&] {
+            const sync::SessionView* v = adaView();
+            return v != nullptr && s.phase == sync::LinkPhase::Connected && v->activity == sync::Activity::Idle;
+        }));
+        std::vector<std::string> persons;
+        if (const sync::SessionView* v = adaView()) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::Person) persons.push_back(e->text);
+        }
+        CHECK(persons == std::vector<std::string>{"go"});
+        std::printf("install_interrupt: %s\n", failures == 0 ? "ok" : "FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+    reaper.join();
     if (stale) {
         // Not swapped: drained, the turn outlasted the drain, deferred; the same process serves the first build.
         CHECK(rc == server::install::kExitDeferred);
@@ -2660,11 +2740,15 @@ int main(int argc, char** argv) {
     if (argc == 5 && std::strcmp(argv[3], "install_stale_supervisor") == 0) {
         return installSwap(argv[1], argv[2], argv[4], true);
     }
+    if (argc == 5 && std::strcmp(argv[3], "install_interrupt") == 0) {
+        return installSwap(argv[1], argv[2], argv[4], false, true);
+    }
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "signin <fake claude> [leaky] | private-signin <python> <fixture> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
-                         "       install_swap <nexus-fake-driver> | install_stale_supervisor <nexus-fake-driver>\n"
+                         "       install_swap <nexus-fake-driver> | install_stale_supervisor <nexus-fake-driver> |\n"
+                         "       install_interrupt <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;
 }
