@@ -904,6 +904,11 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_take_queue_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_take_queue COMMAND policy_take_queue_test)
     set_tests_properties(policy_unit_take_queue PROPERTIES LABELS unit TIMEOUT 30)
+    # The crate's own unit tests, compiled with the archive (cmake/policy.cmake): the window's policy reader compiles
+    # an input once, a rejected one included, until the files change.
+    add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release
+        --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+    set_tests_properties(policy_unit_native PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 # A preloaded library for functional tests of real files on Linux (tests/fs_fault_shim.c): what a directory sync did,
 # and a readdir that fails.

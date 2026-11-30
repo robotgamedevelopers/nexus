@@ -45,6 +45,14 @@ endif()
 if(APPLE)
     list(APPEND policy_cargo_env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
 endif()
+# The crate's own unit tests (lib.rs `mod tests`) are compiled with the archive, so the test (policy_unit_native)
+# only runs them. A cross build has no host to run them on.
+set(policy_native_tests)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(policy_native_tests
+        COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release --locked --lib --no-run
+            --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
+endif()
 set(policy_cross_build)
 if(NEXUS_RUST_TARGET)
     # Cargo runs the rustc on PATH unless told: the one beside it, whose toolchain has the target (cmake/ios.cmake).
@@ -59,6 +67,7 @@ endif()
 add_custom_command(OUTPUT "${policy_archive}" "${policy_tool}"
     COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" build --release --locked --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}"
     ${policy_cross_build}
+    ${policy_native_tests}
     ${policy_stage_archive}
     COMMAND "${CMAKE_COMMAND}" -E copy "${policy_cargo_target}/release/nexus-policy${CMAKE_EXECUTABLE_SUFFIX}" "${policy_tool}"
     DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${policy_crate}/Cargo.toml" "${policy_crate}/Cargo.lock" "${policy_crate}/build.rs"
