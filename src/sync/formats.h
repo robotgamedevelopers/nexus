@@ -40,11 +40,17 @@ namespace nexus::sync {
 //      first format whose server acts on all a window sends (kActsFormat), and a window states it as its Hello's
 //      min_peer (kOldestServer): a server of 5 is refused in one line that says to update nexus-server. No number
 //      moved for that, nor for Hello.schema (below): both read through.
+//   7  a changed queue sends what changed: SessionChange.queue_skip and queue_keep name the run of the queue the window
+//      holds that the new one keeps, and `queue` carries only the prompts after it. A reader of 6 would skip the two
+//      and take the rest for the whole queue, so the server writes them only on a link of 7 or later; on an older link
+//      a queue goes whole, as before. A diff of 7 that keeps no run (both 0) is one a reader of 6 reads the same, so
+//      no floor moves: each end of 6 and 7 links, at 6. It is what lets a queue of any length reach a window over
+//      several frames (sync/pacer.h, models/QueueFrames.tla).
 //   From here on, every edit of schema/Nexus.schema moves schema's build version (kSchemaBuild, below), and the build
 //   fails until kSchemaBuild is set to the new one: the author of the edit decides, there, whether an older peer must
 //   be refused (a kind or a field the other end must act on: raise kStateFormat and the floor of the end that must act,
 //   so a new action kind raises kActsFormat with it) or reads through (the default: the number stays).
-constexpr std::uint32_t kStateFormat = 6;
+constexpr std::uint32_t kStateFormat = 7;
 
 // The first format that carries secret requests down and secret answers up.
 constexpr std::uint32_t kSecretsFormat = 3;
@@ -54,6 +60,9 @@ constexpr std::uint32_t kTablesFormat = 4;
 
 // The first format that carries sign-ins down and the sign-in actions up.
 constexpr std::uint32_t kSignInFormat = 5;
+
+// The first format whose queue diffs keep a run of the queue the window holds (SessionChange.queue_skip, queue_keep).
+constexpr std::uint32_t kQueueRunFormat = 7;
 
 // The first format whose server carries out every action kind a window sends (format 6 above).
 constexpr std::uint32_t kActsFormat = 6;
@@ -73,7 +82,7 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // decide). schema's tables carry no order between build versions and no mark of what a peer must act on, so the
 // refusal itself is decided on the formats; two ends of the same format whose build versions differ are compatible
 // (schema's read rule: a name a reader does not know is skipped and counted), and each end logs the two.
-constexpr std::uint64_t kSchemaBuild = 0x0ee7c613a4b57918ull;
+constexpr std::uint64_t kSchemaBuild = 0x2832c48006c14909ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

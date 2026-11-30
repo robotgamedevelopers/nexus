@@ -38,7 +38,12 @@ add_executable(formats_test formats_test.cpp)
 target_link_libraries(formats_test PRIVATE nexus_sync)
 target_compile_options(formats_test PRIVATE ${warnings})
 
-add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test)
+# A queue of any length reaching a window over several frames (src/sync/pacer.h): logic only, through fake_mosh.h.
+add_executable(queue_frames_test queue_frames_test.cpp)
+target_link_libraries(queue_frames_test PRIVATE nexus_sync)
+target_compile_options(queue_frames_test PRIVATE ${warnings})
+
+add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -81,6 +86,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(disconnected_walk PRIVATE nexus_sync)
     target_compile_options(disconnected_walk PRIVATE ${warnings})
 
+    # The pacer's walk (src/sync/pacer.h through Sessions' diffs and fake_mosh.h), for QueueFramesTrace.tla.
+    add_executable(queue_frames_walk queue_frames_walk.cpp)
+    target_link_libraries(queue_frames_walk PRIVATE nexus_sync)
+    target_compile_options(queue_frames_walk PRIVATE ${warnings})
+
     # The window's problem lines' walk (src/sync/problem_lines.h), for ProblemLinesTrace.tla.
     add_executable(problem_lines_walk problem_lines_walk.cpp)
     target_link_libraries(problem_lines_walk PRIVATE nexus_sync)
@@ -92,7 +102,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(hello_walk PRIVATE ${warnings})
 
     add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk
-        problem_lines_walk hello_walk)
+        problem_lines_walk hello_walk queue_frames_walk)
 endif()
 
 add_test(NAME sync_unit COMMAND sync_test)
@@ -105,6 +115,12 @@ add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
 set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
+# One test per case, so that each is well under a second and they run side by side.
+foreach(case ten_mib_to_a_fresh_window ten_mib_to_a_reconnecting_window older_window_gets_a_prefix_and_a_problem
+        queue_runs_on_the_wire)
+    add_test(NAME sync_unit_queue_frames_${case} COMMAND queue_frames_test ${case})
+    set_tests_properties(sync_unit_queue_frames_${case} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
 
 # Reconnect.tla (models/Reconnect.tla): the spec with every property on three servers in turn, its reversed witnesses
 # (the link that never makes a session again, the one that does only when its server says it ended, a backoff that
@@ -307,3 +323,23 @@ tlc_test(tlc_out_of_credits_spec OutOfCredits OutOfCredits.cfg pass)
 tlc_test(tlc_out_of_credits_witness_stack WCreditsStack witnesses/WCreditsStack.cfg invariant PROPERTY BrokenOne)
 tlc_test(tlc_out_of_credits_witness_said WCreditsSaid witnesses/WCreditsSaid.cfg invariant PROPERTY BrokenSaid)
 tlc_test(tlc_out_of_credits_witness_stays WCreditsStays witnesses/WCreditsStays.cfg invariant PROPERTY BrokenGone)
+
+# QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
+# every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that
+# sends a changed queue whole under a pacer that counts runs), and the code's walks (queue_frames_walk) checked against
+# it, with the same two faults as walks rejected (no step of the spec reaches their next state: a deadlock).
+tlc_test(tlc_queue_frames_spec     QueueFrames MCQueueFrames.cfg    pass)
+tlc_test(tlc_queue_frames_spec_one QueueFrames MCQueueFramesOne.cfg pass)
+tlc_test(tlc_queue_frames_spec_wide QueueFrames MCQueueFramesWide.cfg pass NIGHTLY)
+tlc_test(tlc_queue_frames_witness_unpaced WQueueFramesUnpaced witnesses/WQueueFramesUnpaced.cfg invariant
+         PROPERTY FrameFits)
+tlc_test(tlc_queue_frames_witness_whole   WQueueFramesWhole   witnesses/WQueueFramesWhole.cfg   invariant
+         PROPERTY FrameFits)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_queue_frames_trace_seed_${seed} QueueFramesTrace QueueFramesTrace.cfg pass
+             SIMPLEWALK queue_frames_walk DATA QueueFramesTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault unpaced whole)
+    tlc_test(tlc_queue_frames_trace_faulty_${fault}_rejected QueueFramesTrace QueueFramesTrace.cfg deadlock
+             SIMPLEWALK queue_frames_walk DATA QueueFramesTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()

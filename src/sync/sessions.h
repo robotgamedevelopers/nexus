@@ -11,7 +11,9 @@
 //
 // Bounded diffs: a state holds only each transcript's tail (Tail: the newest entries up to a count and a byte budget,
 // always the newest entry whole), so a diff from a state however far behind sends at most each session's tail and its
-// queue, never the whole history. The client keeps what it has seen (sync/mirror.h) and marks the entries it never
+// queue, never the whole history. A queue has no bound: from format 7 a diff sends only the prompts after the run of the
+// queue the state diffed from holds (queueRun), and the server's link sends a queue longer than one frame over several
+// (sync/pacer.h). The client keeps what it has seen (sync/mirror.h) and marks the entries it never
 // saw. The diff from a state that holds an entry still open sends only the text that entry grew by.
 //
 // Across versions: a diff is written in the format of the link it goes on (sync/formats.h, docs/formats.md), which a
@@ -145,6 +147,15 @@ struct Tail {
     std::size_t entries = 16;
     std::size_t bytes = 16 * 1024;
 };
+
+// The run of a queue `had` that a queue `now` starts with: `now` is had[skip, skip + keep) and then the prompts after
+// them. A prompt taken from the front, prompts added at the end, or both, find the whole run; keep 0 when none is found.
+// What a diff of format 7 or later sends of a changed queue (Sessions::diff_from), and what sync/pacer.h counts.
+struct QueueRun {
+    std::size_t skip = 0;
+    std::size_t keep = 0;
+};
+QueueRun queueRun(const std::vector<std::string>& had, const std::vector<std::string>& now);
 
 // A session's tail of a whole transcript, by those rules; `open`, when given, is the newest entry, after the tail, and
 // outside its rules (it is within the hub's text limit): the newest closed entry is always carried with it.

@@ -153,9 +153,11 @@ private:
 // sessions, and each transcript's tail by `tail`. A session's queue holds any number of prompts, each within `text`:
 // no prompt is refused for how many wait or their total size (Glenn, 2026-11-30). With the defaults a diff from the
 // empty state is at most 16 sessions of (a 32 KiB closed entry or a 16 KiB tail) and a 32 KiB open entry, about 1 MiB,
-// plus what the queues hold, under the 4 MiB mosh can carry (its compressor's buffer, mosh src/network/compressor.h)
-// until queues of more than about 3 MiB wait at once. These numbers follow from that limit and are not measured. A
-// session's account, model and effort are each at most `setting` bytes of printable ASCII.
+// plus what the queues hold; these numbers follow from the limits and are not measured. The queues have no bound, so a
+// diff can be past the 4 MiB mosh carries in one frame (its compressor's buffer, mosh src/network/compressor.h): each
+// link's pacer (sync/pacer.h) then sends the queues over several frames, each prompt once and in order, and a diff of
+// format 7 sends only the prompts a queue gained (models/QueueFrames.tla). A session's account, model and effort are
+// each at most `setting` bytes of printable ASCII.
 struct Limits {
     std::size_t text = 32 * 1024;
     std::size_t sessions = 16;

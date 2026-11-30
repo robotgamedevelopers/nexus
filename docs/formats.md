@@ -37,6 +37,7 @@ cannot read what the current one writes is refused as current: `docs/builds.md`,
 | 4 | schema's variable tables (`schema/Nexus.schema`): the state is a `SessionsDiff` and the actions an `ActionsDiff`, written and read by the generated code. Every field, enum value and union arm rides under the hash of its name, so rules 1 to 3 hold by construction: a field a reader does not know is skipped, an enum value it does not know reads None, and both are counted (`TableReport.unknown`), which the window logs when the count changes, for the state it receives. The server logs no such count: mosh hands it the actions re-encoded from those it kept, where an unknown field is already gone, and it refuses an unknown action kind with its reason instead. None reads as the plainest thing known: an entry kind as a Notice, an activity as Busy, an action kind as unknown (which the server refuses alone, never the link). It says the same as format 3. |
 | 5 | Format 4's tables with the in-app sign-in added (`docs/secrets.md` "Sign-in"): `SessionsDiff.signins`, the live sign-in flows as each window sees them (`SignInOffer`: its id, account, provider, the claim token of the window holding it or `*` to every other window, the server's host name, and its URL, set only in the holder's state), and the action kinds `SignInClaim`, `SignInOpened` and `SignInCallback`. A format 4 reader reads through all of it (rule 1: the field skipped and counted, the kinds read as unknown and refused alone), but a format 4 window would never act on a flow, so the server must know which windows do: that is why this is a new number rather than an added field. The server reads whether a window acts on flows at all from the window's Hello (the link's format, the older of the two protos) and nothing else; whether a window can take a pasted code, a later addition within format 5, it reads from that window's claim (`Action.pastes_code`, below). It writes `signins` only on a link of 5 or later, takes the three kinds only from one, and while no linked window is of 5 or later it asks for a claude account's login by a paste instead (`docs/secrets.md` "Versions"). The typed `SignOut` action adds an account name and session check on links of format 5 or later. Earlier servers on format 5 count the unfamiliar action as unknown. The hand-written codecs of 1 to 3 carry no sign-in. |
 | 6 | Format 5 without bus message folds: `SessionChange.folds`, the table `Fold` and the action kind `SetFold` are gone (below). No byte is added, and a reader of 5 reads 6 (no folds: every message shows whole), and a reader of 6 reads 5 (the folds skipped and counted, a `SetFold` refused alone as an unknown kind). The number marks where folds left the wire, so a link's format and the builds' `formats` files say whether its ends still speak of folds; a server of 6 states `min_peer` 1 and serves every older window, at that window's format. Every server of 6 was built after the last action kind a window sends (`TakeQueue`), so 6 is also the first format whose server carries out every one (`sync::kActsFormat`): the kinds added within 5 (`SignOut`'s account, `ResolveLimit`, `SignInCancel`, `SignInCode`, `Close`, `View`, `TakeQueue`), which a server of 5 from before them read as unknown, counted and dropped while the window went on as if they took (a closed session, attention marks, a queue taken). A window that names schema's build version in its Hello (`Hello.schema`, below) states `min_peer` 6 (`sync::kOldestServer`), so a server below 6 is refused by the window, and by every server from Hello on (its own check of the window's `min_peer`), in one line that says to update nexus-server. No number moved for that floor or for `Hello.schema`: both read through (rule 5). |
+| 7 | Format 6 with a changed queue sent by what changed: `SessionChange.queue_skip` and `queue_keep` name the run of the queue the window holds that the new queue keeps (its index, from 0, and how many), and `queue` carries only the prompts after it. A prompt taken, prompts added, or both, then cost only the prompts added, and a queue longer than one frame reaches the window over several (below, "A queue in frames"). A reader of 6 would skip the two fields and take `queue` for the whole queue, so this is a new number: the server writes them only on a link of 7 or later, and on an older link a changed queue goes whole as before. Both 0 (absent, as a writer of 6 leaves them) means `queue` is the whole queue, so a reader of 7 reads 6 unchanged; `min_peer` stays 1. |
 
 An account switch is a durable Notice whose text includes the destination address and label as they were when
 the switch succeeded. `EntryChange.account_email_end` and `StoreEntry.account_email_end` mark the byte just
@@ -499,6 +500,29 @@ Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models
   `account_email_end` (written as 0 when only the detail is set); a store reader from before it reads the email
   offset and counts the rest as skipped.
 
+
+### A queue in frames
+
+Format 7 (`src/sync/pacer.h`, `src/sync/sessions.cpp` `queueRun`, `models/QueueFrames.tla`). A session's queue holds
+any number of prompts (Glenn, 2026-11-30: "There should be no limit of queued messages per-friend."), and mosh carries
+a state as one diff whose instruction its receiver decompresses into 4 MiB and refuses past it (`codec::kMaxDiffBytes`).
+The server's end of each link (`link::ServerSession`) hands mosh the pacer's step, not the hub's state: when a diff to
+the state from any state mosh may diff from (those sent since the acknowledged one) would not fit one frame
+(`kFrameDiffBytes`, 4 MiB less 4 KiB for mosh's own fields), the step is the state with each queue cut to a prefix:
+what every such state holds already, then the prompts after it, in session order and queue order, while one frame
+holds them. Each acknowledgement lets the next prompts through, so a queue of any length reaches a window whole and in
+order, each prompt once, over as many frames as it needs (`sync_unit_queue_frames_*`: 10 MiB to a fresh window and to
+one that reconnects). Its window shows the prompts it has so far, the oldest first.
+
+- `SessionChange.queue_skip` (`uint64`) and `queue_keep` (`uint64`), on a link of 7 or later: the queue is the
+  `queue_keep` prompts the state diffed from holds from its index `queue_skip`, then `queue`. A reader refuses a diff
+  that keeps prompts its state does not hold (`BadDiff`, naming them), and a run on a queue the diff says did not
+  change.
+- A window of 6 or older takes a changed queue whole in every diff, so a queue past one frame cannot reach it: it gets
+  the longest prefix that fits, and the server logs once, for that link, which session's queue it holds back and how
+  much (`Pacer::problem`). A window of 7 shows it all.
+- A state that does not fit one frame even with no queued prompt the window lacks is logged the same way, naming its
+  size; it is sent as it is.
 
 ### Out of credits
 

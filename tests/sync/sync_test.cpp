@@ -1459,7 +1459,7 @@ std::string fixture(const std::string& name) {
 // and a window of 6 with a floor of 1 (one from before Hello.schema) links to a server of 5. This build's window
 // refuses a server of 5 for another reason, the action kinds it may drop (kOldestServer, formats_test.cpp).
 void folds_from_format_5() {
-    CHECK(kStateFormat == 6 && kMinPeer == 1);
+    CHECK(kStateFormat >= 6 && kMinPeer == 1);
     CHECK(linkFormat(5, kStateFormat) == 5 && linkFormat(kStateFormat, 5) == 5);
     CHECK(refusalOfWindow(Hello{5, 1}).empty() && refusalOfServer(Hello{5, 1}, Hello{6, 1}).empty());
     CHECK(!refusalOfServer(Hello{5, 1}).empty());
