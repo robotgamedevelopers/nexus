@@ -311,6 +311,7 @@ struct DriverEncoder {
     }
     void operator()(const Settled& m) { w.str("kind", "settled").turn(m.turn).boolean("aborted", m.aborted); }
     void operator()(const Wake& m) { w.str("kind", "wake").str("prompt", m.prompt); }
+    void operator()(const Busy& m) { w.str("kind", "busy").boolean("busy", m.busy); }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -792,6 +793,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     }
     if (kind == "wake")
         return result<DriverMessage>(Wake{f.str("prompt", true, true)}, f);
+    if (kind == "busy")
+        return result<DriverMessage>(Busy{f.boolean("busy", true)}, f);
     return result<DriverMessage>(Unknown{kind}, f);
 }
 

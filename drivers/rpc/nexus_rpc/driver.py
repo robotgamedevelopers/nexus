@@ -218,6 +218,7 @@ class Turn:
         self.children = 0
         self.agent_count = 0    # the child agents the harness reports (backends' *Agents trackers)
         self.programs = set()   # the AI's own background programs the harness still runs (backends.codex_programs)
+        self.busy = False       # the last busy line: the host is kept between turns (models/RpcWake.tla GreyMeansStopped)
         self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
         self.settled = False
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
@@ -270,6 +271,15 @@ class Turn:
             self.resources = None
         if not self.abandoned:
             self.reaped()
+            self.say_busy(False)
+
+    def say_busy(self, busy):
+        """Says whether the harness has work of its own with no turn open: a host kept between turns, whatever runs on
+        it, is never stopped (its agents run, it holds results, or it begins a turn of its own to give them), so the
+        AI shows working until the host ends (docs/driver-protocol.md, "busy"; models/RpcWake.tla GreyMeansStopped)."""
+        if busy != self.busy:
+            self.busy = busy
+            emit("busy", busy=busy)
 
     def queue_report(self):
         emit("queue", turn=self.number, steer=[i for i, _ in self.steers], follow_up=[])
@@ -551,6 +561,9 @@ class Turn:
                 # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
                 if not keep:
                     self.reaped()
+                # Before the done: the server reads the turn's end with the kept host already said, so it never shows
+                # the AI stopped while the host runs (models/RpcWake.tla TurnEndWith).
+                self.say_busy(keep)
                 self.end()
                 if self.harness in STEERS:
                     # The queue is final: what it still holds was never given the AI, and the server keeps it for

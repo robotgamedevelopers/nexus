@@ -697,6 +697,12 @@ void steering() {
     CHECK(encode(DriverMessage{Wake{"done"}}).line == "{\"kind\":\"wake\",\"prompt\":\"done\"}\n");
     CHECK(roundTrips(DriverMessage{Wake{"Sub-agents finished."}}));
     CHECK(!encode(DriverMessage{Wake{""}}).error.empty());     // a wake says what woke the AI
+    // busy: the harness's own work with no turn open (docs/driver-protocol.md), both ways, and only as a boolean.
+    CHECK(encode(DriverMessage{Busy{true}}).line == "{\"kind\":\"busy\",\"busy\":true}\n");
+    CHECK(encode(DriverMessage{Busy{false}}).line == "{\"kind\":\"busy\",\"busy\":false}\n");
+    CHECK(roundTrips(DriverMessage{Busy{true}}) && roundTrips(DriverMessage{Busy{false}}));
+    CHECK(!driverError("{\"kind\":\"busy\"}").empty());
+    CHECK(!driverError("{\"kind\":\"busy\",\"busy\":1}").empty());
     for (const std::string& t : kTexts) {
         CHECK(roundTrips(ServerMessage{Steer{1, kMaxInteger, t}}));
         CHECK(roundTrips(ServerMessage{FollowUp{kMaxTurn, 1, t}}));

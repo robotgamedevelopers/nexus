@@ -56,6 +56,8 @@ std::string kindOf(const DriverMessage& message) {
             return "settled";
         } else if constexpr (std::is_same_v<M, Wake>) {
             return "wake";
+        } else if constexpr (std::is_same_v<M, Busy>) {
+            return "busy";
         } else {
             return m.kind;
         }
@@ -331,7 +333,9 @@ sync::Activity Supervisor::activity() const {
         return sync::Activity::Down;
     }
     if (childAgents_) return sync::Activity::Working;
-    if (state_.openTurn != 0 || ((!state_.waiting.empty() || !state_.continuationPrompt.empty()) &&
+    // Idle (grey) only when the AI is stopped and waits for input: no turn open or about to open, no child agent, and
+    // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
+    if (state_.openTurn != 0 || harnessBusy_ || ((!state_.waiting.empty() || !state_.continuationPrompt.empty()) &&
             !state_.modelLimitPending && config_.here && config_.present) ||
         phase_ == Phase::Starting) {
         return sync::Activity::Busy;
@@ -427,9 +431,11 @@ Output Supervisor::stop(Millis now) {
         wakeNext_ = false;
         effect(Effect::What::Stopped, "Stopped.");
         out_.durable = true;
-    } else if (phase_ == Phase::Idle && state_.openTurn == 0 && childAgents_ != 0 && state_.nextTurn > 1) {
-        // Sub-agents that outlived the last turn: a stop of that turn ends them (docs/driver-protocol.md, "Waking the
-        // AI"; models/RpcWake.tla, Stop). A driver that keeps none skips it (sequence rule 7).
+    } else if (phase_ == Phase::Idle && state_.openTurn == 0 && (childAgents_ != 0 || harnessBusy_) &&
+               state_.nextTurn > 1) {
+        // Sub-agents, or work of the harness's own (busy), that outlived the last turn: a stop of that turn ends them
+        // (docs/driver-protocol.md, "Waking the AI"; models/RpcWake.tla, Stop). A driver that keeps none skips it
+        // (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
     }
@@ -609,6 +615,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
     } else if (const auto* agents = std::get_if<ChildAgents>(&message)) {
         childAgents_ = agents->count;
+    } else if (const auto* busy = std::get_if<Busy>(&message)) {
+        harnessBusy_ = busy->busy;
     } else if (const auto* w = std::get_if<Wake>(&message)) {
         // The driver's harness has work for the AI with no turn open (its sub-agents finished): the next turn is
         // opened for it, ahead of anything waiting. One that crosses a send on the way (a turn open, or the driver not
@@ -835,6 +843,7 @@ Output Supervisor::closed(const std::string& what, Millis now) {
 
 Output Supervisor::exited(const std::string& how, Millis now) {
     childAgents_ = 0;
+    harnessBusy_ = false;
     if (phase_ == Phase::None) {
         return finish();
     }
@@ -1006,6 +1015,7 @@ void Supervisor::startDriver(Millis now) {
         return;
     }
     childAgents_ = 0;
+    harnessBusy_ = false;
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner
     // cannot be attributed after an earlier account switch. Seed a fresh session from the Nexus transcript.
     const bool accountChanged = state_.sessionAccount != config_.account;
