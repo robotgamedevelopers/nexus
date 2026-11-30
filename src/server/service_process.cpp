@@ -1,5 +1,7 @@
 #include "server/service_process.h"
 
+#include "launch_mode.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -403,7 +405,8 @@ bool ServiceProcesses::start(Slot& slot, std::uint64_t now) {
     const auto& service = *slot.desired;
     const auto period = std::uint64_t(service.everySeconds) * 1000;
     slot.claim = period ? std::max(wallMs(), slot.dueWall + (now - slot.next)) : 0;
-    std::vector<std::string> args{self_, "service-child", leasePath_(), service.name, std::to_string(period),
+    // The one program in server mode (launch_mode.h), whatever its name.
+    std::vector<std::string> args{self_, std::string(kServerModeWord), "service-child", leasePath_(), service.name, std::to_string(period),
                                   std::to_string(slot.claim), service.cwd, service.log};
     args.insert(args.end(), service.argv.begin(), service.argv.end());
     std::vector<std::string> env;

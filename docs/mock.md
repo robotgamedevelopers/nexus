@@ -43,7 +43,7 @@ A client runs the mock's command on the server's machine in place of `nexus-serv
   tab order, drafts and lock are under `<dir>/client`):
 
   ```
-  HOME=/tmp/nexus-mock/client build/nexus.app/Contents/MacOS/nexus --server localhost --server-command "$(build/tests/mock/nexus-mock command)"
+  HOME=/tmp/nexus-mock/client build/Nexus.app/Contents/MacOS/Nexus --server localhost --server-command "$(build/tests/mock/nexus-mock command)"
   ```
 
   The client config's `server-command <words>` does the same as the flag.
@@ -60,7 +60,7 @@ the server sends, and the window draws it as it shows it (`--tab N` picks the ta
 
 ```
 build/tests/mock/nexus-mock state --out /tmp/nexus-mock/state
-build/nexus.app/Contents/MacOS/nexus --screenshot ada.png --state /tmp/nexus-mock/state --tab 2
+build/Nexus.app/Contents/MacOS/Nexus --screenshot ada.png --state /tmp/nexus-mock/state --tab 2
 ```
 
 Only the Mac window's way is on `main` today. Each other client reaches the server through the same bootstrap

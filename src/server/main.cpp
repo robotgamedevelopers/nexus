@@ -1,4 +1,6 @@
-// nexus-server: see server.h.
+// The server mode of the one program, nexus (launch_mode.h): `nexus server <verb> ...`, or `nexus-server <verb> ...`
+// through the compatibility link of that name. See server.h. Every start of a server process from here (serve,
+// service-child, bus-deliver) names this program and the server word, so it runs in server mode whatever its name.
 //
 // Usage: nexus-server new [--dir DIR] [--client ID --next N]
 //                                         a session for a window: prints `NEXUS CONNECT <port> <key>` and exits; with
@@ -50,9 +52,7 @@
 // account there by its --account.
 
 #if defined(__APPLE__)
-#include <fcntl.h>
 #include <mach-o/dyld.h>
-#include <mach-o/loader.h>
 #include <unistd.h>
 #else
 #include <unistd.h>
@@ -66,8 +66,10 @@
 #include <string>
 #include <vector>
 
+#include "launch_mode.h"
 #include "link/bootstrap.h"
 #include "no_core.h"
+#include "program_modes.h"
 #include "server/builds.h"
 #include "server/bus_listener.h"
 #include "server/handover.h"
@@ -81,7 +83,8 @@
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: nexus-server new [--dir DIR] [--client ID --next N]\n"
+    std::fprintf(stderr, "usage: nexus server <verb> ... (nexus-server <verb> ... is the same):\n"
+                         "       nexus-server new [--dir DIR] [--client ID --next N]\n"
                          "       nexus-server serve|stop|drain|status [--dir DIR]\n"
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
@@ -116,48 +119,6 @@ std::string selfPath() {
     std::free(real);
     return out;
 }
-
-// The launchd supervisor runs as the bundle's copy of this program, of this same link, when the build has one
-// (server/home.h kServerBundleProgram): same process, same pid, so launchd's job and every child the supervisor
-// starts keep it as their responsible process, and macOS privacy (TCC) then knows them by the bundle's identifier,
-// which is the same in every build, instead of by this build's path. Without a bundle, or with one of another link,
-// it carries on as it is. Returns only when it does not exec.
-void enterServerBundle(char** argv) {
-    const std::string self = selfPath();
-    const std::string bundle = nexus::server::serverBundleProgramOf(self);
-    if (bundle.empty()) {
-        return;
-    }
-    const int fd = ::open(bundle.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno != ENOENT) {
-            std::fprintf(stderr, "nexus-server: supervise: %s cannot be read (%s); the supervisor runs as %s, which "
-                "macOS privacy knows by this build's path\n", bundle.c_str(), std::strerror(errno), self.c_str());
-        }
-        return;
-    }
-    std::string head(64 * 1024, '\0');
-    const ssize_t got = ::pread(fd, head.data(), head.size(), 0);
-    ::close(fd);
-    head.resize(got > 0 ? std::size_t(got) : 0);
-    const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
-    std::string mine;
-    if (header != nullptr && header->magic == MH_MAGIC_64)
-        mine = nexus::server::machOUuid(
-            std::string(reinterpret_cast<const char*>(header), sizeof(mach_header_64) + header->sizeofcmds));
-    const std::string theirs = nexus::server::machOUuid(head);
-    if (!nexus::server::entersServerBundle(self, mine, theirs)) {
-        std::fprintf(stderr, "nexus-server: supervise: %s is not of this build's link; the supervisor runs as %s, "
-            "which macOS privacy knows by this build's path\n", bundle.c_str(), self.c_str());
-        return;
-    }
-    std::fprintf(stderr, "nexus-server: supervise: running as %s, which macOS privacy knows by its bundle identifier\n",
-        bundle.c_str());
-    std::fflush(stderr);
-    ::execv(bundle.c_str(), argv);
-    std::fprintf(stderr, "nexus-server: supervise: %s could not be started (%s); the supervisor runs as %s\n",
-        bundle.c_str(), std::strerror(errno), self.c_str());
-}
 #else
 // /proc/self/exe itself when its target cannot be resolved: it still starts this program, even one replaced on disk.
 // Empty, with the cause on standard error, only when it cannot be read at all.
@@ -181,7 +142,14 @@ std::string selfPath() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int nexusServerMain(int argc, char** argv) {
+    // `nexus-server server <verb>` (the compatibility name with the server word after it, as a start from here names
+    // it when this program is that name) is `nexus-server <verb>`.
+    if (argc >= 2 && std::string(argv[1]) == nexus::kServerModeWord) {
+        argv[1] = argv[0];
+        ++argv;
+        --argc;
+    }
     // No core file holds a secret this process wrote (no_core.h).
     if (!nexus::noCoreDumps()) {
         std::fprintf(stderr, "nexus-server: core dumps could not be turned off: %s\n", std::strerror(errno));
@@ -297,6 +265,7 @@ int main(int argc, char** argv) {
             return usage();
         paths.swap = swapFd;
         paths.swapBack = swapBack;
+        paths.bin = nexus::server::helperDirOf(self);
         return nexus::server::serve(paths);
     }
     if (command == "stop") {
@@ -348,10 +317,6 @@ int main(int argc, char** argv) {
         return code;
     }
     if (command == "supervise") {
-#if defined(__APPLE__)
-        // launchd's job: the process macOS privacy holds responsible for the server, its drivers and their tools.
-        if (configArgs == std::vector<std::string>{"--launchd"}) enterServerBundle(argv);
-#endif
         nexus::server::supervision::Result r;
         const int code = nexus::server::supervision::command(paths.dir, paths.home, configArgs, {}, r);
         for (const std::string& line : r.out) {

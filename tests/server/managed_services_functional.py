@@ -189,4 +189,4 @@ if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "fixture":
         sys.exit(fixture(*sys.argv[2:]))
     with tempfile.TemporaryDirectory(prefix="svc-", dir="/tmp") as temp_dir:
-        test_server(Path(sys.argv[1]).resolve(), Path(temp_dir).resolve())
+        test_server(Path(sys.argv[1]).absolute(), Path(temp_dir).resolve())

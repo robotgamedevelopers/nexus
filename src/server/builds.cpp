@@ -445,7 +445,7 @@ Status treeParts(int root, const std::string& path, std::vector<std::string>* pa
         }
         if (std::find(kTopLevel.begin(), kTopLevel.end(), n) == kTopLevel.end()) {
             return Status::refused(path + " holds `" + n + "`, which a build cannot hold: a build holds only bin/, "
-                                   "drivers/, formats and nexus.app/");
+                                   "drivers/, formats and Nexus.app/");
         }
     }
     for (const std::string& t : kTopLevel) {
@@ -892,11 +892,10 @@ struct Builds::Run {
         at("manifest");
         Manifest m;
         m.entries = sortedEntries(w.entries);
-        const auto program = std::find_if(m.entries.begin(), m.entries.end(),
-                                          [](const Entry& e) { return e.path == kProgram; });
-        if (program == m.entries.end() || program->kind != EntryKind::File || !program->exec) {
-            return drop(tmp, Status::refused(tree + " has no executable " + kProgram + ": a build is a server "
-                                             "program and what goes with it"));
+        const std::string programWhy = programProblem(m.entries);
+        if (!programWhy.empty()) {
+            return drop(tmp, Status::refused(tree + " has no executable " + kProgram + " (" + programWhy + "): a "
+                                             "build is a server program and what goes with it"));
         }
         std::string formatsText;
         s = readFileAt(out.get(), kFormatsFile, tmpPath + "/" + kFormatsFile, &formatsText);
@@ -1739,8 +1738,9 @@ const std::map<std::string, std::string>& helps() {
         {"place",
          "nexus-server builds place <tree> [--evidence <file>] [--dir DIR]\n"
          "  Places the tree as a build under DIR/builds, named by the hash of everything in it.\n"
-         "  <tree> holds bin/nexus-server (executable), formats (`builds formats` writes it), and drivers/ and\n"
-         "  nexus.app/ where they are placed; nothing else. <file> is the evidence its tests passed:\n"
+         "  <tree> holds bin/nexus-server (the program, or a link inside the tree to it: bin/nexus, or on macOS\n"
+         "  Nexus.app/Contents/MacOS/Nexus), formats (`builds formats` writes it), the helpers in bin/, and\n"
+         "  drivers/ and Nexus.app/ where they are placed; nothing else. <file> is the evidence its tests passed:\n"
          "    nexus-test-evidence 1 / tree <hash from `builds hash <tree>`> / result pass / run <one line>\n"
          "  Steps: the builds lock taken (waits up to 60 s); the directory synced and what interrupted runs left\n"
          "  removed; a temporary folder made; each part copied, every file hashed, synced and closed with each\n"
@@ -1969,11 +1969,9 @@ Status holdBuild(const std::string& program, BuildHold& out, const std::function
         resolved.erase(resolved.size() - del.size());
         deleted = true;
     }
-    const std::string tail = std::string("/") + kProgram;
     const std::string builds = std::string("/") + kBuildsDir;
-    if (resolved.size() >= tail.size() + builds.size() + 2 &&
-        resolved.compare(resolved.size() - tail.size(), tail.size(), tail) == 0) {
-        const std::string folderPart = resolved.substr(0, resolved.size() - tail.size());
+    const std::string folderPart = folderOfProgram(resolved);
+    if (folderPart.size() >= builds.size() + 1) {
         const std::size_t slash = folderPart.rfind('/');
         if (slash != std::string::npos) {
             const std::string parent = folderPart.substr(0, slash);
@@ -1993,7 +1991,7 @@ Status holdBuild(const std::string& program, BuildHold& out, const std::function
     if (hash.empty()) {
         return Status::ok();
     }
-    const std::string folder = resolved.substr(0, resolved.size() - std::strlen(kProgram) - 1);
+    const std::string folder = folderOfProgram(resolved);
     Fd fd(::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (fd.get() < 0) {
         return osError("open", folder);

@@ -75,6 +75,15 @@ void testTools() {
     CHECK(s.loaded && s.pid == 9 && !s.supervises);
     Job none;
     CHECK(!readSystemdShow("", &none));
+    // The one program's unit (supervision.h systemdUnit): the server word before the verb.
+    Job one;
+    CHECK(readSystemdShow("LoadState=loaded\nMainPID=44\nExecStart={ path=/h/.nexus/server/current/bin/nexus ; "
+                          "argv[]=/h/.nexus/server/current/bin/nexus server supervise --dir /h/.nexus/server ; }\n", &one));
+    CHECK(one.loaded && one.pid == 44 && one.supervises);
+    Job oneServe;
+    CHECK(readSystemdShow("LoadState=loaded\nMainPID=45\nExecStart={ path=/x/nexus ; argv[]=/x/nexus server serve "
+                          "--dir /d ; }\n", &oneServe));
+    CHECK(!oneServe.supervises);
 
     CHECK(launch::parsePrintPid("gui/501/com.x = {\n\tactive count = 1\n\tpath = /p.plist\n\tstate = running\n\n\t"
                                 "program = /x\n\tpid = 7311\n\timmediate reason = speculative\n}\n") == 7311);

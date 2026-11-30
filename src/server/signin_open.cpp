@@ -1,8 +1,8 @@
-// nexus-signin-open: nexus's stand-in for a browser in in-app sign-in (server/signin_runner.h, docs/secrets.md
-// "Sign-in"). `claude setup-token` runs it as `open`, `xdg-open` and the like (first on its PATH) and as BROWSER: it
-// hands the URL to nexus-server over the socket NEXUS_SIGNIN_SOCKET names, with the flow's word NEXUS_SIGNIN_FLOW gives,
-// and opens nothing. It writes nothing to its output or error, the URL least of all: the program's terminal is the
-// server's, and what it shows goes nowhere else.
+// nexus-signin-open, a mode of the one program (launch_mode.h: run under this name or a browser's): nexus's stand-in
+// for a browser in in-app sign-in (server/signin_runner.h, docs/secrets.md "Sign-in"). `claude setup-token` runs it as
+// `open`, `xdg-open` and the like (first on its PATH) and as BROWSER: it hands the URL to nexus-server over the socket
+// NEXUS_SIGNIN_SOCKET names, with the flow's word NEXUS_SIGNIN_FLOW gives, and opens nothing. It writes nothing to its
+// output or error, the URL least of all: the program's terminal is the server's, and what it shows goes nowhere else.
 //
 // The URL is its last argument that starts with http:// or https:// (`open -a <app> <url>` takes options before it).
 // Exits 0 once the server has the line, else 1.
@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+
+#include "program_modes.h"
 
 namespace {
 
@@ -31,7 +33,7 @@ bool writeAll(int fd, const std::string& bytes) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int nexusSigninOpenMain(int argc, char** argv) {
     const char* socketPath = std::getenv("NEXUS_SIGNIN_SOCKET");
     const char* flow = std::getenv("NEXUS_SIGNIN_FLOW");
     const char* url = nullptr;

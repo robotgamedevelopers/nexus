@@ -140,7 +140,9 @@ void manifest() {
 
     // Paths: inside the build, under its top-level names, nothing odd.
     CHECK(pathProblem("bin/nexus-server").empty());
-    CHECK(pathProblem("nexus.app/Contents/MacOS/nexus").empty());
+    CHECK(pathProblem("nexus.app/Contents/MacOS/nexus").empty());   // a build from before the one program
+    CHECK(pathProblem("Nexus.app/Contents/MacOS/Nexus").empty());
+    CHECK(pathProblem("bin/nexus").empty());
     CHECK(!pathProblem("").empty());
     CHECK(!pathProblem("/bin/x").empty());
     CHECK(!pathProblem("bin/../x").empty());
@@ -253,7 +255,36 @@ void prune() {
 void program() {
     CHECK(buildOfProgram("/home/me/.nexus/server/builds/" + kH1 + "/bin/nexus-server") == kH1);
     CHECK(buildOfProgram("/home/me/build/bin/nexus-server").empty());
-    CHECK(buildOfProgram("/home/me/.nexus/server/builds/" + kH1 + "/bin/nexus").empty());
+    // The one program (launch_mode.h) at its place in a build: bin/nexus, or the macOS application's executable.
+    CHECK(buildOfProgram("/home/me/.nexus/server/builds/" + kH1 + "/bin/nexus") == kH1);
+    CHECK(buildOfProgram("/Users/me/.nexus/server/builds/" + kH1 + "/Nexus.app/Contents/MacOS/Nexus") == kH1);
+    CHECK(buildOfProgram("/Users/me/.nexus/server/builds/" + kH1 + "/nexus.app/Contents/MacOS/nexus").empty());
+    CHECK(buildOfProgram("/Users/me/.nexus/server/builds/" + kH1 + "/Nexus.app/Contents/MacOS/Other").empty());
+    CHECK(buildOfProgram("/Users/me/Applications/Nexus.app/Contents/MacOS/Nexus").empty());
+    CHECK(folderOfProgram("/b/builds/" + kH1 + "/Nexus.app/Contents/MacOS/Nexus") == "/b/builds/" + kH1);
+    CHECK(folderOfProgram("/b/builds/" + kH1 + "/bin/nexus") == "/b/builds/" + kH1);
+    CHECK(folderOfProgram("/b/builds/" + kH1 + "/bin/nexus-server") == "/b/builds/" + kH1);
+    CHECK(folderOfProgram("/opt/build/nexus").empty() && folderOfProgram("bin/nexus").empty());
+    CHECK(folderOfProgram("/x/bin/nexus-serverx").empty());
+
+    // What a build starts by, bin/nexus-server: the program itself (a build from before the one program), or a link
+    // inside the build to the one program; anything else is refused at place.
+    const std::string sh = "#!/bin/sh\n";
+    CHECK(programProblem({dirEntry("bin"), file("bin/nexus-server", sh, true)}).empty());
+    CHECK(programProblem({dirEntry("bin"), file("bin/nexus", sh, true), link("bin/nexus-server", "nexus")}).empty());
+    CHECK(programProblem({dirEntry("Nexus.app"), dirEntry("Nexus.app/Contents"), dirEntry("Nexus.app/Contents/MacOS"),
+                          file("Nexus.app/Contents/MacOS/Nexus", sh, true), dirEntry("bin"),
+                          link("bin/nexus", "../Nexus.app/Contents/MacOS/Nexus"), link("bin/nexus-server", "nexus")})
+              .empty());
+    CHECK(has(programProblem({dirEntry("bin")}), "no bin/nexus-server"));
+    CHECK(has(programProblem({dirEntry("bin"), file("bin/nexus-server", sh, false)}), "not executable"));
+    CHECK(has(programProblem({dirEntry("bin"), link("bin/nexus-server", "nexus")}), "does not hold"));
+    CHECK(has(programProblem({dirEntry("bin"), file("bin/nexus", sh, false), link("bin/nexus-server", "nexus")}),
+              "bin/nexus is not executable"));
+    CHECK(has(programProblem({dirEntry("bin"), link("bin/nexus-server", "../../x")}), "outside the build"));
+    CHECK(has(programProblem({dirEntry("bin"), link("bin/nexus-server", ".")}), "a directory"));
+    CHECK(has(programProblem({dirEntry("bin"), link("bin/a", "nexus-server"), link("bin/nexus-server", "a")}),
+              "more than 8 links"));
     CHECK(buildOfProgram("/home/me/.nexus/server/builds/.tmp-1-2/bin/nexus-server").empty());
     CHECK(buildOfProgram("/home/me/.nexus/server/other/" + kH1 + "/bin/nexus-server").empty());
     CHECK(buildOfProgram("nexus-server").empty());

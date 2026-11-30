@@ -67,5 +67,6 @@ set_property(TARGET nexus APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:nexus_clie
 add_custom_command(TARGET nexus POST_BUILD
     COMMAND ${CMAKE_COMMAND} "-DAPP=$<TARGET_BUNDLE_DIR:nexus>" "-DMODULE=$<TARGET_FILE:nexus_client_module>"
         "-DMARKER=${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/client-module.txt" "-DIDENTITY=${signing_identity}"
+        "-DSIGN_ID=${NEXUS_SIGN_ID}" "-DREQUIREMENT=${NEXUS_SIGN_REQUIREMENT}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package_client_module.cmake"
     VERBATIM)

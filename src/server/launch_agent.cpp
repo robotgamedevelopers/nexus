@@ -2,6 +2,7 @@
 
 #include "server/launch_agent.h"
 
+#include "launch_mode.h"
 #include "pr/json.h"
 
 #include <algorithm>
@@ -154,20 +155,35 @@ std::optional<Agent> readAgentJson(std::string_view json) {
     return a;
 }
 
-bool runsServerFor(const Agent& a, const std::string& serverDir, const std::string& home) {
+namespace {
+
+// Where the server's verb is in `a`'s arguments, 0 when `a` does not run the server: the compatibility name
+// (`nexus-server <verb>`, or `nexus-server server <verb>`), or the one program by its name, Nexus (the macOS
+// application's executable) or nexus, with the server word (`Nexus server <verb>`; launch_mode.h).
+std::size_t serverVerbAt(const Agent& a) {
     if (a.args.size() < 2) {
-        return false;
+        return 0;
     }
-    const std::string& program = a.args[0];
-    const std::size_t slash = program.rfind('/');
-    if ((slash == std::string::npos ? program : program.substr(slash + 1)) != "nexus-server") {
-        return false;
+    const std::string_view name = programName(a.args[0]);
+    const bool word = a.args[1] == kServerModeWord;
+    if (name == kServerName) {
+        return word ? (a.args.size() > 2 ? 2 : 0) : 1;
     }
-    if (a.args[1] != "serve" && a.args[1] != "supervise") {
+    if ((name == "Nexus" || name == "nexus") && word && a.args.size() > 2) {
+        return 2;
+    }
+    return 0;
+}
+
+} // namespace
+
+bool runsServerFor(const Agent& a, const std::string& serverDir, const std::string& home) {
+    const std::size_t verb = serverVerbAt(a);
+    if (verb == 0 || (a.args[verb] != "serve" && a.args[verb] != "supervise")) {
         return false;
     }
     std::string dir = trimSlash(home) + "/.nexus/server";
-    for (std::size_t i = 2; i + 1 < a.args.size(); ++i) {
+    for (std::size_t i = verb + 1; i + 1 < a.args.size(); ++i) {
         if (a.args[i] == "--dir") {
             dir = a.args[i + 1];
         }
@@ -176,7 +192,8 @@ bool runsServerFor(const Agent& a, const std::string& serverDir, const std::stri
 }
 
 bool supervises(const Agent& a) {
-    return a.args.size() >= 2 && a.args[1] == "supervise";
+    const std::size_t verb = serverVerbAt(a);
+    return verb != 0 && a.args[verb] == "supervise";
 }
 
 std::optional<std::string> agentFor(const std::vector<Agent>& agents, const std::string& serverDir,

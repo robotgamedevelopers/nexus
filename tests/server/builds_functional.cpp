@@ -719,6 +719,45 @@ void holdCase() {
     fs::create_symlink("missing/target", root / "00-dangling");
 }
 
+// A build of the one program (launch_mode.h), as a macOS build is staged: the application's executable, and bin/nexus
+// and bin/nexus-server links to it. Placed and made current, the stable path the services start resolves to the
+// application's executable in the build, and a server started from there holds that build. A link to the program that
+// the build does not hold is refused at place.
+void oneProgram() {
+    fresh();
+    const fs::path t = root / "src" / "one";
+    removeAll(t);
+    writeFile(t / "Nexus.app" / "Contents" / "MacOS" / "Nexus", "#!/bin/sh\necho one program\n", true);
+    writeFile(t / "Nexus.app" / "Contents" / "Info.plist", "<plist/>\n");
+    writeFile(t / "bin" / "nexus-roadmap", "#!/bin/sh\n", true);
+    fs::create_symlink("../Nexus.app/Contents/MacOS/Nexus", t / "bin" / "nexus");
+    fs::create_symlink("nexus", t / "bin" / "nexus-server");
+    fs::create_symlink("nexus", t / "bin" / "nexus-signin-open");
+    writeFile(t / "drivers" / "claude" / "main.js", "driver\n");
+    writeFile(t / "formats", thisBuildFormats());
+    const std::string h = placeCurrent(t, "one");
+    char* resolved = ::realpath((serverDir + "/current/bin/nexus-server").c_str(), nullptr);
+    CHECK(resolved != nullptr);
+    if (resolved != nullptr) {
+        const std::string r = resolved;
+        std::free(resolved);
+        CHECK(has(r, "/" + h + "/Nexus.app/Contents/MacOS/Nexus"));
+        CHECK(buildOfProgram(r) == h);
+        BuildHold hold;
+        CHECK(holdBuild(r, hold).is_ok() && hold.hash() == h);
+    }
+    CHECK(run({"verify"}).exit == kExitOk);
+    // bin/nexus-server leading to a program the tree does not hold.
+    const fs::path bad = root / "src" / "bad";
+    removeAll(bad);
+    writeFile(bad / "bin" / "nexus-roadmap", "#!/bin/sh\n", true);
+    fs::create_symlink("nexus", bad / "bin" / "nexus-server");
+    writeFile(bad / "formats", thisBuildFormats());
+    const Out o = run({"place", bad.string()});
+    CHECK(o.exit == kExitRefused && has(o.err, "bin/nexus") && has(o.err, "does not hold"));
+    CHECK(leftovers().empty());
+}
+
 void helpCase() {
     fresh();
     for (const char* v : {"place", "hash", "formats", "list", "verify", "current", "back", "prune", "remove"}) {
@@ -748,7 +787,7 @@ int main(int argc, char** argv) {
         {"place_and_switch", placeAndSwitch}, {"crash_place", crashPlace}, {"crash_switch", crashSwitch},
         {"crash_prune", crashPrune}, {"two_places", twoPlaces}, {"two_switches", twoSwitches},
         {"refusals", refusals}, {"prune_in_use", pruneInUse}, {"disk_full", diskFull},
-        {"unkept_locks", unkeptLocks}, {"hold", holdCase}, {"help", helpCase}};
+        {"unkept_locks", unkeptLocks}, {"hold", holdCase}, {"help", helpCase}, {"one_program", oneProgram}};
     for (const auto& [name, fn] : cases) {
         if (name == c) {
             fn();

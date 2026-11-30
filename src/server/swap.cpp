@@ -8,6 +8,7 @@
 
 #include <cstring>
 
+#include "launch_mode.h"
 #include "server/builds.h"
 #include "server/swap_record.h"
 
@@ -165,7 +166,13 @@ bool readSwapFile(int fd, std::string* text, std::string* why) {
 }
 
 std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd, bool back) {
-    std::vector<std::string> argv{binary, "serve", "--dir", dir, "--swap", std::to_string(fd)};
+    std::vector<std::string> argv{binary};
+    // The one program under its own name (Nexus.app/Contents/MacOS/Nexus, bin/nexus) is the window without the server
+    // word; under the name nexus-server (the link every build has, or a build from before the one program, which does
+    // not know the word) it is the server by its name.
+    if (programName(binary) != kServerName) argv.emplace_back(kServerModeWord);
+    for (std::string a : {std::string("serve"), std::string("--dir"), dir, std::string("--swap"), std::to_string(fd)})
+        argv.push_back(std::move(a));
     if (back) argv.push_back("--swap-back");
     return argv;
 }

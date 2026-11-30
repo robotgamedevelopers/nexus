@@ -3,6 +3,7 @@
 
 #include "server/supervision.h"
 
+#include "launch_mode.h"
 #include "server/migration.h"
 #include "server/sha256.h"
 
@@ -852,7 +853,8 @@ ServiceUnitPaths serviceUnitPaths(const std::string& serverDir, const std::strin
     }
     out.launchdPlistPath = normHome + "/Library/LaunchAgents/" + out.launchdLabel + ".plist";
     out.systemdUnitPath = normHome + "/.config/systemd/user/" + out.systemdUnitName + ".service";
-    out.programPath = normDir + "/" + builds::kStable + "/" + builds::kProgram;
+    out.launchdProgramPath = normDir + "/" + builds::kStable + "/" + builds::kAppProgram;
+    out.systemdProgramPath = normDir + "/" + builds::kStable + "/" + builds::kBinProgram;
     out.logPath = normDir + "/server.log";
     return out;
 }
@@ -870,11 +872,14 @@ std::string launchdPlist(const std::string& label, const std::string& program, c
     out += "    <key>ProgramArguments</key>\n";
     out += "    <array>\n";
     out += "        <string>" + xmlEscape(program) + "</string>\n";
+    out += "        <string>" + std::string(kServerModeWord) + "</string>\n";
     out += "        <string>supervise</string>\n";
     out += "        <string>--launchd</string>\n";
     out += "        <string>--dir</string>\n";
     out += "        <string>" + xmlEscape(serverDir) + "</string>\n";
     out += "    </array>\n";
+    out += "    <key>AssociatedBundleIdentifiers</key>\n";
+    out += "    <string>" + std::string(kBundleIdentifier) + "</string>\n";
     out += "    <key>WorkingDirectory</key>\n";
     out += "    <string>" + xmlEscape(serverDir) + "</string>\n";
     if (!home.empty() || !path.empty()) {
@@ -922,8 +927,8 @@ std::string systemdUnit(const std::string& program, const std::string& serverDir
     if (!path.empty()) {
         out += "Environment=\"PATH=" + systemdEscapeQuoted(path) + "\"\n";
     }
-    out += "ExecStart=\"" + systemdEscapeQuoted(program) + "\" supervise --dir \"" +
-           systemdEscapeQuoted(serverDir) + "\"\n";
+    out += "ExecStart=\"" + systemdEscapeQuoted(program) + "\" " + std::string(kServerModeWord) +
+           " supervise --dir \"" + systemdEscapeQuoted(serverDir) + "\"\n";
     out += "KillMode=process\n";
     out += "Restart=on-failure\n";
     out += "RestartPreventExitStatus=3 78\n";
@@ -1893,8 +1898,9 @@ std::string help(const std::string& verb) {
     }
     if (verb == "unit" || verb == "unit-path") {
         return "nexus-server supervise unit [--kind systemd|launchd] [--home HOME] [--path PATH] [--dir DIR]\n"
-               "  Generates the OS service file pointing at DIR/current/bin/nexus-server supervise --dir DIR,\n"
-               "  without invoking systemctl or launchctl.\n";
+               "  Generates the OS service file that runs the one program in server mode:\n"
+               "  DIR/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir DIR (launchd), or\n"
+               "  DIR/current/bin/nexus server supervise --dir DIR (systemd), without invoking systemctl or launchctl.\n";
     }
     if (verb == "status") {
         return "nexus-server supervise status [--dir DIR]\n"
@@ -1974,16 +1980,16 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
                 r.out.push_back(up.systemdUnitPath);
                 r.out.push_back(up.systemdUnitName + ".service");
             }
-            r.out.push_back(up.programPath);
+            r.out.push_back(kind == "launchd" ? up.launchdProgramPath : up.systemdProgramPath);
             r.out.push_back(up.logPath);
             r.exit = kExitOk;
             return r.exit;
         }
         const std::string rendered =
             (kind == "launchd")
-                ? launchdPlist(up.launchdLabel, up.programPath, trimTrailingSlash(serverDir), up.logPath, useHome,
-                               usePath)
-                : systemdUnit(up.programPath, trimTrailingSlash(serverDir), useHome, usePath);
+                ? launchdPlist(up.launchdLabel, up.launchdProgramPath, trimTrailingSlash(serverDir), up.logPath,
+                               useHome, usePath)
+                : systemdUnit(up.systemdProgramPath, trimTrailingSlash(serverDir), useHome, usePath);
         std::istringstream in(rendered);
         std::string line;
         while (std::getline(in, line)) {

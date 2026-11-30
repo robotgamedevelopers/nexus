@@ -37,7 +37,7 @@ def install(source, destination):
     if destination.suffix != ".app" or not source.is_dir():
         raise ValueError("expected a built .app and a destination .app")
     with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=destination.parent) as temp:
-        staged = Path(temp) / "nexus.app"
+        staged = Path(temp) / "Nexus.app"
         checked("/usr/bin/ditto", source, staged)
         verify(staged)
         if not destination.exists():

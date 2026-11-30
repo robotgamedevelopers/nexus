@@ -203,6 +203,13 @@ void setUp(Run& r, const std::string& mode) {
     r.runner = std::make_unique<server::SignInRunner>(std::move(o), std::move(e));
     std::string why;
     CHECK(r.runner->open(&why));
+    // Each browser name is one link straight to the helper's resolved file (the one program's executable), never a
+    // chain through the build's folders: nexus-claude-auth's macOS sandbox lets its sign-in follow only that.
+    for (const char* name : {"open", "xdg-open", "sensible-browser"}) {
+        std::error_code lec;
+        const std::filesystem::path target = std::filesystem::read_symlink(std::string("signin-bin/") + name, lec);
+        CHECK(!lec && target == std::filesystem::canonical(helperProgram));
+    }
 }
 
 // Serves the runner until `done` or 20 s.

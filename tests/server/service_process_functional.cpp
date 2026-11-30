@@ -292,6 +292,13 @@ void abruptExit(const std::string& self) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // The server starts its own processes as `<program> server <verb>` (server/home.h serverCommand): this test
+    // program stands in for the one program, so it takes the server word as nexus does.
+    if (argc > 2 && std::string(argv[1]) == "server") {
+        argv[1] = argv[0];
+        ++argv;
+        --argc;
+    }
     if (argc > 1 && std::string(argv[1]) == "service-child") {
         if (std::getenv("NEXUS_FIXTURE_VALUE")) return 74;  // service settings apply only to its own executable
         return nexus::server::runServiceChild(argc, argv);

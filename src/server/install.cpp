@@ -2,6 +2,8 @@
 
 #include "server/install.h"
 
+#include "launch_mode.h"
+
 #include "server/builds.h"
 #include "server/launch_agent.h"
 #include "server/supervision.h"
@@ -856,11 +858,16 @@ bool readSystemdShow(const std::string& text, Job* out) {
             pid_t pid = 0;
             out->pid = readPid(line.substr(8), &pid) ? pid : 0;
         } else if (line.rfind("ExecStart=", 0) == 0) {
-            // ExecStart={ path=/…/nexus-server ; argv[]=/…/nexus-server supervise --dir … ; … }
+            // ExecStart={ path=/…/nexus ; argv[]=/…/nexus server supervise --dir … ; … }, the one program with the server
+            // word (launch_mode.h), or a unit from before it, argv[]=/…/nexus-server supervise --dir …
             const std::size_t argv = line.find("argv[]=");
-            const std::string rest = argv == std::string::npos ? std::string() : line.substr(argv + 7);
-            const std::size_t first = rest.find(' ');
-            out->supervises = first != std::string::npos && rest.compare(first, 11, " supervise ") == 0;
+            std::istringstream words(argv == std::string::npos ? std::string() : line.substr(argv + 7));
+            std::string program, verb;
+            words >> program >> verb;
+            if (verb == kServerModeWord) {
+                words >> verb;
+            }
+            out->supervises = !program.empty() && verb == "supervise";
         }
     }
     return any;

@@ -84,7 +84,7 @@ struct PackageSnapshot {
         auto pattern = (Path(NSTemporaryDirectory().fileSystemRepresentation) / "nexus-module.XXXXXX").string();
         if (!mkdtemp(pattern.data())) return nil;
         directory = pattern;
-        const auto target = [NSURL fileURLWithFileSystemRepresentation:(directory / "nexus.app").c_str()
+        const auto target = [NSURL fileURLWithFileSystemRepresentation:(directory / "Nexus.app").c_str()
                                                           isDirectory:YES relativeToURL:nil];
         const auto source = [NSURL fileURLWithFileSystemRepresentation:app.c_str() isDirectory:YES relativeToURL:nil];
         return [[NSFileManager defaultManager] copyItemAtURL:source toURL:target error:nil] ? target : nil;

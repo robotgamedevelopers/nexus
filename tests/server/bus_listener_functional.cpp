@@ -223,6 +223,13 @@ void exercise(const fs::path& executable) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // The server starts its own processes as `<program> server <verb>` (server/home.h serverCommand): this test
+    // program stands in for the one program, so it takes the server word as nexus does.
+    if (argc > 2 && std::string(argv[1]) == "server") {
+        argv[1] = argv[0];
+        ++argv;
+        --argc;
+    }
     if (argc == 3 && std::string(argv[1]) == "bus-deliver") return nexus::server::busDeliver(argv[2]);
     try {
         exercise(fs::canonical(argv[0]));

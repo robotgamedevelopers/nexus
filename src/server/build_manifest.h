@@ -18,10 +18,23 @@ inline const char* const kActive = "active";            // builds/active -> pair
 inline const char* const kStable = "current";           // <server dir>/current -> builds/active/current
 inline const char* const kManifest = "manifest";
 inline const char* const kFormatsFile = "formats";
+// What the supervisor, a handover and the service files start a build by: the compatibility name of the one program
+// (launch_mode.h), which runs it in server mode. In a build of the one program it is a link inside the build to it
+// (bin/nexus-server -> nexus on Linux, -> ../Nexus.app/Contents/MacOS/Nexus on macOS); a build from before it, the
+// server program itself. Every build has it, so a rollback across the change starts the build it rolls back to.
 inline const char* const kProgram = "bin/nexus-server";
-// The top-level names a build may hold: the server program (bin/), the driver tree (drivers/), its formats, and the
-// window application where it is placed (nexus.app/, on macOS).
-inline const std::vector<std::string> kTopLevel{"bin", "drivers", "formats", "nexus.app"};
+// The one program in a build: the application's executable on macOS (the window and the server in one signed
+// program), bin/nexus elsewhere. The service files name it with the server word (supervision.h).
+inline const char* const kAppProgram = "Nexus.app/Contents/MacOS/Nexus";
+inline const char* const kBinProgram = "bin/nexus";
+#if defined(__APPLE__)
+inline const char* const kOneProgram = kAppProgram;
+#else
+inline const char* const kOneProgram = kBinProgram;
+#endif
+// The top-level names a build may hold: the helpers and the links to the program (bin/), the driver tree (drivers/),
+// its formats, and on macOS the application, Nexus.app/ (nexus.app/ in a build from before the one program).
+inline const std::vector<std::string> kTopLevel{"bin", "drivers", "formats", "Nexus.app", "nexus.app"};
 
 // The prefixes of what an interrupted run leaves, each made only by the builds lock's holder (so the next holder
 // removes it safely), and of a pair.
@@ -148,8 +161,17 @@ struct Placed {
 std::vector<std::string> pruneCandidates(std::vector<Placed> builds, const std::string& current,
                                          const std::string& previous, std::size_t keep);
 
-// The placed build a program at `path` (an absolute, resolved path) is: `<...>/builds/<hash>/bin/nexus-server` gives
-// <hash>; anything else (a build tree, a copy) gives "".
+// The folder of a build (placed or not) that holds the program at `path` (an absolute, resolved path): `path` without
+// its last `/` and the program's place in a build, one of Nexus.app/Contents/MacOS/Nexus, bin/nexus and bin/nexus-server
+// (a build from before the one program); "" for any other path.
+std::string folderOfProgram(const std::string& path);
+
+// The placed build a program at `path` (an absolute, resolved path) is: `<...>/builds/<hash>/` followed by the
+// program's place in a build (folderOfProgram) gives <hash>; anything else (a build tree, a copy) gives "".
 std::string buildOfProgram(const std::string& path);
+
+// Why the entries of a tree cannot start as a server (empty when they can): kProgram must be an executable file, or a
+// link that leads, through links inside the build (at most 8), to one.
+std::string programProblem(const std::vector<Entry>& entries);
 
 } // namespace nexus::server::builds

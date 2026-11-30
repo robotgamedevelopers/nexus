@@ -14,14 +14,14 @@ On Windows the native window talks to `nexus-server` inside WSL2 (below, "The se
 
 On macOS the client starts hidden at login and connects to its server. Command plus the tilde key
 (the physical key left of 1, without Shift) toggles the overlay from any app. To set up login launch for a
-client installed in `~/Applications/nexus.app`, copy the [client LaunchAgent](../macos/com.robotgamedevelopers.nexus-client.plist)
+client installed in `~/Applications/Nexus.app`, copy the [client LaunchAgent](../macos/com.robotgamedevelopers.nexus-client.plist)
 to `~/Library/LaunchAgents/`. It takes effect at the next GUI login. Opening nexus directly uses the same server as login launch. The client reads the
 `server` line in `~/.nexus/client/config` (for example, `server studio`) and defaults to `localhost`.
 
 To update a running macOS client from a local build, run the following in the checkout.
 
 ~~~sh
-tools/nexus-update-client build/nexus.app ~/Applications/nexus.app
+tools/nexus-update-client build/Nexus.app ~/Applications/Nexus.app
 ~~~
 
 The installer verifies the staged application signature and atomically swaps the installed bundle.
@@ -207,16 +207,17 @@ To try it, with `studio` a machine you can `ssh studio` to without a password pr
 reachable from yours (over the tailnet they are):
 
 ```sh
-# on studio: build nexus-server and put it on the PATH a login shell gives
+# on studio: build nexus (one program: the window, and the server with `server`) and put its server name on the
+# PATH a login shell gives (build/nexus-server is a link to build/Nexus.app/Contents/MacOS/Nexus)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j "$(sysctl -n hw.ncpu)" --target nexus-server
-mkdir -p ~/.local/bin && install -m 755 build/nexus-server ~/.local/bin/nexus-server
+mkdir -p ~/.local/bin && ln -sfn "$PWD/build/nexus-server" ~/.local/bin/nexus-server
 install -m 755 tools/nexus-receive ~/.local/bin/nexus-receive
 
 # on your machine: build nexus and open it on the server
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j "$(sysctl -n hw.ncpu)"
-open -n build/nexus.app --args --server studio
+open -n build/Nexus.app --args --server studio
 ```
 
 Claude and Codex support workspace conversations. Antigravity, Grok and Muse have conversation adapters with their own subscription and vendor requirements. See the [adapter table](../drivers/rpc/README.md).
@@ -242,7 +243,8 @@ Claude and Codex support workspace conversations. Antigravity, Grok and Muse hav
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
-open build/nexus.app
+open build/Nexus.app                       # the window
+build/Nexus.app/Contents/MacOS/Nexus server status   # the server's verbs (build/nexus-server status is the same)
 ```
 
 The window and server builds use Rust and Cargo (with the dependency versions locked in `policy/native/Cargo.lock`)

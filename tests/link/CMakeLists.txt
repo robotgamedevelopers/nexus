@@ -28,7 +28,9 @@ add_dependencies(link_e2e nexus-server nexus_fake_driver nexus_fake_claude nexus
 string(MD5 build_hash "${CMAKE_BINARY_DIR}")
 string(SUBSTRING "${build_hash}" 0 10 build_hash)
 set(e2e_dir "/tmp/nexus-e2e-${build_hash}")
-set(server $<TARGET_FILE:nexus-server>)
+# The one program under its compatibility name, nexus-server (a link to it the build makes: CMakeLists.txt), which
+# runs it in server mode.
+set(server ${NEXUS_SERVER_PROGRAM})
 
 add_test(NAME link_e2e_loopback COMMAND link_e2e ${server} ${e2e_dir}-loopback roundtrip localhost $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_outage COMMAND link_e2e ${server} ${e2e_dir}-outage outage)

@@ -5,8 +5,8 @@ Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
 commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on demand.
 Stage the Nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
-On macOS also stage `nexus-server.app` (made beside `nexus-server`) as `bin/nexus-server.app`, copied whole
-(`ditto`): the launchd supervisor runs as it so that macOS privacy grants last across builds ("The privacy grant").
+On macOS stage the build tree's `Nexus.app` whole (`ditto`) at the top of the stage, with the links in `bin/` ("One
+program" below); there is no separate `nexus-server.app` any more.
 The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records, and `nexus-sprint` with its LICENSE (`tools/sprint/LICENSE`, as `nexus-sprint.LICENSE`) for nova-sprint's verbs. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand. Stage `nexus-nova` (`tools/nova`, the nova-tools commands as MCP tools) beside the server too; to pin the nova-fleet it runs rather than the login's installed one, build `cmd/nova-fleet` of nova-tools at the pinned commit into the same bin directory, and nexus-nova finds it there first.
 
 For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`. The packager verifies the wheel digest, reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the Nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current Nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
@@ -19,6 +19,74 @@ shasum -a 256 release.tar.gz
 ```
 
 Record that digest as `releaseSHA256` in the `up` profile. Give each target platform its own profile and inventory. The target’s login must be able to run its user service manager. Linux uses the login’s systemd manager with lingering enabled. macOS uses the login’s active launchd GUI domain. The encrypted account vault and the controller’s runtime state belong outside the release tree. In the isolated Linux fixture, `tests/driver/fleet_guest_bootstrap.py` verifies cold enrollment, repeat enrollment and the installed tools. The default installs no PostgreSQL, Redis, runner, or standalone nova-tools service.
+
+## One program
+
+nexus is one program (Glenn, 2026-11-29: "I want a single Nexus.app executable. It runs in client mode by default. It
+runs in server mode with a command line flag."). On macOS it is `Nexus.app`, whose executable is
+`Nexus.app/Contents/MacOS/Nexus`; on Linux (and inside WSL2) it is `bin/nexus`. Which mode a start is
+(`src/launch_mode.h`):
+
+| start | mode |
+|---|---|
+| no argument (Finder, the Dock, the client's launch agent), or the window's options (`--server HOST`, `--windowed`, ...) | the window, exactly as before |
+| `Nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
+| under the name `nexus-server` (a link to the program) | the server, the same: `nexus-server <verb> ...` keeps working |
+| under the name `nexus-signin-open`, or a browser's name (`open`, `xdg-open`, ...) | in-app sign-in's stand-in for a browser |
+| under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |
+
+The server word is a word, not a `--` flag, because the window already takes `--server HOST` (the machine whose server
+it shows), and the window takes no word of its own, so the two cannot be confused. Linux has no window: `nexus` with no
+server word says so and exits 2.
+
+The server mode never touches AppKit: no application is made, so a server started by launchd or over ssh has no Dock
+icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts
+(`serve` from `new`, a `service-child`, a bus hook's `bus-deliver`) is started as `<this program> server <verb>`
+(`src/server/home.h` `serverCommand`), so it is the server whatever the program is named; its helpers (the Go tools,
+`nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`).
+
+What runs as part of nexus on macOS, then, is Nexus.app and plain child processes it starts; no other application,
+bundle or separately signed program:
+
+| before | now |
+|---|---|
+| `nexus.app/Contents/MacOS/nexus` (the window, `com.robotgamedevelopers.nexus`) | `Nexus.app/Contents/MacOS/Nexus`, client mode |
+| `bin/nexus-server` (its own program, `com.robotgamedevelopers.nexus-server`) | `Nexus server`; `bin/nexus-server` is a link to the program |
+| `bin/nexus-signin-open` (its own program) | the program under that name; `bin/nexus-signin-open` is a link |
+| `nexus-link-relay` (its own program, Linux/WSL2 only) | the Linux program under that name; a link |
+| `Contents/PlugIns/nexus-client-<rev>.bundle` | unchanged: the renderer, loaded into the window's own process (never a process of its own) |
+| the Go helpers in `bin/` (`nexus-roadmap`, `nexus-cairn`, `nexus-reserve`, `nexus-tools`, `nexus-sandbox`, `nexus-secrets`, `nexus-config`, `nexus-sprint`, `nexus-nova`, `nexus-sops`, `nexus-age-keygen`, `nexus-policy`) and `nexus-claude-auth` (a script) | unchanged: plain programs the server and the drivers start on demand, children of the server; becoming verbs of the one program is `t-mh-tools-verbs` |
+| the drivers (node, python and the harnesses they start) | unchanged: children of the server |
+
+## Staging a build of the one program
+
+The stage tree for `builds place` (each file as the build made it; the links relative, inside the tree):
+
+```
+Nexus.app/                         macOS: the build tree's Nexus.app, whole (ditto build/Nexus.app STAGE/Nexus.app)
+bin/nexus -> ../Nexus.app/Contents/MacOS/Nexus     (Linux: bin/nexus is the program itself, the build tree's nexus)
+bin/nexus-server -> nexus
+bin/nexus-signin-open -> nexus
+bin/nexus-link-relay -> nexus      Linux only
+bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files, as before; bin/sandbox/ on Linux
+bin/nexus-claude-auth
+drivers/, formats                  as before
+```
+
+`builds place` requires `bin/nexus-server` to be the program or a link inside the tree that leads to an executable
+file (`build_manifest.h` `programProblem`). The supervisor and a handover start a build by `current/bin/nexus-server
+serve`, which every build has, one from before the one program included, so a rollback across this change starts the
+build it rolls back to. A swap ("The swap" below) execs its target the same way, `<server dir>/builds/<hash>/bin/nexus-server
+serve --dir <dir> --swap <fd>`, and the record's `binary` is the running program's own path. An exec of a path not named `nexus-server` (the
+resolved `Nexus.app/Contents/MacOS/Nexus` or `bin/nexus`) carries the server word, `<binary> server serve ...`
+(`src/server/swap.h` `swapArgv`), so a `--swap-back` lands in server mode and never opens the window; a path named
+`nexus-server` carries none, as a build from before the one program does not know the word. The service files name the program itself with the server word: `supervise unit --kind
+launchd` writes `<dir>/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir <dir>` (with
+`AssociatedBundleIdentifiers` `com.robotgamedevelopers.nexus`, so System Settings shows the agent as Nexus's), and
+`--kind systemd` writes `<dir>/current/bin/nexus server supervise --dir <dir>`. A build from before the one program
+has neither path: after `back` to one, write that build's unit again (`current/bin/nexus-server supervise unit`)
+before the next login or boot. The label stays `com.robotgamedevelopers.nexus-server`, and `~/.local/bin/nexus-server`
+stays a link to `<dir>/current/bin/nexus-server`.
 
 How nexus-server keeps the builds it runs from: each one immutable, complete, and switched to in one atomic rename.
 This is placement, layer 2 of replacing a running server with a new build (docs/roadmap.sexp, `takeover-placement`):
@@ -33,10 +101,11 @@ Under the server's directory (`~/.nexus/server`, or `--dir`):
 ```
 builds/
   <hash>/                 a build, named by the hash of everything in it but its manifest
-    bin/nexus-server      the server program (executable); bwrap and socat beside it on Linux
-    bin/nexus-server.app/ the same program as a bundle, which the launchd supervisor runs as (macOS)
+    bin/nexus-server      what a build is started by: a link to the one program (below), or in a build from before
+                          it the server program itself; the helpers beside it, and bwrap and socat on Linux
+    bin/nexus             the one program on Linux; on macOS a link to Nexus.app/Contents/MacOS/Nexus
     drivers/              the driver tree (drivers/claude/...)
-    nexus.app/            the window application, where it is placed (macOS)
+    Nexus.app/            the one program on macOS, the window and the server (nexus.app/ in an older build)
     formats               the formats this build writes and reads (below)
     manifest              every file, directory and link in the folder, with its hash
   pair-<c>-<p>/           a pair: current -> ../<c>, previous -> ../<p> (pair-<c>-none: no previous)
@@ -53,10 +122,11 @@ a build is removed whole or not at all.
 The stable path, `<server dir>/current`, resolves through the pointer to the current build, so every path that names
 the running build goes through it and moves with one rename: the program on the PATH
 (`<server dir>/current/bin/nexus-server`), a driver in the drivers file (`<server dir>/current/drivers/claude/...`),
-and the application link (`<server dir>/current/nexus.app`). `current` makes the stable link the first time; making
+and the application link (`<server dir>/current/Nexus.app`). `current` makes the stable link the first time; making
 the PATH link, the drivers file and the application link is the install's (a later layer).
 
-A running server finds its build from its own resolved path (`builds/<hash>/bin/nexus-server`), holds that folder's
+A running server finds its build from its own resolved path (`builds/<hash>/Nexus.app/Contents/MacOS/Nexus`,
+`builds/<hash>/bin/nexus`, or in a build from before the one program `builds/<hash>/bin/nexus-server`), holds that folder's
 lock shared for its life, and answers `status` with it: `nexus-server status` prints `SERVING` and `build <hash>` (or
 `build none`, a program outside the placed builds, such as a build tree).
 
@@ -203,44 +273,52 @@ $ nexus-server builds list
 
 On macOS the AIs' drivers (node, python, codex, agy and what they start) read protected places, such as an external
 volume under `/Volumes`, only under a privacy grant: **Full Disk Access** (or **Removable Volumes**) given to
-`nexus-server` once, in System Settings > Privacy & Security. Without it they get "Operation not permitted".
+**Nexus.app** once, in System Settings > Privacy & Security. Without it they get "Operation not permitted". It is the
+one grant nexus asks for: the window and the server are one program with one identity, so a grant to Nexus.app (Full
+Disk Access, notifications, anything else macOS asks for) is a grant to both.
 
 Whose grant it is: launchd makes an agent's own process responsible for everything it starts, and children inherit
-that unless they disclaim it, so the server's supervisor (`nexus-server supervise --launchd`, the launch agent's job)
-is responsible for `serve`, every `service-child`, the bus hooks and every driver. Measured on a Mac with
-`responsibility_get_pid_responsible_for_pid`: every one of them names the supervisor, and the supervisor's own path is
-the resolved one, `builds/<hash>/bin/nexus-server`. Nothing in nexus disclaims responsibility.
+that unless they disclaim it, so the server's supervisor (`Nexus server supervise --launchd`, the launch agent's job)
+is responsible for `serve`, every `service-child`, the bus hooks, in-app sign-in's helper, the Go helpers and every
+driver: all are Nexus.app's executable or plain child processes of it, none an application of its own. Measured on a
+Mac with `responsibility_get_pid_responsible_for_pid` (before the one program): every one of them names the
+supervisor, and the supervisor's own path is the resolved one. Nothing in nexus disclaims responsibility. The window,
+started by its own launch agent or from Finder, is the same program, so the same grant covers what it reads.
 
 Why the grant lasts across builds: TCC (macOS privacy) records a grant with the program's designated requirement and
 checks it at each access, and it knows a program by one of two names. A program outside an application bundle is
-known by its path, whatever its signature: measured 2026-11-29 on the Studio, a build signed with the team's Apple
-Development identity asked as `Sub:{.../builds/<hash>/bin/nexus-server}` with "Auth Right: Unknown" for Removable
-Volumes, and the dialog (UserNotificationCenter) came up, after every build was placed. That dialog took the keyboard
-from the app that had it, the nexus window included: the "focus leaves nexus" of 2026-11-29. A program in a bundle is
-known by its bundle identifier, wherever the bundle is (`Sub:{com.robotgamedevelopers...}`, measured with a probe
-bundle run from a temporary path and through a symbolic link), and so is every child it is responsible for.
+known by its path, whatever its signature: measured 2026-11-29 on the Studio (PR #180), a build signed with the team's
+Apple Development identity asked as `Sub:{.../builds/<hash>/bin/nexus-server}` with "Auth Right: Unknown" for
+Removable Volumes, and the dialog (UserNotificationCenter) came up, after every build was placed. That dialog took the
+keyboard from the app that had it, the nexus window included: the "focus leaves nexus" of 2026-11-29. A program in a
+bundle is known by its bundle identifier, wherever the bundle is (`Sub:{com.robotgamedevelopers...}`, measured with a
+probe bundle run from a temporary path and through a symbolic link), and so is every child it is responsible for.
 
-So the build makes `nexus-server.app` beside `nexus-server` (cmake/macos_signing.cmake
-`nexus_server_bundle`): a copy of the program, `Contents/MacOS/nexus-server`, with the bundle identifier
-`com.robotgamedevelopers.nexus-server` and `LSBackgroundOnly` (no Dock icon, never active). Stage it as
-`bin/nexus-server.app` beside `bin/nexus-server`. `nexus-server supervise --launchd`, the launch agent's job,
-runs as that copy at start (`execv`, the same process; src/server/main.cpp `enterServerBundle`) when it is of
-the same link (the same Mach-O LC_UUID, which signing does not change): launchd's job and everything it starts are then
-known to TCC by the bundle identifier, in every build. A build without the copy, or with a copy left from another
-build, runs as before and says so in the server log. Everything else (serve, the builds it holds, the helpers beside
-it) still runs `bin/nexus-server`.
+PR #180 made a second bundle for that, `bin/nexus-server.app` (`com.robotgamedevelopers.nexus-server`,
+`LSBackgroundOnly`), which the launchd supervisor exec'd into. The one program folds it into Nexus.app: the program
+the launch agent runs is the executable of Nexus.app itself (`current/Nexus.app/Contents/MacOS/Nexus server
+supervise`, or an older agent's `current/bin/nexus-server supervise` through the link to it), so the supervisor and
+everything it starts are known to TCC by Nexus.app's bundle identifier, in every build, with no copy and no exec.
+Server mode keeps what `LSBackgroundOnly` gave: it makes no application, so it has no Dock icon, no menu and never
+becomes active (Nexus.app is also `LSUIElement`, and only the window's mode makes an application).
 
-The build signs `nexus-server` and the bundle (cmake/macos_signing.cmake) after every link with:
+The build signs Nexus.app (cmake/package_client_module.cmake, cmake/macos_signing.cmake) after every link with:
 
-- the identifier `com.robotgamedevelopers.nexus-server` (`NEXUS_SERVER_SIGN_ID`), and
-- the designated requirement `identifier "com.robotgamedevelopers.nexus-server" and anchor apple generic and
+- the identifier `com.robotgamedevelopers.nexus` (`NEXUS_SIGN_ID`, also the bundle's identifier), and
+- the designated requirement `identifier "com.robotgamedevelopers.nexus" and anchor apple generic and
   certificate leaf[subject.OU] = <team>`: the identifier and the team, no cdhash and no certificate name, so a rebuild
   and a renewed certificate of the same team both satisfy it.
 
-So the grant is made once and every later build that keeps the identifier and the team keeps it. `codesign -d -r-
-~/.local/bin/nexus-server` shows the requirement; two builds of different source show the same one.
+So the grant is made once, and every later build, and every copy of the app (the placed build's
+`~/.nexus/server/current/Nexus.app` the launch agent runs, and the window's `~/Applications/Nexus.app`), keeps it.
+`codesign -d -r- ~/.nexus/server/current/Nexus.app` shows the requirement; two builds of different source show the
+same one.
 
-The identity is `NEXUS_MAC_SIGN_IDENTITY`, the one nexus.app is signed with:
+Until the one program the server was signed apart, as `com.robotgamedevelopers.nexus-server`: a grant made to
+**nexus-server** does not carry over to Nexus.app, so the move to the one program needs the grant once more, to
+Nexus.app, and the old **nexus-server** entry can then be removed.
+
+The identity is `NEXUS_MAC_SIGN_IDENTITY`:
 
 - `auto` (the default): the first, by name, of the keychain's valid "Apple Development" identities
   (`security find-identity -v -p codesigning`). The configure signs a trial file with it and says which identity and
@@ -258,11 +336,10 @@ The signature asks for no hardened runtime (TCC does not need it, and its librar
 the server loads) and no timestamp (signing stays off the network).
 
 **The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the application
-`~/.nexus/server/current/bin/nexus-server.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-.
-shows the hidden folder). The list then shows **nexus-server**. Turn it on, and restart the server (`nexus-server
-handover` to the current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`) so the
-supervisor starts under it. A build signed ad hoc before this change is a different program: its old entry, if any,
-can be removed.
+`~/.nexus/server/current/Nexus.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-. shows the
+hidden folder). The list then shows **Nexus**. Turn it on, and restart the server (`nexus-server handover` to the
+current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`) so the supervisor starts
+under it.
 
 ## The model and its tests
 
@@ -385,7 +462,8 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   running and no `stop-turn` waiting (its swap point; it waits for one up to the drain's deadline), it closes and removes its control socket, ends
   its bus listeners (delivery retries through nova-bus, as at any stop), writes the swap record to an unlinked file,
   clears close-on-exec on what it carries, and execs `<server dir>/builds/<hash>/bin/nexus-server serve --dir <dir>
-  --swap <fd>`. The process stays the same process: its pid, its store lock (the open descriptor of the store's
+  --swap <fd>` (the link that is the one program in server mode by its name, or an older build's own server: "Staging
+  a build of the one program"). The process stays the same process: its pid, its store lock (the open descriptor of the store's
   directory, never closed), its children (every driver and every service), and its login session, so a keychain that
   was readable stays readable.
 - **The swap record.** Versioned text (`nexus-swap 1`): the build swapped from and its binary; the store lock's
@@ -432,7 +510,7 @@ The steps:
 1. **check.** A build directory is placed (`builds place`) with its `--evidence`. Without evidence it is refused (exit
    3): an untested build is never installed. A hash must be placed and tested.
 2. **find.** The service manager's job for DIR: on macOS the launch agent in `gui/<uid>` whose program is
-   `nexus-server supervise` for DIR (found as Handover finds it, whatever its label); on Linux the systemd user unit
+   `nexus-server supervise`, or the one program's `Nexus server supervise` (`nexus server supervise` on Linux), for DIR (found as Handover finds it, whatever its label); on Linux the systemd user unit
    `supervise unit` names (`nexus-server.service`, or with the directory's suffix). No job, a job not loaded, or one
    whose program is `serve` is refused (exit 3) with what to do: install does not write or load units.
 3. **inspect.** The running server's `status` (its build and process) and `processes`, a control request that answers
@@ -449,7 +527,7 @@ The steps:
    The server runs under the job when its process is the job's or the job's child (`launchctl print` names the job's
    process, `systemctl --user show -p MainPID` the unit's). Otherwise it runs outside the job (a `serve` forked from
    ssh, or a `supervise` run by hand), and install repairs that. Its parent is that outside supervisor when the
-   parent's command line is `nexus-server supervise` for DIR.
+   parent's command line is `nexus-server supervise` (or the one program's `Nexus server supervise`) for DIR.
 4. **handover.** `handover <target>` (above) with two of its ports wrapped:
    - A swap is asked only of a server under the job. A swap keeps the process, so a server outside the job would stay
      outside. A server outside the job drains instead. The handover waits for a quiet point (no turn open, no driver
@@ -540,8 +618,12 @@ end
 `launchd` (macOS LaunchAgent) and `systemd` (Linux and WSL2 user unit) run:
 
 ```
-<server dir>/current/bin/nexus-server supervise --dir <server dir>
+<server dir>/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir <server dir>   (macOS)
+<server dir>/current/bin/nexus server supervise --dir <server dir>                                 (Linux, WSL2)
 ```
+
+(the one program in server mode; a unit written before it runs `<server dir>/current/bin/nexus-server supervise`, the
+same program through its compatibility link).
 
 The serving process also runs the selected Nova services for this machine. Use
 `nexus-server services status` to see their state. [Configure and transfer a service](service-migration.md).
@@ -589,10 +671,11 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 `systemctl` or `launchctl`:
 
 - **Linux and WSL2 (`systemd` user unit, `~/.config/systemd/user/nexus-server.service`)**: `ExecStart` runs
-  `<server dir>/current/bin/nexus-server supervise --dir <server dir>` with `KillMode=process`, `Restart=on-failure`,
+  `<server dir>/current/bin/nexus server supervise --dir <server dir>` with `KillMode=process`, `Restart=on-failure`,
   `RestartPreventExitStatus=3 78`, and `WantedBy=default.target`.
 - **macOS (`launchd` LaunchAgent, `~/Library/LaunchAgents/com.robotgamedevelopers.nexus-server.plist`)**:
-  `ProgramArguments` runs `[program, "supervise", "--launchd", "--dir", serverDir]` with `RunAtLoad=true`,
+  `ProgramArguments` runs `[<server dir>/current/Nexus.app/Contents/MacOS/Nexus, "server", "supervise", "--launchd",
+  "--dir", serverDir]` with `AssociatedBundleIdentifiers=com.robotgamedevelopers.nexus`, `RunAtLoad=true`,
   `KeepAlive.SuccessfulExit=false`, and `ThrottleInterval=10` (`--launchd` persists `halted 1` and exits `0` when
   permanently halted or refused so `launchd` does not respawn a permanently halted supervisor every 10 s).
 - Non-default `--dir` paths append a deterministic 12-hex SHA-256 suffix to the unit/label name so isolated instances

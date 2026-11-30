@@ -43,6 +43,27 @@ int main() {
     // lock (server/handover.h StartReply::Delegated); a `serve` job just serves.
     CHECK(supervises(*own) && !supervises(*nova));
 
+    // The one program with the server word, as `supervise unit --kind launchd` writes it now (launch_mode.h): the
+    // application's executable, or bin/nexus; and the compatibility name with the word after it.
+    const auto app = readAgentJson(R"({"Label":"com.robotgamedevelopers.nexus-server",
+        "ProgramArguments":["/Users/me/.nexus/server/current/Nexus.app/Contents/MacOS/Nexus","server","supervise",
+        "--launchd","--dir","/Users/me/.nexus/server"]})");
+    CHECK(app && runsServerFor(*app, kDir, kHome) && supervises(*app) && !runsServerFor(*app, "/tmp/other", kHome));
+    const auto binNexus = readAgentJson(R"({"Label":"x.bin","ProgramArguments":["/srv/current/bin/nexus","server",
+        "serve","--dir","/Users/me/.nexus/server"]})");
+    CHECK(binNexus && runsServerFor(*binNexus, kDir, kHome) && !supervises(*binNexus));
+    const auto compatWord = readAgentJson(R"({"Label":"x.cw","ProgramArguments":["/bin/nexus-server","server",
+        "supervise"]})");
+    CHECK(compatWord && runsServerFor(*compatWord, kDir, kHome) && supervises(*compatWord));
+    // The window (no server word), the server word with no verb, and another program with the word: not the server.
+    const auto window = readAgentJson(R"({"Label":"x.win",
+        "ProgramArguments":["/Users/me/Applications/Nexus.app/Contents/MacOS/Nexus"]})");
+    CHECK(window && !runsServerFor(*window, kDir, kHome));
+    const auto wordOnly = readAgentJson(R"({"Label":"x.wo","ProgramArguments":["/srv/bin/nexus","server"]})");
+    CHECK(wordOnly && !runsServerFor(*wordOnly, kDir, kHome) && !supervises(*wordOnly));
+    const auto other = readAgentJson(R"({"Label":"x.other","ProgramArguments":["/usr/bin/other","server","serve"]})");
+    CHECK(other && !runsServerFor(*other, kDir, kHome));
+
     // No --dir: the default directory under the home.
     const auto bare = readAgentJson(R"({"Label":"x.bare","ProgramArguments":["/opt/nexus-server","serve"]})");
     CHECK(bare && runsServerFor(*bare, kDir, kHome) && !runsServerFor(*bare, "/srv/nexus", kHome));

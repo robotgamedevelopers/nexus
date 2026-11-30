@@ -22,7 +22,7 @@ target_link_libraries(nexus_mock PRIVATE nexus_mock_link)
 target_compile_options(nexus_mock PRIVATE ${warnings})
 set_target_properties(nexus_mock PROPERTIES OUTPUT_NAME nexus-mock)
 target_compile_definitions(nexus_mock PRIVATE
-    NEXUS_MOCK_SERVER="$<TARGET_FILE:nexus-server>"
+    NEXUS_MOCK_SERVER="${NEXUS_SERVER_PROGRAM}"
     NEXUS_MOCK_FAKE_DRIVER="$<TARGET_FILE:nexus_fake_driver>"
     NEXUS_MOCK_FAKE_CLAUDE="$<TARGET_FILE:nexus_fake_claude>")
 add_dependencies(nexus_mock nexus-server nexus_fake_driver nexus_fake_claude)

@@ -9,7 +9,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(sys.argv[1]).resolve()
-SOURCE = BUILD / "nexus.app"
+SOURCE = BUILD / "Nexus.app"
 INSTALL = ROOT / "tools/nexus-update-client"
 MARKER = Path("Contents/Resources/client-module.txt")
 
@@ -20,7 +20,7 @@ def run(*cmd):
 
 def fixture(directory, number):
     directory.mkdir()
-    app = directory / "nexus.app"
+    app = directory / "Nexus.app"
     run("/usr/bin/ditto", SOURCE, app)
     abi, old = (app / MARKER).read_text().splitlines()
     revision = str(number) * 64
@@ -47,13 +47,13 @@ run("cmake", "--build", BUILD, "--target", "nexus", "nexus_reload_fixture_1", "n
 with tempfile.TemporaryDirectory(prefix="nexus-window-update-") as temp:
     root = Path(temp)
     first, second = (fixture(root / str(i), i) for i in (1, 2))
-    installed = root / "nexus.app"
+    installed = root / "Nexus.app"
     run(INSTALL, first, installed)
     home = root / "home"
     home.mkdir()
     log = root / "window.log"
     with log.open("w") as output:
-        client = subprocess.Popen([installed / "Contents/MacOS/nexus", "--windowed", "--demo"],
+        client = subprocess.Popen([installed / "Contents/MacOS/Nexus", "--windowed", "--demo"],
                                   env=dict(os.environ, HOME=str(home)), stdout=output, stderr=output)
         try:
             wait_for(client, log, "fixture draft ready")

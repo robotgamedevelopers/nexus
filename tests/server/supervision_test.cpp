@@ -269,7 +269,9 @@ void testUnits() {
     CHECK(def.launchdPlistPath == "/home/operator/Library/LaunchAgents/com.robotgamedevelopers.nexus-server.plist");
     CHECK(def.systemdUnitName == "nexus-server");
     CHECK(def.systemdUnitPath == "/home/operator/.config/systemd/user/nexus-server.service");
-    CHECK(def.programPath == "/home/operator/.nexus/server/current/bin/nexus-server");
+    // The one program in the current build, which the server word puts in server mode (launch_mode.h).
+    CHECK(def.launchdProgramPath == "/home/operator/.nexus/server/current/Nexus.app/Contents/MacOS/Nexus");
+    CHECK(def.systemdProgramPath == "/home/operator/.nexus/server/current/bin/nexus");
     CHECK(def.logPath == "/home/operator/.nexus/server/server.log");
 
     const ServiceUnitPaths custom =
@@ -277,24 +279,27 @@ void testUnits() {
     CHECK(custom.launchdLabel != def.launchdLabel);
     CHECK(custom.launchdLabel.rfind("com.robotgamedevelopers.nexus-server.", 0) == 0);
     CHECK(custom.systemdUnitName.rfind("nexus-server-", 0) == 0);
-    CHECK(custom.programPath == "/srv/nexus-staging/current/bin/nexus-server");
+    CHECK(custom.launchdProgramPath == "/srv/nexus-staging/current/Nexus.app/Contents/MacOS/Nexus");
+    CHECK(custom.systemdProgramPath == "/srv/nexus-staging/current/bin/nexus");
 
     // XML escaping in launchd plist.
     const std::string plist = launchdPlist("com.robotgamedevelopers.nexus-server",
-                                           "/opt/a&b/current/bin/nexus-server", "/opt/a&b", "/opt/a&b/server.log",
-                                           "/Users/op<1>", "/usr/local/bin:/usr/bin");
-    CHECK(plist.find("<string>/opt/a&amp;b/current/bin/nexus-server</string>") != std::string::npos);
-    CHECK(plist.find("<string>supervise</string>") != std::string::npos);
+                                           "/opt/a&b/current/Nexus.app/Contents/MacOS/Nexus", "/opt/a&b",
+                                           "/opt/a&b/server.log", "/Users/op<1>", "/usr/local/bin:/usr/bin");
+    CHECK(plist.find("<string>/opt/a&amp;b/current/Nexus.app/Contents/MacOS/Nexus</string>\n"
+                     "        <string>server</string>\n        <string>supervise</string>\n") != std::string::npos);
+    CHECK(plist.find("<key>AssociatedBundleIdentifiers</key>\n    <string>com.robotgamedevelopers.nexus</string>") !=
+          std::string::npos);
     CHECK(plist.find("<string>--launchd</string>") != std::string::npos);
     CHECK(plist.find("<string>--dir</string>") != std::string::npos);
     CHECK(plist.find("<key>SuccessfulExit</key>\n        <false/>") != std::string::npos);
     CHECK(plist.find("<string>/Users/op&lt;1&gt;</string>") != std::string::npos);
 
     // systemd specifier (`%`), spaces in WorkingDirectory, quote (`"`), backslash (`\`), and `KillMode=process`.
-    const std::string unit = systemdUnit("/srv/with space/100%/current/bin/nexus-server", "/srv/with space/100%",
+    const std::string unit = systemdUnit("/srv/with space/100%/current/bin/nexus", "/srv/with space/100%",
                                          "/home/op\"x\\y", "/usr/local/bin:/usr/bin");
     CHECK(unit.find("WorkingDirectory=/srv/with space/100%%\n") != std::string::npos);
-    CHECK(unit.find("ExecStart=\"/srv/with space/100%%/current/bin/nexus-server\" supervise --dir "
+    CHECK(unit.find("ExecStart=\"/srv/with space/100%%/current/bin/nexus\" server supervise --dir "
                     "\"/srv/with space/100%%\"") != std::string::npos);
     CHECK(unit.find("Environment=\"HOME=/home/op\\\"x\\\\y\"") != std::string::npos);
     CHECK(unit.find("KillMode=process\n") != std::string::npos);

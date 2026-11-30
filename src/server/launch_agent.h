@@ -35,7 +35,8 @@ struct Agent {
 std::optional<Agent> readAgentJson(std::string_view json);
 
 // Whether `a` runs `nexus-server serve` or `nexus-server supervise` for `serverDir` (its --dir, or the default
-// `<home>/.nexus/server` when it gives none).
+// `<home>/.nexus/server` when it gives none): by the compatibility name, or as the one program with the server word
+// (`.../Nexus.app/Contents/MacOS/Nexus server supervise`, launch_mode.h).
 bool runsServerFor(const Agent& a, const std::string& serverDir, const std::string& home);
 
 // Whether `a` runs `nexus-server supervise` (not `serve`): its job is a supervisor, which resumes an interrupted

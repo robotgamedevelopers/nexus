@@ -553,28 +553,28 @@ bool Server::restoreAll(std::string* why) {
     machine_ = machine;
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());
-    if (!paths_.self.empty()) verifiedHelper_ = store::dir_of(paths_.self) + "/nexus-claude-auth";
+    if (!paths_.bin.empty()) verifiedHelper_ = paths_.bin + "/nexus-claude-auth";
     const char* path = std::getenv("PATH");
     authClaude_ = settings_.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings_.claude;
     Drivers::Options driverOptions{paths_.drivers, paths_.home, Timing{}, nowMs,
                                                                   machine, host, true,
                                                                   [this] { return dirNow("drivers"); }, nullptr, {}, false,
                                                                   verifiedHelper_, authClaude_,
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-roadmap",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-cairn",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-roadmap",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-cairn",
                                                                   paths_.dir + "/cairn",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-reserve",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-reserve",
                                                                   paths_.dir + "/reserve",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-tools",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sandbox",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-secrets",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-tools",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-sandbox",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-secrets",
                                                                   paths_.dir + "/vault",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-config",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-config",
                                                                   paths_.dir + "/fleet-config",
-                                                                  paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sprint",
+                                                                  paths_.bin.empty() ? "" : paths_.bin + "/nexus-sprint",
                                                                   paths_.dir + "/services.json"};
     // The nova-tools commands as MCP tools (tools/nova, docs/nova-tools.md).
-    if (!paths_.self.empty()) driverOptions.nova = store::dir_of(paths_.self) + "/nexus-nova";
+    if (!paths_.bin.empty()) driverOptions.nova = paths_.bin + "/nexus-nova";
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
@@ -880,9 +880,8 @@ void Server::unlinkOwnSocket() {
 }
 
 void Server::openSignIn(const std::string& host) {
-    const std::string self = paths_.self;
-    const std::string helper = self.empty() ? std::string() :
-        self.substr(0, self.rfind('/') == std::string::npos ? 0 : self.rfind('/')) + "/nexus-signin-open";
+    // The one program under the helper's name (launch_mode.h): bin/nexus-signin-open, a link to it.
+    const std::string helper = paths_.bin.empty() ? std::string() : paths_.bin + "/nexus-signin-open";
     if (helper.empty() || access(helper.c_str(), X_OK) != 0) {
         std::fprintf(stderr, "nexus-server: sign-in: no nexus-signin-open beside this program, so accounts are signed "
             "in by a paste in the window\n");
@@ -2169,7 +2168,8 @@ bool startServer(const Paths& p, const std::string& self, pid_t* started, std::s
     posix_spawn_file_actions_addclosefrom_np(&files, 3);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
 #endif
-    std::vector<std::string> args = {self, "serve", "--dir", p.dir};
+    std::vector<std::string> args = serverCommand(self);
+    args.insert(args.end(), {"serve", "--dir", p.dir});
     std::vector<char*> argv;
     for (std::string& a : args)
         argv.push_back(a.data());
@@ -2536,9 +2536,9 @@ int vaultWindow(const Paths& p, const std::vector<std::string>& args, const std:
         readLine(fd, &reply, kControlTimeoutMs) && reply == "OK";
     close(fd);
     if (!ok) return 1;
-    const auto slash = self.rfind('/');
-    if (slash == std::string::npos) return 1;
-    const std::string helper = self.substr(0, slash + 1) + "nexus-secrets";
+    const std::string bin = helperDirOf(self);
+    if (bin.empty()) return 1;
+    const std::string helper = bin + "/nexus-secrets";
     const char* key = args.size() == 5 ? args[4].c_str() : nullptr;
     execl(helper.c_str(), helper.c_str(), "popup", p.dir.c_str(), args[1].c_str(), args[2].c_str(),
           args[3].c_str(), key, static_cast<char*>(nullptr));

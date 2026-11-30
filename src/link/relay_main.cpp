@@ -1,4 +1,5 @@
-// nexus-link-relay: the window's link, run inside WSL2 for the native window on Windows (relay/relay_wire.h says why).
+// nexus-link-relay, a mode of the one program (launch_mode.h: run under this name): the window's link, run inside
+// WSL2 for the native window on Windows (relay/relay_wire.h says why).
 //
 //   nexus-link-relay (--local | --server HOST) [-- COMMAND...]
 //
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include "link/client_port.h"
+#include "program_modes.h"
 #include "relay/relay_ends.h"
 
 namespace {
@@ -49,7 +51,7 @@ int usage() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int nexusLinkRelayMain(int argc, char** argv) {
     link::ClientLink::Options options;
     bool chosen = false;
     int i = 1;

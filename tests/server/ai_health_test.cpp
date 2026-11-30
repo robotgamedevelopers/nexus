@@ -218,6 +218,10 @@ void before() {
     CHECK(v && has(v->fix, "Removable Volumes"));
     CHECK(v && has(v->fix, "/Users/me/.nexus/server/current/bin/nexus-server"));
     CHECK(v && has(v->fix, "/Users/me/NexusWorkspaces/juno"));
+    // The one program (docs/builds.md "One program"): the grant is to its application, Nexus.app, named as such.
+    auto app = health::before(s[0], files, "/Users/me", w.tablePath,
+                              "/Users/me/.nexus/server/builds/abc/Nexus.app/Contents/MacOS/Nexus");
+    CHECK(app && has(app->fix, "turn on Nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
     files.places["/Volumes/data/ai/juno"] = health::Place::NetworkVolume;
     v = health::before(s[0], files, "/Users/me", w.tablePath, "");
     CHECK(v && has(v->fix, "Network Volumes"));
