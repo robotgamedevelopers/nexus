@@ -11,6 +11,16 @@
 namespace nexus::server {
 
 constexpr std::uint32_t kSwapRecordVersion = 1;
+// The oldest swap record version this build's decoder reads. A build reads every version of a format from its oldest up
+// to the one it writes (build_manifest.h Format), so a build that writes a later version keeps a reader for each older
+// one; raising this is a format break, which takesSwap and the decoder then refuse alike.
+constexpr std::uint32_t kSwapRecordOldest = 1;
+// The one rule for which record versions a build reads, shared by the decoder (decodeSwapRecord) and the preflight
+// that asks a target build to adopt a record (takesSwap, through the version the target states it writes).
+constexpr bool readsSwapRecord(std::uint32_t version, std::uint32_t writes = kSwapRecordVersion,
+                               std::uint32_t oldest = kSwapRecordOldest) {
+    return oldest <= version && version <= writes;
+}
 constexpr const char* kSwapFormatName = "server-swap";
 
 // The supervisor's side of the swap: a build that states supervise-swap at version 1 or later runs a supervisor

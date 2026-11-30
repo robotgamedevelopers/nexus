@@ -557,9 +557,11 @@ bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why) 
         *why = "not a swap record: " + r.why();
         return false;
     }
-    if (v != std::to_string(kSwapRecordVersion)) {
-        *why = "a swap record of version " + escape(v.substr(0, 32)) + ", where this build reads version " +
-            std::to_string(kSwapRecordVersion);
+    std::uint32_t version = 0;
+    const auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), version);
+    if (ec != std::errc() || end != v.data() + v.size() || v.empty() || v[0] == '0' || !readsSwapRecord(version)) {
+        *why = "a swap record of version " + escape(v.substr(0, 32)) + ", where this build reads versions " +
+            std::to_string(kSwapRecordOldest) + " to " + std::to_string(kSwapRecordVersion);
         return false;
     }
     bool ok = r.str("from", &rec.from) && r.str("binary", &rec.binary) && r.fd("store-lock", &rec.storeLock) &&

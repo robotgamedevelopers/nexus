@@ -18,7 +18,7 @@ namespace nexus::server {
 
 bool takesSwap(const builds::Formats& formats) {
     const builds::Format* f = builds::findFormat(formats, kSwapFormatName);
-    return f != nullptr && kSwapRecordVersion <= f->writes;
+    return f != nullptr && readsSwapRecord(kSwapRecordVersion, f->writes);
 }
 
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,

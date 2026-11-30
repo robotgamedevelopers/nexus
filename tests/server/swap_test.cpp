@@ -72,6 +72,16 @@ void testDecisions() {
     std::string why;
     CHECK(builds::readFormats(builds::thisBuildFormats(), &mine, &why));
     CHECK(takesSwap(mine));  // this build is swapped to by the next
+    // One rule for the preflight and the decoder (swap_format.h readsSwapRecord): this build reads the versions from its
+    // oldest to the one it writes, and a target is asked to adopt exactly when, by the same rule, it reads the record
+    // this build writes: a later writer reads this version, an older one does not.
+    CHECK(readsSwapRecord(kSwapRecordVersion));
+    CHECK(!readsSwapRecord(kSwapRecordVersion + 1));
+    CHECK(!readsSwapRecord(kSwapRecordOldest - 1));
+    for (std::uint32_t writes = 0; writes <= kSwapRecordVersion + 2; ++writes) {
+        const builds::Formats target{{std::string(kSwapFormatName), writes, writes}};
+        CHECK(takesSwap(target) == readsSwapRecord(kSwapRecordVersion, writes));
+    }
 
     // swapPointRefusal: each block named; at a swap point, empty.
     SwapPoint at;
