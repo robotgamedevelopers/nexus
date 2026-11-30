@@ -59,7 +59,10 @@ placement-rest       pr       ^tlc_placement_                                -  
 # Handover (models/handover/Handover.tla): its temporal spec instances in a shard of their own (capped at
 # 80 s), then the witnesses and the code's walks with their faults.
 handover-spec        nightly  ^tlc_handover_(spec|cut_resume|legacy)$        -    -
-handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy)$
+handover-agent       pr       ^tlc_handover_agent$                           -    -
+handover-agent-swap  pr       ^tlc_handover_agent_swap$                      -    -
+handover-unread      pr       ^tlc_handover_agent_unread$                    -    -
+handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy|agent|agent_swap|agent_unread)$
 # Supervision (models/supervision/Supervision.tla): its temporal spec instances in a shard of their own
 # (capped at 80 s), then the witnesses and the code's walks with their faults.
 supervision-spec     nightly  ^tlc_supervision_(spec|rollback|dual_fail)$    -    -
@@ -141,9 +144,12 @@ window               pr       -                                              -  
 # relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + migration 11; watch-app 24 +
 # claude-rest 23 + link-rest 19; witnesses 9 + loop-pass-rest 7 + glide-overlay 7 + takeover-rest 5 + tailscale-rest 5
 # + supervision-rest 5; handover-rest 55 with secrets-rest 5 + secrets-trace 4 + strip-rest 3 + session-life 2 +
-# reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most).
+# reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most). Run 46527939179 measured that pack at 104 s of tests (the
+# handover instances added since): handover-agent 57 s now runs alone, handover-agent-swap 46 s with window-install
+# 22, and handover-unread 26 s with models-short (43 measured).
 pack models-store            store-lock accounts-rest journal relay
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
 pack models-apps             watch-app claude-rest link-rest
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest handover-unread
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
+pack models-install          window-install handover-agent-swap
