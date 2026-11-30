@@ -178,6 +178,22 @@ foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsToo
     string(TOLOWER "${fault}" lower)
     tlc_test(tlc_turn_stop_witness_${lower} TurnStop witnesses/WTurn${fault}.cfg ${expect} PROPERTY ${property})
 endforeach()
+# The binding: the rpc driver's own walk (drivers/rpc/turn_walk.py: serve, Turn and Codex's backend over a fake Codex
+# app server, the server's rules for a turn, a steer and a stop, and the person), each seed's trace checked against
+# TurnStop.tla (TurnStopTrace.tla); and a fault each shown rejected: a driver that ends the turn without waiting for
+# the harness's answers (ends-unanswered: Finish cannot be taken, a deadlock), one that delivers a refused message by
+# interrupting the turn (interrupt-kills) and one that leaves a tool command's own group running (tool-survives).
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_turn_stop_trace_seed_${seed} TurnStopTrace TurnStopTrace.cfg pass PYWALK PYSCRIPT turn_walk.py
+             DATA TurnStopTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_turn_stop_trace_faulty_ends-unanswered_rejected TurnStopTrace TurnStopTrace.cfg deadlock PYWALK
+         PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600 FAULTY ends-unanswered)
+foreach(fault interrupt-kills tool-survives)
+    tlc_test(tlc_turn_stop_trace_faulty_${fault}_rejected TurnStopTrace TurnStopTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # The trace checks run tests/model/tlc.cmake with steering_walk as its WALK (its arguments: SEED, STEPS, and the mode
 # in AIS's place), as tlc_test does for the walks it names.
 function(steering_trace_test name seed steps mode expect)

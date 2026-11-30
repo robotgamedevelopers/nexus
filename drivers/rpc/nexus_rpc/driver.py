@@ -338,7 +338,8 @@ class Turn:
 
     async def steering(self, rpc, method, params):
         """The harness's turn runs and takes a message by `method`, its params `params(text)`: every one waiting goes to
-        it now, and each the server writes later as it comes (push_steers). models/TurnStop.tla Steer."""
+        it now, and each the server writes later as it comes (push_steers). models/TurnStop.tla Steer; bound by
+        drivers/rpc/turn_walk.py (TurnStopTrace.tla)."""
         self.target = (rpc, method, params)
         rpc.steered = self.steer_answer
         await self.push_steers()
@@ -369,8 +370,8 @@ class Turn:
 
     async def steered_end(self, rpc, handle=None):
         """The harness's turn ended: nothing more is written into it, and each steer written is answered before the
-        turn's done, so that the queue the driver settles with is exact (TurnStop.tla Finish). The harness answers every
-        command. The notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent
+        turn's done, so that the queue the driver settles with is exact (TurnStop.tla Complete, then Finish). The
+        harness answers every command. The notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent
         into it are answered), else wait for the next reader."""
         self.target = None
         while self.flight:
