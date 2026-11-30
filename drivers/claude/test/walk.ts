@@ -113,6 +113,8 @@ class WalkHost implements Host {
     sentAny = false;
     /** The turns the server has sent and has not yet seen the done of: at most one. */
     awaiting = 0;
+    /** The driver wrote a wake that no send has answered yet. */
+    woke = false;
     private ids = 0;
     hold = false;
     /** The bus events' own random numbers (event). */
@@ -126,6 +128,8 @@ class WalkHost implements Host {
             this.asks.push(m.ask);
         } else if (m.kind === 'bus-send') {
             this.mail.push(m.nonce);
+        } else if (m.kind === 'wake') {
+            this.woke = true;
         }
         this.trace.wrote(m);
     }
@@ -303,7 +307,11 @@ async function event(rng: Rng, host: WalkHost, driver: Driver, last: { turn: num
             last.turn = turn;
             host.awaiting = turn;
             host.sentAny = true;
-            driver.feed(line({ kind: 'send', turn, prompt: `prompt ${String(turn)}` }));
+            // The server answers a wake with a send naming it, unless a prompt that waited crosses it.
+            const wake = host.woke && rng.chance(70);
+            host.woke = false;
+            driver.feed(line(wake ? { kind: 'send', turn, prompt: 'woke', wake: true }
+                : { kind: 'send', turn, prompt: `prompt ${String(turn)}` }));
         });
     }
     add(3, () => {

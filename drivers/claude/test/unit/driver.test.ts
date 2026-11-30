@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import { test } from 'node:test';
 
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -104,6 +106,66 @@ void test('child agents: an ambient task, a late notification of an older run, a
     await settle();
     assert.equal(host.harnesses.length, 2);
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 0}]);
+});
+
+void test('wake: a turn Claude begins itself with a background agent\'s result wakes the AI and is the wake\'s turn', async () => {
+    // docs/driver-protocol.md, "Waking the AI". The agent outlives turn 1 (test/fixtures/claude-2.1.322-bg.jsonl);
+    // when it ends, Claude begins a turn of its own to give the AI the result, with no Nexus turn open.
+    const fixtures = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures');
+    const bg = readFileSync(join(fixtures, 'claude-2.1.322-bg.jsonl'), 'utf8').trim().split('\n')
+        .map((l) => ({ ...JSON.parse(l) as object, session_id: S }) as SDKMessage);
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Start an agent in the background.' }));
+    await settle();
+    host.harness.emit(...bg.slice(0, 2), ...streamedText(S, 'm1', ['Started.']), result(S));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'text', 'text-end', 'done']);
+    host.harness.emit(...bg.slice(2), init(S), ...streamedText(S, 'm2', ['The agent is done.']), result(S));
+    await settle();
+    // One wake, and nothing of Claude's turn until the server opens the wake's turn.
+    const prompt = '1 sub-agent finished:\n- wait a while: done';
+    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt }]);
+    driver.feed(line({ kind: 'send', turn: 2, prompt, wake: true }));
+    await settle();
+    assert.deepEqual(host.take(), [
+        { kind: 'text', turn: 2, delta: 'The agent is done.' },
+        { kind: 'text-end', turn: 2 },
+        { kind: 'done', turn: 2, outcome: 'ok', session_cost_usd: 0.01,
+            usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } },
+    ]);
+    // No prompt went to Claude for the wake's turn.
+    assert.deepEqual(host.harness.prompts, ['Start an agent in the background.']);
+});
+
+void test('wake: a send that crosses the wake carries Claude\'s own turn first, then its prompt; one wake per batch', async () => {
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    const begun = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', description: 'look' } as const;
+    const ended = { ...base, subtype: 'task_notification', task_id: 'a', status: 'completed', output_file: '', summary: 'found it' } as const;
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Look, in the background.' }));
+    await settle();
+    host.harness.emit(begun, result(S));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'done']);
+    host.harness.emit(ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
+    await settle();
+    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
+    // The person's prompt crosses the wake: its turn shows Claude's turn, then runs the prompt once that ends.
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'And now?' }));
+    await settle();
+    assert.deepEqual(host.harness.prompts, ['Look, in the background.']);
+    host.harness.emit(result(S));
+    await settle();
+    assert.deepEqual(host.harness.prompts, ['Look, in the background.', 'And now?']);
+    host.harness.emit(...streamedText(S, 'm2', ['Now this.']), result(S));
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind !== 'text-end'), [
+        { kind: 'text', turn: 2, delta: 'Here is ' },
+        { kind: 'text', turn: 2, delta: 'what it found.' },
+        { kind: 'text', turn: 2, delta: 'Now this.' },
+        { kind: 'done', turn: 2, outcome: 'ok', session_cost_usd: 0.01,
+            usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } },
+    ]);
 });
 
 void test('a turn: streamed text, a tool, more text, done with the session cost and usage', async () => {
@@ -585,14 +647,14 @@ void test('whole characters: a pair split across deltas is written together', as
     assert.ok(texts.every((t) => t.isWellFormed()));
 });
 
-void test('messages after a turn\'s result, and a subagent\'s stream, are dropped', async () => {
+void test('a subagent\'s stream is dropped; Claude\'s messages after a turn\'s result never reach that turn but wake the AI', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
     await settle();
     const sub = streamedText(S, 'sub', ['inside a subagent']).map((m) => ({ ...m, parent_tool_use_id: 'tool-1' }));
     host.harness.emit(...sub, result(S), ...streamedText(S, 'm9', ['after the result']), toolUse(S, 'm10', 'Read', { file_path: '/x' }));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['done']);
+    assert.deepEqual(host.take().map((m) => m.kind), ['done', 'wake']);
 });
 
 void test('text that arrived only in an assistant message is still written', async () => {
@@ -983,7 +1045,8 @@ void test('nexus_bus_send from a turn the harness began itself, with no Nexus tu
     assert.equal((await reply).receipt, 'nx-1-' + sent.nonce);
     host.harness.emit(result(S));
     await settle();
-    assert.ok(host.logs.some(l => l.includes('with no turn running, dropped')));
+    // Its end wakes the AI (docs/driver-protocol.md, "Waking the AI"), and the next send carries it.
+    assert.deepEqual(host.take().map(m => m.kind), ['wake']);
     // A send still waiting when the next Nexus turn ends is not cancelled by that end: the server answers it.
     const waiting = sendMail(kPeer);
     const second = host.take().find(m => m.kind === 'bus-send');

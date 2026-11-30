@@ -12,7 +12,7 @@ BrokenAsk ==
     /\ asking' = asks + 1
     /\ wrote' = <<W("ask-secret", asks + 1)>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secrets, ghost>>
+                   secrets, ghost, wakeVars>>
 
 BrokenSpec == Init /\ [][NextSecretsWith(Stop, Apply, Result, Refuse, NotFound, BrokenAsk, Secret)]_vars
 =============================================================================

@@ -22,7 +22,7 @@
 EXTENDS Integers, Sequences, TLC, ClaudeDriverTraceData
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-          secrets, asking, asks, bus, sent, dones, wrote, want, turnWant, act, k, l
+          secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act, k, l
 
 D == INSTANCE ClaudeDriver WITH MaxTurn <- TraceMaxTurn, MaxAsk <- TraceMaxAsk, Fields <- TraceFields,
                                 Values <- TraceValues, Resumes <- {"none", "given"}
@@ -46,13 +46,18 @@ Matches(r) ==
     /\ asking = r.asking
     /\ asks = r.asks
     /\ bus = r.bus
+    /\ own = r.own
+    /\ woke = r.woke
     /\ wrote = r.wrote
 
 TraceMatches == Matches(Traces[k][l])
 
 Step(r) ==
     CASE r.op = "server"          -> D!ServerLine(r.secrets, r.bus)
-      [] r.op = "send"            -> D!S(D!Send(r.turn))
+      [] r.op = "send"            -> IF r.kind = "none" THEN D!S(D!Send(r.turn))
+                                     ELSE D!S(D!SendOwn(r.turn, r.kind = "wake"))
+      [] r.op = "wake"            -> D!S(D!Wake)
+      [] r.op = "own-end"         -> D!S(D!OwnEnd)
       [] r.op = "stop"            -> D!Stop(r.turn)
       [] r.op = "settings"        -> D!S(D!Settings(r.changes))
       [] r.op = "secret"          -> D!Secret(r.ask)
@@ -78,7 +83,7 @@ Step(r) ==
       [] OTHER                    -> FALSE
 
 traceVars == <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-               secrets, asking, asks, bus, sent, dones, wrote, want, turnWant, act, k, l>>
+               secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act, k, l>>
 
 TraceInit == k \in 1..Len(Traces) /\ l = 1 /\ D!InitWith(Traces[k][1].resume)
 
@@ -107,5 +112,6 @@ SettingsNeverChangeOpen == D!SettingsNeverChangeOpen
 SettingsFromNextSend == D!SettingsFromNextSend
 StopEndsWhatRuns == D!StopEndsWhatRuns
 NoLatchedStop == D!NoLatchedStop
+WakeGate == D!WakeGate
 
 =============================================================================
