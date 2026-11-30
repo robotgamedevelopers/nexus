@@ -14,6 +14,8 @@ type command struct {
 	Program string
 	Args    []string
 	Env     []string
+	// The directory it runs in; empty: this helper's own.
+	Dir string
 	// nexus_sandbox's grants, which the process wall must hold (wall.go).
 	Reads, Writes []string
 	// nexus_fleet: the call is one of the read-only shapes every AI may run (readOnlyFleet); anything else needs the

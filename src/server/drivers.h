@@ -260,8 +260,9 @@ private:
     bool adminOf(const sync::SessionInfo& info) const;
     std::vector<std::string> keepsOut() const;
     // The process wall's variables for a driver started now (policy/host.h kWallReadVariable, kWallWriteVariable):
-    // the server policy's lists for this machine's AIs. Empty lists, never wider ones, when the policy fails.
-    std::vector<std::string> wallEnv() const;
+    // the server policy's lists for this machine's AIs, narrowed to the session's own directory for a driver whose `argv`
+    // starts it limited (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
+    std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;

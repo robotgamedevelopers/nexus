@@ -479,4 +479,41 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
     return wall;
 }
 
+ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
+    const std::vector<std::string>& temp) {
+    bool limited = false;
+    std::string cwd;
+    std::vector<std::string> writeDirs, readDirs;
+    for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
+        const std::string& flag = argv[i];
+        const std::string& value = argv[i + 1];
+        if (flag == "--limit") limited = value == "cwd";
+        else if (flag == "--cwd") cwd = value;
+        else if (flag == "--write-dir") writeDirs.push_back(value);
+        else if (flag == "--read-dir") readDirs.push_back(value);
+        else continue;
+        ++i;
+    }
+    if (!limited) return wall;
+    auto grants = [](const std::vector<std::string>& roots, const std::string& path) {
+        return plain(path) && std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(path, r); });
+    };
+    auto add = [](std::vector<std::string>& list, const std::string& path) {
+        if (std::find(list.begin(), list.end(), path) == list.end()) list.push_back(path);
+    };
+    ProcessWall out;
+    out.harness = wall.harness;
+    if (grants(wall.write, cwd)) add(out.write, cwd);
+    for (const auto& d : writeDirs)
+        if (grants(wall.write, d)) add(out.write, d);
+    for (const auto& t : temp)
+        if (std::find(wall.write.begin(), wall.write.end(), t) != wall.write.end()) add(out.write, t);
+    for (const auto& r : wall.read)
+        if (std::find(wall.write.begin(), wall.write.end(), r) == wall.write.end()) add(out.read, r);
+    for (const auto& d : readDirs)
+        if (grants(wall.read, d)) add(out.read, d);
+    for (const auto& w : out.write) add(out.read, w);
+    return out;
+}
+
 } // namespace nexus::policy
