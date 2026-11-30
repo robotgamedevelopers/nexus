@@ -151,6 +151,7 @@
      ("bus-folds" "Bus messages show whole under \"message from <sender>\", never folded (Glenn, 2026-11-29); the window no longer folds, and the server's FoldTable, SetFold action and SessionChange.folds are dead wire to remove with a wire version")
      ("copy-message-key" "Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed)")
      ("transcript-find" "Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla)")
+     ("take-queue-keeps-agents" "Keep sub-agents across an empty Enter that takes the queue on the rpc harnesses (Codex, Antigravity, Grok, Muse): today it stops the turn as Command-Escape does, which ends their tools by design (driver protocol rule 7); the Claude driver keeps them" :later t)
      ("bus-folds-durable" "Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change" :later t)
      ("scanner-afterglow" "Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering")
      ("output-panel-outline" "Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color")
@@ -186,6 +187,7 @@
      ("bus-folds" "done" "t-bus-folds")
      ("copy-message-key" "done" "t-copy-buttons")
      ("transcript-find" "done" "t-transcript-find")
+     ("take-queue-keeps-agents" "done" "t-take-queue-keeps-agents")
      ("bus-folds-durable" "done" "t-bus-folds-durable")
      ("scanner-afterglow" "done" "t-scanner-afterglow")
      ("output-panel-outline" "done" "t-output-panel-outline")
@@ -383,6 +385,7 @@
    :note "Glenn, 2026-11-29: bus messages show in full, never folded. The window no longer folds. Was: src/sync/folds.h (FoldTable on the server, FoldView in each window), the SetFold action and SessionChange.folds (docs/formats.md), view.cpp's collapsed line and its press, bus_fold_keys. Folds live in the server's memory (bus-folds-durable). models/Folds.tla with witnesses WFoldsDropEarly and WFoldsLocalOnly, bound by tests/model/fold_walk.cpp; folds_unit; window_input busMessagesFold (now busMessagesShowWhole)."
    :evidence ("tests/sync/folds_test.cpp: folds_unit, the table, window choices, hub, wire and mirror origins" "models/Folds.tla: tlc_folds_spec, witnesses and fold_walk traces" "tests/window/test_input.cpp: window_input busMessagesShowWhole"))
   (:id "t-bus-folds-durable" :type :task :title "Bus message folds kept across a server restart" :state :todo)
+  (:id "t-take-queue-keeps-agents" :type :task :title "Sub-agents kept across an empty Enter that takes the queue, on the rpc harnesses" :state :todo)
   (:id "t-copy-buttons" :type :task :title "Copy message key (the copy buttons were removed, Glenn 2026-11-29)" :state :done
    :note "copy_message_keys; ChatParagraph::codeBlock; window_input copyButtons (no copy button is drawn or hit)."
    :evidence ("tests/window/test_input.cpp: window_input copyButtons"))
