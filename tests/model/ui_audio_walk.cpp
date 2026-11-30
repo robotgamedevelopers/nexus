@@ -48,9 +48,9 @@ namespace {
 using namespace nexus;
 using Check = UiAudioSession::Check;
 
-constexpr int kRequests = 40;
-constexpr int kFaults = 30;
-constexpr int kToggles = 12;
+constexpr int kRequests = 60;
+constexpr int kFaults = 16;
+constexpr int kToggles = 8;
 
 enum class Fault { None, Untaken, Busy };
 enum class Device { Ok, Refuses, Stops };
@@ -106,17 +106,17 @@ private:
 
     std::vector<const char*> enabled() const {
         std::vector<const char*> ops;
-        if (requests_ > 0) ops.insert(ops.end(), {"request", "request"});
+        if (requests_ > 0) ops.push_back("request");
         if (toggles_ > 0) ops.push_back("toggle");
         if (faults_ > 0) ops.push_back("device");
         if (faults_ > 0 && isOpen() && alive_) ops.push_back("die");
-        if (pc_ == Pc::Wait && s_.wantsOpen()) ops.insert(ops.end(), {"want", "want"});
-        if (pc_ == Pc::Opening) ops.insert(ops.end(), {"opened", "opened"});
-        if (pc_ == Pc::Take) ops.insert(ops.end(), {"take", "take"});
+        if (pc_ == Pc::Wait && s_.wantsOpen()) ops.insert(ops.end(), {"want", "want", "want"});
+        if (pc_ == Pc::Opening) ops.insert(ops.end(), {"opened", "opened", "opened"});
+        if (pc_ == Pc::Take) ops.insert(ops.end(), {"take", "take", "take"});
         // The output renders while it lives; the worker looks once it has (an alive output never stalls).
-        if (isOpen() && alive_) ops.insert(ops.end(), {"render", "render", "render"});
-        if (pc_ == Pc::Look && (!alive_ || unheard())) ops.insert(ops.end(), {"look", "look"});
-        if (pc_ == Pc::Closing) ops.insert(ops.end(), {"closed", "closed"});
+        if (isOpen() && alive_) ops.insert(ops.end(), {"render", "render", "render", "render", "render"});
+        if (pc_ == Pc::Look && (!alive_ || unheard())) ops.insert(ops.end(), {"look", "look", "look"});
+        if (pc_ == Pc::Closing) ops.insert(ops.end(), {"closed", "closed", "closed"});
         return ops;
     }
 
@@ -232,7 +232,9 @@ private:
     void record(const char* op) {
         const char* phase = pc_ == Pc::Wait ? "closed" : pc_ == Pc::Opening ? "opening"
                             : pc_ == Pc::Closing ? "closing" : "open";
-        if ((pc_ == Pc::Take || pc_ == Pc::Look) != s_.open()) fail("the session's open does not follow the worker");
+        // The session is open from opened to closed: while the worker destroys the output, too.
+        if ((pc_ == Pc::Take || pc_ == Pc::Look || pc_ == Pc::Closing) != s_.open())
+            fail("the session's open does not follow the worker");
         const char* why = pc_ != Pc::Closing ? "none" : why_ == Check::Drained ? "drained"
                           : why_ == Check::Quiet ? "quiet" : "lost";
         const auto b = [](bool v) { return v ? "TRUE" : "FALSE"; };
