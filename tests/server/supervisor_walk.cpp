@@ -3,10 +3,10 @@
 // processes, no clock: the walk plays the driver and the person, keeps the time itself, and commits each step's
 // durable state as the server's store does, so that a restart starts from exactly what was committed.
 //
-//   supervisor_walk <seed> <steps> [--ais-churn] [--faulty-turn | --faulty-resume | --faulty-queue |
+//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
 //                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
-//                                   --faulty-unknown] <out.tla>
+//                                   --faulty-unknown | --faulty-continue] <out.tla>
 //
 // The steps it records, each with the supervisor's whole state after it, the sends it wrote so far, and the entries
 // the step appended to the tab:
@@ -17,6 +17,10 @@
 //   message   the driver writes a message: mostly what the protocol allows where it is (hello, a turn's text, tools
 //             and done, a session id, the credential, an error), and at times what it does not (a message before
 //             hello, a wrong protocol, a message for a turn other than the open one, an API key's credential)
+//             with --reports, also the driver's reports: child agents running (ChildAgents, 0 to 2), the
+//             harness's own work (Busy), and a usage or model limit (an error of code usage-limit or model-limit) for
+//             the open turn, for none, or for another; a limit that hands the work on makes the prompt the session's
+//             continuation, written again by the next driver with the continuation's prefix
 //   broken    a line the server refuses, or the driver's output closing
 //   exit      the driver exits
 //   timeout   the clock reaches the supervisor's deadline (hello, a stop's done, a grace period); before each, the
@@ -53,6 +57,12 @@
 //                    runs on, as a server that only moved the session to no account would leave it
 //   --faulty-unknown (with --ais-churn) a restart holding no list starts the supervisor with its AI in it, as
 //                    Drivers::listed did when it read no registry as every AI listed
+//   --faulty-continue (with --reports) a restart finds no continuation, as if the store had not kept it: the work a
+//                    limit handed on is lost
+//
+// The walk plays one step of the server's own beside the supervisor: a restart while the AI has no driver configured
+// drops the prompts that waited, with a notice, as Drivers::start does before the supervisor starts (Supervisor.tla
+// Unresolved).
 
 #include <algorithm>
 #include <cstdint>
@@ -82,7 +92,11 @@ constexpr std::size_t kMaxRemovals = 12;
 constexpr int kMaxRecoveries = 2;   // the walk's recoveries in a window (Config::maxRecoveries; the model's MaxRecoveries)
 
 enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown, Interrupt,
-                   Recover };
+                   Recover, Continue };
+
+// The prefix a continuation's send carries before its prompt (Supervisor::sendWaiting), after its context: the
+// walk's continuationContext is the summary, as Drivers::config gives the conversation so far.
+const char* const kContinuePrefix = "[nexus: Continue the unfinished request below";
 
 // The walk's directories: /work (where the session starts, the model's "") and /work/d (its "d").
 const char* const kWork = "/work";
@@ -179,6 +193,7 @@ Config config() {
     c.command = {"driver"};
     c.cwd = kWork;
     c.summarize = [](const std::string&) { return std::string(kSummary); };
+    c.continuationContext = [] { return std::string(kSummary); };
     c.configured = "the walk";
     c.timing = Timing{100, 200, 50, 50};
     c.maxFailedStarts = kMaxFailed;
@@ -190,11 +205,17 @@ Config config() {
 
 class Walk {
 public:
-    Walk(Fault fault, bool churn) : fault_(fault), churn_(churn) {
+    Walk(Fault fault, bool churn, bool reports) : fault_(fault), churn_(churn), reports_(reports) {
         Output out;
         sup_.emplace(configured(), committed_, now_, &out);
         carryOut(out);
         records_.push_back(record("init", "", 0, "", out));
+        if (reports_) {
+            // The session on an account from its first step, so a limit can hand its work on.
+            ++switches_;
+            account_ = "x";
+            take("account", "", 0, account_, sup_->setAccount(account_, now_));
+        }
     }
 
     bool step(Rng& rng) {
@@ -214,6 +235,12 @@ public:
         }
         if (s.forgetDue() && r % 8 == 1 && (!s.phaseDeadline() || *s.phaseDeadline() > std::max(now_, *s.forgetDue()))) {
             return later();
+        }
+        // With --reports, the person picks an account sooner than the other switches come while a turn works (a usage
+        // limit then hands its work to the one picked) and while a continuation waits for another account.
+        if (reports_ && (s.phase() == Phase::Working || !s.state().continuationPrompt.empty()) && r % 16 == 3 &&
+            switches_ < kMaxSwitches) {
+            return account(rng);
         }
         if (s.phaseDeadline() && (r < 30 || (ending && r < 300))) {
             return timeout();
@@ -287,6 +314,9 @@ public:
     std::size_t recovered() const { return recovered_; }
     std::size_t told() const { return told_; }
     std::size_t broken() const { return broken_; }
+    std::size_t continued() const { return continued_; }
+    std::size_t lost() const { return lost_; }
+    std::size_t agentStops() const { return agentStops_; }
 
 private:
     // The session's model and effort, and its account, as the store keeps them: a restart starts from them.
@@ -478,6 +508,15 @@ private:
         if (state.working && state.openTurn == 0) {
             ++marked_;
         }
+        if (fault_ == Fault::Continue && !state.continuationPrompt.empty()) {
+            state.continuationPrompt.clear();     // the work a limit handed on, lost
+            ++lost_;
+        }
+        // Drivers::start: no driver resolves, so what waited cannot be sent; dropped, with a notice.
+        const bool dropped = unconfigured_ && !state.waiting.empty();
+        if (dropped) {
+            state.waiting.clear();
+        }
         if (fault_ == Fault::Interrupt) {
             state.working = false;   // the mark lost: an interrupted AI not told to go on
         }
@@ -487,6 +526,10 @@ private:
         if (resumesWaiting(sup_->state()) > before) {
             resumeId = -static_cast<long long>(restarts_);
             ++resumes_;
+        }
+        if (dropped) {
+            out.effects.push_back(Effect{Effect::What::Notice, "dropped", 0});
+            out.durable = true;
         }
         return take(unread ? "restart-unknown" : "restart", "", 0, "", std::move(out));
     }
@@ -508,6 +551,9 @@ private:
         using namespace nexus::driver;
         const Phase phase = sup_->phase();
         const std::uint64_t open = sup_->state().openTurn;
+        if (reports_ && rng.below(4) == 0) {
+            return report(rng, open);
+        }
         const std::size_t r = rng.below(100);
         if (phase == Phase::Starting) {
             if (r < 82) {
@@ -565,6 +611,26 @@ private:
         }
     }
 
+    // With --reports: child agents, the harness's own work, or a limit (mostly the open turn's, when one is open).
+    bool report(Rng& rng, std::uint64_t open) {
+        using namespace nexus::driver;
+        const std::size_t r = rng.below(100);
+        if (r < (open != 0 ? 20u : 45u)) {
+            return say(ChildAgents{static_cast<std::uint32_t>(rng.below(3))}, rng);
+        }
+        if (r < (open != 0 ? 30u : 75u)) {
+            return say(Busy{rng.chance(2)}, rng);
+        }
+        const ErrorCode code = rng.chance(2) ? ErrorCode::UsageLimit : ErrorCode::ModelLimit;
+        std::optional<std::uint64_t> turn;
+        if (open != 0 && rng.below(4) != 0) {
+            turn = open;
+        } else if (rng.chance(2)) {
+            turn = someTurn(rng);
+        }
+        return say(Error{"a limit", "wait", turn, code}, rng);
+    }
+
     bool say(const driver::DriverMessage& m, Rng&) {
         using namespace nexus::driver;
         std::string kind;
@@ -594,9 +660,17 @@ private:
             t = d->turn;
             v = std::string(outcomeName(d->outcome));
         } else if (const Error* e2 = std::get_if<Error>(&m)) {
-            kind = "error";
+            const bool limit = e2->code == ErrorCode::UsageLimit || e2->code == ErrorCode::ModelLimit;
+            kind = limit ? "limit" : "error";
             t = e2->turn.value_or(0);
-            v = e2->code == ErrorCode::NoCredential ? "no-credential" : "";
+            v = limit ? (e2->code == ErrorCode::UsageLimit ? "usage" : "model")
+                : e2->code == ErrorCode::NoCredential ? "no-credential" : "";
+        } else if (const ChildAgents* a = std::get_if<ChildAgents>(&m)) {
+            kind = "agents";
+            v = a->count != 0 ? "1" : "0";
+        } else if (const Busy* busy = std::get_if<Busy>(&m)) {
+            kind = "busy";
+            v = busy->busy ? "1" : "0";
         }
         return take("message", kind, t, v, sup_->message(m, now_));
     }
@@ -612,6 +686,7 @@ private:
 
     // As the server does: the durable state committed with the effects, then the commands.
     void carryOut(const Output& out) {
+        astop_ = 0;
         if (out.durable) {
             committed_ = sup_->state();
         }
@@ -649,8 +724,22 @@ private:
                     fail("the supervisor wrote a line that does not decode: " + d.error);
                 }
                 if (const driver::Send* send = std::get_if<driver::Send>(&*d.message)) {
-                    const bool sum = send->prompt.rfind(kSummary, 0) == 0;
-                    const std::string prompt = sum ? send->prompt.substr(std::string(kSummary).size()) : send->prompt;
+                    // The summary, if any; then a continuation's prefix, then the prompt (Supervisor.tla
+                    // WriteNextWith, cont).
+                    std::string text = send->prompt;
+                    const bool sum = text.rfind(kSummary, 0) == 0;
+                    if (sum) {
+                        text = text.substr(std::string(kSummary).size());
+                    }
+                    if (text.rfind(kContinuePrefix, 0) == 0) {
+                        const std::size_t end = text.find("]\n\n");
+                        if (end == std::string::npos) {
+                            fail("a continuation's send without the end of its prefix");
+                        }
+                        text = text.substr(end + 3);
+                        ++continued_;
+                    }
+                    const std::string& prompt = text;
                     written_.push_back({promptId(prompt), send->turn, settingName(toldModel_, toldEffort_), sum});
                 } else if (const driver::Settings* set = std::get_if<driver::Settings>(&*d.message)) {
                     // As the driver applies it: a field left out (empty) stays as it is.
@@ -661,7 +750,14 @@ private:
                         toldEffort_ = set->effort;
                     }
                 } else if (const driver::Stop* stop = std::get_if<driver::Stop>(&*d.message)) {
-                    stops_.push_back(stop->turn);
+                    // With no turn open, the stop of the last turn that ends what outlived it (Supervisor.tla
+                    // StopAgents, astop); else the open turn's.
+                    if (sup_->state().openTurn == 0) {
+                        astop_ = stop->turn;
+                        ++agentStops_;
+                    } else {
+                        stops_.push_back(stop->turn);
+                    }
                 }
             }
         }
@@ -718,7 +814,16 @@ private:
           << ", lim |-> " << (s.limited() ? "TRUE" : "FALSE") << ", dlim |-> " << (s.driverLimited() ? "TRUE" : "FALSE")
           << ", errored |-> " << (s.turnErrored() ? "TRUE" : "FALSE") << ", owe |-> " << (s.owed() ? "TRUE" : "FALSE")
           << ", owework |-> " << (s.owedWork() ? "TRUE" : "FALSE") << ", rec |-> " << s.recoveries()
-          << ", switches |-> " << switches_ << "]";
+          << ", switches |-> " << switches_;
+        const Supervisor::Snapshot snap = s.snapshot();
+        o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "
+          << (snap.harnessBusy ? "TRUE" : "FALSE") << ", astop |-> " << astop_
+          << ", cont |-> " << promptId(s.state().continuationPrompt) << ", pend |-> "
+          << (s.state().modelLimitPending ? "TRUE" : "FALSE") << ", exh |-> {";
+        for (std::size_t i = 0; i < s.state().exhaustedAccounts.size(); ++i) {
+            o << (i ? ", " : "") << str(s.state().exhaustedAccounts[i]);
+        }
+        o << "}, mark |-> " << (s.state().working ? "TRUE" : "FALSE") << "]";
         return o.str();
     }
 
@@ -733,6 +838,11 @@ private:
 
     Fault fault_;
     bool churn_ = false;        // the AI is taken out of ais.json and put back
+    bool reports_ = false;      // the driver reports child agents, its harness's own work and limits
+    std::size_t continued_ = 0; // sends of a continuation
+    std::size_t lost_ = 0;      // restarts that lost a continuation (the continue fault)
+    std::uint64_t astop_ = 0;           // the turn of the stop this step wrote with no turn open, 0 for none
+    std::size_t agentStops_ = 0;        // such stops, in all
     bool absent_ = false;       // it is out now (always while no list is held)
     bool known_ = true;         // the server holds a AIs list (false after a restart that could not read it)
     std::size_t removals_ = 0;
@@ -780,9 +890,9 @@ bool parse(const char* s, std::uint64_t& v) {
     return end != s && *end == '\0';
 }
 
-int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const char* path) {
+int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, const char* path) {
     Rng rng{seed};
-    Walk w(fault, churn);
+    Walk w(fault, churn, reports);
     for (std::uint64_t i = 0; i < steps && w.step(rng); ++i) {
     }
     std::ofstream out(path);
@@ -792,10 +902,11 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     }
     const char* faults[] = {"", ", faulty turn", ", faulty resume", ", faulty queue", ", faulty setting",
                             ", faulty account", ", faulty activity", ", faulty dir", ", faulty limit",
-                            ", faulty remove", ", faulty unknown", ", faulty interrupt", ", faulty recover"};
+                            ", faulty remove", ", faulty unknown", ", faulty interrupt", ", faulty recover",
+                            ", faulty continue"};
     out << "---- MODULE SupervisorTraceData ----\nEXTENDS Integers   \\* the resume prompts are negative ids (Supervisor.tla Resumes)\n";
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
-        << (churn ? ", AIs churn" : "") << faults[static_cast<int>(fault)] << ".\n";
+        << (churn ? ", AIs churn" : "") << (reports ? ", reports" : "") << faults[static_cast<int>(fault)] << ".\n";
     out << "TracePrompts == " << w.sent() << "\n";
     out << "TraceMaxWaiting == " << kPrompts << "\n";
     out << "TraceMaxFailedStarts == " << kMaxFailed << "\n";
@@ -823,13 +934,13 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     std::printf("supervisor_walk: seed %llu, %llu steps%s: %zu records, %zu prompts (%zu queued, %zu taken), "
                 "%zu written, %zu stops, %zu replies, "
                 "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals, "
-                "%zu broken, %zu recoveries (%zu told to go on) -> %s\n",
+                "%zu broken, %zu recoveries (%zu told to go on), %zu stops with no turn open, %zu continued -> %s\n",
                 static_cast<unsigned long long>(seed), static_cast<unsigned long long>(steps),
                 faults[static_cast<int>(fault)], records.size(), w.sent(), w.queued(), w.taken(), w.written(), w.stops(),
                 w.count(Effect::What::Reply),
                 w.count(Effect::What::Tool), w.count(Effect::What::Stopped), w.count(Effect::What::Cut),
                 w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), w.broken(),
-                w.recovered(), w.told(), path);
+                w.recovered(), w.told(), w.agentStops(), w.continued(), path);
     if (fault == Fault::Remove && w.removals() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never took the AI out; try more steps\n");
         return 1;
@@ -841,6 +952,11 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     }
     if (fault == Fault::Recover && w.broken() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never broke the session; try another seed\n");
+        return 1;
+    }
+    if (fault == Fault::Continue && w.lost() == 0) {
+        std::fprintf(stderr, "supervisor_walk: the faulty walk never restarted with a continuation owed; try another "
+                             "seed\n");
         return 1;
     }
     if (fault == Fault::Unknown && w.unknowns() == 0) {
@@ -857,10 +973,16 @@ int main(int argc, char** argv) {
     Fault fault = Fault::None;
     int faults = 0;
     bool churn = false;
+    bool reports = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ais-churn") {
             churn = true;
+        } else if (a == "--reports") {
+            reports = true;
+        } else if (a == "--faulty-continue") {
+            fault = Fault::Continue;
+            ++faults;
         } else if (a == "--faulty-remove") {
             fault = Fault::Remove;
             ++faults;
@@ -903,14 +1025,14 @@ int main(int argc, char** argv) {
     }
     std::uint64_t seed = 0, steps = 0;
     if (rest.size() != 3 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) || faults > 1 ||
-        ((fault == Fault::Remove || fault == Fault::Unknown) && !churn)) {
-        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--faulty-turn | "
+        ((fault == Fault::Remove || fault == Fault::Unknown) && !churn) || (fault == Fault::Continue && !reports)) {
+        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
                      "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
                      "--faulty-unknown (both "
-                     "with --ais-churn)] "
+                     "with --ais-churn) | --faulty-continue (with --reports)] "
                      "<out.tla>\n");
         return 2;
     }
-    return walk(seed, steps, fault, churn, rest[2].c_str());
+    return walk(seed, steps, fault, churn, reports, rest[2].c_str());
 }

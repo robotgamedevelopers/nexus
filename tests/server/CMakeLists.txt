@@ -138,7 +138,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart system_prompts signin steering out_of_credits credits_held)
+              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -419,6 +419,21 @@ tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost
 tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant
          PROPERTY NoSystemPromptAsPerson)
 
+# The driver's reports of child agents and the harness's own work (Supervisor.tla AgentReports: the activity they show,
+# the working mark they keep, a stop with no turn open that ends them), with recoveries on nightly (a recovery's prompt
+# and then a crash while they keep the mark: OneResumeAtATime); usage and model limits that hand the work on as a
+# continuation (LimitReports); and their reversed witnesses: a stop with nothing running, a mark that forgets the
+# agents, a continuation written twice.
+tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_agents_recover MCSupervisor MCSupervisorAgentsRecover.cfg pass WORKERS 8 NIGHTLY CAP 0)
+tlc_test(tlc_supervisor_limits MCSupervisor MCSupervisorLimits.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_limits_wide MCSupervisor MCSupervisorLimitsWide.cfg pass WORKERS 8 NIGHTLY CAP 0)
+tlc_test(tlc_supervisor_witness_stop_idle_anyway WSupStopIdleAnyway WSupStopIdleAnyway.cfg action
+         PROPERTY AgentStopForLast)
+tlc_test(tlc_supervisor_witness_agents_forgotten WSupAgentsForgotten WSupAgentsForgotten.cfg action
+         PROPERTY AgentsSurviveStop)
+tlc_test(tlc_supervisor_witness_continue_twice WSupContinueTwice WSupContinueTwice.cfg invariant PROPERTY AtMostOnce)
+
 # An AI working when the server stopped is told to go on, once per stop, and an idle one never
 # (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
 # the turn alone, a restore that keeps the mark, a driver's own exit that tells, a stop that clears the mark.
@@ -453,6 +468,17 @@ foreach(seed 13 14 15 19)
     tlc_test(tlc_supervisor_trace_ais_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK CHURN
              SEED ${seed} STEPS 600)
 endforeach()
+
+# With the driver's reports among the steps: child agents and the harness's own work (activity, the working mark they
+# keep, a stop with no turn open that ends them), and usage and model limits that hand the work on as a continuation.
+# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations.
+foreach(seed 3 12 13)
+    tlc_test(tlc_supervisor_trace_reports_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK REPORTS
+             SEED ${seed} STEPS 1000)
+endforeach()
+# A restart that loses the continuation must be rejected (seed 12 restarts with one owed).
+tlc_test(tlc_supervisor_trace_faulty_continue_rejected SupervisorTrace SupervisorTrace.cfg invariant
+         PROPERTY TraceMatches SUPWALK REPORTS SEED 12 STEPS 1000 FAULTY continue)
 
 # The binding can fail: a restart that loses the next turn number, the session id, the queue, the model and effort, the
 # account or the harness session's directory must be rejected. The queue's seed is one whose walk restarts with

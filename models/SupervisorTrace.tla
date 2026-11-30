@@ -19,6 +19,12 @@
 (* effort the driver alive was told, read from the settings lines written  *)
 (* to it (each send records them as they are when it is written), and the  *)
 (* code's activity (Supervisor::activity, the window's state cursor).      *)
+(* With --reports the walk also sends the driver's reports of child agents, *)
+(* busy and limits, and records whether agents run (agents) and the harness *)
+(* works (busy), the stop the step wrote with no turn open (astop), the    *)
+(* continuation (cont), a model limit's wait (pend), the accounts at their  *)
+(* limit (exh), and the working mark the store holds (mark, compared with   *)
+(* Supervisor.tla MarkOf).                                                 *)
 (*                                                                         *)
 (* Each step of this spec takes the Supervisor action the record names.    *)
 (* TraceMatches requires the spec's state to equal the code's, field by   *)
@@ -48,7 +54,7 @@ ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "session", "gathered", "finished",
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
-           "absent", "refusing", "errored", "owe", "owework", "rec"}
+           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -57,6 +63,7 @@ Matches(k) ==
     /\ switches = r.switches
     /\ \A f \in Fields : s[f] = r[f]
     /\ L!ActivityOf(s) = r.activity
+    /\ L!MarkOf(s) = r.mark
 
 TraceMatches == Matches(l)
 
@@ -141,6 +148,8 @@ AbsentRunsNothing == L!AbsentRunsNothing
 AbsentStartsNothing == L!AbsentStartsNothing
 AbsentKeepsPrompts == L!AbsentKeepsPrompts
 ResumedOnRestart == L!ResumedOnRestart
+AgentStopForLast == L!AgentStopForLast
+AgentsSurviveStop == L!AgentsSurviveStop
 OneResumeAtATime == L!OneResumeAtATime
 MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
 RedOnlyAfterRepeats == L!RedOnlyAfterRepeats

@@ -92,9 +92,10 @@
 (*                                                                         *)
 (* A server that stops (Shutdown) or crashes while the AI works tells the *)
 (* next server so (mark, durable, the code's DriverState::working: a turn *)
-(* open, or a recovery owed for work; the code also counts background     *)
-(* agents, which this spec does not model, models/ResumeInterrupted.tla   *)
-(* does). The next server's start                                         *)
+(* open, child agents or the harness's own work its driver reports       *)
+(* (agents, busy), or a recovery owed for work). While the server runs the *)
+(* code keeps that mark continuously (MarkOf); a crash leaves it as it was, *)
+(* a stop keeps it as it was at the stop. The next server's start          *)
 (* (Restarted) puts its own prompt, "The session was interrupted. Please   *)
 (* continue", first among the waiting prompts, as a system prompt that    *)
 (* shows nothing (the driver's wake is one too), and clears the mark in    *)
@@ -128,6 +129,28 @@
 (* 2026-11-30: "standardize this so it follows the other pass \"Please    *)
 (* continue\""): NoSystemPromptAsPerson. ShowsSystemPrompt is FALSE; the  *)
 (* witness WSupResumeAsPerson replaces it with TRUE, the code before.      *)
+(*                                                                         *)
+(* A driver reports child agents (agents) and work of its harness's own    *)
+(* (busy) that may outlive a turn (docs/driver-protocol.md, "Waking the    *)
+(* AI"). While either runs the AI shows working (agents) or busy, and a    *)
+(* person's stop with no turn open stops the last turn, which ends them:   *)
+(* a stop written for no open turn, the step's astop (AgentStopForLast). *)
+(* AgentReports says whether an instance takes the reports.                *)
+(*                                                                         *)
+(* A usage or model limit the open turn reports may hand its work to the   *)
+(* account selected since (a usage limit with another account selected; a  *)
+(* model limit always): the text so far is kept, the turn's prompt becomes *)
+(* the continuation (cont, durable), the driver is ended quietly, and the  *)
+(* continuation is written again as a new turn once a driver can take it,  *)
+(* before anything waiting (Supervisor::receive, writeNext). A model limit *)
+(* on the same account waits for the person's choice (pend; LimitChoice.tla*)
+(* is that choice's model), and a continuation whose account already hit   *)
+(* its limit on it (exh) waits for another (Awaiting). The turn that       *)
+(* carries it, a cut, or the person's stop ends it. So a prompt is written *)
+(* again only after a limit: once more for each (AtMostOnce, with the      *)
+(* ghost lims). LimitReports says whether an instance takes the reports;   *)
+(* the rotation to another account and the person's choice are the hub's  *)
+(* and Drivers' (CreditHandoff.tla, LimitChoice.tla), not this spec's.     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -187,7 +210,9 @@ Init ==
             setting |-> Default, told |-> Default, account |-> "", drv |-> "", retiring |-> FALSE,
             unconf |-> FALSE, dir |-> "", here |-> TRUE, ddir |-> "", sdir |-> "", owner |-> "", summary |-> FALSE,
             lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE,
-            mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0]
+            mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0,
+            agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
+            lerr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0]]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -202,7 +227,8 @@ Fx(x, e) == [x EXCEPT !.fx = RecordOutput(@, e)]
 Flush(x) == IF x.gathered THEN [Fx(x, E("F", x.open, 0)) EXCEPT !.gathered = FALSE] ELSE x
 
 \* The open turn ends without its done: a notice that it was cut short. The prompt is never written again.
-CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open = 0, !.prompt = 0]
+CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open = 0, !.prompt = 0,
+                                                 !.cont = 0, !.pend = FALSE, !.exh = {}]
 
 \* Whether a session that breaks recovers by itself: TRUE; the witness WSupBrokenStays replaces it with FALSE.
 Recovering == TRUE
@@ -220,7 +246,10 @@ PutFirst(x, r) ==
 \* and the bit alone, kept from the error to the next turn, would nearly double that instance's states for the
 \* colour (MCSupervisor.cfg: 88,224 distinct states without it, 163,268 with). The recovery instances
 \* (MCSupervisorRecoverOne, Two), the witness WSupBrokenStays and the trace check (SupervisorTrace) keep it.
-TurnErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE] ELSE x
+TurnErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = FALSE] ELSE x
+\* The open turn's usage or model limit: shown down as an error is, but no broken session: it owes no recovery at Close
+\* (Supervisor::receive, turnErrorRecovers_).
+LimitErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = TRUE] ELSE x
 
 \* A recovery owed for work is durable work (Supervisor::markWorking): the recovery itself is in memory only, so a
 \* server that stops or crashes before its backoff runs it keeps the mark, and the next server tells the AI to go on
@@ -252,19 +281,21 @@ End(x) == QuietEnd(Abandon(x))
 \* with an error of its own owes a recovery: told to go on if it was working, not if it was stopped.
 Close(x) ==
     LET y == [x EXCEPT !.fate[x.prompt] = "answered", !.open = 0, !.prompt = 0, !.phase = "idle",
-                       !.finished = TRUE, !.failed = 0]
-        z == IF x.errored THEN Owe(y, x.phase = "working") ELSE y
+                       !.finished = TRUE, !.failed = 0, !.cont = 0, !.pend = FALSE, !.exh = {}]
+        z == IF x.errored /\ ~x.lerr THEN Owe(y, x.phase = "working") ELSE y
     IN IF x.nocred THEN QuietEnd(z) ELSE z
 
 \* Write the oldest waiting prompt to an idle driver as the next turn. V(x) is what the driver runs it with: what it
 \* was told, with each non-empty field of the settings line written first (none when nothing differs).
+\* A continuation (cont) goes first, and leaves nothing waiting: it is the turn a limit interrupted, written again.
 WriteNextWith(V(_), x) ==
-    IF x.phase = "idle" /\ x.waiting # <<>>
-    THEN LET p == Head(x.waiting) IN
-         [x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = Tail(x.waiting),
-                   !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary]), !.fate[p] = "open",
+    IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>)
+    THEN LET c == x.cont # 0
+             p == IF c THEN x.cont ELSE Head(x.waiting) IN
+         [x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
+                   !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary \/ c]), !.fate[p] = "open",
                    !.phase = "working", !.told = V(x), !.summary = FALSE, !.errored = FALSE, !.owe = FALSE,
-                   !.owework = FALSE]
+                   !.owework = FALSE, !.lerr = FALSE]
     ELSE x
 Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
@@ -280,9 +311,10 @@ Drop(x) ==
                                                                  !.summary = @ \/ x.next > 1]
     ELSE x
 StartDriverWith(D(_), x) ==
-    IF x.phase = "none" /\ x.waiting # <<>> /\ ~x.blocked /\ ~x.down /\ x.here /\ ~x.absent
+    IF x.phase = "none" /\ (x.waiting # <<>> \/ x.cont # 0) /\ ~x.blocked /\ ~x.down /\ x.here /\ ~x.absent
     THEN LET y == D(x) IN
          [y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
+                   !.agents = FALSE, !.busy = FALSE,
                    !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account,
                    !.told = IF y.unconf THEN Default ELSE y.setting,
                    !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim]
@@ -313,12 +345,18 @@ Take(x) ==
     ELSE x
 
 \* What follows every step. The witnesses break a part through AdvanceAll.
-AdvanceAll(Tk(_), Rt(_), Wn(_), x) == Wn(StartDriver(Rt(Tk(x))))
+\* A continuation held: for the person's choice after a model limit (pend), for an account that has not hit its
+\* limit on it (Awaiting), or for a driver configured. Held, nothing follows the step (Supervisor::advance); with a
+\* continuation owed, nothing queued is taken: it is the next send.
+Awaiting(x) == x.cont # 0 /\ x.open = 0 /\ ~x.pend /\ x.account \in x.exh
+Held(x) == x.pend \/ Awaiting(x) \/ (x.cont # 0 /\ x.unconf)
+AdvanceAll(Tk(_), Rt(_), Wn(_), x) ==
+    IF Held(x) THEN x ELSE Wn(StartDriver(Rt(IF x.cont = 0 THEN Tk(x) ELSE x)))
 AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
 \* Every step starts with no effects, and is not a stop, a sign-in or a removal until it says so.
-Fresh == [s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE]
+Fresh == [s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.astop = 0]
 
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
 ExitedWith(x) ==
@@ -327,7 +365,7 @@ ExitedWith(x) ==
         f == IF count THEN y.failed + 1 ELSE y.failed
         z == [y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
-                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE]
+                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.agents = FALSE, !.busy = FALSE]
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
@@ -336,6 +374,30 @@ NoCredential(m, x) ==
     IF m.v # "no-credential" THEN x
     ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE] IN
          IF y.phase = "idle" THEN QuietEnd(y) ELSE y
+
+\* A usage or model limit (m.v), for the open turn or for none (m.t = 0: the open turn's all the same). It is shown
+\* as the turn's error (or a notice), and owes no recovery. It hands the work on (a checkpoint) when the turn works
+\* on an account and another is selected since (a usage limit), or on any account (a model limit): the text so far is
+\* kept, the prompt becomes the continuation (cont; lims counts the limits that made it one), the account it ran on
+\* has hit its limit on it (exh), a model limit on the same account waits for the person's choice (pend), and the
+\* driver is ended quietly; a turn that erred before it ends in the limit (lerr), so owes no recovery and shows red
+\* as a limit's does (Supervisor::message: the cut turn gets no done). An error of a turn not open is dropped. lc
+\* bounds the instance (MaxLimitReports).
+Limited(x, m) ==
+    LET cur == m.t = 0 \/ (m.t = x.open /\ x.open # 0)
+        model == m.v = "model"
+        repl == x.account # "" /\ x.account # x.drv
+        ck == cur /\ x.phase = "working" /\ x.drv # "" /\ x.account # "" /\ (model \/ repl)
+        y0 == [x EXCEPT !.lc = @ + 1]
+        y1 == IF ck THEN Flush(y0) ELSE y0
+        y2 == IF m.t = 0 THEN Fx(y1, E("N", 0, 0))
+              ELSE IF m.t = x.open /\ x.open # 0 THEN LimitErred(Fx(y1, E("E", m.t, 0)))
+              ELSE y1
+    IN IF ck
+       THEN [QuietEnd(y2) EXCEPT !.cont = x.prompt, !.exh = @ \cup {x.drv}, !.pend = model /\ ~repl,
+                                 !.open = 0, !.prompt = 0, !.fate[x.prompt] = "waiting", !.retiring = TRUE,
+                                 !.lims[x.prompt] = @ + 1, !.lerr = @ \/ y2.errored]
+       ELSE y2
 
 \* A message from the driver.
 ReceiveWith(x, m, Txt(_, _)) ==
@@ -354,6 +416,9 @@ ReceiveWith(x, m, Txt(_, _)) ==
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
                                                  ELSE IF m.t = x.open THEN TurnErred(Fx(x, E("E", m.t, 0)))
                                                  ELSE x)
+      [] m.kind = "agents"     -> [x EXCEPT !.agents = (m.v = "1")]
+      [] m.kind = "busy"       -> [x EXCEPT !.busy = (m.v = "1")]
+      [] m.kind = "limit"      -> Limited(x, m)
       [] m.kind = "text"       -> Txt(x, m)
       [] m.t # x.open          -> End(x)
       [] m.kind = "text-end"   -> Flush(x)
@@ -369,6 +434,13 @@ Gather(x, m) == IF m.t = x.open /\ x.open # 0 THEN [x EXCEPT !.gathered = TRUE] 
 \* also say hello without the "limit" feature ("1n"), and one started limited that does is ended.
 LimitChanges == TRUE
 
+\* Whether an instance takes the driver's reports of child agents and its harness's own work (AgentReports), and of
+\* usage and model limits (LimitReports, at most MaxLimitReports of them): TRUE here, and the trace's; the instances
+\* that spend their states on something else replace them with MCSupervisor's NoReports.
+AgentReports == TRUE
+LimitReports == TRUE
+MaxLimitReports == 1000
+
 \* The messages a driver may write here: every kind, for turns about the open one.
 Turns(x) == {t \in {x.open - 1, x.open, x.open + 1, x.next - 1, x.next} : t >= 1}
 Messages(x) ==
@@ -377,7 +449,10 @@ Messages(x) ==
     {[kind |-> "session", t |-> 0, v |-> i] : i \in Sessions} \cup
     {[kind |-> k, t |-> t, v |-> ""] : k \in {"text", "text-end", "tool"}, t \in Turns(x)} \cup
     {[kind |-> "done", t |-> t, v |-> o] : t \in Turns(x), o \in Outcomes} \cup
-    {[kind |-> "error", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"", "no-credential"}}
+    {[kind |-> "error", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"", "no-credential"}} \cup
+    (IF AgentReports THEN {[kind |-> k, t |-> 0, v |-> b] : k \in {"agents", "busy"}, b \in {"0", "1"}} ELSE {}) \cup
+    (IF LimitReports /\ x.lc < MaxLimitReports
+     THEN {[kind |-> "limit", t |-> t, v |-> c] : t \in Turns(x) \cup {0}, c \in {"usage", "model"}} ELSE {})
 
 ----------------------------------------------------------------------------
 \* The steps. Each witness passes a broken part through the With forms.
@@ -421,12 +496,22 @@ QueuePrompt == QueuePromptWith(Advance)
 \* starts, the turn about to begin is cancelled (C). It never waits: it acts in the step it is given, or not at all.
 \* The stop of the open turn, written once (Supervisor::stopOpen).
 StopOpen(x) == [x EXCEPT !.phase = "stopping", !.stops = RecordOutput(@, x.open)]
-StopWith(Ok(_), C(_)) ==
+DropCont(x) == [Fx(x, E("K", 0, 0)) EXCEPT !.cont = 0, !.pend = FALSE, !.exh = {}, !.fate[x.cont] = "cut"]
+StopsAgents(x) == x.phase = "idle" /\ x.open = 0 /\ x.cont = 0 /\ (x.agents \/ x.busy) /\ x.next > 1
+StopAgents(x) == [Fx(x, E("K", 0, 0)) EXCEPT !.astop = x.next - 1]
+\* With no turn open, a continuation owed is dropped (its prompt is cut, never written again), and what follows every
+\* step runs; with none, child agents or the harness's own work that outlived the last turn are stopped by a stop of
+\* that turn, which ends them (Supervisor::stop; A).
+StopWithAll(Ok(_), C(_), A(_)) ==
     /\ Keep
     /\ s' = LET x == [Fresh EXCEPT !.asked = TRUE] IN
-            CASE Ok(x)                                     -> StopOpen(x)
-              [] x.phase = "starting" /\ x.waiting # <<>> -> C(x)
-              [] OTHER                                     -> x
+            CASE Ok(x)                                                  -> StopOpen(x)
+              [] ~Ok(x) /\ x.open = 0 /\ x.cont # 0                      -> Advance(DropCont(x))
+              [] x.phase = "starting" /\ x.waiting # <<>> /\ x.cont = 0 -> C(x)
+              [] StopsAgents(x)                                         -> A(x)
+              [] OTHER                                                  -> x
+StopWith(Ok(_), C(_)) == StopWithAll(Ok, C, StopAgents)
+
 Working(x) == x.phase = "working"
 \* The prompt the starting driver was to be given leaves the waiting prompts, stopped: it is never written.
 CancelStart(x) == [Fx(x, E("K", 0, 0)) EXCEPT !.waiting = Tail(@), !.fate[Head(x.waiting)] = "cut"]
@@ -475,7 +560,7 @@ Timeout == TimeoutWith(End, End)
 Shutdown ==
     /\ ~s.down
     /\ Keep
-    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0 \/ OwedWork(s), !.owe = FALSE,
+    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0 \/ OwedWork(s) \/ s.agents \/ s.busy, !.owe = FALSE,
                                    !.owework = FALSE] IN
             CASE x.phase \in {"none", "ending"} -> x
               [] x.open # 0                     -> End(x)
@@ -492,18 +577,37 @@ RestartA(R(_), A(_)) ==
 RestartWith(R(_)) == RestartA(R, Advance)
 \* An AI working when the server stopped (the mark a Shutdown kept, or a turn a crash left open) is given the
 \* server's prompt for this restart first, a system prompt that shows nothing, and the mark is cleared in the same step.
-Interrupted(x) == x.mark \/ x.open # 0 \/ OwedWork(x)
+Interrupted(x) == x.mark \/ x.open # 0 \/ OwedWork(x) \/ x.agents \/ x.busy
+\* The code's durable mark as it stands (DriverState::working, Supervisor::markWorking): while the server runs, the
+\* work itself; once it stops, as it was at the stop.
+MarkOf(x) == IF x.down THEN x.mark ELSE x.open # 0 \/ x.agents \/ x.busy \/ OwedWork(x)
 \* Whether it was interrupted is read before the open turn is cut (the cut clears open).
+\* A continuation still owed goes on by itself: it is the AI's next send already; and a server's prompt that waits
+\* first already (a recovery's, written just before a crash) tells the AI to go on: one is enough
+\* (Supervisor::Supervisor; OneResumeAtATime).
+FirstIsServers(x) == x.waiting # <<>> /\ Head(x.waiting) \in ServerPrompts
 Resumed(x, was, r) ==
-    IF was
+    IF was /\ x.cont = 0 /\ ~FirstIsServers(x)
     THEN PutFirst(x, r)
     ELSE x
+\* With no driver configured the server drops what waited, with a notice, before the session's supervisor starts
+\* (Drivers::start: the driver does not resolve).
+Unresolved(x) ==
+    IF x.unconf /\ x.waiting # <<>>
+    THEN [Fx(x, E("N", 0, 0)) EXCEPT !.waiting = <<>>,
+                                     !.fate = [p \in DOMAIN @ |-> IF \E i \in 1 .. Len(x.waiting) : x.waiting[i] = p
+                                                                  THEN "cut" ELSE @[p]]]
+    ELSE x
+Settled(x) == Unresolved(IF x.open # 0 THEN CutOpen(x) ELSE x)
+\* Whether a restart from x tells the AI to go on.
+Tells(x) == LET y == Settled(x) IN Interrupted(x) /\ y.cont = 0 /\ ~FirstIsServers(y)
 Restarted(x) ==
-    LET y == Resumed(IF x.open # 0 THEN CutOpen(x) ELSE x, Interrupted(x), ResumeOf(restarts + 1)) IN
+    LET y == Resumed(Settled(x), Interrupted(x), ResumeOf(restarts + 1)) IN
     [y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE, !.finished = FALSE, !.failed = 0,
               !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "", !.told = Default,
               !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
-              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0]
+              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.agents = FALSE, !.busy = FALSE,
+              !.lerr = FALSE]
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -761,6 +865,11 @@ TypeOK ==
     /\ s.owework => s.owe
     /\ s.rec \in 0 .. MaxRecoveries /\ s.rcs \in 0 .. MaxRecovered
     /\ s.owe => ~s.down
+    /\ s.agents \in BOOLEAN /\ s.busy \in BOOLEAN /\ s.pend \in BOOLEAN /\ s.lerr \in BOOLEAN
+    /\ (s.procs = 0) => ~s.agents /\ ~s.busy
+    /\ s.exh \subseteq Accounts
+    /\ s.pend => s.cont # 0
+    /\ s.cont # 0 => s.open = 0 \/ s.prompt = s.cont
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -769,16 +878,19 @@ OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
 OneTurn ==
     /\ (s.open # 0) = (s.phase \in {"working", "stopping"})
     /\ Cardinality({p \in DOMAIN s.fate : s.fate[p] = "open"}) <= 1
+    \* the last write of a prompt (a continuation writes its prompt again, in a later turn)
     /\ \A i \in 1 .. Len(s.written) :
-        s.fate[s.written[i].p] = "open" => s.written[i].t = s.open /\ s.written[i].p = s.prompt
+        (s.fate[s.written[i].p] = "open" /\ ~\E j \in i + 1 .. Len(s.written) : s.written[j].p = s.written[i].p)
+            => s.written[i].t = s.open /\ s.written[i].p = s.prompt
 
 \* A turn number is never reused and never goes down, across driver and server restarts.
 TurnsIncrease ==
     /\ \A i \in 1 .. Len(s.written) : s.written[i].t < s.next
     /\ \A i, j \in 1 .. Len(s.written) : i < j => s.written[i].t < s.written[j].t
 
-\* Each prompt is written to a driver at most once, ever.
-AtMostOnce == \A i, j \in 1 .. Len(s.written) : i # j => s.written[i].p # s.written[j].p
+\* Each prompt is written to a driver at most once, ever, and once more for each limit that made it the continuation
+\* (lims, written only by the limit's own step).
+AtMostOnce == \A p \in DOMAIN s.lims : Cardinality({i \in 1 .. Len(s.written) : s.written[i].p = p}) <= 1 + s.lims[p]
 
 \* The queue: each prompt in it once and queued, and every queued prompt in it.
 QueueSound ==
@@ -797,6 +909,13 @@ LimitHolds == s.failed <= MaxFailedStarts
 StopOnce == \A i, j \in 1 .. Len(s.stops) : i # j => s.stops[i] # s.stops[j]
 StopForOpen == [][Len(s'.stops) > Len(s.stops) => Len(s'.stops) = Len(s.stops) + 1 /\ s.open # 0 /\
                                                   s'.stops[Len(s'.stops)] = s.open]_vars
+\* A stop with no turn open is written only by the person's stop, to an idle driver whose child agents or harness's own
+\* work still run, for the last turn (astop: the turn of such a stop the step wrote, 0 for none).
+AgentStopForLast ==
+    [][s'.astop # 0 =>
+         /\ s'.asked
+         /\ s.phase = "idle" /\ s.open = 0 /\ (s.agents \/ s.busy)
+         /\ s'.astop = s.next - 1]_vars
 
 \* What the step took from the queue: the prompts in it before and in it no more.
 TakenBy(x, y) == {x.queue[i] : i \in 1 .. Len(x.queue)} \ {y.queue[i] : i \in 1 .. Len(y.queue)}
@@ -818,7 +937,8 @@ TakesAtTurnEnd ==
 EffectsForOpen ==
     [][\A i \in 1 .. Len(s'.fx) : s'.fx[i].k \in TurnKinds =>
          \/ s'.fx[i].t = s.open /\ s.open # 0
-         \/ s'.fx[i] = E("K", 0, 0) /\ s'.asked /\ s.phase = "starting"]_vars
+         \/ s'.fx[i] = E("K", 0, 0) /\ s'.asked /\ s.phase = "starting"
+         \/ s'.fx[i] = E("K", 0, 0) /\ s'.asked /\ s.open = 0 /\ (s.cont # 0 \/ StopsAgents(s))]_vars
 
 \* The prompts a step cancelled: waiting before, cut after (only a stop of a start does that).
 CancelledBy(x, y) == {p \in DOMAIN x.fate : x.fate[p] = "waiting" /\ y.fate[p] = "cut"}
@@ -830,25 +950,31 @@ StopEndsWhatRuns ==
     [][s'.asked =>
          CASE s.phase = "working"
               -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.phase = "stopping",
-                                !.stops = Append(@, s.open)]
-           [] s.phase = "starting" /\ s.waiting # <<>>
+                                !.stops = Append(@, s.open), !.astop = 0]
+           [] s.phase # "working" /\ s.open = 0 /\ s.cont # 0
+              -> s'.cont = 0 /\ s'.fate[s.cont] = "cut" /\ s'.stops = s.stops /\ s'.astop = 0
+           [] s.phase = "starting" /\ s.waiting # <<>> /\ s.cont = 0
               -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.waiting = Tail(@),
-                                !.fate[Head(s.waiting)] = "cut"]
+                                !.fate[Head(s.waiting)] = "cut", !.astop = 0]
+           [] StopsAgents(s)
+              -> s' = [s EXCEPT !.fx = <<E("K", 0, 0)>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE,
+                                !.astop = s.next - 1]
            [] OTHER
-              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE]]_vars
+              -> s' = [s EXCEPT !.fx = <<>>, !.asked = TRUE, !.signin = FALSE, !.removing = FALSE, !.astop = 0]]_vars
 
 \* No stop is kept for later: a stop is written, or a turn cancelled, only in the step of the person's stop that
 \* found it running, or in the step that tightened the limit under it (SetLimit), or in the step that took the AI
 \* out of ais.json, for the turn open then. So a stop that found nothing never touches a turn that begins after it.
 NoLatchedStop ==
     [][/\ Len(s'.stops) > Len(s.stops) => s'.asked \/ (s'.lim /\ ~s.lim) \/ s'.removing
-       /\ CancelledBy(s, s') # {} => s'.asked]_vars
+       /\ CancelledBy(s, s') # {} => s'.asked \/ (restarts' > restarts /\ s.unconf)]_vars
 
 \* A turn ends only by its done or by a cut with its notice.
 EndsAnsweredOrCut ==
     [][s.open # 0 /\ s'.open # s.open =>
          \/ s'.fate[s.prompt] = "answered"
-         \/ s'.fate[s.prompt] = "cut" /\ \E i \in 1 .. Len(s'.fx) : s'.fx[i] = E("X", s.open, 0)]_vars
+         \/ s'.fate[s.prompt] = "cut" /\ \E i \in 1 .. Len(s'.fx) : s'.fx[i] = E("X", s.open, 0)
+         \/ s'.cont = s.prompt /\ s'.fate[s.prompt] = "waiting" /\ s'.lims[s.prompt] = s.lims[s.prompt] + 1]_vars
 
 \* Text gathered for a turn that ends (other than by the server's own crash) goes into the tab before the turn's
 \* closing notice.
@@ -911,8 +1037,11 @@ ResumesItsAccount == [][s'.procs > s.procs /\ s'.resumed # "" => s.owner = s'.dr
 \* A harness session dropped from a conversation with turns owes a summary, and the next send carries what is owed,
 \* once.
 SummaryOwed == [][s.session # "" /\ s'.session = "" /\ s.next > 1 /\ restarts' = restarts => s'.summary]_vars
+\* A continuation's send always carries the conversation so far (Config::continuationContext, the summary that
+\* Drivers::config gives it), owed or not.
 SummaryCarried ==
-    [][Len(s'.written) > Len(s.written) => s'.written[Len(s'.written)].sum = s.summary /\ ~s'.summary]_vars
+    [][Len(s'.written) > Len(s.written) =>
+         s'.written[Len(s'.written)].sum = (s.summary \/ s.cont # 0) /\ ~s'.summary]_vars
 
 ----------------------------------------------------------------------------
 \* What the AI is doing, as the window's state cursor shows it (Supervisor::activity; sync/sessions.h Activity):
@@ -921,10 +1050,14 @@ SummaryCarried ==
 \* instance is on another machine, or the AI is out of ais.json, or when the last driver failed and none has
 \* said hello since, unless the server is stopping; else "idle". The trace
 \* binds the code's to this one at every step (SupervisorTrace.tla).
+\* Child agents show working; the harness's own work, or a continuation owed and not waiting for the person, busy; a
+\* model limit waiting for the person's choice, down.
 ActivityOf(x) ==
     IF x.blocked THEN "down"
-    ELSE IF x.open # 0 \/ (x.waiting # <<>> /\ x.here /\ ~x.absent) \/ x.phase = "starting" \/
-            (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
+    ELSE IF x.agents THEN "working"
+    ELSE IF x.open # 0 \/ x.busy \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent) \/
+            x.phase = "starting" \/ (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
+    ELSE IF x.pend THEN "down"
     ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
     ELSE "idle"
 
@@ -940,7 +1073,8 @@ IdleWaitsForPerson == IdleWaitsForPersonWith(ActivityOf)
 \* An AI with no driver configured shows down (steady red), never idle: a prompt to it reaches no driver, and
 \* nothing queued is taken. Only work still running (a turn open, a prompt waiting, a driver starting) shows busy.
 NoDriverShowsDownWith(A(_)) ==
-    s.unconf /\ s.open = 0 /\ s.waiting = <<>> /\ s.phase # "starting" => A(s) = "down"
+    s.unconf /\ s.open = 0 /\ s.waiting = <<>> /\ s.phase # "starting" /\ ~s.agents /\ ~s.busy /\ s.cont = 0 =>
+        A(s) = "down"
 NoDriverShowsDown == NoDriverShowsDownWith(ActivityOf)
 
 \* A driver that ends without being asked to (not ended for an account change, a setting, a missing credential or the
@@ -963,6 +1097,7 @@ DownLeavesByWorkStep(A(_)) ==
         \/ s.absent /\ ~s'.absent
         \/ restarts' > restarts
         \/ s'.down
+        \/ s.pend /\ ~s'.pend
 DownLeavesByWork == [][DownLeavesByWorkStep(ActivityOf)]_vars
 
 \* Liveness: every prompt accepted (sent or queued) is eventually answered or cut, or waits while starting drivers is
@@ -971,7 +1106,8 @@ DownLeavesByWork == [][DownLeavesByWorkStep(ActivityOf)]_vars
 \* is back), or while the server is stopping (the prompt is durable, for the next server).
 SettlesFor(p) ==
     s.fate[p] \in {"queued", "waiting", "open"} ~>
-        (s.fate[p] \in {"answered", "cut"} \/ s.blocked \/ s.unconf \/ ~s.here \/ s.absent \/ s.down)
+        (s.fate[p] \in {"answered", "cut"} \/ s.blocked \/ s.unconf \/ ~s.here \/ s.absent \/ s.down \/ s.pend \/
+         Awaiting(s))
 Settles == \A p \in 1 .. Prompts : SettlesFor(p)
 \* Settles in two halves, the odd prompts and the even: SettlesOdd /\ SettlesEven is Settles for any Prompts. TLC's
 \* liveness check of the halves, each alone, takes well under half the time of the whole (MCSupervisorSwitch.cfg, two
@@ -996,7 +1132,7 @@ AbsentStartsNothing == [][s'.absent => s'.procs <= s.procs /\ Len(s'.written) = 
 \* even one queued and taken in the same step), and no waiting prompt is cancelled: the person's prompts are kept for
 \* its return.
 AbsentKeepsPrompts ==
-    [][s'.absent => /\ TakenBy(s, s') = {} /\ CancelledBy(s, s') = {}
+    [][s'.absent => /\ TakenBy(s, s') = {} /\ (CancelledBy(s, s') = {} \/ (restarts' > restarts /\ s.unconf))
                     /\ \A p \in 1 .. Prompts : s'.fate[p] = "waiting" => s.fate[p] = "waiting"]_vars
 
 \* Once the AI is out, its driver is in time gone (its stopped turn ended, by its done or the stop's deadline), or
@@ -1021,7 +1157,7 @@ UnknownRunsNothing == ~s.known => s.absent /\ s.procs = 0 /\ s.open = 0
 ResumedOnRestart ==
     [][LET r == ResumeOf(restarts') IN
        /\ restarts' > restarts =>
-            /\ (s'.fate[r] # "unsent") = Interrupted(s)
+            /\ (s'.fate[r] # "unsent") = Tells(s)
             /\ ~s'.mark
        /\ restarts' = restarts => \A q \in Resumes : s'.fate[q] = "unsent" => s.fate[q] = "unsent"]_vars
 
@@ -1037,6 +1173,11 @@ OwedWorkSurvives ==
 OneResumeAtATime ==
     Cardinality({q \in ServerPrompts : s.fate[q] \in {"waiting", "open"}}) <= 1
 
+\* Child agents and the harness's own work are never dropped by the server going away: a stop keeps the mark for them,
+\* as for a turn open (Supervisor::markWorking). Stated on the reports themselves, so that a stop whose mark forgets
+\* them (WSupAgentsForgotten) is rejected.
+AgentsSurviveStop == [][~s.down /\ s'.down /\ (s.agents \/ s.busy) => s'.mark]_vars
+
 \* The mark is only ever held while the server stops or after it stopped: a server that runs reads the work itself.
 MarkOnlyWhenStopped == s.mark => s.down
 
@@ -1051,12 +1192,12 @@ NoSystemPromptAsPerson ==
 
 \* Red only after repeats: the AI shows down for a failure (a crash, a turn's error) only once the window's
 \* recoveries are spent (or, for TLC, the behaviour's). Every other down says why itself: starting held back, no driver
-\* configured, the instance elsewhere, the AI out of ais.json, the server stopping. Not modelled: a turn's error of a
-\* usage or model limit, which the code owes no recovery (Supervisor::receive, turnErrorRecovers_): it is no broken
-\* session but an account out of its quota, whose own paths (rotation, the person's choice) go on from it, and it shows
-\* red until the next turn opens. The walk writes neither, so the trace never meets it.
+\* configured, the instance elsewhere, the AI out of ais.json, the server stopping, a turn's usage or model limit
+\* (lerr), which the code owes no recovery (Supervisor::receive, turnErrorRecovers_): no broken session but an account
+\* out of its quota, whose own paths (rotation, the person's choice) go on from it, red until the next turn opens, and
+\* a model limit waiting for the person's choice (pend).
 RedOnlyAfterRepeatsWith(A(_)) ==
-    A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down =>
+    A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down /\ ~s.pend /\ ~s.lerr =>
         s.rec >= MaxRecoveries \/ s.rcs >= MaxRecovered
 RedOnlyAfterRepeats == RedOnlyAfterRepeatsWith(ActivityOf)
 
