@@ -85,7 +85,7 @@ int main() {
         "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd", "/tmp", "/private/tmp"},
         "a limited driver writes its directory, its write directories inside the wall and the temporary ones",
         text(limited.write));
-    for (const auto& other : {"/Volumes/nova/ai/johnny", (home + "/NexusWorkspaces").c_str()}) {
+    for (const std::string& other : std::vector<std::string>{"/Volumes/nova/ai/johnny", home + "/NexusWorkspaces"}) {
         check(!covers(limited.write, other), "a limited driver's write leaves out", other);
         check(!covers(limited.read, other), "a limited driver's read leaves out", other);
     }
