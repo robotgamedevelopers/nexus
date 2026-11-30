@@ -5,7 +5,7 @@
 //
 //   supervisor_walk <seed> <steps> [--ais-churn] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
-//                                   --faulty-limit | --faulty-interrupt | --faulty-remove |
+//                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
 //                                   --faulty-unknown] <out.tla>
 //
 // The steps it records, each with the supervisor's whole state after it, the sends it wrote so far, and the entries
@@ -21,6 +21,8 @@
 //   exit      the driver exits
 //   timeout   the clock reaches the supervisor's deadline (hello, a stop's done, a grace period); before each, the
 //             walk ticks one millisecond early and requires that nothing happens
+//   recover   the clock reaches a recovery owed (a broken session, Config::maxRecoveries 2, backoff 10, 20, 40 ms)
+//   later     the clock reaches the end of the window of the recoveries run (1000 ms), the AI well
 //   shutdown  the server stops
 //   restart   the server starts again from the durable state committed last, the driver of the old one gone
 //   setting, account, place, configure, limit
@@ -46,6 +48,7 @@
 //   --faulty-limit   a restart starts the session unlimited, as if the limit were not decided at the start
 //   --faulty-interrupt a restart finds no working mark, as if the store had not kept it: an AI the server stopped
 //                    while it worked is not told to go on
+//   --faulty-recover the supervisor runs no recovery (maxRecoveries 0): a broken session stays broken, red at once
 //   --faulty-remove  (with --ais-churn) the supervisor is never told the AI was taken out, so a turn open
 //                    runs on, as a server that only moved the session to no account would leave it
 //   --faulty-unknown (with --ais-churn) a restart holding no list starts the supervisor with its AI in it, as
@@ -77,8 +80,10 @@ constexpr int kMaxFailed = 2;
 constexpr std::size_t kMaxRestarts = 3;
 constexpr std::size_t kMaxSwitches = 12;
 constexpr std::size_t kMaxRemovals = 12;
+constexpr int kMaxRecoveries = 2;   // the walk's recoveries in a window (Config::maxRecoveries; the model's MaxRecoveries)
 
-enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown, Interrupt };
+enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown, Interrupt,
+                   Recover };
 
 // The walk's directories: /work (where the session starts, the model's "") and /work/d (its "d").
 const char* const kWork = "/work";
@@ -173,6 +178,9 @@ Config config() {
     c.timing = Timing{100, 200, 50, 50};
     c.maxFailedStarts = kMaxFailed;
     c.maxWaiting = kMaxWaiting;
+    c.maxRecoveries = kMaxRecoveries;
+    c.recoveryWindow = 1000;
+    c.recoveryBackoff = {10, 20, 40};
     return c;
 }
 
@@ -195,7 +203,15 @@ public:
         if (churn_ && r >= 960 && (absent_ || removals_ < kMaxRemovals)) {
             return aiChurn(rng);
         }
-        if (s.deadline() && (r < 30 || (ending && r < 300))) {
+        // A recovery owed, its backoff passed; the window of the recoveries run passing (not past a phase deadline,
+        // which the clock would reach first).
+        if (s.recoveryDue() && r % 4 == 0) {
+            return recover();
+        }
+        if (s.forgetDue() && r % 8 == 1 && (!s.phaseDeadline() || *s.phaseDeadline() > std::max(now_, *s.forgetDue()))) {
+            return later();
+        }
+        if (s.phaseDeadline() && (r < 30 || (ending && r < 300))) {
             return timeout();
         }
         if (r < 100 && sent_ < kPrompts && !s.shuttingDown() && !unconfigured_ && !absent_) {
@@ -243,7 +259,10 @@ public:
         if (absent_) {
             return aiChurn(rng);
         }
-        if (s.deadline()) {
+        if (s.recoveryDue()) {
+            return recover();
+        }
+        if (s.phaseDeadline()) {
             return timeout();
         }
         return restarts_ < kMaxRestarts && restart(rng);
@@ -261,6 +280,9 @@ public:
     std::size_t unknowns() const { return unknowns_; }
     std::size_t resumes() const { return resumes_; }
     std::size_t marked() const { return marked_; }
+    std::size_t recovered() const { return recovered_; }
+    std::size_t told() const { return told_; }
+    std::size_t broken() const { return broken_; }
 
 private:
     // The session's model and effort, and its account, as the store keeps them: a restart starts from them.
@@ -275,6 +297,9 @@ private:
         c.present = !absent_;   // ais.json, which a restart reads again
         if (unconfigured_) {
             c.command.clear();
+        }
+        if (fault_ == Fault::Recover) {
+            c.maxRecoveries = 0;    // a broken session stays broken, while the model owes it a recovery
         }
         return c;
     }
@@ -360,16 +385,36 @@ private:
     }
 
     bool timeout() {
-        const Millis at = *sup_->deadline();
-        if (at > now_ + 1) {
+        const Millis at = *sup_->phaseDeadline();
+        const std::optional<Millis> forget = sup_->forgetDue();
+        if (at > now_ + 1 && !(forget && *forget < at)) {
             now_ = at - 1;
             Output early = sup_->tick(now_);
-            if (!early.effects.empty() || !early.commands.empty() || early.durable || sup_->deadline() != at) {
+            if (!early.effects.empty() || !early.commands.empty() || early.durable || sup_->phaseDeadline() != at) {
                 fail("a tick one millisecond before the deadline did something");
             }
         }
-        now_ = at;
+        now_ = std::max(now_, at);
         return take("timeout", "", 0, "", sup_->tick(now_));
+    }
+
+    // The recovery owed, at its time: its prompt, when it writes one, is the model's RecoverOf(rcs).
+    bool recover() {
+        now_ = std::max(now_, *sup_->recoveryDue());
+        Output out = sup_->tick(now_);
+        ++recovered_;
+        if (std::any_of(out.effects.begin(), out.effects.end(),
+                [](const Effect& e) { return e.what == Effect::What::Prompt && e.text == kInterruptedPrompt; })) {
+            resumeId = -static_cast<long long>(kMaxRestarts + recovered_);
+            ++told_;
+        }
+        return take("recover", "", 0, "", std::move(out));
+    }
+
+    // The window of the recoveries run passes, the AI well: they are forgotten.
+    bool later() {
+        now_ = std::max(now_, *sup_->forgetDue());
+        return take("later", "", 0, "", sup_->tick(now_));
     }
 
     bool exit(Rng& rng) {
@@ -555,6 +600,9 @@ private:
     bool take(const char* op, const std::string& kind, std::uint64_t t, const std::string& v, Output out) {
         carryOut(out);
         records_.push_back(record(op, kind, t, v, out));
+        if ((sup_->crashed() || sup_->turnErrored()) && !sup_->held() && !sup_->shuttingDown()) {
+            ++broken_;
+        }
         return true;
     }
 
@@ -664,6 +712,8 @@ private:
           << str(dirName(s.state().sessionDir)) << ", owner |-> " << str(s.state().sessionAccount.value_or(""))
           << ", summary |-> " << (s.state().summary ? "TRUE" : "FALSE")
           << ", lim |-> " << (s.limited() ? "TRUE" : "FALSE") << ", dlim |-> " << (s.driverLimited() ? "TRUE" : "FALSE")
+          << ", errored |-> " << (s.turnErrored() ? "TRUE" : "FALSE") << ", owe |-> " << (s.owed() ? "TRUE" : "FALSE")
+          << ", owework |-> " << (s.owedWork() ? "TRUE" : "FALSE") << ", rec |-> " << s.recoveries()
           << ", switches |-> " << switches_ << "]";
         return o.str();
     }
@@ -685,6 +735,9 @@ private:
     std::size_t unknowns_ = 0;  // restarts that held no list
     std::size_t resumes_ = 0;   // restarts that told an interrupted AI to go on
     std::size_t marked_ = 0;    // restarts that found only the working mark (the stop had cut the turn)
+    std::size_t recovered_ = 0; // recoveries run (the model's rcs)
+    std::size_t told_ = 0;      // of them, the ones that told the AI to go on
+    std::size_t broken_ = 0;      // steps that left the session broken: crashed or a turn errored
     Millis now_ = 1000;
     sync::DriverState committed_;
     std::optional<Supervisor> sup_;
@@ -735,7 +788,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     }
     const char* faults[] = {"", ", faulty turn", ", faulty resume", ", faulty queue", ", faulty setting",
                             ", faulty account", ", faulty activity", ", faulty dir", ", faulty limit",
-                            ", faulty remove", ", faulty unknown", ", faulty interrupt"};
+                            ", faulty remove", ", faulty unknown", ", faulty interrupt", ", faulty recover"};
     out << "---- MODULE SupervisorTraceData ----\nEXTENDS Integers   \\* the resume prompts are negative ids (Supervisor.tla Resumes)\n";
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
         << (churn ? ", AIs churn" : "") << faults[static_cast<int>(fault)] << ".\n";
@@ -750,6 +803,8 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     out << "TraceDirs == {\"d\"}\n";
     out << "TraceMaxSwitches == " << kMaxSwitches << "\n";
     out << "TraceMaxRemovals == " << kMaxRemovals << "\n";
+    out << "TraceMaxRecoveries == " << kMaxRecoveries << "\n";
+    out << "TraceMaxRecovered == " << w.recovered() + 1 << "\n";   // one past the walk's: never the bound
     out << "Trace == <<\n";
     const auto& records = w.records();
     for (std::size_t k = 0; k < records.size(); ++k) {
@@ -763,12 +818,14 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     }
     std::printf("supervisor_walk: seed %llu, %llu steps%s: %zu records, %zu prompts (%zu queued, %zu taken), "
                 "%zu written, %zu stops, %zu replies, "
-                "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals -> %s\n",
+                "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals, "
+                "%zu broken, %zu recoveries (%zu told to go on) -> %s\n",
                 static_cast<unsigned long long>(seed), static_cast<unsigned long long>(steps),
                 faults[static_cast<int>(fault)], records.size(), w.sent(), w.queued(), w.taken(), w.written(), w.stops(),
                 w.count(Effect::What::Reply),
                 w.count(Effect::What::Tool), w.count(Effect::What::Stopped), w.count(Effect::What::Cut),
-                w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), path);
+                w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), w.broken(),
+                w.recovered(), w.told(), path);
     if (fault == Fault::Remove && w.removals() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never took the AI out; try more steps\n");
         return 1;
@@ -776,6 +833,10 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     if (fault == Fault::Interrupt && w.marked() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never restarted after a stop that cut a turn; try another "
                              "seed\n");
+        return 1;
+    }
+    if (fault == Fault::Recover && w.broken() == 0) {
+        std::fprintf(stderr, "supervisor_walk: the faulty walk never broke the session; try another seed\n");
         return 1;
     }
     if (fault == Fault::Unknown && w.unknowns() == 0) {
@@ -829,6 +890,9 @@ int main(int argc, char** argv) {
         } else if (a == "--faulty-interrupt") {
             fault = Fault::Interrupt;
             ++faults;
+        } else if (a == "--faulty-recover") {
+            fault = Fault::Recover;
+            ++faults;
         } else {
             rest.push_back(a);
         }
@@ -838,7 +902,8 @@ int main(int argc, char** argv) {
         ((fault == Fault::Remove || fault == Fault::Unknown) && !churn)) {
         std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
-                     "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-remove | --faulty-unknown (both "
+                     "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
+                     "--faulty-unknown (both "
                      "with --ais-churn)] "
                      "<out.tla>\n");
         return 2;

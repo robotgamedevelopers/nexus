@@ -124,6 +124,11 @@ public:
         std::string sprintServices{};   // the services.json whose `nova-sprint run` row it runs nova-sprint as
         std::function<void(const std::string&)> logged{};  // each line the drivers log, as written (the tests read it)
         std::string nova{};             // nexus-nova (tools/nova), the nova-tools commands as MCP tools
+        // Recovery of a broken session (Supervisor's Config, kMaxRecoveries): 0 recoveries turns it off. Last, so
+        // the server's positional initialiser of the fields above keeps its order.
+        int maxRecoveries = kMaxRecoveries;
+        Millis recoveryWindow = kRecoveryWindow;
+        std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

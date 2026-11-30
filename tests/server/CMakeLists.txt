@@ -196,7 +196,7 @@ endif()
 
 # Each case in a directory of its own under the build tree.
 if(NOT WIN32)
-    foreach(case normal stop silent turn_error exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
+    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
                  stop_hammered stop_logged steer_into_turn account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
@@ -320,6 +320,14 @@ tlc_test(tlc_supervisor_witness_take_while_absent WSupTakeWhileAbsent WSupTakeWh
 # A start holding no AIs list that reads the AI as in it.
 tlc_test(tlc_supervisor_witness_unknown_listed WSupUnknownListed WSupUnknownListed.cfg action PROPERTY NoSendUnknown)
 
+# A session that breaks while the server runs recovers by itself, red only after repeats within a window
+# (Supervisor.tla Recover, ForgetRecoveries; MCSupervisorRecoverOne.cfg, and MCSupervisorRecoverTwo.cfg nightly with
+# no cap: it is large), and its reversed witness: a session that stays broken.
+tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WORKERS 8 CAP 900)
+tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
+tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
+         PROPERTY RedOnlyAfterRepeats)
+
 # An AI working when the server stopped is told to go on, once per stop, and an idle one never
 # (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
 # the turn alone, a restore that keeps the mark, a driver's own exit that tells, a stop that clears the mark.
@@ -334,9 +342,10 @@ tlc_test(tlc_resume_interrupted_witness_stop_clears WResumeStopClears WResumeSto
 foreach(seed 1 2 3 4 12)
     tlc_test(tlc_supervisor_trace_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SEED ${seed} STEPS 600)
 endforeach()
-# With the AI taken out of ais.json and put back among the other steps. Seed 13 restarts once holding no
-# AIs list, then applies one with the AI in it; seed 15 also applies one without it, and restarts again after.
-foreach(seed 13 14 15)
+# With the AI taken out of ais.json and put back among the other steps. Seed 15 restarts holding no AIs list, then
+# applies one without the AI in it; seed 19 applies lists without it, with it, and without it again (seeds as the walk
+# draws since the recovery's steps joined it, 2026-11-30).
+foreach(seed 13 14 15 19)
     tlc_test(tlc_supervisor_trace_ais_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK CHURN
              SEED ${seed} STEPS 600)
 endforeach()
@@ -375,7 +384,10 @@ tlc_test(tlc_supervisor_trace_faulty_remove_rejected SupervisorTrace SupervisorT
          PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY remove)
 # A restart holding no AIs list that starts the supervisor with its AI in it is rejected.
 tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace SupervisorTrace.cfg invariant
-         PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY unknown)
+         PROPERTY TraceMatches SUPWALK CHURN SEED 15 STEPS 600 FAULTY unknown)
+# A supervisor that runs no recovery (a broken session stays broken) must be rejected: the model owes one.
+tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace SupervisorTrace.cfg invariant
+         PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY recover)
 
 # An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts and two driver exits (25,167
 # states, 1 s), every property; a reversed witness each for an Enter that drops the queue, one that opens the joined

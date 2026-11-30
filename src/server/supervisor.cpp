@@ -349,7 +349,7 @@ sync::Activity Supervisor::activity() const {
     // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
     if (state_.openTurn != 0 || harnessBusy_ || ((!state_.waiting.empty() || !state_.continuationPrompt.empty()) &&
             !state_.modelLimitPending && config_.here && config_.present) ||
-        phase_ == Phase::Starting) {
+        phase_ == Phase::Starting || (owed_ && !config_.command.empty() && config_.here && config_.present)) {
         return sync::Activity::Busy;
     }
     // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing
@@ -358,7 +358,7 @@ sync::Activity Supervisor::activity() const {
     if (state_.modelLimitPending) {
         return sync::Activity::Down;
     }
-    if (config_.command.empty() || !config_.here || !config_.present || (crashed_ && !down_)) {
+    if (config_.command.empty() || !config_.here || !config_.present || (crashed_ && !down_) || turnErrored_) {
         return sync::Activity::Down;
     }
     return sync::Activity::Idle;
@@ -370,7 +370,30 @@ sync::Activity Supervisor::shownActivity() const {
 }
 
 std::optional<Millis> Supervisor::deadline() const {
-    return deadline_;
+    std::optional<Millis> soonest = deadline_;
+    for (const std::optional<Millis> d : {recoveryDue(), forgetDue()}) {
+        if (d && (!soonest || *d < *soonest)) {
+            soonest = d;
+        }
+    }
+    return soonest;
+}
+
+// models/Supervisor.tla Recover: owed, no driver or an idle one, and nothing that keeps drivers from starting.
+std::optional<Millis> Supervisor::recoveryDue() const {
+    if (!owed_ || (phase_ != Phase::None && phase_ != Phase::Idle) || held_ || down_ || !config_.here ||
+        !config_.present || config_.command.empty()) {
+        return std::nullopt;
+    }
+    return recoverAt_;
+}
+
+// models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
+std::optional<Millis> Supervisor::forgetDue() const {
+    if (recoveries_ == 0 || owed_ || crashed_ || turnErrored_) {
+        return std::nullopt;
+    }
+    return forgetAt_;
 }
 
 // Models: models/Steering.tla Held, Fits.
@@ -604,6 +627,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
             turnErrored_ = true;
+            // A usage or model limit is no broken session: the account's own paths (rotation, the person's choice)
+            // go on from it. A missing login is: owed, it recovers once the account signs in.
+            turnErrorRecovers_ = e->code != ErrorCode::UsageLimit && e->code != ErrorCode::ModelLimit;
             problem(std::string(errorCodeName(e->code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next
@@ -871,7 +897,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
         return finish();
     }
     if (phase_ != Phase::Ending) {
-        abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}));
+        abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}), now);
     }
     limitRefusal_.clear();
     const bool counted = !finished_ && !held_ && !down_ && !retiring_;
@@ -912,6 +938,12 @@ Output Supervisor::exited(const std::string& how, Millis now) {
 
 Output Supervisor::tick(Millis now) {
     if (!deadline_ || now < *deadline_) {
+        // No phase deadline has passed: a recovery owed, or else the end of the recoveries' window, in its turn.
+        if (const std::optional<Millis> at = recoveryDue(); at && now >= *at) {
+            recover(now);
+        } else if (const std::optional<Millis> end = forgetDue(); end && now >= *end) {
+            recoveries_ = 0;
+        }
         return finish();
     }
     if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
@@ -940,6 +972,7 @@ Output Supervisor::shutdown(Millis now) {
         return finish();
     }
     down_ = true;
+    dropOwed();     // the next server starts with none owed; a turn this cuts is told to go on by its start
     if (phase_ == Phase::None || phase_ == Phase::Ending) {
         return finish();
     }
@@ -991,20 +1024,21 @@ void Supervisor::cutOpen() {
 }
 
 // The driver is gone or going: its gathered text, why, and the open turn cut.
-void Supervisor::abandon(const std::string& why, const std::string& code, const std::string& cause) {
+void Supervisor::abandon(const std::string& why, Millis now, const std::string& code, const std::string& cause) {
     limitRefusal_.clear();      // whatever ends the driver ends a refusal that waited
     flush();
     effect(Effect::What::Notice, why);
     problem(code.empty() ? std::string("server") : code, code.empty() ? why : cause);
     lastFailure_ = why;
     crashed_ = true;
+    owe(phase_ == Phase::Working, now);
     if (state_.openTurn != 0) {
         cutOpen();
     }
 }
 
 void Supervisor::end(const std::string& why, Millis now, const std::string& code, const std::string& cause) {
-    abandon(why, code, cause);
+    abandon(why, now, code, cause);
     endQuietly(now);
 }
 
@@ -1019,6 +1053,11 @@ void Supervisor::endQuietly(Millis now) {
 
 // The open turn's done. A driver with no credential exits next, so it is ended rather than given a prompt.
 void Supervisor::close(Millis now) {
+    // A turn that ended in an error of its harness's (Stella's resume past the driver's line limit, 2026-11-30) is
+    // owed a recovery: told to go on if it was working, not if the person had stopped it.
+    if (turnErrored_ && turnErrorRecovers_) {
+        owe(phase_ == Phase::Working, now);
+    }
     giveBack();
     state_.openTurn = 0;
     openPrompt_.clear();
@@ -1176,6 +1215,9 @@ void Supervisor::writeNext() {
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
     turnErrored_ = false;
+    turnErrorRecovers_ = false;
+    owed_ = false;          // a turn opens: what was owed is settled, and a failure of this one is owed anew
+    owedWork_ = false;
     out_.durable = true;
     phase_ = Phase::Working;
 }
@@ -1295,6 +1337,53 @@ void Supervisor::markWorking() {
         state_.working = working;
         out_.durable = true;
     }
+}
+
+// A failure that leaves the session broken: a recovery is owed, unless the server is stopping or the window's
+// recoveries are spent (then the failure shows red). `work`: the AI was working, and is told to go on. The wait before
+// it runs is the backoff for the recoveries the window has run. One owed while starting is held back (failed starts,
+// no login) waits for the hold to lift: a sign-in, then, recovers the session by itself.
+void Supervisor::owe(bool work, Millis now) {
+    if (down_ || recoveries_ >= config_.maxRecoveries) {
+        return;
+    }
+    if (!owed_) {
+        const std::vector<Millis>& backoff = config_.recoveryBackoff;
+        const std::size_t i = std::min(static_cast<std::size_t>(recoveries_), backoff.size() - 1);
+        recoverAt_ = now + (backoff.empty() ? 0 : backoff[i]);
+    }
+    owed_ = true;
+    owedWork_ = owedWork_ || work;
+}
+
+void Supervisor::dropOwed() {
+    owed_ = false;
+    owedWork_ = false;
+}
+
+// The recovery owed, at its time (models/Supervisor.tla Recover): the failure shown is cleared. Working, the AI is
+// also told to go on, first among the waiting prompts (unless the server's prompt is there already), and an idle driver
+// is ended, never counted as a failed start, so that a fresh one resumes the harness session for it.
+void Supervisor::recover(Millis now) {
+    if (recoveries_ == 0) {
+        forgetAt_ = now + config_.recoveryWindow;
+    }
+    ++recoveries_;
+    owed_ = false;
+    crashed_ = false;
+    turnErrored_ = false;
+    if (std::exchange(owedWork_, false)) {
+        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+            effect(Effect::What::Prompt, kInterruptedPrompt);
+            state_.waiting.insert(state_.waiting.begin(), kInterruptedPrompt);
+            out_.durable = true;
+        }
+        if (phase_ == Phase::Idle) {
+            retiring_ = true;
+            endQuietly(now);
+        }
+    }
+    advance(now);
 }
 
 Output Supervisor::finish() {

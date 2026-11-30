@@ -182,7 +182,9 @@ struct Server {
     std::set<pid_t> pids;               // every driver seen running
     std::uint64_t num = 1;
 
-    explicit Server(const std::string& dir, bool secrets = false, bool registry = true) {
+    // `recoveries`: how many recoveries of a broken session the drivers run in a window (0, off, unless a case
+    // tests them: turn_error_recovers).
+    explicit Server(const std::string& dir, bool secrets = false, bool registry = true, int recoveries = 0) {
         std::string why;
         if (!store.open(*fs, dir + "/store", &why)) {
             std::fprintf(stderr, "drivers_functional: %s\n", why.c_str());
@@ -190,6 +192,8 @@ struct Server {
         }
         Drivers::Options options{dir + "/drivers", dir, kTiming, now, kHost, {}, secrets};
         options.logged = [this](const std::string& line) { logged.push_back(line); };
+        options.maxRecoveries = recoveries;
+        options.recoveryBackoff = {50, 100, 200};
         drivers = std::make_unique<Drivers>(store, std::move(options));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
         drivers->attach(*hub);
@@ -731,6 +735,30 @@ void turnError(Server& s, const std::string& dir, const std::string& fake) {
     for (const std::string& line : s.transcript()) {
         CHECK(line.rfind("N ", 0) != 0);
     }
+}
+
+// The same error with recovery on (Supervisor kMaxRecoveries; Stella's resume, 2026-11-30): never red. After the
+// backoff the idle driver is ended, a fresh one resumes the harness session, and the AI is told to go on as the
+// person's prompt; that turn answers, and the AI is idle.
+void turnErrorRecovers(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/args\n" + kHello +
+        "emit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
+        "send\nrecord-send " + dir + "/sends\n"
+        "on-start 1 emit {\"kind\":\"error\",\"turn\":1,\"cause\":\"the harness failed the turn\",\"fix\":\"retry\","
+        "\"code\":\"harness\"}\n"
+        "on-start 1 emit {\"kind\":\"done\",\"outcome\":\"error\"}\n"
+        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"going on\"}\non-start 2 emit {\"kind\":\"text-end\"}\n"
+        "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    s.send("first");
+    CHECK(s.serveUntil([&] { return s.sup().owed(); }, 10));
+    CHECK(s.activity() == sync::Activity::Busy);                         // owed a recovery: not red
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 3; }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt,
+        "F going on"}));
+    CHECK(s.activity() == sync::Activity::Idle && s.sup().recoveries() == 1 && s.sup().failedStarts() == 0);
+    CHECK(readFile(dir + "/starts") == "2\n");
+    CHECK(readFile(dir + "/args").find("resume=s-1") != std::string::npos);
+    CHECK(readFile(dir + "/sends").find(std::string("send 2:\n") + kInterruptedPrompt) != std::string::npos);
 }
 
 // The primary conversation uses the installation's neutral driver, account and workspace.
@@ -2252,7 +2280,7 @@ int main(int argc, char** argv) {
             {
                 Server s(dir);
                 setUp(dir, fake, "count-starts " + dir + "/starts\n" + kHello + "send\non-start 1 emit {\"kind\":\"text\",\"delta\":\"a\"}\n"
-                    "on-start 1 hang\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+                    "on-start 1 hang\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
                 s.send("first");
                 CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
                 CHECK(s.driver().openTurn == 1);
@@ -2260,18 +2288,22 @@ int main(int argc, char** argv) {
             Server s(dir);
             CHECK(s.driver().openTurn == 0);
             const std::vector<std::string> t = s.transcript();
-            CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
+            // The cut turn is in the log, not the transcript (Glenn, 2026-11-29); the AI, working when the server
+            // died, is told to go on (kInterruptedPrompt), as turn 2.
+            CHECK((t == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt}));
             CHECK(s.activity() != sync::Activity::Down);     // a restart does not break the session
-            s.send("second");
             CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
-            CHECK(s.driver().nextTurn == 3);    // the second prompt was turn 2: the first's number is never reused
+            s.send("second");
+            CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 4; }, 10));
+            CHECK(s.driver().nextTurn == 4);    // the second prompt was turn 3: the first's number is never reused
             s.end();
             if (failures != 0) {
                 dump(s);
             }
         } else if (name == "restart_unconfigured") {
             // The server dies mid-turn with a prompt queued, and starts again with ada no longer configured: the turn
-            // is cut, and the queued prompt stays queued, with no driver started for it.
+            // is cut, the prompt that tells ada to go on waits, and the queued prompt stays queued, with no driver
+            // running for either.
             {
                 Server s(dir);
                 setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"a\"}\nhang\n");
@@ -2283,11 +2315,20 @@ int main(int argc, char** argv) {
             writeFile(dir + "/drivers", "");
             Server s(dir);
             CHECK(s.driver().openTurn == 0);
-            CHECK(s.driver().waiting.empty());
+            // The AI was working: it is told to go on, and that waits for a driver as any prompt does.
+            CHECK(s.driver().waiting == std::vector<std::string>{kInterruptedPrompt});
             CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"queued"});
             const std::vector<std::string> t = s.transcript();
-            CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
+            // The cut turn is in the log, not the transcript (Glenn, 2026-11-29).
+            CHECK((t == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt}));
             CHECK(s.drivers->pid(kAda) < 0);
+            s.end();
+            if (failures != 0) {
+                dump(s);
+            }
+        } else if (name == "turn_error_recovers") {
+            Server s(dir, false, true, kMaxRecoveries);
+            turnErrorRecovers(s, dir, fake);
             s.end();
             if (failures != 0) {
                 dump(s);
