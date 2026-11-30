@@ -55,6 +55,8 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
   - `claude-driver-macos` and `claude-driver-linux`;
   - `frame-budget`, `macos-release` and `server-lock`;
   - `watch-speech`: the watch's speech test, on the fleet Mac.
+  - `agents-soak`: the agents soak (label `soak`, tests/link/agents_soak.cpp), 45 minutes of five AIs on the real server
+    checked against the state cursor's rules, and its reversed witness, on Linux.
 - The nightly also runs configurations a pull request does not build: the Release build with LTO, the sanitizers, WSL2, the token walls, and the Tailscale shim's functional tests and Windows build.
 - `python-native`: the Python tests that need a real Mac (`.github/python-native-tests.txt`), on the fleet Mac. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
 

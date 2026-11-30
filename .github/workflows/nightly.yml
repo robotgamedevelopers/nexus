@@ -1311,7 +1311,7 @@ jobs:
           tlc-uncapped: "ON"
       - name: The tier_nightly tests
         run: >-
-          bash .github/ctest.sh --test-dir build -L '^tier_nightly$' -LE '^(model|model_nightly|claude_driver)$'
+          bash .github/ctest.sh --test-dir build -L '^tier_nightly$' -LE '^(model|model_nightly|claude_driver|soak)$'
           -E '^(window_frame_budget|window_frame_budget_injected_paced|server_lock_functional|watch_speech|watch_speech_planted)$'
           -j "$TEST_JOBS" --output-on-failure
 
@@ -1363,11 +1363,55 @@ jobs:
       # leaves it out too.
       - name: The tier_nightly tests
         run: >-
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_nightly$' -LE '^(model|model_nightly|claude_driver)$'
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_nightly$' -LE '^(model|model_nightly|claude_driver|soak)$'
           -E '^server_lock_functional$' -j "$TEST_JOBS" --output-on-failure
       - name: Stop this job's sshd
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
+
+  # The agents soak (tests/link/agents_soak.cpp, label soak): the real nexus-server, five AIs on the soak driver and a
+  # headless window, driven through 45 minutes of prompts, queues, empty Enters, Command-Escapes, late sub-agents,
+  # crashes, out of credits, server restarts and reconnects, checking the state cursor and the transcript against
+  # AGENTS.md after every step; then its reversed witness (agents_soak_planted), which must catch drivers that hide
+  # their sub-agents. Each night takes a new seed from the clock and prints it, and a violation prints the seed that
+  # repeats it. No ssh: the window's bootstrap runs nexus-server new on this machine. Its own job, as the model checks
+  # have, so the tier_nightly jobs leave it out (-LE soak). No time limit, as every nightly job.
+  agents-soak:
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: The machine's packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=()
+          for package in libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev lld clang; do
+            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
+          done
+          if [ ${#need[@]} -gt 0 ]; then
+            echo "::error::$(hostname -s) lacks ${need[*]}: they are fleet runner packages (nova-fleet runner-packages)"
+            exit 1
+          fi
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: linux-soak
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: linux-release
+          tlc-uncapped: "ON"
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: agents_soak nexus-server nexus_soak_driver
+      - name: The agents soak
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^soak$' --output-on-failure
 
   # iOS, the simulator build whole (ios.yml's builds only what its tier_pr tests run), on the fleet Mac: the shots,
   # their reversed witnesses and the in-app ssh end to end, on a simulator device.

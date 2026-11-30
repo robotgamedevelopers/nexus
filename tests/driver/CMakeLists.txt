@@ -329,3 +329,12 @@ if(TARGET nexus_tools_tool)
     add_test(NAME driver_port_matrix COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/toolkit/check_ports.py)
     set_tests_properties(driver_port_matrix PROPERTIES LABELS unit TIMEOUT 30)
 endif()
+
+# The agents soak's driver (soak_driver.cpp): the protocol on its own clock, sub-agents that outlive their turn and wake
+# the AI, crashes and usage limits, and the truth it acts out written for tests/link/agents_soak.cpp to check against.
+if(NOT WIN32)
+    add_executable(nexus_soak_driver soak_driver.cpp)
+    target_link_libraries(nexus_soak_driver PRIVATE nexus_driver)
+    target_compile_options(nexus_soak_driver PRIVATE ${warnings})
+    set_target_properties(nexus_soak_driver PROPERTIES OUTPUT_NAME nexus-soak-driver)
+endif()
