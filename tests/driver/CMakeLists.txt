@@ -242,19 +242,23 @@ foreach(fault running-only reap)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
-# The child agents the Claude driver counts (models/ClaudeChildAgents.tla, Driver.children): the spec per commit, a
-# reversed witness each for a driver that counts every task, one that ends a run on any run's notification, and one
-# that keeps its tasks across a new harness; and the binding, the driver's own walk (test/agents-walk.ts), with each
-# fault shown rejected.
+# The background work the Claude driver reports (models/ClaudeChildAgents.tla: Driver.children, busy): the spec per
+# commit and a wider instance nightly, a reversed witness each for a driver that counts every task, one that ends a
+# run on any run's notification, one that keeps its tasks across a new harness, the driver before busy (grey while a
+# background shell runs or Claude has a result queued) and one that counts shells but never says busy; and the
+# binding, the driver's own walk (test/agents-walk.ts), with each fault shown rejected.
 tlc_test(tlc_claude_child_agents ClaudeChildAgents ClaudeChildAgents.cfg pass)
+tlc_test(tlc_claude_child_agents_wide ClaudeChildAgents ClaudeChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_claude_child_agents_witness_all_tasks WClaudeAllTasks WClaudeAllTasks.cfg invariant PROPERTY DriverExact)
 tlc_test(tlc_claude_child_agents_witness_any_run WClaudeAnyRun WClaudeAnyRun.cfg invariant PROPERTY DriverExact)
 tlc_test(tlc_claude_child_agents_witness_no_clear WClaudeNoClear WClaudeNoClear.cfg invariant PROPERTY DriverExact)
+tlc_test(tlc_claude_child_agents_witness_grey_main WClaudeGreyMain WClaudeGreyMain.cfg invariant PROPERTY GreyMeansStopped)
+tlc_test(tlc_claude_child_agents_witness_no_busy WClaudeNoBusy WClaudeNoBusy.cfg invariant PROPERTY GreyMeansStopped)
 foreach(seed 1 2 3)
     tlc_test(tlc_claude_child_agents_trace_seed_${seed} ClaudeChildAgentsTrace ClaudeChildAgentsTrace.cfg pass
              AGENTSWALK SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault all-tasks any-run no-clear)
+foreach(fault all-tasks any-run no-clear no-busy no-shells)
     tlc_test(tlc_claude_child_agents_trace_faulty_${fault}_rejected ClaudeChildAgentsTrace ClaudeChildAgentsTrace.cfg
              invariant PROPERTY TraceMatches AGENTSWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()

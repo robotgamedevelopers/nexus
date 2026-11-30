@@ -1351,6 +1351,9 @@ export class Driver {
             }
             this.syncBusy();
         }
+        // A turn of Claude's own that the person stopped (stopOwn) wakes nothing, up to its result.
+        const quelled = this.quelled;
+        if (m.type === 'result' && !replay) this.quelled = false;
         // A turn's own messages, with no Nexus turn open: Claude began a turn itself, to give the AI its background
         // agents' results; it wakes the AI, once, and waits for the turn that opens (send).
         const turnMessage = m.type === 'result' || ((m.type === 'stream_event' || m.type === 'assistant') && m.parent_tool_use_id === null);
@@ -1361,8 +1364,6 @@ export class Driver {
         // Not before the first turn (no agent ran), nor while an interrupt has not answered: what Claude writes then
         // may still be the stopped turn's, and is dropped; so is a turn of Claude's own that the person stopped
         // (stopOwn), up to its result.
-        const quelled = this.quelled;
-        if (m.type === 'result' && !replay) this.quelled = false;
         if (turnMessage && this.open === undefined && this.ready && !this.ended
             && this.interrupting === 0 && this.lastTurn > 0 && !quelled) {
             this.wake(m, replay, requested);

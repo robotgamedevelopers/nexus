@@ -47,7 +47,7 @@
 #               into WORK, the traces of every test that keeps to the model
 #   AGENTSWALK  optional, in place of WALK: the Claude driver's child-agent walk (drivers/claude/dist/test/
 #               agents-walk.js), run under NODE; it is run first and writes ClaudeChildAgentsTraceData.tla into WORK,
-#               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear
+#               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear, no-busy, no-shells
 #   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
 #   PYWALK      optional, in place of WALK: the rpc driver's wake walk (drivers/rpc/wake_walk.py), run under PYTHON
 #               (3.11 or newer) from its own directory; it writes RpcWakeTraceData.tla into WORK, with SEED, STEPS and
@@ -246,10 +246,10 @@ elseif(DEFINED AGENTSWALK AND NOT "${AGENTSWALK}" STREQUAL "")
             "in drivers/claude.")
     endif()
     set(walk_args "${AGENTSWALK}" "${SEED}" "${STEPS}")
-    if(FAULTY STREQUAL "all-tasks" OR FAULTY STREQUAL "any-run" OR FAULTY STREQUAL "no-clear")
+    if(FAULTY MATCHES "^(all-tasks|any-run|no-clear|no-busy|no-shells)$")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not all-tasks, any-run or no-clear")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not all-tasks, any-run, no-clear, no-busy or no-shells")
     endif()
     execute_process(COMMAND "${NODE}" ${walk_args} "${WORK}/ClaudeChildAgentsTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
