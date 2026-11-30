@@ -452,9 +452,10 @@ Truncate ==
     /\ destroyed' = (destroyed \/ \E o \in WholePast(data[LogI], found.cut, found.k) : data[LogI][o][5] \notin aside)
     /\ UNCHANGED <<dur, dnow, ddur, dpend, seq, dseq, ghosts, rots, aside>>
 
-\* Running with nothing to do (the bounds reached): a state TLC may stop in. Anywhere else, a state with no step is a
-\* deadlock TLC reports: recovery and compaction always go on.
-Idle == pc = "up" /\ UNCHANGED vars
+\* Running with nothing to do (the bounds reached), or an open that refused the disk (dead: a person restores it): a
+\* state TLC may stop in. Anywhere else, a state with no step is a deadlock TLC reports: recovery and compaction always
+\* go on.
+Idle == pc \in {"up", "dead"} /\ UNCHANGED vars
 
 -----------------------------------------------------------------------------
 Next ==

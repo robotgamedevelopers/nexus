@@ -391,7 +391,7 @@ int main(int argc, char** argv) {
     // A faulty journal can leave a disk its own open refuses (a gap, a log behind its snapshot): the walk stops there
     // and the trace so far, which holds the faulty step, goes to TLC.
     bool stopped = false;
-    std::uint64_t crashes = 0, exits = 0, syncfails = 0, compactions = 0, torn = 0, longest = 0;
+    std::uint64_t crashes = 0, exits = 0, syncfails = 0, asides = 0, compactions = 0, torn = 0, longest = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
         std::uint64_t r = rng.below(100);
         bool armed = false;
@@ -467,6 +467,8 @@ int main(int argc, char** argv) {
             ++torn;
         if (st.op == "syncfail")
             ++syncfails;
+        if (st.op == "aside")
+            ++asides;
     }
 
     std::ofstream out(out_path);
@@ -486,10 +488,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("journal_walk: %zu trace steps, %llu crashes, %llu exits, %llu failed syncs, %llu torn tails cut, "
-                "%llu compactions, last record %llu, "
+                "%llu kept aside, %llu compactions, last record %llu, "
                 "longest log %llu bytes%s\n",
                 w.steps.size(), (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
-                (unsigned long long)torn,
+                (unsigned long long)torn, (unsigned long long)asides,
                 (unsigned long long)compactions, (unsigned long long)j.last_seq(), (unsigned long long)longest,
                 stopped ? "; stopped where the faulty journal refused its own disk" : "");
     return 0;
