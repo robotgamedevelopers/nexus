@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import contextlib
 import json
@@ -839,6 +840,31 @@ class Protocol(unittest.TestCase):
                 else:
                     self.assertEqual(seen["images"], [f"image/png;{b64}"])
 
+
+class RpcLines(unittest.TestCase):
+    """driver.Rpc.read over an in-memory stream with the driver's line limit: no process, no clock."""
+
+    @staticmethod
+    def read(data):
+        async def go():
+            reader = asyncio.StreamReader(limit=driver.RPC_LINE_LIMIT)
+            reader.feed_data(data)
+            reader.feed_eof()
+            proc = type("Proc", (), {"stdout": reader, "stdin": None})()
+            return await driver.Rpc(proc).read()
+        return asyncio.run(go())
+
+    def test_a_line_past_four_mebibytes_is_read(self):
+        # A Codex notification or resume carrying a long turn's items: Stella's thread history passed 4 MiB, the old
+        # limit, on 2026-11-30, and every turn after failed as "invalid or late".
+        big = {"method": "turn/completed", "params": {"turn": {"id": "t", "items": [{"text": "x" * (5 << 20)}]}}}
+        msg = self.read(json.dumps(big).encode() + b"\n")
+        self.assertEqual(len(msg["params"]["turn"]["items"][0]["text"]), 5 << 20)
+
+    def test_a_line_past_the_limit_fails_with_its_cause(self):
+        with self.assertRaises(backends.Failure) as caught:
+            self.read(b"x" * (driver.RPC_LINE_LIMIT + 1) + b"\n")
+        self.assertIn("RPC line longer than", str(caught.exception))
 
 
 class CodexAgentCount(unittest.TestCase):

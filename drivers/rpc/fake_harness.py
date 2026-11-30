@@ -139,6 +139,10 @@ for line in sys.stdin:
             "viewCursor": "0",
             "_meta": {"antigravity": {"tier": {"name": "free" if bad else "Google AI Pro"}}},
         }
+        if mode == "codex" and m == "thread/resume" and p.get("excludeTurns") is not True:
+            # Codex 0.167 sends a resumed thread's whole history in this one response line unless excludeTurns is
+            # set: past 4 MiB for Stella's thread on 2026-11-30, the driver's old line limit.
+            result["thread"]["turns"] = [{"id": "old", "items": [{"type": "agentMessage", "text": "x" * (5 << 20)}]}]
         if mode == "antigravity":
             model, effort = "gemini-4-neon", None
             result["configOptions"] = config_options()

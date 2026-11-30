@@ -19,6 +19,9 @@ from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_
 from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
 
 LIMIT = 1 << 20
+# The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
+# output among them, so a long build's can be many megabytes. A line past it ends the turn with a cause that says so.
+RPC_LINE_LIMIT = 64 << 20
 # The harnesses whose driver takes a message into a turn that runs (docs/driver-protocol.md "Steering a turn"): it goes
 # to the AI with the next result of a tool the driver serves (project_tools inbox). The others name no "steer", and
 # the server keeps such a message for the next turn.
@@ -115,7 +118,10 @@ class Rpc:
 
     async def read(self):
         while True:
-            line = await self.proc.stdout.readline()
+            try:
+                line = await self.proc.stdout.readline()
+            except ValueError as err:   # asyncio's LimitOverrunError, as readline raises it
+                raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes Nexus reads.") from err
             if not line:
                 raise Failure("The harness closed its RPC stream.")
             msg = json.loads(line)
@@ -494,7 +500,7 @@ class Turn:
                 stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True,
                 umask=0o077,
-                limit=4 * LIMIT,
+                limit=RPC_LINE_LIMIT,
             )
             rpc = Rpc(proc)
             self.host, self.resources = (proc, rpc), resources
@@ -516,8 +522,11 @@ class Turn:
                     cause = "The provider refused the login, and Nexus could not update its enrollment receipt."
             error(code, cause, account=self.account, turn=self.number)
             fatal = code == "no-credential"
-        except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             self.end()
+            # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {type(exc).__name__}: {str(exc)[:300]}",
+                  file=sys.stderr, flush=True)
             error(
                 "harness",
                 "The harness failed to start or returned an invalid or late RPC response.",
