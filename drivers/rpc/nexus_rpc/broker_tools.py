@@ -7,11 +7,15 @@ requests, issues, reviews, runs and releases; never a credential, a key, a hook,
 local file but a release's files from the AI's home, copied first. Each call is one plain line in the server log
 (git_grant.log)."""
 import asyncio
+import ipaddress
+import json
 import os
 import re
 import shutil
 import signal
+import socket
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -19,6 +23,7 @@ from pathlib import Path, PurePosixPath
 if sys.platform == "darwin":
     import fcntl
 
+from . import registry_tool
 from .git_grant import log
 
 GITHUB = "nexus_github"
@@ -387,12 +392,76 @@ def write_into_home(home, path, source):
         os.close(folder)
 
 
-def ssh_argv(arguments, home, cwd):
-    """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. A copy goes
-    through `cwd`, the call's own folder, so scp never names a path in the AI's home."""
+def fleet_machines(registry):
+    """The fleet's machines, (name, address), from the registry (nova-config machine list), or ValueError."""
+    if not registry:
+        raise ValueError("No fleet registry is bound to this conversation, so no machine can be named as the fleet's.")
+    try:
+        result = registry_tool.call(registry, {"args": ["machine", "list", "--json"]})
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("The fleet's registry could not be read.") from None
+    try:
+        if result.get("isError"):
+            raise ValueError
+        items = json.loads(result["content"][0]["text"])["items"]
+        return [(str(i["fields"]["name"]), str(i["fields"].get("address") or "")) for i in items]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ValueError("The fleet's registry could not be read: "
+                         f"{result.get('content', [{}])[0].get('text', '')[:200]}") from None
+
+
+def is_fleet_machine(host, machines):
+    """True if `host` names a fleet machine: its name, `<name>.<tailnet>.ts.net`, or its address (as remote.h)."""
+    host = host.lower().rstrip(".")
+    for name, address in machines:
+        name = name.lower().rstrip(".")
+        if host in (name, address.lower().rstrip(".")) or re.fullmatch(re.escape(name) + r"\.[^.]+\.ts\.net", host):
+            return True
+    return False
+
+
+def this_machine(host):
+    """True if ssh to `host` reaches this machine: the name ssh connects to is this machine's, or resolves to a
+    loopback, unspecified or link-local address, or to an address this machine holds (it can bind it)."""
+    try:
+        shown = subprocess.run(["/usr/bin/ssh", "-G", "--", host], capture_output=True, text=True, timeout=15,
+                               stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError(f"ssh could not read its settings for {host}.") from None
+    target = next((line.split(None, 1)[1].strip() for line in shown.splitlines() if line.startswith("hostname ")),
+                  host).lower().rstrip(".")
+    own = socket.gethostname().lower().rstrip(".").split(".")[0]
+    if {host.lower().rstrip("."), target} & {"localhost", own, own + ".local"}:
+        return True
+    try:
+        addresses = socket.getaddrinfo(target, 22, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for family, _, _, _, address in addresses:
+        ip = ipaddress.ip_address(address[0].split("%")[0])
+        ip = ip.ipv4_mapped or ip if ip.version == 6 else ip
+        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+            return True
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.bind((address[0], 0))
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine):
+    """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
+    a fleet machine in `machines` and never this machine (`local`). A copy goes through `cwd`, the call's own folder,
+    so scp never names a path in the AI's home."""
     action, host = arguments.get("action"), arguments.get("host")
     if not isinstance(host, str) or not HOST.fullmatch(host):
         raise ValueError("Name a fleet machine by its ssh name.")
+    if not is_fleet_machine(host, machines):
+        raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
+    if local(host):
+        raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
     options = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
     if action == "run":
         command = arguments.get("command")
@@ -436,8 +505,15 @@ async def run(argv, cwd, timeout=600):
     return proc.returncode, bytes(output), truncated
 
 
-async def call(name, arguments, *, ai, home, runner=run):
-    """One tool call: the result for the AI, and one line in the server log."""
+async def ssh_checked(arguments, home, cwd, registry):
+    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
+    machines = await asyncio.to_thread(fleet_machines, registry)
+    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine)
+
+
+async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_checked):
+    """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
+    fleet's machine list is read through (registry_tool)."""
     arguments = arguments if isinstance(arguments, dict) else {}
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
         try:
@@ -448,7 +524,7 @@ async def call(name, arguments, *, ai, home, runner=run):
             else:
                 if not home:
                     raise ValueError("This conversation has no home for ssh copies.")
-                argv, finish = ssh_argv(arguments, home, cwd)
+                argv, finish = await ssh(arguments, home, cwd, registry)
                 target, command = arguments["host"], (arguments.get("command") or arguments.get("action"))[:300]
         except (ValueError, OSError) as error:
             log(ai, name, "-", "-", f"refused: {error}")

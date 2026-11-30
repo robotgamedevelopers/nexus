@@ -539,7 +539,7 @@ class Turn:
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
-            broker = ({"ai": ai_name(self), "home": self.cwd}
+            broker = ({"ai": ai_name(self), "home": self.cwd, "registry": vault}
                       if self.harness == "codex" or project else None)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
