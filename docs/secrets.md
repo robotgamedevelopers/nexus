@@ -713,6 +713,11 @@ What it costs:
   the person's private keys in `~/.ssh` (a deny-read rule beside the accounts'). Its cost: the AI cannot ssh, or use git
   over ssh, with the person's keys at all, only with keys of its own. A limited AI (below) has exactly that: it
   reads nothing in `~/.ssh`. An unlimited one keeps the route open.
+- *Every OS: the server's environment.* nexus-server's environment reaches every driver. The Claude driver gives a
+  walled AI's commands none of its credentials: every name that looks like a token, secret, password, passphrase, API,
+  access or private key or credential, every `AWS_` name and the ssh agent's socket (`env.ts` `isCredentialVariable`;
+  the names removed are logged, never the values). Deny-leaning, and by name: a credential under a name that does not
+  look like one still passes. The RPC drivers' harnesses are not covered here.
 - *Every OS: descriptor 3 is Claude's to close* (layer 1). A substituted Claude executable that ignores it leaves the
   token on a descriptor its tools inherit.
 - *Every OS: the hook is text-based* and can be spelled around (layers 1 to 5 hold without it against the routes the
