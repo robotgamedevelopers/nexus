@@ -154,7 +154,7 @@ const applyVerb = "wall-apply"
 // command. The child applies the wall and execs. A malformed invocation stays one line
 // and does not get a WALL line; a cwd refusal does, so a silent open network is visible.
 func launch(args []string, stderr io.Writer, env []string, wait bool) int {
-	w, pass, bad := parseAndBuild(args)
+	w, pass, bad := parseAndBuild(args, env)
 	bad = append(bad, missingEnv(env, pass)...)
 	if w != nil {
 		bad = append(bad, cwdRefusal(w)...)
@@ -170,7 +170,8 @@ func launch(args []string, stderr io.Writer, env []string, wait bool) int {
 	if !wait {
 		return report(stderr, "", execWall(w, kept))
 	}
-	return supervise(args, kept, stderr)
+	// The child builds the wall again from the same flags and outer wall, and passes only `kept` on to the command.
+	return supervise(args, append(kept, outerEnv(env)...), stderr)
 }
 
 // cwdRefusal resolves the working directory and refuses one outside the wall.
@@ -240,8 +241,9 @@ func report(stderr io.Writer, verb string, bad []refusal) int {
 
 // parseAndBuild parses and checks the flags, and reports every problem in both at
 // once: a bad path is named beside a missing --.
-func parseAndBuild(args []string) (*wall, []string, []refusal) {
+func parseAndBuild(args, env []string) (*wall, []string, []refusal) {
 	s, bad := parseArgs(args)
+	s.outer = outerWallOf(env)
 	if len(bad) == 1 && bad[0].reason == "bad_value" {
 		return nil, nil, bad // a swallowed value: nothing else is reported
 	}

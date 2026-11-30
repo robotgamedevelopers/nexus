@@ -173,6 +173,8 @@ jobs:
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           # The nova-tools commands' helper (tools/nova): its unit tests, a fake runner for every command.
           (cd tools/nova && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
+          # The packaged sandbox (tools/sandbox): its unit tests, Linux's own among them; no wall is applied.
+          (cd tools/sandbox && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           for helper in roadmap cairn reserve; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .)
           done
