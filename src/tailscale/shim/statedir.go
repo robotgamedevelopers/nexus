@@ -77,8 +77,12 @@ const controlName = "nexus-tailscale.control"
 const stateName = "tailscaled.state"
 
 // checkControl refuses a start whose control server (lifecycle.ControlURL's form) is not the one dir recorded, and
-// records it in a directory that has no record yet (owner-only). dir is held.
-func checkControl(dir, control string) error {
+// records it in a directory that has no record yet (owner-only), before the node first starts there and writes its
+// state. The record is whole or absent, and on disk before the start goes on (writeRecord): a crash or a power loss
+// while it is written must never leave a directory whose state outlives an empty record, which every later start
+// refuses. writing runs once the new record's file is written and before it takes the record's name (a test seam).
+// dir is held.
+func checkControl(dir, control string, writing func()) error {
 	recordPath := filepath.Join(dir, controlName)
 	recorded := ""
 	text, err := os.ReadFile(recordPath)
@@ -102,19 +106,45 @@ func checkControl(dir, control string) error {
 	if write == "" {
 		return nil
 	}
-	f, err := os.OpenFile(recordPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("cannot write %s: %v; the state directory must be writable by this user", recordPath, err)
+	return writeRecord(dir, recordPath, write+"\n", writing)
+}
+
+// writeRecord makes path hold text, durably: written to a file of its own beside it (a new one, never one a link
+// names; one left by an earlier crash is removed first), synced, renamed onto path, and the directory synced, so
+// path is either absent or whole, after a crash or a power loss too.
+func writeRecord(dir, path, text string, writing func()) error {
+	temp := path + ".new"
+	if err := os.Remove(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot remove %s, left by an earlier start: %v", temp, err)
 	}
-	if err := ownerOnlyFile(f); err != nil {
+	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("cannot write %s: %v; the state directory must be writable by this user", temp, err)
+	}
+	fail := func(err error) error {
 		f.Close()
+		os.Remove(temp)
 		return err
 	}
-	if _, err := f.WriteString(write + "\n"); err != nil {
-		f.Close()
-		return fmt.Errorf("cannot write %s: %v", recordPath, err)
+	if err := ownerOnlyFile(f); err != nil {
+		return fail(err)
 	}
-	return f.Close()
+	if _, err := f.WriteString(text); err != nil {
+		return fail(fmt.Errorf("cannot write %s: %v", temp, err))
+	}
+	if err := f.Sync(); err != nil {
+		return fail(fmt.Errorf("cannot write %s to disk: %v", temp, err))
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(temp)
+		return fmt.Errorf("cannot write %s: %v", temp, err)
+	}
+	writing()
+	if err := os.Rename(temp, path); err != nil {
+		os.Remove(temp)
+		return fmt.Errorf("cannot rename %s to %s: %v", temp, path, err)
+	}
+	return syncDir(dir)
 }
 
 // prepare holds dir for owner (hold: refused while a node uses it), then opens its log file for appending,

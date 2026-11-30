@@ -373,7 +373,7 @@ func startNode(name string, p startParams, plain string, errOut *C.char, errSize
 			held.release()
 		}
 	}()
-	if err := checkControl(stateDir, control); err != nil {
+	if err := checkControl(stateDir, control, func() { testPanic(name + " writing the control record") }); err != nil {
 		failf(errOut, errSize, name, "%v", err)
 		return 0
 	}

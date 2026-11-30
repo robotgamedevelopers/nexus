@@ -54,3 +54,8 @@ func ownerOnlyACL(dir string) error {
 func ownerOnlyFile(*os.File) error {
 	return nil
 }
+
+// syncDir has nothing to do on Windows: NTFS journals a rename, and a directory cannot be opened to sync it.
+func syncDir(string) error {
+	return nil
+}

@@ -44,3 +44,16 @@ func ownerOnlyFile(f *os.File) error {
 	}
 	return nil
 }
+
+// syncDir writes dir's entries to disk: a file just renamed into it stays there after a power loss.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("cannot open the state directory %s to sync it: %v", dir, err)
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("cannot sync the state directory %s to disk: %v", dir, err)
+	}
+	return nil
+}
