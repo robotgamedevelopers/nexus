@@ -645,15 +645,22 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
             "`nexus-server config reload` (docs/accounts.md); this session and its queued prompts are kept."), {}}};
     }
     Supervisor& sup = pending(id, r, now);
-    auto submitted = sup.prompt(prompt, now);
+    // Into the turn that runs when its driver takes a message there (its hello named steer): the person, or another
+    // AI over the bus, reaches the AI at its next tool boundary instead of after the whole turn (models/Steering.tla
+    // Steer; models/TurnStop.tla Deliver). Otherwise, or when the turn cannot take it, it waits as the next prompt.
+    const bool into = sup.phase() == Phase::Working && sup.driverSteers();
+    auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now);
     if (busRefusal) {
-        // Supervisor::prompt emits its admission first, before any effects of starting or advancing the turn.
-        // A refused bus message stays in its inbox. An admitted one has its attributed entry written by the hub.
-        if (submitted.effects.empty() || submitted.effects.front().what != Effect::What::Prompt) {
+        // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
+        // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted
+        // one has its attributed entry written by the hub.
+        const auto admitted = std::find_if(submitted.effects.begin(), submitted.effects.end(),
+            [](const Effect& e) { return e.what == Effect::What::Prompt; });
+        if (admitted == submitted.effects.end()) {
             *busRefusal = submitted.effects.empty() ? "The driver could not admit the message." : submitted.effects.front().text;
             return {};
         }
-        submitted.effects.erase(submitted.effects.begin());
+        submitted.effects.erase(admitted);
     }
     append(pendingOut_, std::move(submitted));
     return changes(pendingOut_, sup);
