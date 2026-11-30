@@ -1211,6 +1211,21 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why) 
             log(id, "driver " + std::to_string(t.proc->pid) + " adopted from the build swapped from");
         }
     }
+    // Each held to this image's configuration: a turn running weaker than its AI's limit now, or for an AI taken out
+    // of ais.json, is stopped as a reload would stop it (Supervisor::adopted).
+    const Millis now = options_.clock();
+    for (auto& [id, t] : slots_) {
+        Output out = t.sup.adopted(now);
+        if (out == Output{}) {
+            continue;
+        }
+        log(id, "the adopted turn runs under a weaker limit than this build's configuration, or for an AI no "
+            "longer in ais.json: it is stopped");
+        if (!run(id, std::move(out), now, false)) {
+            *why = "the store failed while session " + std::to_string(id) + "'s adopted turn was stopped";
+            return false;
+        }
+    }
     return true;
 }
 

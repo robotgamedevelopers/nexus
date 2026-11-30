@@ -466,6 +466,11 @@ public:
     // queue and no command or effect is made (Handover.tla PromptOnce, NothingAsPerson, SwapKeepsWork). The next
     // event goes on from here as it would have in the image before.
     static Supervisor adopt(Config config, Snapshot snapshot);
+    // Once adopted, held to the configuration this image read: a turn open on a driver weaker than the session's
+    // limit or admin mark now (setLimited, setAdmin), or for an AI no longer in ais.json (setPresent), is stopped
+    // through the person's stop, as a reload's change would stop it; anything else is left exactly as it was
+    // (nothing written, nothing advanced). Supervisor.tla NeverWeaker, RemoveAI.
+    Output adopted(Millis now);
 
 private:
     Supervisor() = default;

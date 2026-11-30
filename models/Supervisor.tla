@@ -584,6 +584,9 @@ SignIn ==
 \* stopped at once, as the person's stop does, with a notice; the driver is then ended once no turn is open (Retire's
 \* OtherLimit) and the next starts limited. Loosened, the open turn finishes as it started. It counts as a change.
 \* LimitChanges (defined with the messages) says whether an instance takes it.
+\* A swap's adoption takes this same step when the image swapped to reads another limit than the image before held
+\* (docs/builds.md "The swap"; Supervisor::adopted after Supervisor::adopt): the code before held the adopted turn
+\* to nothing, and it ran on weaker (witness WSupAdoptKeepsWeaker).
 SetLimitWith(Sl(_, _), v) ==
     /\ LimitChanges
     /\ v # s.lim
@@ -613,6 +616,8 @@ Removed(x) ==
     CASE Working(x)              -> StopOpen(x)
       [] x.phase = "starting"    -> [QuietEnd(x) EXCEPT !.retiring = TRUE]
       [] OTHER                   -> x
+\* A swap's adoption where the image swapped to finds the AI no longer in ais.json takes this same stop
+\* (Supervisor::adopted).
 RemoveAIWith(Rm(_)) == RemoveAIA(Rm, Advance)
 RemoveAI == RemoveAIWith(Removed)
 

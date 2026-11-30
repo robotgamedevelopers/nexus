@@ -222,6 +222,18 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     return sup;
 }
 
+Output Supervisor::adopted(Millis now) {
+    if (phase_ != Phase::Working || (config_.present && !weaker())) {
+        return Output{};
+    }
+    if (!config_.present) {
+        stopOpen(now);
+    } else {
+        stopWeaker(now);
+    }
+    return finish();
+}
+
 Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now) {
     config_.command = std::move(command);
     config_.cwd = std::move(cwd);

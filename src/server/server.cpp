@@ -661,6 +661,12 @@ bool Server::restoreAll(std::string* why) {
     if (opened && !config_->moved().empty()) {
         std::fprintf(stderr, "nexus-server: config: %s\n", config_->moved().c_str());
     }
+    if (!opened && adopting_) {
+        // A swap is taken only with an AIs list to hold the adopted work to (Supervisor::adopted): with none, the
+        // image goes back to the build it came from, which holds one, and drains.
+        *why = "the config did not open (" + configWhy + "), so this build holds no AIs list to hold the adopted work to";
+        return false;
+    }
     if (!opened) {
         std::fprintf(stderr, "nexus-server: config: %s; the server holds no accounts and no AIs list, so no "
             "AI's driver starts and no prompt is sent; queued prompts are kept\n", configWhy.c_str());
@@ -698,6 +704,11 @@ bool Server::restoreAll(std::string* why) {
     } else if (!config_->committed(&registry, &report)) {
         for (const std::string& l : report) {
             std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str());
+        }
+        if (adopting_) {
+            *why = "the committed accounts and AIs do not read in this build, so it holds no AIs list to hold the "
+                "adopted work to";
+            return false;
         }
         std::fprintf(stderr, "nexus-server: config: the committed accounts and AIs do not read, so the server "
             "holds none until `nexus-server config reload` applies good ones; until then no AI's driver starts "
