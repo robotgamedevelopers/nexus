@@ -15,7 +15,7 @@ export const kSubscription: AccountInfo = { subscriptionType: 'Claude Ultra', ap
 export class FakeHarness implements Harness {
     readonly start: HarnessStart;
     account: AccountInfo | Error = kSubscription;
-    /** What the driver called, in order: `interrupt`, `model <m>`, `effort <e>`, `close`. */
+    /** What the driver called, in order: `interrupt`, `model <m>`, `effort <e>`, `stopTask <id>`, `close`. */
     readonly calls: string[] = [];
     readonly prompts: string[] = [];
     /** Each prompt's content as pushed: its text, or its blocks (text and images). */
@@ -100,6 +100,15 @@ export class FakeHarness implements Harness {
         }
         this.onInterrupt();
         return Promise.resolve(undefined);
+    }
+
+    /** Claude stops a task: `onStopTask` may write its notification, as Claude does (status stopped). */
+    onStopTask: (taskId: string) => void = () => undefined;
+
+    stopTask(taskId: string): Promise<void> {
+        this.calls.push(`stopTask ${taskId}`);
+        this.onStopTask(taskId);
+        return Promise.resolve();
     }
 
     setModel(model?: string): Promise<void> {
