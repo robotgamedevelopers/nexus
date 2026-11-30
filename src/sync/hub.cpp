@@ -1502,6 +1502,9 @@ void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned per
     const auto* row = accounts_ ? accounts_->account(account) : nullptr;
     if (!row || row->billing != accounts::Billing::Subscription || percent > INT32_MAX) return;
     auto& windows = quota_[account];
+    // Window 0 is the "reached its limit" mark a usage-limit stop leaves (Drivers). Any later reading under 100% of a
+    // real window means the account is usable again (a reset), so the mark goes; otherwise it showed "0% left" forever.
+    if (minutes != 0 && percent < 100) windows.erase({0u, std::string{}});
     const auto window = std::pair{minutes, model};
     if (windows.size() < 16 || windows.contains(window))
         windows[window] = {percent, goalClock_()};

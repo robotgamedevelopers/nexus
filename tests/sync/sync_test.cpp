@@ -1021,6 +1021,16 @@ void conversation_commands() {
     const auto& reply = store.find(2)->transcript.back()->text;
     CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.ends_with("\nUsing API Rate"));
     CHECK(store.find(2)->queue.empty() && reply.find("73% left") != std::string::npos && reply.find("claude") == std::string::npos);
+    // A usage-limit stop leaves a 100%-used mark (window 0) that, with credits on, shows "Using API Rate"; a later real
+    // reading of the account under 100% supersedes it (a reset), a reading still at 100% does not.
+    hub.setVerifiedQuota("three", 10, -1, -1, true);
+    hub.reportQuota("three", 0, 100);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
+    hub.reportQuota("three", 10080, 100);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
+    hub.reportQuota("three", 10080, 0);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
+    CHECK(store.find(1)->transcript.back()->text.find("Using API Rate") == std::string::npos);
     hub.setVerifiedQuota("one", 50, -1, 27, true);
     CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
     CHECK(store.find(2)->transcript.back()->text.find("Using API Rate") == std::string::npos);
