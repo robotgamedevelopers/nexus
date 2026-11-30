@@ -29,6 +29,7 @@
 
 #include "frame_host.h"
 #include "model.h"
+#include "style.h"
 #include "test_link_port.h"
 #include "view.h"
 
@@ -61,6 +62,18 @@ struct FakeTerminals final : Terminals {
     void setTextScale(float) override {}
 };
 
+// A dashboard's page with no page: it records whether the window holds it (Board::hold) and what it is asked.
+struct FakeBoard final : Board {
+    bool held = false;
+    int reloads = 0;
+    bool show(PrLayoutNode, PrVec2, std::string*) override { return true; }
+    void hidden() override {}
+    void setTextScale(float) override {}
+    void home() override {}
+    void reload() override { ++reloads; }
+    void hold(bool h) override { held = h; }
+};
+
 // What the card looks like, as the layout has it: its text, font, size, colour and frame; and the card's own frame.
 struct Looks {
     bool shows = false;
@@ -88,6 +101,8 @@ struct Window {
     FrameHost host;
     test::FakeLink link;
     FakeTerminals terminals;
+    FakeBoard board;
+    int hides = 0;          // Escape's hide requests (View::hide)
     double time = 1000;
     PrVec2 extent{1376, 1032};
 
@@ -104,6 +119,8 @@ struct Window {
         view.look = &look;
         view.extent = extent;
         view.terminals = &terminals;
+        view.board = &board;
+        view.hide = [this] { ++hides; };
         host.model = &model;
         host.view = &view;
         host.ui = ui;
@@ -160,7 +177,9 @@ struct Window {
                 .box = {.overflow = PrKitOverflow_Clip, .place = {.width = prKitPercent(100),
                     .height = prKitPercent(100)}},
                 .background = PrKitBackground(PrKitBackground_App)});
-            w.host.buildAbove(w.kit, root, w.extent);
+            // At the root, as the macOS window builds it (main.cpp: FrameHost::build under the studio window's surface),
+            // so that a key with no focus (on the dashboard's tab, or under the card) reaches the window's claims.
+            w.host.build(w.kit, root);
         }, this);
     }
     // Frames for `seconds` of made-up time.
@@ -185,6 +204,103 @@ struct Window {
             if (found != kPrLayoutNodeNone) return found;
         }
         return kPrLayoutNodeNone;
+    }
+    // Input as the app hands it on (main.cpp): to the host first, then, unless the host took it, to the tree. True:
+    // the host took it.
+    bool input(PrAppEvent e) {
+        e.time = time;
+        const bool taken = host.event(e);
+        if (!taken) prUiPushEvent(ui, kPrUiViewportMain, &e);
+        return taken;
+    }
+    // A key pressed and let go, with its text if it types any, then a frame. True: the host took every event of it.
+    bool key(PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0, const char* text = nullptr) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = modifiers;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        bool taken = input(e);
+        if (text != nullptr) {
+            PrAppEvent t{};
+            t.kind = PrAppEventKind_Text;
+            t.modifiers = modifiers;
+            t.input.text = PrStringView{text, std::strlen(text)};
+            taken = input(t) && taken;
+        }
+        e.kind = PrAppEventKind_KeyUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
+    bool type(const char* text) {
+        bool taken = true;
+        for (const char* c = text; *c != 0; ++c) {
+            const char one[2] = {*c, 0};
+            taken = key(PrAppKey(*c), 0, 0, one) && taken;
+        }
+        return taken;
+    }
+    bool enter(PrAppModifierFlags modifiers = 0) { return key(PrAppKey_Enter, PrAppKeyCode_Enter, modifiers); }
+    bool command(char letter, PrAppKeyCode code) { return key(PrAppKey(letter), code, style::kCommand); }
+    bool commandDigit(int digit) {
+        return key(PrAppKey('0' + digit), digit == 0 ? PrAppKeyCode_Digit0 : PrAppKeyCode(PrAppKeyCode_Digit1 + digit - 1),
+            style::kCommand);
+    }
+    // A press and its lift at `at`, `clicks` the press's count (2: a double-click's second press). True: the host took
+    // both.
+    bool click(PrVec2 at, std::uint32_t clicks = 1) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_PointerDown;
+        e.pointer.position = at;
+        e.pointer.primary = true;
+        e.pointer.clicks = clicks;
+        bool taken = input(e);
+        frame();
+        e.kind = PrAppEventKind_PointerUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
+    bool scroll(PrVec2 at, float dy) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Scroll;
+        e.scroll.position = at;
+        e.scroll.delta = PrVec2{0, dy};
+        e.scroll.unit = PrAppScrollUnit_Pixel;
+        const bool taken = input(e);
+        frame();
+        return taken;
+    }
+    bool paste(const char* text) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Paste;
+        e.input.text = PrStringView{text, std::strlen(text)};
+        const bool taken = input(e);
+        frame();
+        return taken;
+    }
+    PrVec2 centre(PrLayoutNode node) const {
+        const PrRect b = bounds(node);
+        return PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+    }
+    const Tab& ai() const { return model.tab(tabOf(TabKind::AI)); }
+    bool promptFocused() const { return view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt; }
+    // The prompt's caret (view.cpp promptCaret): the element it places absolutely in the prompt's box.
+    bool caretDrawn() const {
+        if (view.promptBox == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, view.promptBox)) return false;
+        for (PrLayoutNode n = prLayoutNodeFirstChild(tree, view.promptBox); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(tree, n)) {
+            const auto record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, n));
+            if (prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]).position == PrLayoutPosition_Absolute)
+                return true;
+        }
+        return false;
+    }
+    // Lost, and the card up.
+    void disconnect() {
+        lose();
+        frames(1.1);
     }
     bool shows() const {
         return view.disconnectedCard != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.disconnectedCard);
@@ -407,6 +523,215 @@ void aFailureThatIsNoRefusalShowsNoCard() {
     CHECK(shown == 0);
 }
 
+// The card is modal within its tab (Glenn, 2026-11-30: "'Disconnected' was up and I pressed enter. It pushed my current
+// prompt text ot teh output window.", "It shouldn't do that. Disconnected popup should be *MODAL*"; view.h
+// disconnectedHolds). The tests below drive the window as the app does (Window::input: the host, then the tree).
+
+// The bug he hit: Enter, Command-Enter and Shift-Enter under the card leave the prompt's text exactly as it was, and
+// nothing is sent, queued, held or shown. Plant: drop the host's gate (FrameHost::event disconnectedPasses) and the
+// view's hold (page: pickerInput under the card).
+void enterUnderTheCardSendsNothing() {
+    Window w;
+    w.type("my prompt");
+    CHECK(w.ai().draft == "my prompt");
+    w.disconnect();
+    CHECK(w.shows());
+    const auto sent = w.link.sent.size();
+    const auto entries = w.ai().transcript.size();
+    CHECK(w.enter());
+    CHECK(w.enter(style::kCommand));
+    CHECK(w.enter(PrAppModifierFlag_Shift));
+    w.frames(0.5);
+    if (w.ai().draft != "my prompt") std::fprintf(stderr, "  draft after Enter: \"%s\"\n", w.ai().draft.c_str());
+    CHECK(w.ai().draft == "my prompt");
+    CHECK(w.ai().held.empty() && w.ai().queue.empty());
+    CHECK(w.ai().transcript.size() == entries);
+    CHECK(w.link.sent.size() == sent);
+    CHECK(w.view.outgoing.empty());
+    CHECK(w.shows());
+}
+
+// Nothing else reaches the held tab: typing, a paste, a click and a double-click on the transcript (no quote), a click
+// in the prompt, a scroll, and every other chord (Command-H, Command-=, Command-V, Command-F). The host takes each.
+// Plant: let the host pass text and pointers (the gate's default true).
+void nothingElseReachesTheHeldTab() {
+    Window w;
+    w.type("kept");
+    w.disconnect();
+    const bool hide = w.view.hideMode;
+    const int steps = w.view.askedTextSteps;
+    const PrVec2 transcript = w.centre(w.view.transcript);
+    const PrVec2 prompt = w.centre(w.view.promptBox);
+    int passed = 0;
+    passed += !w.type("xyz");
+    passed += !w.paste("pasted");
+    passed += !w.click(transcript);
+    passed += !w.click(transcript, 2);
+    passed += !w.click(prompt);
+    passed += !w.scroll(transcript, -200);
+    passed += !w.command('H', PrAppKeyCode_KeyH);
+    passed += !w.command('=', PrAppKeyCode_Equal);
+    passed += !w.command('V', PrAppKeyCode_KeyV);
+    passed += !w.command('F', PrAppKeyCode_KeyF);
+    passed += !w.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    w.frames(0.2);
+    if (passed) std::fprintf(stderr, "  %d inputs passed the card\n", passed);
+    CHECK(passed == 0);
+    CHECK(w.ai().draft == "kept");
+    CHECK(w.view.hideMode == hide && w.view.askedTextSteps == steps && !w.view.find.open);
+    CHECK(!w.promptFocused());
+    CHECK(w.shows());
+}
+
+// What still works under the card, and nothing else: Escape hides the overlay (and does not take the card down);
+// Command-digit and a click on the strip choose another tab; Command-T opens a terminal and Command-W closes it;
+// Command-Escape goes on to its stop. Plant: let the gate take every key, or every pointer.
+void theStripAndItsKeysStillWork() {
+    Window w;
+    w.type("kept");
+    w.disconnect();
+    const std::size_t ai = w.tabOf(TabKind::AI), dashboard = w.tabOf(TabKind::Dashboard);
+    CHECK(dashboard < w.model.tab_count());
+    CHECK(!w.key(PrAppKey_Escape, PrAppKeyCode_Escape));
+    CHECK(w.hides == 1);
+    CHECK(w.shows());
+    CHECK(!w.commandDigit(int(dashboard) + 1));
+    CHECK(w.model.active() == dashboard);
+    CHECK(!w.commandDigit(int(ai) + 1));
+    CHECK(w.model.active() == ai);
+    if (dashboard < w.view.tabNodes.size()) {
+        CHECK(!w.click(w.centre(w.view.tabNodes[dashboard])));
+        CHECK(w.model.active() == dashboard);
+        CHECK(!w.click(w.centre(w.view.tabNodes[ai])));
+        CHECK(w.model.active() == ai);
+    }
+    CHECK(!w.command('T', PrAppKeyCode_KeyT));
+    CHECK(w.model.tab(w.model.active()).kind == TabKind::Terminal && w.terminals.running.size() == 1);
+    CHECK(!w.command('W', PrAppKeyCode_KeyW));
+    CHECK(w.terminals.running.empty() && w.model.tab(w.model.active()).kind != TabKind::Terminal);
+    w.model.select_tab(w.tabOf(TabKind::AI));
+    w.frame();
+    CHECK(!w.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand));
+    CHECK(w.ai().draft == "kept");
+}
+
+// The prompt's caret is not drawn and does not pulse under the card (the prompt has no focus), on every frame for two
+// seconds; it is back with the focus the frame after the link is heard. Plant: keep the prompt's focus under the card.
+void noCaretUnderTheCard() {
+    Window w;
+    w.type("kept");
+    w.frames(0.2);
+    CHECK(w.promptFocused() && w.caretDrawn());
+    w.disconnect();
+    int focused = 0, carets = 0;
+    for (int i = 0; i < 240; ++i) {
+        w.frame();
+        focused += w.promptFocused();
+        carets += w.caretDrawn();
+    }
+    if (focused || carets) std::fprintf(stderr, "  under the card: %d frames focused, %d with a caret\n", focused, carets);
+    CHECK(focused == 0 && carets == 0);
+    w.publish();
+    w.frames(0.05);
+    CHECK(w.promptFocused() && w.caretDrawn());
+}
+
+// A dashboard under the card takes no press, scroll or key (Command-R among them) and holds the page it drew
+// (Board::hold) until the link is heard. Plant: never hold the board, or pass its events.
+void theDashboardHoldsUnderTheCard() {
+    Window w;
+    w.model.select_tab(w.tabOf(TabKind::Dashboard));
+    w.frames(0.1);
+    CHECK(!w.board.held);
+    w.disconnect();
+    CHECK(w.shows() && w.board.held);
+    const PrVec2 middle{w.extent.x / 2, w.extent.y * 0.75f};
+    int passed = 0;
+    passed += !w.click(middle);
+    passed += !w.scroll(middle, 300);
+    passed += !w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    passed += !w.key(PrAppKey(' '), PrAppKeyCode_Space, 0, " ");
+    passed += !w.command('R', PrAppKeyCode_KeyR);
+    CHECK(passed == 0);
+    CHECK(w.board.reloads == 0 && w.board.held);
+    w.publish();
+    w.frame();
+    CHECK(!w.board.held && !w.shows());
+}
+
+// A terminal's tab is never held: under the card elsewhere, what is typed on it passes the host as ever, and its
+// Escape is the terminal's. Plant: hold every tab.
+void aTerminalIsNeverHeld() {
+    Window w;
+    w.disconnect();
+    CHECK(!w.command('T', PrAppKeyCode_KeyT));
+    CHECK(w.model.tab(w.model.active()).kind == TabKind::Terminal);
+    CHECK(!disconnectedHolds(w.view));
+    CHECK(!w.type("ls"));
+    CHECK(!w.key(PrAppKey_Escape, PrAppKeyCode_Escape));
+    CHECK(w.hides == 0);
+    CHECK(!w.shows());
+}
+
+// The link back: the card goes, the prompt has its text and the focus, typing goes on where it was, and Enter acts
+// as it always does (the draft leaves the prompt). Plant: leave the hold on (pickerInput) after the card.
+void heardAgainEverythingWorks() {
+    Window w;
+    w.type("draft");
+    w.disconnect();
+    w.type("lost");
+    w.publish();
+    w.frames(0.05);
+    CHECK(!w.shows() && !disconnectedHolds(w.view));
+    CHECK(w.ai().draft == "draft");
+    CHECK(w.promptFocused());
+    CHECK(!w.type(" more"));
+    CHECK(w.ai().draft == "draft more");
+    const auto sent = w.link.sent.size();
+    CHECK(!w.enter());
+    w.frames(0.05);
+    CHECK(w.ai().draft.empty());
+    CHECK(w.ai().held == "draft more" || w.link.sent.size() > sent);
+}
+
+// No flicker and no jump going into Disconnected and out of it: the prompt's box, its text and the transcript stand
+// still on every frame, the prompt's text never changes, and the card comes once and goes once. Plant: drop the prompt
+// while held (promptGone), or build it disabled at another size.
+void goingInAndOutDrawsStillFrames() {
+    Window w;
+    w.type("steady text");
+    w.frames(0.2);
+    struct Shot {
+        PrRect box, text, transcript;
+        bool operator==(const Shot& o) const {
+            return std::memcmp(&box, &o.box, sizeof box) == 0 && std::memcmp(&text, &o.text, sizeof text) == 0 &&
+                   std::memcmp(&transcript, &o.transcript, sizeof transcript) == 0;
+        }
+    };
+    const auto shot = [&] {
+        return Shot{w.bounds(w.view.promptBox), w.bounds(w.textIn(w.view.prompt)), w.bounds(w.view.transcript)};
+    };
+    const Shot first = shot();
+    int moved = 0, changes = 0, texts = 0;
+    bool last = w.shows();
+    const auto step = [&] {
+        w.frame();
+        moved += !(shot() == first);
+        changes += w.shows() != last;
+        last = w.shows();
+        texts += w.ai().draft != "steady text";
+    };
+    for (int i = 0; i < 60; ++i) step();
+    w.lose();
+    for (int i = 0; i < 360; ++i) step();
+    w.publish();
+    for (int i = 0; i < 120; ++i) step();
+    if (moved || changes != 2 || texts)
+        std::fprintf(stderr, "  in and out: %d frames moved, %d card changes, %d with other text\n", moved, changes, texts);
+    CHECK(moved == 0 && changes == 2 && texts == 0);
+    CHECK(first.box.bottom > first.box.top && first.transcript.bottom > first.transcript.top);
+}
+
 } // namespace
 
 int main() {
@@ -419,6 +744,14 @@ int main() {
     neverHeardShowsNoCard();
     aRefusalShowsItsLineCentred();
     aFailureThatIsNoRefusalShowsNoCard();
+    enterUnderTheCardSendsNothing();
+    nothingElseReachesTheHeldTab();
+    theStripAndItsKeysStillWork();
+    noCaretUnderTheCard();
+    theDashboardHoldsUnderTheCard();
+    aTerminalIsNeverHeld();
+    heardAgainEverythingWorks();
+    goingInAndOutDrawsStillFrames();
     if (failures) {
         std::fprintf(stderr, "disconnected window tests: %d failure(s)\n", failures);
         return 1;

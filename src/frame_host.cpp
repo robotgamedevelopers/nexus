@@ -1903,6 +1903,41 @@ void FrameHost::watchTap(const PrAppEvent& e) {
     }
 }
 
+bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
+    switch (e.kind) {
+    case PrAppEventKind_KeyDown:
+    case PrAppEventKind_KeyUp: {
+        const auto modifiers = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
+        if (modifiers == 0 && e.keyboard.key == PrAppKey_Escape) return true;     // hides the overlay, as ever
+        for (const auto& binding : view->windowApp.shortcuts) {
+            if (binding.key != e.keyboard.key || binding.modifiers != modifiers) continue;
+            switch (binding.command) {
+            case WindowCommand::SelectTab:          // Command-1 to Command-0, and the keys that step along the strip
+            case WindowCommand::OpenTerminal:       // Command-T
+            case WindowCommand::CloseTerminal:      // Command-W
+            case WindowCommand::CloseTab:
+            case WindowCommand::Stop:               // Command-Escape: a stop always goes (AGENTS.md, locked)
+                return true;
+            default:
+                return false;
+            }
+        }
+        return false;
+    }
+    // The tab strip takes its presses (choosing a tab, dragging one) and the moves and lift of a press begun there.
+    case PrAppEventKind_PointerDown:
+        stripPress_ = e.pointer.position.y < view->headerHeight;
+        return stripPress_;
+    case PrAppEventKind_PointerUp:
+    case PrAppEventKind_PointerCancel:
+        return std::exchange(stripPress_, false);
+    case PrAppEventKind_PointerMove:
+        return stripPress_ || e.pointer.position.y < view->headerHeight;
+    default:
+        return false;
+    }
+}
+
 bool FrameHost::event(const PrAppEvent& e) {
     HitchScope scope(hitch, Phase::Input);
     if (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerDown)
@@ -1910,6 +1945,10 @@ bool FrameHost::event(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
+    // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
+    // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.
+    if (disconnectedHolds(*view) && isInputEvent(e)) return !disconnectedPasses(e);
     // A modal owns all input, including mouse presses over transcript text underneath it.
     // Let Prax route it before the transcript selection, composer, board or terminal can consume anything.
     auto& menu = view->accounts;

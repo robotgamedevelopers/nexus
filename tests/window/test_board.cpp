@@ -959,6 +959,29 @@ void reloadFetchesTheNewBuildAndHoldsTheOldPage() {
     CHECK(h.board->handedOver() > held && h.board->problem().empty());
 }
 
+// Under the "Disconnected" card the dashboard holds the page it drew (Glenn, 2026-11-30: "It should not update, just
+// hold and render what it has..."; view.h disconnectedHolds, Board::hold): the page's thread goes on and paints a change,
+// but the pane keeps the paint it showed; once the link is heard the latest shows. Plant: drop held_ from showPage.
+void heldUnderTheCardKeepsThePage() {
+    Harness h;
+    h.frames(10);
+    CHECK(h.board->settled());
+    const PrDrawList* before = h.board->shownPaint();
+    CHECK(before != nullptr);
+    h.view.disconnected = true;
+    h.frame();
+    const auto handed = h.board->handedOver();
+    h.dom([&](PrDomDocument* d) {
+        prDomNodeSetTextContent(prDomElementAsNode(Harness::byId(d, "n")), PrStringView{"changed under the card", 22});
+    });
+    h.frames(10);
+    CHECK(h.board->handedOver() > handed);              // the page painted the change
+    CHECK(h.board->shownPaint() == before);             // and the pane still shows what it drew
+    h.view.disconnected = false;
+    h.frame();
+    CHECK(h.board->shownPaint() != nullptr && h.board->shownPaint() != before);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -974,6 +997,7 @@ int main(int argc, char** argv) {
     loadsPollsAndFormats();
     backgroundUpdatesAndOptOut();
     preparationRendersWithoutNetwork();
+    heldUnderTheCardKeepsThePage();
     aNewBuildReloadsWithThePrelude();
     reloadFetchesTheNewBuildAndHoldsTheOldPage();
     anUnreachableBoardSaysWhyAndRecovers();

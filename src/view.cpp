@@ -5409,6 +5409,14 @@ struct Builder {
             view.selection.clear();
             pickerInput = true;
         }
+        // The "Disconnected" card holds its tab (disconnectedHolds): the prompt is built as it was, its text kept, but
+        // takes nothing, sends nothing and has no focus, so no caret is drawn; nothing stays selected.
+        if (disconnectedHolds(view)) {
+            view.selection.clear();
+            pickerInput = true;
+            if (view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt) prUiSetFocus(ui, kPrLayoutNodeNone);
+        }
+        if (view.board) view.board->hold(disconnectedHolds(view));
         if (view.windowApp.surface.items && !asking) window = element(window, Part::AIPanels);
         for (const auto panel : panels) {
             switch (panel) {

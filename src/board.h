@@ -122,6 +122,9 @@ public:
     void prepare(PrVec2 extent) override;
     void cancelPreparation() override;
     bool prepared() override;
+    void hold(bool held) override { held_ = held; }
+    // For tests: the paint the pane embeds now (null for none).
+    const PrDrawList* shownPaint() const { return showing_; }
 
     // For tests and the screenshot: true once the document has loaded and its first answers have painted, with nothing
     // due now (as of the last step of the page's thread); the line show() gives while there is no page.
@@ -214,6 +217,7 @@ private:
     bool loadFailedShown_ = false;          // the last show() gave no page for a failed load
     std::string said_;                      // the line show() gave last, or empty if it showed the page
     PrDrawList* showing_ = nullptr;         // the list the pane embeds, one reference held here
+    bool held_ = false;                     // Board::hold: the pane keeps showing_ and asks for no frame
     double windowTime_ = 0;
     PrAppDisplay windowDisplay_ = prAppDisplayDefault();
     PrRect pane_{};                         // the page's rectangle in the window, px, at the last layout

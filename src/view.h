@@ -124,6 +124,9 @@ struct Board {
     virtual void prepare(PrVec2) { home(); }
     virtual void cancelPreparation() {}
     virtual bool prepared() { return true; }
+    // While held (the "Disconnected" card over the tab, disconnectedHolds), show() draws the page it drew last and asks
+    // for no frame: the page does not change under the card. Released, the latest page shows again.
+    virtual void hold(bool) {}
 };
 
 // The request a secret dialog shows (docs/secrets.md): never a value.
@@ -590,6 +593,18 @@ struct View {
     std::optional<LockScreen> lockScreen;
     std::function<void()> unlock;
 };
+
+// The "Disconnected" card is modal within its tab (Glenn, 2026-11-30: "Disconnected popup should be *MODAL*", "Modal
+// within the current tab. I can still switch to other tabs, cmd-t, cmd-w", "ESC", "cmd-~", "but nothing else really."):
+// true while the card (or a refusal's, in its place) stands over the tab that shows, a dashboard's or an AI's. Then
+// nothing typed, pasted, clicked or scrolled reaches that tab (FrameHost::event lets through only the tab strip, the
+// keys that choose a tab, Command-T, Command-W, Command-Escape and Escape); its prompt has no focus and no caret, keeps
+// its text and sends nothing; and its dashboard holds the page it drew (Board::hold). A terminal's tab is never held.
+inline bool disconnectedHolds(const View& view) {
+    if ((!view.disconnected && view.refusal.empty()) || view.model == nullptr || view.model->tab_count() == 0)
+        return false;
+    return sync::disconnectCovers(view.model->tab(view.model->active()).kind);
+}
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a
