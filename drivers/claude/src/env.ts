@@ -47,3 +47,28 @@ export function scrub(env: Readonly<Record<string, string | undefined>>): { env:
 export function harnessEnv(scrubbed: Readonly<Record<string, string>>, account: Account): Record<string, string> {
     return { ...scrubbed, CLAUDE_CONFIG_DIR: account.configDir };
 }
+
+/**
+ * Whether `name` looks like a credential of the person's or the machine's: a token, secret, password, passphrase, API
+ * or access key, private key or credential of any service (GH_TOKEN, AWS_SECRET_ACCESS_KEY, HCLOUD_TOKEN and the
+ * like), or the ssh agent's socket. nexus-server's environment reaches every driver; a walled AI's commands get none
+ * of these (the admin, unwalled, keeps them all). Deny-leaning: a name that only looks like one goes too.
+ */
+export function isCredentialVariable(name: string): boolean {
+    return /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL/i.test(name)
+        || /^AWS_/.test(name) || name === 'SSH_AUTH_SOCK';
+}
+
+/** `env` without the credential variables (isCredentialVariable), and the names it removed (never their values). */
+export function withoutCredentials(env: Readonly<Record<string, string>>): { env: Record<string, string>; removed: string[] } {
+    const kept: Record<string, string> = {};
+    const removed: string[] = [];
+    for (const [name, value] of Object.entries(env)) {
+        if (isCredentialVariable(name)) {
+            removed.push(name);
+        } else {
+            kept[name] = value;
+        }
+    }
+    return { env: kept, removed: removed.sort() };
+}

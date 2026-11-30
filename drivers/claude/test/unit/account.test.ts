@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import {
     accountsDir, isAccount, kAccountsUnderHome, openConfigDir, readAccount, type Account, type AccountRefusal,
 } from '../../src/account.js';
-import { harnessEnv, scrub } from '../../src/env.js';
+import { harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
 import { prepare } from '../../src/run.js';
 
 const home = mkdtempSync(join(process.cwd(), '.account-test-'));
@@ -251,4 +251,19 @@ void test('Claude gets the account\'s directory, none it inherited, and its toke
     const harness = harnessEnv(env, account);
     assert.deepEqual(harness, { PATH: '/bin', HOME: '/h', CLAUDE_CONFIG_DIR: '/h/.nexus/server/harness/claude/main' });
     assert.ok(!Object.values(harness).includes('own'), 'the token is in Claude\'s environment');
+});
+
+// nexus-server's environment reaches every driver. A walled AI's commands get none of the credentials in it: what it
+// needs reaches it through the server's tools.
+void test('a walled AI\'s commands get no credential from the server\'s environment, and keep the rest', () => {
+    for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'HCLOUD_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'AWS_PROFILE', 'OPENAI_API_KEY',
+        'NPM_TOKEN', 'DB_PASSWORD', 'SIGNING_PASSPHRASE', 'GOOGLE_APPLICATION_CREDENTIALS', 'SSH_AUTH_SOCK', 'my_secret',
+        'DEPLOY_PRIVATE_KEY', 'NOVA_SECRETS_STORE']) {
+        assert.ok(isCredentialVariable(name), name);
+    }
+    const kept = withoutCredentials({ PATH: '/usr/bin', HOME: '/h', LANG: 'C', TMPDIR: '/t', GOPATH: '/g', GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false', NEXUS_BUS_AI: 'a', GH_TOKEN: 'x', HCLOUD_TOKEN: 'y' });
+    assert.deepEqual(kept.removed, ['GH_TOKEN', 'HCLOUD_TOKEN']);
+    assert.deepEqual(Object.keys(kept.env).sort(), ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GOPATH', 'HOME',
+        'LANG', 'NEXUS_BUS_AI', 'PATH', 'TMPDIR']);
 });
