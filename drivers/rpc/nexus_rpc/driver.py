@@ -220,6 +220,7 @@ class Turn:
         self.resources = None
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
+        self.results = {}       # sub-agents' results gathered between turns, for the next turn (backends.codex_idle)
 
     def renew(self, prompt, number, wake):
         """The next Nexus turn on the host this one kept."""

@@ -456,7 +456,22 @@ async def codex(rpc, turn):
     ):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
+    turn.sid = sid
+    turn.agents = CodexAgents(sid)
+    await codex_prompt(rpc, turn)
+
+
+async def codex_prompt(rpc, turn):
+    """One Nexus turn on a Codex app server that is up. Codex begins no turn of its own when sub-agents end
+    (fixtures/codex-0.167.2-subagent-after-turn.json), and its model sees their results only through wait_agent, so
+    the results codex_idle gathered go to the AI in full ahead of the prompt; a wake's turn has them alone."""
+    sid, agents = turn.sid, turn.agents
     prompt, images = with_images(turn, True)
+    results, turn.results = turn.results, {}
+    if results:
+        given = "\n\n".join(f"Sub-agent {path} finished. Its result:\n{text_}" for path, text_ in results.items())
+        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n" + given[:65536]
+                  + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
     if turn.effort:
@@ -464,7 +479,6 @@ async def codex(rpc, turn):
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
-    agents = CodexAgents(sid)
     failure_notice = None
     while True:
         method, params = await rpc.event()
@@ -489,6 +503,32 @@ async def codex(rpc, turn):
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
             return
+
+
+async def codex_idle(rpc, turn):
+    """The app server between turns while sub-agents or programs outlive the last turn (driver.Turn.idle): reads it,
+    counting each one's end, and gathers each sub-agent's result from its own thread's turn/completed (its
+    agentMessage items: Codex puts no text in the parent's subAgentActivity completed). Once none runs and there are
+    results, returns the wake's prompt; the results themselves go to the AI with the next turn (codex_prompt)."""
+    sid, agents = turn.sid, turn.agents
+    paths = {}
+    while True:
+        method, params = await rpc.event()
+        if method == "account/rateLimits/updated":
+            codex_quota(turn, params.get("rateLimits"))
+            continue
+        codex_programs(turn, agents, method, params)
+        turn.child_agents(agents.update(method, params))
+        thread, item = params.get("threadId"), params.get("item")
+        if isinstance(item, dict) and item.get("type") == "subAgentActivity" and isinstance(item.get("agentThreadId"), str):
+            paths[item["agentThreadId"]] = item.get("agentPath") or item["agentThreadId"]
+        completed = params.get("turn") if method == "turn/completed" else None
+        if isinstance(completed, dict) and isinstance(thread, str) and thread != sid and thread in agents.family:
+            said = [i.get("text") for i in completed.get("items") or [] if isinstance(i, dict)
+                    and i.get("type") == "agentMessage" and isinstance(i.get("text"), str)]
+            turn.results[paths.get(thread, thread)] = "\n".join(said) or f"no result text (status {completed.get('status')})"
+        if turn.children == 0 and turn.results:
+            return woke([f"{path}: {result}" for path, result in turn.results.items()])
 
 
 async def acp_efforts(rpc, sid, configs):
@@ -872,5 +912,5 @@ def woke(results):
 BACKENDS = {"codex": codex, "antigravity": acp, "grok": acp, "muse": muse}
 # The harnesses whose host outlives a turn while its sub-agents run (driver.Turn.run): the next turn on it, and
 # what it does between turns.
-PROMPTS = {"muse": muse_prompt, "grok": acp_prompt}
-IDLE = {"muse": muse_idle, "grok": grok_idle}
+PROMPTS = {"muse": muse_prompt, "grok": acp_prompt, "codex": codex_prompt}
+IDLE = {"muse": muse_idle, "grok": grok_idle, "codex": codex_idle}
