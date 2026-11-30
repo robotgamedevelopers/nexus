@@ -785,9 +785,11 @@ HandoverEnds == \A a \in Procs : (pc[a] # "idle") ~> (pc[a] = "idle")
 \* with its target or its previous build serving: the start the launch agent makes is never blocked by the command
 \* waiting on it (2026-11-28, the studio: `did not answer SERVING within 30000 ms ... rollback ... failed`). A command
 \* killed or cut by a crash ends without failing; `handover resume` or the supervisor then finishes it
-\* (AlwaysRecoversToServing).
+\* (AlwaysRecoversToServing). A person's `nexus-server stop` (PersonStop) of the build that served is theirs, not a
+\* failed start: the command then reports nothing serving, and the property holds by `stopMark = "person"`.
 StartServes ==
-    \A a \in Actors : (pc[a] = "start" /\ (rtgt[a] \notin Broken \/ rprev[a] # 0)) ~> (pc[a] = "idle" /\ ~failed[a])
+    \A a \in Actors : (pc[a] = "start" /\ (rtgt[a] \notin Broken \/ rprev[a] # 0))
+                        ~> (pc[a] = "idle" /\ (~failed[a] \/ stopMark = "person"))
 
 \* After any handover outcome (every command idle), some build is serving or the launch agent's supervisor is restarting
 \* one: it is running, or what it polls for holds (SupWants). The one exception is the person's own `nexus-server stop`
