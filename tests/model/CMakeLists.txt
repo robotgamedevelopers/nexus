@@ -136,6 +136,20 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(find_walk PRIVATE nexus_window_logic)
     target_compile_options(find_walk PRIVATE ${warnings})
 
+    # The UI voice's session (src/ui_audio_session.h), for UiAudioTrace.tla.
+    add_executable(ui_audio_walk ui_audio_walk.cpp)
+    target_link_libraries(ui_audio_walk PRIVATE nexus_ui_audio_session)
+    target_compile_options(ui_audio_walk PRIVATE ${warnings})
+    add_dependencies(model_checks ui_audio_walk)
+
+    # /restart's handshake (src/client_restart.h), for ClientRestartTrace.tla: with the window's logic.
+    if(NEXUS_WINDOW_LOGIC)
+        add_executable(client_restart_walk client_restart_walk.cpp)
+        target_link_libraries(client_restart_walk PRIVATE nexus_window_logic)
+        target_compile_options(client_restart_walk PRIVATE ${warnings})
+        add_dependencies(model_checks client_restart_walk)
+    endif()
+
 endif()
 
 add_test(NAME model_unit COMMAND model_test)
@@ -606,6 +620,17 @@ endif()
 # which holds an output that died with a tone in hand for ever, rejected (NoLatch).
 tlc_test(tlc_ui_audio_spec UiAudio UiAudio.cfg pass)
 tlc_test(tlc_ui_audio_witness_no_watchdog UiAudio witnesses/WUiAudioNoWatchdog.cfg liveness)
+# Its code traces (ui_audio_walk: the session, the walk playing the worker, the output and the device), each a
+# behaviour of UiAudio.tla; and a worker that forgets the cue a lost output never took, and one that lets a burst go
+# with its tone playing, rejected (no step of the spec reaches the code's next state: a deadlock).
+foreach(seed 1 2 3)
+    tlc_test(tlc_ui_audio_trace_seed_${seed} UiAudioTrace UiAudioTrace.cfg pass SIMPLEWALK ui_audio_walk
+             DATA UiAudioTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault untaken busy)
+    tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
+             SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass)
 # Its reversed witnesses.
@@ -749,6 +774,20 @@ tlc_test(tlc_client_restart_witness_exits_early WClientRestartExitsEarly WClient
 tlc_test(tlc_client_restart_witness_reclaims_live WClientRestartReclaimsLive WClientRestartReclaimsLive.cfg invariant
          PROPERTY OneWriter)
 tlc_test(tlc_client_restart_witness_no_deadline WClientRestartNoDeadline WClientRestartNoDeadline.cfg liveness)
+# Its code traces (client_restart_walk: ClientRestart, the walk playing the ports, the new window and the clock), each a
+# behaviour of ClientRestart.tla; and an ended port that does not wait for the stopped window (the lock taken back from
+# one still running), and a poll port that reads a closed socket as "R" (the old window ends for a dead new one),
+# rejected (a deadlock).
+if(NEXUS_WINDOW_LOGIC)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_client_restart_trace_seed_${seed} ClientRestartTrace ClientRestartTrace.cfg pass
+                 SIMPLEWALK client_restart_walk DATA ClientRestartTraceData SEED ${seed} STEPS 400)
+    endforeach()
+    foreach(fault ended ready)
+        tlc_test(tlc_client_restart_trace_faulty_${fault}_rejected ClientRestartTrace ClientRestartTrace.cfg deadlock
+                 SIMPLEWALK client_restart_walk DATA ClientRestartTraceData SEED 1 STEPS 400 FAULTY ${fault})
+    endforeach()
+endif()
 
 # Foreground-group synchronization between the background poll thread and the frame thread (src/terminal_watch.h,
 # TerminalWatch.tla): the whole bounded state space with temporal liveness, a witness per property, code traces, and

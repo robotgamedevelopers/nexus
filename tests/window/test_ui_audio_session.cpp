@@ -198,6 +198,23 @@ void quietNeverLatches() {
     CHECK(r.out.played == 2);
 }
 
+// A cue asked for after /loud, while the worker destroys the output quiet let go (it holds no lock then), opens the
+// next output: quiet drops only what waited while it was on (models/UiAudio.tla, Closed; the walk found it).
+void aCueAfterLoudSurvivesTheQuietClose() {
+    Rig r;
+    r.s.request(1);
+    r.step();
+    r.s.setQuiet(true);
+    const auto why = r.s.check(r.out.renders, r.out.busy(), false, r.ms);
+    CHECK(why == Check::Quiet);
+    r.s.setQuiet(false);
+    r.s.request(2);
+    r.s.closed(why, 0);
+    CHECK(!r.s.open() && r.s.waiting() && r.s.wantsOpen());
+    r.run(2);
+    CHECK(r.out.played == 2);
+}
+
 // A refusal streak, then a loss, then a refusal: each change is told once, in order.
 void notesAreOnePerChange() {
     Rig r;
@@ -228,6 +245,7 @@ int main() {
     aDeadOutputDoesNotSpin();
     silenceWithNothingInHandDrains();
     quietNeverLatches();
+    aCueAfterLoudSurvivesTheQuietClose();
     notesAreOnePerChange();
     if (failures) {
         std::fprintf(stderr, "%d failed\n", failures);

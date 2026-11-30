@@ -4,17 +4,27 @@
 (* worker of nexus::UiAudio (src/ui_audio.cpp) that runs it.               *)
 (*                                                                         *)
 (* A cue waits (`queued`) until the worker opens an output for it. The     *)
-(* output is opened afresh per burst on the default device, which may      *)
-(* refuse to start (`device` "refuses": Core Audio out of wired memory,    *)
-(* 2026-11-29), start and never render ("stops"), or work ("ok"). An open  *)
-(* output that renders (`alive`) takes the cue handed to it (`inHand`) and *)
-(* plays it (`playing`); it may die under the worker mid-burst (its device *)
-(* gone, a sleep, coreaudiod restarted). The worker lets the output go     *)
-(* when the burst has drained, when the voice turns quiet, and, with       *)
-(* Watchdog, when it has work in hand and no render comes (the session's   *)
-(* kUiAudioStallMs, abstracted: an alive output always renders in time).   *)
-(* The cue a lost output never took goes to the next output, at most       *)
-(* Replays times in a row, then it is dropped.                             *)
+(* worker sees the cue (`phase` "opening"), lets the lock go while it      *)
+(* opens the output, and takes the lock again to say how it went: the      *)
+(* person may ask for cues or turn quiet on or off meanwhile. The output   *)
+(* is opened afresh per burst on the default device, which may refuse to   *)
+(* start (`device` "refuses": Core Audio out of wired memory, 2026-11-29), *)
+(* start and never render ("stops"), or work ("ok"). An open output that   *)
+(* renders (`alive`) takes the cue handed to it (`inHand`) and plays it    *)
+(* (`playing`); it may die under the worker mid-burst (its device gone, a  *)
+(* sleep, coreaudiod restarted). Every render is counted, and `unheard` is *)
+(* a render the worker has not looked at yet; a look that hears one starts *)
+(* the replays afresh.                                                     *)
+(*                                                                         *)
+(* The worker looks at the open output and lets it go (`phase` "closing", *)
+(* `why`) when the burst has drained, when the voice turns quiet, and,     *)
+(* with Watchdog, when it has work in hand and no render comes (the        *)
+(* session's kUiAudioStallMs, abstracted: an alive output always renders   *)
+(* in time). The look takes back the cue the output never took             *)
+(* (`untaken`); the worker then lets the lock go to destroy the output,    *)
+(* and takes it again to say it is closed: the person may act meanwhile.   *)
+(* A lost output's cue goes to the next output, at most Replays times      *)
+(* without a render heard, then it is dropped.                             *)
 (*                                                                         *)
 (* `last` is a ghost: what became of the newest cue the person asked for.  *)
 (* The environment (requests, device changes and deaths, quiet toggles) is *)
@@ -24,6 +34,9 @@
 (* NoLatch is the bug this replaces: without the watchdog (Watchdog =      *)
 (* FALSE, WUiAudioNoWatchdog.cfg) an output that dies with a tone in hand  *)
 (* is held for ever, and every cue after it goes to a dead device.         *)
+(*                                                                         *)
+(* The code's walk (tests/model/ui_audio_walk.cpp) is checked against     *)
+(* this spec by UiAudioTrace.tla.                                          *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -34,22 +47,27 @@ CONSTANTS
     Replays,    \* kUiAudioReplays
     Watchdog    \* the stall check (FALSE: the code before it)
 
-VARIABLES phase, queued, inHand, playing, alive, quiet, device, replays, last, requests, faults, toggles
+VARIABLES phase, why, queued, inHand, untaken, playing, alive, unheard, quiet, device, replays, last, requests, faults,
+          toggles
 
-vars == <<phase, queued, inHand, playing, alive, quiet, device, replays, last, requests, faults, toggles>>
+vars == <<phase, why, queued, inHand, untaken, playing, alive, unheard, quiet, device, replays, last, requests, faults,
+          toggles>>
 
 Devices == {"ok", "refuses", "stops"}
 
 TypeOK ==
-    /\ phase \in {"closed", "open"}
-    /\ queued \in BOOLEAN /\ inHand \in BOOLEAN /\ playing \in BOOLEAN /\ alive \in BOOLEAN /\ quiet \in BOOLEAN
+    /\ phase \in {"closed", "opening", "open", "closing"}
+    /\ why \in {"none", "drained", "quiet", "lost"}
+    /\ queued \in BOOLEAN /\ inHand \in BOOLEAN /\ untaken \in BOOLEAN /\ playing \in BOOLEAN /\ alive \in BOOLEAN
+    /\ unheard \in BOOLEAN /\ quiet \in BOOLEAN
     /\ device \in Devices
     /\ replays \in 0 .. Replays
     /\ last \in {"none", "waiting", "played", "dropped"}
     /\ requests \in 0 .. Requests /\ faults \in 0 .. Faults /\ toggles \in 0 .. Toggles
 
 Init ==
-    /\ phase = "closed" /\ queued = FALSE /\ inHand = FALSE /\ playing = FALSE /\ alive = FALSE /\ quiet = FALSE
+    /\ phase = "closed" /\ why = "none" /\ queued = FALSE /\ inHand = FALSE /\ untaken = FALSE /\ playing = FALSE
+    /\ alive = FALSE /\ unheard = FALSE /\ quiet = FALSE
     /\ device \in Devices /\ replays = 0 /\ last = "none"
     /\ requests = Requests /\ faults = Faults /\ toggles = Toggles
 
@@ -59,7 +77,7 @@ Request ==
     /\ IF quiet
        THEN UNCHANGED <<queued, last>>
        ELSE queued' = TRUE /\ last' = "waiting"
-    /\ UNCHANGED <<phase, inHand, playing, alive, quiet, device, replays, faults, toggles>>
+    /\ UNCHANGED <<phase, why, inHand, untaken, playing, alive, unheard, quiet, device, replays, faults, toggles>>
 
 \* /quiet or /loud (UiAudioSession::setQuiet): quiet drops what waits.
 Toggle ==
@@ -68,80 +86,119 @@ Toggle ==
     /\ IF ~quiet
        THEN queued' = FALSE /\ last' = IF queued THEN "dropped" ELSE last
        ELSE UNCHANGED <<queued, last>>
-    /\ UNCHANGED <<phase, inHand, playing, alive, device, replays, requests, faults>>
+    /\ UNCHANGED <<phase, why, inHand, untaken, playing, alive, unheard, device, replays, requests, faults>>
 
 \* The default device changes, or comes back, or stops working, between bursts or during one.
 DeviceChange ==
     /\ faults > 0 /\ faults' = faults - 1
     /\ device' \in Devices \ {device}
-    /\ UNCHANGED <<phase, queued, inHand, playing, alive, quiet, replays, last, requests, toggles>>
+    /\ UNCHANGED <<phase, why, queued, inHand, untaken, playing, alive, unheard, quiet, replays, last, requests, toggles>>
 
 \* The open output dies under the worker: its device gone, a sleep, the audio service restarted.
 Die ==
     /\ faults > 0 /\ faults' = faults - 1
     /\ phase = "open" /\ alive
     /\ alive' = FALSE
-    /\ UNCHANGED <<phase, queued, inHand, playing, quiet, device, replays, last, requests, toggles>>
+    /\ UNCHANGED <<phase, why, queued, inHand, untaken, playing, unheard, quiet, device, replays, last, requests,
+                   toggles>>
 
-\* The worker opens an output for a waiting cue (UiAudioSession::wantsOpen, opened). A refusal drops the cue.
-Open ==
+\* The worker sees a cue waiting (UiAudioSession::wantsOpen) and lets the lock go to open an output for it.
+Want ==
     /\ phase = "closed" /\ queued /\ ~quiet
+    /\ phase' = "opening"
+    /\ UNCHANGED <<why, queued, inHand, untaken, playing, alive, unheard, quiet, device, replays, last, requests, faults,
+                   toggles>>
+
+\* It says how the opening went (opened): a refusal drops what waits; an output that started renders or not.
+Opened ==
+    /\ phase = "opening"
     /\ IF device = "refuses"
-       THEN /\ queued' = FALSE /\ replays' = 0 /\ last' = "dropped"
-            /\ UNCHANGED <<phase, alive>>
-       ELSE /\ phase' = "open" /\ alive' = (device = "ok")
+       THEN /\ phase' = "closed" /\ queued' = FALSE /\ replays' = 0 /\ last' = IF queued THEN "dropped" ELSE last
+            /\ UNCHANGED <<alive, unheard>>
+       ELSE /\ phase' = "open" /\ alive' = (device = "ok") /\ unheard' = FALSE
             /\ UNCHANGED <<queued, replays, last>>
-    /\ UNCHANGED <<inHand, playing, quiet, device, requests, faults, toggles>>
+    /\ UNCHANGED <<why, inHand, untaken, playing, quiet, device, requests, faults, toggles>>
 
 \* The worker hands the waiting cue to the open output (take): the newest replaces one not yet taken.
 Take ==
     /\ phase = "open" /\ queued /\ ~quiet
     /\ queued' = FALSE /\ inHand' = TRUE
-    /\ UNCHANGED <<phase, playing, alive, quiet, device, replays, last, requests, faults, toggles>>
+    /\ UNCHANGED <<phase, why, untaken, playing, alive, unheard, quiet, device, replays, last, requests, faults,
+                   toggles>>
 
-\* The output's render takes the cue in hand once the tone before it has ended, and plays it.
+\* A render with no tone to start or end: an idle output, or a tone going on.
+Render ==
+    /\ phase = "open" /\ alive /\ ~unheard /\ (playing \/ ~inHand)
+    /\ unheard' = TRUE
+    /\ UNCHANGED <<phase, why, queued, inHand, untaken, playing, alive, quiet, device, replays, last, requests, faults,
+                   toggles>>
+
+\* The render that takes the cue in hand once the tone before it has ended, and plays it.
 StartTone ==
     /\ phase = "open" /\ alive /\ inHand /\ ~playing
-    /\ inHand' = FALSE /\ playing' = TRUE /\ replays' = 0
+    /\ inHand' = FALSE /\ playing' = TRUE /\ unheard' = TRUE
     /\ last' = IF last = "waiting" /\ ~queued THEN "played" ELSE last
-    /\ UNCHANGED <<phase, queued, alive, quiet, device, requests, faults, toggles>>
+    /\ UNCHANGED <<phase, why, queued, untaken, alive, quiet, device, replays, requests, faults, toggles>>
 
+\* The render that ends the tone.
 EndTone ==
     /\ phase = "open" /\ alive /\ playing
-    /\ playing' = FALSE
-    /\ UNCHANGED <<phase, queued, inHand, alive, quiet, device, replays, last, requests, faults, toggles>>
+    /\ playing' = FALSE /\ unheard' = TRUE
+    /\ UNCHANGED <<phase, why, queued, inHand, untaken, alive, quiet, device, replays, last, requests, faults, toggles>>
 
-Close ==
-    /\ phase' = "closed" /\ inHand' = FALSE /\ playing' = FALSE /\ alive' = FALSE
+\* A look that hears renders and keeps the output (check, Keep): the replays start afresh.
+Hear ==
+    /\ phase = "open" /\ unheard /\ ~quiet
+    /\ unheard' = FALSE /\ replays' = 0
+    /\ UNCHANGED <<phase, why, queued, inHand, untaken, playing, alive, quiet, device, last, requests, faults, toggles>>
 
-\* The burst has drained: nothing in hand, nothing playing, nothing waiting (check, Drained).
-Drain ==
-    /\ phase = "open" /\ ~inHand /\ ~playing /\ ~queued
-    /\ Close
-    /\ UNCHANGED <<queued, quiet, device, replays, last, requests, faults, toggles>>
+\* A look that lets the output go, for `reason`: what it held is taken back (the cue it never took is `untaken`) and
+\* the output is destroyed with the lock let go.
+LetGo(reason) ==
+    /\ phase' = "closing" /\ why' = reason
+    /\ untaken' = inHand /\ inHand' = FALSE /\ playing' = FALSE /\ alive' = FALSE /\ unheard' = FALSE
+    /\ UNCHANGED <<queued, quiet, device, last, requests, faults, toggles>>
 
-\* Quiet lets the output go (check, Quiet); what it held is not played.
-QuietClose ==
+\* The burst has drained: the wait ran out with nothing in hand, nothing playing, nothing waiting (check, Drained). The
+\* look hears what renders came.
+LookDrained ==
+    /\ phase = "open" /\ ~inHand /\ ~playing /\ ~queued /\ ~quiet
+    /\ LetGo("drained")
+    /\ replays' = IF unheard THEN 0 ELSE replays
+
+\* Quiet lets the output go (check, Quiet), before the look hears anything.
+LookQuiet ==
     /\ phase = "open" /\ quiet
-    /\ Close
-    /\ last' = IF inHand /\ last = "waiting" THEN "dropped" ELSE last
-    /\ UNCHANGED <<queued, quiet, device, replays, requests, faults, toggles>>
+    /\ LetGo("quiet")
+    /\ UNCHANGED replays
 
-\* No render with work in hand (check, Lost): the output is let go, and the newest cue not yet played (one waiting, else
-\* the one it never took) goes to the next output, at most Replays times without a render, then is dropped; nothing goes
-\* if the voice has turned quiet since the look (the worker lets the lock go to destroy the output) (closed).
-Lost ==
+\* No render heard with work in hand (check, Lost).
+LookLost ==
     /\ Watchdog
-    /\ phase = "open" /\ ~alive /\ (inHand \/ playing \/ queued)
-    /\ Close
-    /\ IF (queued \/ inHand) /\ ~quiet /\ replays < Replays
-       THEN queued' = TRUE /\ replays' = replays + 1 /\ UNCHANGED last
-       ELSE /\ queued' = FALSE /\ replays' = 0
-            /\ last' = IF (queued \/ inHand) /\ last = "waiting" THEN "dropped" ELSE last
-    /\ UNCHANGED <<quiet, device, requests, faults, toggles>>
+    /\ phase = "open" /\ ~alive /\ ~unheard /\ ~quiet /\ (inHand \/ playing \/ queued)
+    /\ LetGo("lost")
+    /\ UNCHANGED replays
 
-Worker == Open \/ Take \/ Drain \/ QuietClose \/ Lost
-Output == StartTone \/ EndTone
+\* The worker takes the lock again and says the output is closed (closed). A drained output and a quiet one leave what
+\* waits now (asked for since the look) to open again; what a quiet one held is not played. A lost output's newest cue
+\* not yet played (one waiting, else the one it never took) goes to the next output, at most Replays times without a
+\* render heard, then is dropped; nothing goes if the voice has turned quiet since the look.
+Closed ==
+    /\ phase = "closing"
+    /\ phase' = "closed" /\ why' = "none" /\ untaken' = FALSE
+    /\ CASE why = "lost" ->
+              IF (queued \/ untaken) /\ ~quiet /\ replays < Replays
+              THEN queued' = TRUE /\ replays' = replays + 1 /\ UNCHANGED last
+              ELSE /\ queued' = FALSE /\ replays' = 0
+                   /\ last' = IF (queued \/ untaken) /\ last = "waiting" THEN "dropped" ELSE last
+         [] why = "quiet" ->
+              /\ last' = IF untaken /\ ~queued /\ last = "waiting" THEN "dropped" ELSE last
+              /\ UNCHANGED <<queued, replays>>
+         [] OTHER -> UNCHANGED <<queued, replays, last>>
+    /\ UNCHANGED <<inHand, playing, alive, unheard, quiet, device, requests, faults, toggles>>
+
+Worker == Want \/ Opened \/ Take \/ Hear \/ LookDrained \/ LookQuiet \/ LookLost \/ Closed
+Output == Render \/ StartTone \/ EndTone
 Environment == Request \/ Toggle \/ DeviceChange \/ Die
 
 \* Every input given: the machine may rest.
@@ -149,11 +206,16 @@ Rest == requests = 0 /\ faults = 0 /\ toggles = 0 /\ UNCHANGED vars
 
 Next == Worker \/ Output \/ Environment \/ Rest
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(Worker) /\ WF_vars(Output)
+\* Each of the worker's steps is fair on its own, and the output's tones: an output that renders for ever does not keep
+\* the worker from looking (it looks every 150 ms), nor a tone from ending.
+Spec == Init /\ [][Next]_vars
+    /\ WF_vars(Want) /\ WF_vars(Opened) /\ WF_vars(Take) /\ WF_vars(Hear) /\ WF_vars(LookDrained)
+    /\ WF_vars(LookQuiet) /\ WF_vars(LookLost) /\ WF_vars(Closed) /\ WF_vars(StartTone) /\ WF_vars(EndTone)
 
 ---------------------------------------------------------------------------
-\* Nothing is in hand or playing on a closed output; nothing waits while quiet.
-Shut == phase = "closed" => ~inHand /\ ~playing /\ ~alive
+\* Nothing is in hand, playing or rendering on an output not open; nothing waits while quiet.
+Shut == phase # "open" => ~inHand /\ ~playing /\ ~alive /\ ~unheard
+TakenBackOnClose == untaken => phase = "closing"
 QuietHoldsNothing == quiet => ~queued
 \* A tone plays only on an output that renders.
 PlaysAlive == playing => alive \/ phase = "open"
