@@ -32,6 +32,7 @@ window_lock_unit                            pr       NEXUS_WINDOW        # the c
 window_functional_notch                    pr       NEXUS_WINDOW
 window_functional_ui_config                pr       NEXUS_WINDOW
 window_functional_goal                     pr       NEXUS_WINDOW
+window_functional_info_card                pr       NEXUS_WINDOW        # /info's notice draws as a compact card
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC
 frame_trace_rotation                      pr       NEXUS_WINDOW_LOGIC
 window_functional_foreground_priority      pr       NEXUS_WINDOW+APPLE

@@ -4752,6 +4752,69 @@ void compactWidthRepliesTakeTheWholeColumn() {
         std::fprintf(stderr, "reply %g of column %g -> %g of %g\n", text, column, fullText, fullColumn);
 }
 
+// /info's notice, as the shipped server policy words it (policy/rules/server/conversation.star) and the window draws it
+// in the shipped transcript style: a compact card. Each heading's first row sits right under it, the rows follow at one
+// even pitch (no list item's gap between them, whatever a row's inline code), and only the second heading stands
+// apart, by no more than the blank line between two paragraphs. Gaps in px, printed for the record.
+void infoCardIsCompact() {
+    nexus::policy::Host server("server");
+    const std::string command = "/info", ai = "alex", model = "m1";
+    nexus::policy::MessageState state{command, ai, model, 0, false, "high", "claude",
+        R"({"default":"m1","models":{"m1":["low","high"]}})"};
+    state.accountEmail = "alex@example.test";
+    state.loginState = "signed in";
+    state.aiInfo = R"({"pronouns":"he/him","repository":"https://github.com/example/alex",)"
+        R"("directories":["/home/alex/work","/home/alex/notes"]})";
+    nexus::policy::MessagePlan plan;
+    std::string why;
+    CHECK(nexus::policy::messagePlan(server, "", false, "send", state, plan, why));
+    CHECK(plan.notices.size() == 1);
+    if (plan.notices.size() != 1) {
+        std::fprintf(stderr, "/info planned %zu notices: %s\n", plan.notices.size(), why.c_str());
+        return;
+    }
+    Harness h({AIInfo{"alex", "m1"}});
+    nexus::policy::Host client("client");
+    nexus::WindowApplication stock;
+    stock.update(client, "ai", "", true, false, 0, 1, "info-card");
+    h.look.transcriptStyle = stock.transcriptStyle;
+    h.model.append(0, {EntryKind::Notice, plan.notices.front()});
+    h.frame(); h.frame();
+    const auto box = [&](const char* text) {
+        const auto leaf = h.findText(h.window(), text);
+        CHECK(leaf != kPrLayoutNodeNone);
+        if (leaf == kPrLayoutNodeNone) std::fprintf(stderr, "/info card: no text \"%s\" in:\n%s\n", text, plan.notices.front().c_str());
+        return leaf != kPrLayoutNodeNone ? h.bounds(leaf) : PrRect{};
+    };
+    const auto heading = box("Session info");
+    const std::vector<const char*> labels = {"AI:", "Pronouns:", "Harness:", "Account:", "Model:", "Effort:", "Repository:"};
+    std::vector<PrRect> rows;
+    for (const auto* label : labels) rows.push_back(box(label));
+    const auto second = box("Working directories");
+    const auto firstDirectory = box("/home/alex/work"), secondDirectory = box("/home/alex/notes");
+    const float line = h.look.ui.line_pitch;
+    const float headingGap = rows.front().top - heading.bottom;
+    float lowest = 1e9f, highest = 0;
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        const float pitch = rows[i].top - rows[i - 1].top;
+        lowest = std::min(lowest, pitch);
+        highest = std::max(highest, pitch);
+    }
+    const float rowGap = lowest - (rows.front().bottom - rows.front().top);
+    const float sectionGap = second.top - rows.back().bottom;
+    const float secondHeadingGap = firstDirectory.top - second.bottom;
+    const float directoryPitch = secondDirectory.top - firstDirectory.top;
+    std::fprintf(stderr, "/info card (line pitch %.2f px): heading gap %.2f, row pitch %.2f to %.2f (gap %.2f), "
+        "section gap %.2f, second heading gap %.2f, directory pitch %.2f\n",
+        line, headingGap, lowest, highest, rowGap, sectionGap, secondHeadingGap, directoryPitch);
+    CHECK(headingGap < line * 0.25f);
+    CHECK(secondHeadingGap < line * 0.25f);
+    CHECK(highest < line * 1.1f);
+    CHECK(highest - lowest < 1.0f);
+    CHECK(directoryPitch < line * 1.1f);
+    CHECK(sectionGap > line * 0.25f && sectionGap < line * 1.1f);
+}
+
 } // namespace
 
 // The test bundle in tests/policy/window.cmake returns one candidate appearance per active tab.
@@ -5020,6 +5083,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--clean-notices") { cleanNoticePresentation(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--info-card") { infoCardIsCompact(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--prompt-follow") { promptReturnsToLatest(); return failures ? 1 : 0; }
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--centered-accounts") {
         Harness h = withSprint(1);
