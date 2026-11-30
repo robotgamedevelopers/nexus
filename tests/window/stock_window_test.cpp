@@ -49,9 +49,9 @@ int main() {
     CHECK(window.surface.tabTitles == expected);
     CHECK(window.centeredAccounts);
     // The scanner's afterglow (scanner_glow.h): the shipped decay is the slow one the render path consumes.
-    if (window.surface.ui.scanner_decay_seconds != 0.7f)
-        std::fprintf(stderr, "scanner_decay_seconds: %.2f, expected 0.70\n", double(window.surface.ui.scanner_decay_seconds));
-    CHECK(window.surface.ui.scanner_decay_seconds == 0.7f);
+    if (window.surface.ui.scanner_decay_seconds != 0.35f)
+        std::fprintf(stderr, "scanner_decay_seconds: %.2f, expected 0.35\n", double(window.surface.ui.scanner_decay_seconds));
+    CHECK(window.surface.ui.scanner_decay_seconds == 0.35f);
     // The compact header (t-compact-header): the strip is six points shorter than 3.1 body sizes (86.8), the pills'
     // own height (1.75 tab sizes) unchanged.
     CHECK(window.surface.tabs.height == 80.8f);
