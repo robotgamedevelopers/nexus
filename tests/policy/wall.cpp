@@ -101,6 +101,27 @@ int main() {
         std::vector<std::string>{"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd",
         "/tmp", "/private/tmp"}, "a limited directory outside the wall is not made writable");
 
+    // No AI but the admin writes the admin's directories (ais.json "admin" runs with no sandbox): one on another
+    // volume, and one under the work root, which then becomes read only while each other AI's directory stays
+    // writable as its own entry.
+    const std::vector<std::string> admin = {"/Volumes/nova/ai/johnny", home + "/NexusWorkspaces/rowan"};
+    const ProcessWall other = adminKeptOut(wall, {"driver", "--cwd", emma}, admin, context.temp, home);
+    check(other.write == std::vector<std::string>{emma, "/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T",
+        "/private/var/folders/ab/cd", "/tmp", "/private/tmp"},
+        "another AI writes its own directory and the temporary ones, never the admin's or the root above it",
+        text(other.write));
+    for (const std::string& kept : {std::string("/Volumes/nova/ai/johnny"), home + "/NexusWorkspaces/rowan",
+             home + "/NexusWorkspaces/rowan/CLAUDE.md", home + "/NexusWorkspaces"}) {
+        check(!covers(other.write, kept), "another AI's write leaves out", kept);
+        check(covers(other.read, kept), "another AI still reads", kept);
+    }
+    check(adminKeptOut(wall, {"driver", "--cwd", "/Volumes/nova/ai/johnny", "--no-sandbox"}, admin, context.temp,
+        home).write == wall.write, "the admin's own driver keeps the whole wall");
+    check(adminKeptOut(limited, {"driver", "--cwd", emma, "--limit", "cwd"}, admin, context.temp, home).write ==
+        limited.write, "a limited driver's wall holds no admin directory to drop");
+    check(adminKeptOut(wall, {"driver", "--cwd", emma}, {home, "/", "/tmp/admin"}, context.temp, home).write ==
+        wall.write, "no admin directory is taken as the home directory or above it, and the temporary ones stay");
+
     // The floor, whatever a policy answers.
     std::vector<std::string> dropped;
     const auto kept = wallFloor({"/", "/Users", home, home + "/", home + "/.ssh", home + "/.ssh/keys", home + "/.nexus",

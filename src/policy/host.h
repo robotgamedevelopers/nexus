@@ -88,6 +88,14 @@ std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const 
 // `wall` grants every driver. Any other driver's wall is `wall` itself.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp);
+// The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
+// (`adminDirs`, ais.json "admin"): the admin runs with no sandbox, so what another AI wrote there (its standing
+// instructions, a repository's metadata) would run as the person. A write directory that is one of them or inside one
+// is dropped; one that holds one (the AIs' work root above them) becomes read only, the AIs' own directories in it
+// staying writable as their own entries. Not a temporary directory, the driver's own `--cwd`, or a directory that is
+// `home` or above it (no admin directory is taken as that wide). Readable as before.
+ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,
+    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home);
 // The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";

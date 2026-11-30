@@ -516,4 +516,28 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     return out;
 }
 
+ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,
+    const std::vector<std::string>& adminDirs, const std::vector<std::string>& temp, const std::string& home) {
+    std::string cwd;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "--no-sandbox") return wall;
+        if (argv[i] == "--cwd" && i + 1 < argv.size()) cwd = argv[i + 1];
+    }
+    std::vector<std::string> admin;
+    for (const auto& d : adminDirs)
+        if (plain(d) && !under(home, d) && d != cwd) admin.push_back(d);
+    if (admin.empty()) return wall;
+    ProcessWall out = wall;
+    out.write.clear();
+    for (const auto& w : wall.write) {
+        const bool isTemp = std::find(temp.begin(), temp.end(), w) != temp.end();
+        const bool touches = std::any_of(admin.begin(), admin.end(), [&](const std::string& a) {
+            return under(w, a) || under(a, w);
+        });
+        if (isTemp || w == cwd || !touches) out.write.push_back(w);
+        else if (std::find(out.read.begin(), out.read.end(), w) == out.read.end()) out.read.push_back(w);
+    }
+    return out;
+}
+
 } // namespace nexus::policy
