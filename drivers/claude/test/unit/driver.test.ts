@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import { test } from 'node:test';
 
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -104,6 +106,62 @@ void test('child agents: an ambient task, a late notification of an older run, a
     await settle();
     assert.equal(host.harnesses.length, 2);
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 0}]);
+});
+
+void test('wake: a turn Claude begins itself with a background agent\'s result wakes the AI and is the wake\'s turn', async () => {
+    // docs/driver-protocol.md, "Waking the AI". The agent outlives turn 1 (test/fixtures/claude-2.1.322-bg.jsonl);
+    // when it ends, Claude begins a turn of its own to give the AI the result, with no Nexus turn open.
+    const fixtures = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures');
+    const bg = readFileSync(join(fixtures, 'claude-2.1.322-bg.jsonl'), 'utf8').trim().split('\n')
+        .map((l) => JSON.parse(l) as SDKMessage);
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Start an agent in the background.' }));
+    await settle();
+    host.harness.emit(bg[0]!, bg[1]!, ...streamedText(S, 'm1', ['Started.']), result(S));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'text', 'text-end', 'done']);
+    host.harness.emit(...bg.slice(2), init(S), ...streamedText(S, 'm2', ['The agent is done.']), result(S));
+    await settle();
+    // One wake, and nothing of Claude's turn until the server opens the wake's turn.
+    const prompt = '1 sub-agent finished:\n- wait a while: done';
+    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt }]);
+    driver.feed(line({ kind: 'send', turn: 2, prompt, wake: true }));
+    await settle();
+    assert.deepEqual(host.take(), [
+        { kind: 'text', turn: 2, delta: 'The agent is done.' },
+        { kind: 'text-end', turn: 2 },
+        { kind: 'done', turn: 2, outcome: 'ok',
+            usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } },
+    ]);
+    // No prompt went to Claude for the wake's turn.
+    assert.deepEqual(host.harness.prompts, ['Start an agent in the background.']);
+});
+
+void test('wake: a send that crosses the wake carries Claude\'s own turn first, then its prompt; one wake per batch', async () => {
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    const begun = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', description: 'look' } as const;
+    const ended = { ...base, subtype: 'task_notification', task_id: 'a', status: 'completed', output_file: '', summary: 'found it' } as const;
+    const { host, driver } = await started();
+    host.harness.emit(begun, ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
+    await settle();
+    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 1 }, { kind: 'child-agents', count: 0 },
+        { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
+    // The person's prompt crosses the wake: its turn shows Claude's turn, then runs the prompt once that ends.
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'And now?' }));
+    await settle();
+    assert.deepEqual(host.harness.prompts, []);
+    host.harness.emit(result(S));
+    await settle();
+    assert.deepEqual(host.harness.prompts, ['And now?']);
+    host.harness.emit(...streamedText(S, 'm2', ['Now this.']), result(S));
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind !== 'text-end'), [
+        { kind: 'text', turn: 1, delta: 'Here is ' },
+        { kind: 'text', turn: 1, delta: 'what it found.' },
+        { kind: 'text', turn: 1, delta: 'Now this.' },
+        { kind: 'done', turn: 1, outcome: 'ok',
+            usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } },
+    ]);
 });
 
 void test('a turn: streamed text, a tool, more text, done with the session cost and usage', async () => {
