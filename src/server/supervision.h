@@ -93,6 +93,8 @@ enum class Fault {
     NoHaltBound,
     InMemoryState,
     ServeUntested,
+    HaltStopsServing,   // the code before 2026-11-30: a `current` it cannot read or verify halts it, and its serving
+                        // child ends with it
     SpinOnFormatRefusal,
     StopOverHandover,   // the code before 2026-11-29: supervise/stopped holds over an unfinished handover, and a
                         // server ended 0 by a handover's `stop` is reaped as an intentional stop

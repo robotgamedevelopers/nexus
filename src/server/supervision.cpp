@@ -1186,6 +1186,30 @@ struct SupervisorLoop::Run {
             next = Step::Unlock;
         };
 
+        // A `current` it cannot read or verify (damaged, or a build newer than this supervisor reads) while its child
+        // answers SERVING: halting would end that child with this process (~PosixChildPort), so it keeps it, says why
+        // once, and looks again at the next poll; a stop is still answered (Supervision.tla SupCheck, witness
+        // SHaltStopsServing).
+        std::string keptSaid;
+        auto keepServing = [&](const std::vector<std::string>& why) {
+            if (fault(Fault::HaltStopsServing)) {
+                return false;
+            }
+            ChildObs live;
+            if (!sup.child_.inspect(&live).is_ok() || live.state != ChildState::Serving) {
+                return false;
+            }
+            const std::string what = live.build.empty() ? std::string("its build") : live.build;
+            const std::string cause = why.empty() ? std::string("`current` cannot be read") : why.front();
+            const std::string said = "the server serving " + what + " is kept running: " + cause;
+            if (said != keptSaid) {
+                keptSaid = said;
+                r.err.push_back(said);
+            }
+            pause(sup.options_.poll_ms);
+            return true;
+        };
+
         while (next != Step::Unlock) {
             switch (next) {
             case Step::Load: {
@@ -1321,6 +1345,9 @@ struct SupervisorLoop::Run {
                 std::string prev;
                 builds::Result br;
                 if (sup.placement_.active(&cur, &prev, br) != builds::kExitOk) {
+                    if (keepServing(br.err)) {
+                        break;
+                    }
                     failWithBuilds(br);
                     break;
                 }
@@ -1346,6 +1373,9 @@ struct SupervisorLoop::Run {
 
                 builds::Result cr;
                 if (sup.placement_.checkSwitch(cur, cr, fault(Fault::ServeUntested)) != builds::kExitOk) {
+                    if (keepServing(cr.err)) {
+                        break;
+                    }
                     s = persistDisk(cur, scrashes, sshunned, true, false);
                     if (!s.is_ok()) {
                         outcome = s;

@@ -39,6 +39,7 @@ public:
     std::string prev;
     std::set<std::string> placed{kB1, kB2, kB3};
     std::set<std::string> tested{kB1, kB2, kB3};
+    std::set<std::string> unreadable;  // builds this supervisor cannot read or verify (damaged, or too new)
     int switchCount = 0;
     std::vector<std::string> history;
 
@@ -51,6 +52,11 @@ public:
 
     int checkSwitch(const std::string& hash, builds::Result& r, bool allowUntested) override {
         r = {};
+        if (unreadable.count(hash) > 0) {
+            r.err.push_back("build " + hash + " is damaged");
+            r.exit = builds::kExitFailed;
+            return r.exit;
+        }
         if (placed.count(hash) == 0) {
             r.err.push_back("build " + hash + " is not placed");
             r.exit = builds::kExitRefused;
@@ -124,8 +130,14 @@ public:
     std::vector<std::string> spawned;
     int drainCalls = 0;
     int stopCalls = 0;
+    int downLooks = 0;  // looks that answer as no server (a swap's exec, the control socket gone for a moment)
 
     store::Status inspect(ChildObs* out) override {
+        if (downLooks > 0) {
+            --downLooks;
+            *out = ChildObs{};
+            return store::Status::ok();
+        }
         *out = current;
         return store::Status::ok();
     }
@@ -686,6 +698,50 @@ void testCrashSweep() {
 
 } // namespace
 
+// A swap to a build this supervisor cannot read: its look during the exec answers as no server, it goes back to Check,
+// and `current` (the build swapped to) fails its check. The child serves on and is kept; a stop is still answered
+// (Supervision.tla SupCheck, witness SHaltStopsServing).
+void testUnreadable() {
+    store::MemFs fs;
+    FakePlacement placement;
+    placement.unreadable = {kB2};
+    FakeHandoverGate gate(fs);
+    FakeChildPort child;
+    std::uint64_t clockMs = 1'000;
+    int watches = 0;
+    int checksServing = 0;
+    bool stopSig = false;
+    Options opts;
+    opts.now_ms = [&] { return clockMs; };
+    opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
+    opts.stop_requested = [&] { return stopSig; };
+    opts.hook = [&](const std::string& step) {
+        if (step == "watch" && ++watches == 1) {
+            CHECK(child.current.build == kB1);
+            // The handover swaps the child in place to kB2 and makes kB2 current; the look meanwhile misses it.
+            child.current = ChildObs{ChildState::Serving, kB2, 0};
+            child.downLooks = 1;
+            placement.prev = kB1;
+            placement.cur = kB2;
+        } else if (step == "check" && watches == 1 && child.current.state == ChildState::Serving &&
+                   ++checksServing == 3) {
+            stopSig = true;
+        }
+    };
+    SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
+    Result r;
+    CHECK(loop.run(r) == kExitOk);
+    CHECK(checksServing == 3);
+    CHECK(child.stopCalls == 1 && child.drainCalls == 0);
+    CHECK((child.spawned == std::vector<std::string>{kB1}));
+    CHECK(!loadStateFromMem(fs).halted);
+    int kept = 0;
+    for (const std::string& e : r.err) {
+        kept += e.find("the server serving " + kB2 + " is kept running: build " + kB2 + " is damaged") == 0 ? 1 : 0;
+    }
+    CHECK(kept == 1);
+}
+
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "all";
     if (group == "all" || group == "state") {
@@ -708,6 +764,9 @@ int main(int argc, char** argv) {
     }
     if (group == "all" || group == "crash") {
         testCrashSweep();
+    }
+    if (group == "all" || group == "unreadable") {
+        testUnreadable();
     }
     std::printf("supervision_test (%s): %d checks passed\n", group.c_str(), gChecks);
     return 0;

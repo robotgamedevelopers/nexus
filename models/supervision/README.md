@@ -72,6 +72,7 @@ Properties:
 | `SupervisionLarge.cfg` | builds `{1, 2, 3}`, `StartupBroken = {3}`, `LateBroken = {2}`, two handovers, two supervisor deaths, stop | nightly | pass: 17,856 distinct states, 23 s on 8 workers |
 | `SupervisionSwap.cfg` | as `Supervision.cfg` with builds 1 and 2 taking a swap: the handover may replace the serving child in place (`HandoverSwap`); `NeverDrainsCurrent` with the rest | per commit | pass: 2,133 distinct states, 3 s on 4 workers |
 | `SupervisionSwapRollback.cfg` | `SwapRollbackLive`: late-broken 2 is swapped to in place, crashes, and is rolled back from (`SettledHealthy`, `NeverDrainsCurrent`) | per commit | pass: 918 distinct states, 2 s on 4 workers |
+| `SupervisionUnreadable.cfg` | as `SupervisionSwap.cfg` with 2 a build the supervisor cannot read or verify: swapped to 2, the child serves on and is never ended (`SupNeverCutsWork`) | per commit | pass: 3,876 distinct states, 2 s on 4 workers |
 
 ## Reversed witnesses
 
@@ -90,6 +91,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `SNoHaltBound` | crash loop past `MaxRestarts` never halts when no rollback build is eligible | `SupervisorSettles` | 32 |
 | `SSwapDrainsCurrent` | the supervisor judges its child stale by the build it spawned, not the build the child reports: after a swap it drains the child serving `current` | `NeverDrainsCurrent` | 44 |
 | `SSpawnWaitsSpawned` | the start waits for its child to serve the build it spawned: a swap that comes before the wait looks leaves it waiting, deaf to a stop, and at its limit it kills the swapped child and its work | `SupNeverCutsWork` | 89 |
+| `SHaltStopsServing` | a supervisor that cannot read or verify `current` (a build newer than it reads, or damaged) halts while its child serves: its exit ends the child swapped to that build, and its work | `SupNeverCutsWork` | 116 |
 
 ## The code bound to the model
 

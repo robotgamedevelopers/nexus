@@ -25,7 +25,8 @@ S == INSTANCE Supervision WITH
     MaxSupDeaths <- Unbounded,
     MaxHandovers <- Unbounded,
     MaxStops <- Unbounded,
-    Swaps <- {},
+    Swaps <- TSwaps,
+    Unreadable <- TUnreadable,
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -68,6 +69,7 @@ Step(r) ==
       [] r.op = "late_crash"   -> S!ChildLateCrash
       [] r.op = "user_stop"    -> S!UserStop
       [] r.op = "ho_begin"     -> S!HandoverBegin(r.t)
+      [] r.op = "ho_swap"      -> S!HandoverSwap(r.t)
       [] r.op = "ho_finish"    -> S!HandoverFinish
       [] OTHER                 -> FALSE
 

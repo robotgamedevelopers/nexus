@@ -94,6 +94,8 @@ struct SimChild {
     ChildState state = ChildState::Down;
     int b = 0;
     int code = 0;
+    // The next look answers as no server: a look during a swap's exec, the control socket gone for that moment.
+    bool lookMissed = false;
 };
 
 class WalkHandoverGate final : public HandoverGate {
@@ -158,6 +160,10 @@ public:
 
     nexus::store::Status inspect(ChildObs* out) override {
         *out = ChildObs{};
+        if (sim.lookMissed) {
+            sim.lookMissed = false;
+            return nexus::store::Status::ok();
+        }
         out->state = sim.state;
         const auto it = hashById.find(sim.b);
         out->build = (it == hashById.end()) ? std::string() : it->second;
@@ -197,6 +203,34 @@ public:
         sim = SimChild{};
         return c;
     }
+};
+
+// A supervisor that cannot read or verify the builds in `unreadable` (Supervision.tla Unreadable): its checkSwitch of
+// one fails as of a damaged build, the rest is the real placement.
+class WalkPlacement final : public handover::PlacementPort {
+public:
+    WalkPlacement(std::unique_ptr<handover::PlacementPort> inner, std::set<std::string> unreadable)
+        : inner_(std::move(inner)), unreadable_(std::move(unreadable)) {}
+    int active(std::string* current, std::string* previous, builds::Result& r) override {
+        return inner_->active(current, previous, r);
+    }
+    int checkSwitch(const std::string& hash, builds::Result& r, bool allowUntested) override {
+        if (unreadable_.count(hash) > 0) {
+            r.exit = builds::kExitFailed;
+            r.err.push_back("build " + hash + " is damaged: this supervisor cannot read it");
+            return r.exit;
+        }
+        return inner_->checkSwitch(hash, r, allowUntested);
+    }
+    int makeCurrent(const std::string& hash, builds::Result& r, bool allowUntested) override {
+        return inner_->makeCurrent(hash, r, allowUntested);
+    }
+    int rollback(const std::string& hash, builds::Result& r) override { return inner_->rollback(hash, r); }
+    bool takesSwap(const std::string& hash) override { return inner_->takesSwap(hash); }
+
+private:
+    std::unique_ptr<handover::PlacementPort> inner_;
+    std::set<std::string> unreadable_;
 };
 
 std::mutex gm;
@@ -291,6 +325,14 @@ void stepParked(Actor& a, std::uint64_t addClockMs = 0) {
     gcv.wait(lk, [&] { return a.events > before && (a.parked || !a.busy); });
 }
 
+// A supervisor that ran to its unlock has exited: the child it started or adopted ends with it, reaped
+// (~PosixChildPort; Supervision.tla SupUnlock). One that gave up on the lock never had a child.
+void endsChild(const Actor& a, SimChild& sim) {
+    if (a.at == "unlock") {
+        sim = SimChild{};
+    }
+}
+
 void killParked(Actor& a) {
     std::unique_lock<std::mutex> lk(gm);
     const std::uint64_t before = a.events;
@@ -356,6 +398,10 @@ bool parseFault(const std::string& name, Fault* out) {
         *out = Fault::ServeUntested;
         return true;
     }
+    if (name == "halt-stops-serving") {
+        *out = Fault::HaltStopsServing;
+        return true;
+    }
     return false;
 }
 
@@ -408,6 +454,16 @@ int main(int argc, char** argv) {
             tested = {1, 2, 3};
             startupBroken = {3};
             lateBroken = {2};
+        }
+        // Seed 4 (and halt-stops-serving): builds 1 and 2 take a swap, and this supervisor cannot read build 2.
+        std::set<int> swaps;
+        std::set<int> unreadable;
+        if (seed == 4 || fault == Fault::HaltStopsServing) {
+            tested = {1, 2};
+            startupBroken = {};
+            lateBroken = {};
+            swaps = {1, 2};
+            unreadable = {2};
         }
 
         // Place 3 real builds in `<work>/builds`.
@@ -476,7 +532,12 @@ int main(int argc, char** argv) {
             builds::Options bo;
             bo.now_ms = [ap] { return ap->clockMs; };
             bo.sleep_ms = [ap](std::uint64_t d) { ap->clockMs += d; };
-            ap->placement = handover::makeBuildsPlacement(serverDir, bo);
+            std::set<std::string> unreadableHashes;
+            for (int id : unreadable) {
+                unreadableHashes.insert(hashById[id]);
+            }
+            ap->placement =
+                std::make_unique<WalkPlacement>(handover::makeBuildsPlacement(serverDir, bo), unreadableHashes);
             ap->gate = std::make_unique<WalkHandoverGate>(*ap->fs, handoverDir, superviseDir, extHoLocked);
             ap->child = std::make_unique<WalkChildPort>(simChild, idByHash, hashById, startupBroken);
 
@@ -609,9 +670,10 @@ int main(int argc, char** argv) {
                 Actor* pick = (below(2) == 0) ? &a1 : &a2;
                 choices.push_back({10, [&, pick] {
                                        pick->clockMs = 0;
-                                       startJob(*pick, [pick] {
+                                       startJob(*pick, [pick, &simChild] {
                                            Result r;
                                            (void)pick->loop->run(r);
+                                           endsChild(*pick, simChild);
                                        });
                                        emit("op |-> \"ensure\", p |-> \"" + pick->name + "\"");
                                    }});
@@ -623,11 +685,12 @@ int main(int argc, char** argv) {
                 Actor& otherA = *actors[1 - i];
                 if (!idleA.busy && otherA.busy && !svcStopped && !svcHalted) {
                     const int w = (fault == Fault::NoSupLock) ? 40 : 3;
-                    choices.push_back({w, [&idleA, &emit] {
+                    choices.push_back({w, [&idleA, &emit, &simChild] {
                                            idleA.clockMs = 0;
-                                           startJob(idleA, [&idleA] {
+                                           startJob(idleA, [&idleA, &simChild] {
                                                Result r;
                                                (void)idleA.loop->run(r);
+                                               endsChild(idleA, simChild);
                                            });
                                            emit("op |-> \"race_start\", p |-> \"" + idleA.name + "\"");
                                        }});
@@ -641,6 +704,14 @@ int main(int argc, char** argv) {
                 }
                 const std::string pc = ap->at;
                 if (pc == "watch") {
+                    if (extHoLocked && simChild.state == ChildState::Serving && swaps.count(simChild.b) > 0) {
+                        // A look during the swap's exec answers as no server (Supervision.tla SupWatch).
+                        choices.push_back({10, [ap, &simChild, &emit] {
+                                               simChild.lookMissed = true;
+                                               stepParked(*ap, 0);
+                                               emit("op |-> \"watch\", p |-> \"" + ap->name + "\"");
+                                           }});
+                    }
                     const bool canWatchStep =
                         (simChild.state == ChildState::Exited) ||
                         (currentHLock() == "\"none\"" && simChild.state == ChildState::Serving && simChild.b != curId);
@@ -765,6 +836,32 @@ int main(int argc, char** argv) {
                                            emit("op |-> \"ho_begin\", t |-> " + std::to_string(t));
                                        }});
                 }
+                // A handover that swaps (Supervision.tla HandoverSwap): the serving child, of a build that takes a swap,
+                // execs t in place under the handover lock.
+                if (simChild.state == ChildState::Serving && swaps.count(simChild.b) > 0) {
+                    for (int t : swaps) {
+                        if (t == simChild.b || tested.count(t) == 0) {
+                            continue;
+                        }
+                        choices.push_back({12, [&, t] {
+                                               if (!envFs->lock(handoverDir, nexus::store::LockMode::Exclusive, extHoHold)
+                                                        .is_ok()) {
+                                                   throw std::runtime_error("cannot acquire external handover lock");
+                                               }
+                                               extHoLocked = true;
+                                               extHoTarget = t;
+                                               svcStopped = false;
+                                               svcHalted = false;
+                                               (void)noteHandoverBegin(*envFs, superviseDir);
+                                               simChild.b = t;
+                                               if (startupBroken.count(t) > 0) {
+                                                   simChild.state = ChildState::Exited;
+                                                   simChild.code = 1;
+                                               }
+                                               emit("op |-> \"ho_swap\", t |-> " + std::to_string(t));
+                                           }});
+                    }
+                }
             }
 
             // 6. Intentional UserStop when a build is serving and no handover lock is held.
@@ -826,6 +923,8 @@ int main(int argc, char** argv) {
         out << "TTested == " << tlaSet(tested) << "\n";
         out << "TStartupBroken == " << tlaSet(startupBroken) << "\n";
         out << "TLateBroken == " << tlaSet(lateBroken) << "\n";
+        out << "TSwaps == " << tlaSet(swaps) << "\n";
+        out << "TUnreadable == " << tlaSet(unreadable) << "\n";
         out << "TInitial == 1\n";
         out << "Trace == <<\n";
         for (std::size_t i = 0; i < records.size(); ++i) {

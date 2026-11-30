@@ -827,13 +827,13 @@ endif()
 #               OS locks in isolated temp dirs (start/stop/--start/SIGTERM, drain handover + adopted crash recovery,
 #               post-SERVING crash triggering automatic rollback to previous, dual-broken halt without ping-pong,
 #               offline unit generation/verification, busy lock, and unlockable filesystem refusals).
-#   model       TLC: Supervision.tla (spec, post-start rollback, dual-fail), 9 reversed witnesses, and supervision_walk
-#               traces checked against SupervisionTrace.tla (plus 9 faulty walks rejected).
+#   model       TLC: Supervision.tla (spec, post-start rollback, dual-fail, swap, unreadable), 12 reversed witnesses, and
+#               supervision_walk traces checked against SupervisionTrace.tla (plus 10 faulty walks rejected).
 #   model_nightly  Supervision.tla on its larger 3-build, 2-handover, 2-supervisor-death instance.
 add_executable(supervision_test supervision_test.cpp)
 target_link_libraries(supervision_test PRIVATE nexus_supervision)
 target_compile_options(supervision_test PRIVATE ${warnings})
-foreach(group state units lifecycle handover_stop rollback dual_fail crash)
+foreach(group state units lifecycle handover_stop rollback dual_fail crash unreadable)
     add_test(NAME supervision_unit_${group} COMMAND supervision_test ${group})
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -891,6 +891,7 @@ if(NOT WIN32)
     supervision_tlc_test(tlc_supervision_dual_fail SupervisionDualFail.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_swap SupervisionSwap.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_swap_rollback SupervisionSwapRollback.cfg Supervision pass WORKERS 4 CAP 80)
+    supervision_tlc_test(tlc_supervision_unreadable SupervisionUnreadable.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_large SupervisionLarge.cfg Supervision pass WORKERS 8 NIGHTLY CAP 600)
 
     supervision_tlc_test(tlc_supervision_witness_no_sup_lock witnesses/SNoSupLock.cfg Supervision invariant
@@ -917,13 +918,16 @@ if(NOT WIN32)
                          PROPERTY SupNeverCutsWork)
     supervision_tlc_test(tlc_supervision_witness_spawn_waits_spawned witnesses/SSpawnWaitsSpawned.cfg Supervision
                          invariant PROPERTY SupNeverCutsWork)
+    supervision_tlc_test(tlc_supervision_witness_halt_stops_serving witnesses/SHaltStopsServing.cfg Supervision invariant
+                         PROPERTY SupNeverCutsWork)
 
-    foreach(seed 1 2 3)
+    foreach(seed 1 2 3 4)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
                              PROPERTY TraceUnfinished WALK ${seed} 350)
     endforeach()
     foreach(fault_seed no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1
-                       ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1)
+                       ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1
+                       halt-stops-serving:4)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)
