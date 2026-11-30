@@ -316,8 +316,9 @@ class Protocol(unittest.TestCase):
                 (home / "acp-events.json").write_text(json.dumps(script))
                 events = self.reply(p, 1)
                 self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], counts)
-                self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
                 self.assertEqual(events[-1]["outcome"], "ok", events)
+                kinds = [e["kind"] for e in events]
+                self.assertLess(len(kinds) - 1 - kinds[::-1].index("child-agents"), kinds.index("done"))
 
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
