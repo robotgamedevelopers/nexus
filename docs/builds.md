@@ -478,6 +478,8 @@ handover held the lock; `5` rolled back (the target did not serve, or failed the
 **With an AI mid-turn.** Under the job, the server swaps at its swap point. The AI's driver keeps its process and pipes,
 and its turn reads on from where the old image stopped. Its background agents never notice. No prompt is written
 again, and no settings line or "please continue" is sent. The confirm checks the driver's process is the same.
+A window's link session is not carried across the exec: the window reconnects to the same process by itself, as after
+any takeover, and is shown the turn as it went on.
 Outside the job, the server drains: install waits up to the drain's deadline for the turn and its agents to end. It
 then hands over at that quiet point, or it defers and cuts nothing.
 
@@ -496,7 +498,12 @@ a server outside the job is repaired), and `Ends`. Its reversed witnesses are a 
 before its server drained, a swap of a server outside the job, and an install taken as done without the confirm.
 `install_walk` drives the real engine (`Engine::run`) over a world of its own from every start (seeds 1 to 14). TLC
 checks each trace against `InstallTrace.tla`, and rejects the walks of three faulty engines. The tests:
-`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks).
+`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`
+(functional, every pull request). That one serves a placed build as the test's child, with a fake driver streaming a
+turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
+same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
+once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own
+there (`Options::session`), as ssh and CI jobs have no login session.
 
 ## Supervision
 

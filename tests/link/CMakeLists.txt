@@ -17,7 +17,7 @@ add_test(NAME link_unit COMMAND link_unit)
 set_tests_properties(link_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 add_executable(link_e2e link_e2e.cpp)
-target_link_libraries(link_e2e PRIVATE nexus_link nexus_builds)
+target_link_libraries(link_e2e PRIVATE nexus_link nexus_builds nexus_install)
 target_include_directories(link_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync ${CMAKE_SOURCE_DIR}/tests)
 target_compile_options(link_e2e PRIVATE ${warnings})
 add_dependencies(link_e2e nexus-server nexus_fake_driver nexus_fake_claude nexus-server-leaky)
@@ -52,11 +52,16 @@ add_test(NAME link_e2e_signin_leaky COMMAND link_e2e $<TARGET_FILE:nexus-server-
 # The window's own link reconnecting by itself: after a clean stop (told by the server's shutdown, keeping a stopped
 # server stopped until the next starts, and resending unacknowledged actions), then after SIGKILL (found by silence).
 add_test(NAME link_e2e_takeover COMMAND link_e2e ${server} ${e2e_dir}-takeover takeover)
+# An install mid-turn (link_e2e.cpp installSwap): the server swapped in place under a streaming turn, the same
+# driver and service processes, the turn done after the swap, nothing sent to the driver again.
+add_test(NAME link_e2e_install_swap COMMAND link_e2e ${server} ${e2e_dir}-install install_swap
+         $<TARGET_FILE:nexus_fake_driver>)
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
-    link_e2e_takeover)
+    link_e2e_takeover link_e2e_install_swap)
 set(e2e_dirs ${e2e_dir}-loopback ${e2e_dir}-outage ${e2e_dir}-soak ${e2e_dir}-restart ${e2e_dir}-older
-    ${e2e_dir}-flush ${e2e_dir}-secret ${e2e_dir}-ais ${e2e_dir}-signin ${e2e_dir}-leaky ${e2e_dir}-verified-claude ${e2e_dir}-account-switch ${e2e_dir}-takeover)
+    ${e2e_dir}-flush ${e2e_dir}-secret ${e2e_dir}-ais ${e2e_dir}-signin ${e2e_dir}-leaky ${e2e_dir}-verified-claude ${e2e_dir}-account-switch ${e2e_dir}-takeover
+    ${e2e_dir}-install)
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME link_e2e_private_signin COMMAND link_e2e ${server} ${e2e_dir}-private-signin private-signin

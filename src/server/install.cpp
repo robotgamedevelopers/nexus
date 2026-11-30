@@ -335,8 +335,10 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
                                                   : std::string("it does not answer `processes`"));
         return false;
     }
-    if (after.session != "login") {
-        problems->push_back("it runs in a " + after.session + " session, where the login keychain is not readable");
+    if (after.session != options_.session) {
+        problems->push_back("it runs in a " + after.session + " session" +
+                            (options_.session == "login" ? ", where the login keychain is not readable"
+                                                          : ", not the " + options_.session + " session"));
         ok = false;
     }
     if (before_.serving && before_.pid == seen.pid && before_.known) {
@@ -434,7 +436,7 @@ int Engine::run(const std::string& hash, Result& r) {
         (void)control_.status(&seen);
         const bool swapped = before_.serving && before_.pid == seen.pid;
         r.out.push_back("installed " + hash + ": serving under " + now->name + " (process " + std::to_string(seen.pid) +
-                        "), in the login session");
+                        "), in the " + options_.session + " session");
         if (swapped) {
             r.out.push_back("swapped in place: " + std::to_string(before_.processes.drivers.size()) + " drivers and " +
                             std::to_string(before_.processes.services.size()) +
@@ -977,6 +979,12 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     }
 #endif
     std::unique_ptr<Manager> manager = makeManager(dir, home);
+    return installPlaced(dir, home, hash, *manager, r);
+}
+
+int installPlaced(const std::string& serverDir, const std::string& home, const std::string& hash, Manager& manager,
+                  Result& r, Options options) {
+    const std::string dir = trimSlash(serverDir);
     std::unique_ptr<Os> os = makeOs();
     std::unique_ptr<Control> control = makeControl(dir);
     Engine* enginePtr = nullptr;
@@ -996,7 +1004,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         err->insert(err->end(), hr.err.begin(), hr.err.end());
         return rc;
     };
-    Engine engine(dir, home, *manager, *os, *control, run);
+    Engine engine(dir, home, manager, *os, *control, run, std::move(options));
     enginePtr = &engine;
     return engine.run(hash, r);
 }
