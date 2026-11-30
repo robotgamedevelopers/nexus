@@ -32,6 +32,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "driver/protocol.h"
@@ -117,6 +118,37 @@ public:
     }
 
 private:
+    // What the take told the driver is what the state after it says: a steer for each prompt written into the turn
+    // (its turn, id and text), the open turn's stop when it left a working turn stopping, and nothing else. The trace
+    // records the state, not the lines, so a line the state does not show would otherwise pass unseen.
+    void checkTook(const Output& took, std::uint64_t turn, bool working, std::size_t into) const {
+        const Supervisor& s = *sup_;
+        std::vector<ServerMessage> want;
+        for (std::size_t i = into; i < s.written().size(); ++i) {
+            const auto& w = s.written()[i];
+            want.push_back(Steer{turn, w.id, w.text});
+        }
+        if (working && s.phase() == Phase::Stopping) want.push_back(Stop{turn});
+        std::vector<ServerMessage> got;
+        for (const Command& c : took.commands) {
+            if (c.kind != Command::Kind::Write) fail("the take gave the driver a command other than a line");
+            std::string_view line = c.line;
+            if (!line.empty() && line.back() == '\n') line.remove_suffix(1);
+            auto decoded = decodeServerMessage(line);
+            if (!decoded.message) fail("the take wrote a line the driver cannot read: " + decoded.error);
+            got.push_back(*decoded.message);
+        }
+        if (got != want) {
+            fail("the take wrote " + std::to_string(got.size()) + " line(s) to the driver where its state shows " +
+                 std::to_string(want.size()) + " (steers written into the turn, and its stop), or other lines");
+        }
+        // One steer carries every prompt it joins, so prompts were dequeued exactly when a steer was written.
+        if ((took.taken > 0) != (s.written().size() > into)) {
+            fail("the take dequeued " + std::to_string(took.taken) + " prompt(s) but wrote " +
+                 std::to_string(s.written().size() - into) + " steer(s)");
+        }
+    }
+
     std::vector<const char*> enabled() const {
         std::vector<const char*> ops = {"take", "take"};
         const Phase p = sup_->phase();
@@ -151,7 +183,9 @@ private:
                     s.stop(now_);
                     fired_ = true;
                 } else {
-                    s.takeQueue(join, now_);
+                    const std::uint64_t turn = s.state().openTurn;
+                    const Output took = s.takeQueue(join, now_);
+                    checkTook(took, turn, working, into);
                     if (fault_ == Fault::StopAgents && s.phase() == Phase::Working) {
                         s.stop(now_);
                         fired_ = true;
