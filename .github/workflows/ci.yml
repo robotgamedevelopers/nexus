@@ -53,6 +53,12 @@ jobs:
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
         run: bash .github/hosted-runners-check.sh
+      # The nightly has no time limit: 7200 minutes on every job, no step timeout, no `timeout` wrapper, and every
+      # configure with NEXUS_TLC_UNCAPPED=ON (this refuses a change that brings one back).
+      - name: The nightly has no time limit, as planted
+        run: bash .github/nightly-no-limit-check.sh --selftest
+      - name: The nightly has no time limit
+        run: bash .github/nightly-no-limit-check.sh
       # A build directory sees the shared checkout's sources with the times it last saw them (fleet-build).
       - name: Source times, as planted
         run: bash .github/source-times.sh --selftest

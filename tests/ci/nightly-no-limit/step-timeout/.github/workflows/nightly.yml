@@ -1,0 +1,31 @@
+name: nightly
+on:
+  schedule:
+    - cron: "17 9 * * *"
+jobs:
+  # Calls a workflow with its time limit off.
+  called:
+    uses: ./.github/workflows/called.yml
+    with:
+      prime: true
+  model:
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DNEXUS_TLC_UNCAPPED=ON
+      - name: Test
+        timeout-minutes: 30
+        run: bash .github/ctest.sh --test-dir build -L '^model$' --output-on-failure
+  mac:
+    runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
+    steps:
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: mac-debug
+          tlc-uncapped: "ON"

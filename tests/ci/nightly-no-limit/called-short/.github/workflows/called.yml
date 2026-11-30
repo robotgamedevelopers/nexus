@@ -1,0 +1,13 @@
+name: called
+on:
+  workflow_call:
+    inputs:
+      prime:
+        type: boolean
+        required: true
+jobs:
+  called:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: ${{ inputs.prime && 30 || 2 }}
+    steps:
+      - run: true

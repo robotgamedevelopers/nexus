@@ -1,4 +1,11 @@
 # Nightly TLC model checking, including witnesses, implementation traces and the largest instances.
+#
+# A nightly has no time limit (Glenn, 2026-11-21 and 2026-11-30: "nightly builds HAVE NO TIME LIMIT"; only a pull
+# request's unit and functional CI has one, 2 minutes). So every job here carries timeout-minutes: 7200 (5 days, the
+# most GitHub allows a self-hosted runner's job; its default is 360), no step has a timeout, no command is wrapped in
+# `timeout` or given ctest's --timeout, and every configure has NEXUS_TLC_UNCAPPED=ON (CMakeLists.txt: no TLC cap and no
+# ctest TIMEOUT on a model check). .github/nightly-no-limit-check.sh refuses a change that breaks any of these; ci.yml
+# runs it on every pull request.
 name: nightly
 
 on:
@@ -16,11 +23,11 @@ concurrency:
 jobs:
   # The largest instances, on the fleet Mac. On the hosted macos-26 image (3 cores, Prax built cold each night) it ran
   # past its 30 minutes on 2026-11-25 (run 45683088547) and was cut off. A nightly has no time limit: the model jobs
-  # configure with NEXUS_TLC_UNCAPPED (CMakeLists.txt), so no check has a cap, and each job's 360 minutes is a safety
-  # net for a hung runner, not a budget.
+  # configure with NEXUS_TLC_UNCAPPED (CMakeLists.txt), so no check has a cap, and each job's 7200 minutes is the
+  # platform's most, not a budget.
   model-large:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
-    timeout-minutes: 360
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -57,7 +64,7 @@ jobs:
   model:
     # Every shard on the fleet's TLC benches (amd-1's nexus-nightly runners: Java and the pinned jar are the machine's).
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
-    timeout-minutes: 360
+    timeout-minutes: 7200
     strategy:
       fail-fast: false
       matrix:
@@ -390,7 +397,7 @@ jobs:
   # ran them before it moved to Linux.
   model-window:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
-    timeout-minutes: 360
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -462,7 +469,7 @@ jobs:
   # fleet Mac with Xcode (the macbook's nexus-nightly runner). Never the studio (Glenn's screen).
   watch-speech:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
-    timeout-minutes: 360
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -478,6 +485,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: mac-debug
+          tlc-uncapped: "ON"
           targets: nexus_watch_relay_host watch_match
       - name: Speech
         run: bash .github/ctest.sh --test-dir build -R '^watch_speech(_planted)?$' --output-on-failure
@@ -490,7 +498,7 @@ jobs:
   # Caches as ci.yml's build-linux's, under ~/.cache/nexus-ci inside the distro.
   wsl2-functional:
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
-    timeout-minutes: 15
+    timeout-minutes: 7200
     env:
       CC: clang
       CXX: clang++
@@ -533,7 +541,7 @@ jobs:
           else
             echo "::warning::no ccache on $(hostname -s): Prax compiles from scratch (install ccache there through the fleet play)"
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${launcher[@]}" \
+          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release "${launcher[@]}" \
             -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto"
           for option in NEXUS_WINDOW_LOGIC NEXUS_LINK NEXUS_SANDBOX_TOOLS; do
             [ "$(sed -n "s/^$option:BOOL=//p" build/CMakeCache.txt)" = ON ] || { echo "::error::$option is not ON inside WSL2"; exit 1; }
@@ -560,14 +568,14 @@ jobs:
 
   server-lock:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
-    timeout-minutes: 15
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Build and exercise the server lock under contention
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=OFF
+          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=OFF
           cmake --build build --parallel "$(sh .github/job-cores.sh)" --target server_lock
           bash .github/ctest.sh --test-dir build -R '^server_lock_functional$' --output-on-failure
 
@@ -582,7 +590,7 @@ jobs:
         # limited runs share one: each took seconds on macOS (2026-11-15); WSL2 under load is the one to watch.
         run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
-    timeout-minutes: 30
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -627,7 +635,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B "$SANDBOX_BUILD" -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+          cmake -S . -B "$SANDBOX_BUILD" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
             -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_SANDBOX_TOOLS=ON > /dev/null
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version
@@ -679,7 +687,7 @@ jobs:
   # directory; no limit here).
   windows-wsl2-test:
     runs-on: [self-hosted, nexus-pr, Windows, X64]
-    timeout-minutes: 60
+    timeout-minutes: 7200
     defaults:
       run:
         shell: pwsh
@@ -689,6 +697,8 @@ jobs:
           persist-credentials: false
       - name: Build directory, configure and build
         uses: ./.github/actions/windows-build
+        with:
+          tlc-uncapped: "ON"
       - name: Keep the WSL2 terminal test for wsl2-terminal
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -713,7 +723,7 @@ jobs:
   wsl2-terminal:
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
-    timeout-minutes: 30
+    timeout-minutes: 7200
     steps:
       - name: Inside WSL2, with interop to Windows
         shell: bash
@@ -750,7 +760,7 @@ jobs:
   wsl2-link:
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
-    timeout-minutes: 30
+    timeout-minutes: 7200
     env:
       CC: clang
       CXX: clang++
@@ -785,7 +795,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_SANDBOX_TOOLS=OFF \
+          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_SANDBOX_TOOLS=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" > /dev/null
           cmake --build build --parallel "$JOBS" --target nexus-link-relay nexus-server nexus_fake_driver
@@ -808,7 +818,7 @@ jobs:
   # within 20 s; else shared.
   frame-budget:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
-    timeout-minutes: 60
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -821,7 +831,7 @@ jobs:
           downloads="$HOME/Library/Caches/nexus-ci/$RUNNER_NAME/prax-downloads"
           mkdir -p "$downloads"
           export PR_DOWNLOAD_DIR="$downloads"
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_E2E_TAILNET=
+          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_E2E_TAILNET=
           cmake --build build --parallel "$(sh .github/job-cores.sh)" --target nexus_frame_tests
       - name: Frame budget, alone
         shell: bash
@@ -874,6 +884,7 @@ jobs:
   # do not use.
   sanitizers-macos:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     name: sanitizers-macos (${{ matrix.part }}${{ matrix.half && format(' {0} of 4', matrix.half) || '' }})
     strategy:
       fail-fast: false
@@ -924,6 +935,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: mac-asan
+          tlc-uncapped: "ON"
           targets: ${{ matrix.targets }}
       # Each program runs in memory (MemFs where it has files; no sockets, processes or shared paths), so they run at
       # once, at most TEST_JOBS at a time, each with its own output under units/; a failure shows its program and output.
@@ -1132,6 +1144,7 @@ jobs:
 
   claude-driver-macos:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1172,7 +1185,7 @@ jobs:
             if [ ! -e /usr/bin/ld.lld ] && [ -x /usr/bin/ld.lld-18 ]; then sudo ln -s ld.lld-18 /usr/bin/ld.lld; fi
             linker=(-DCMAKE_LINKER_TYPE=LLD)
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF ${linker[@]+"${linker[@]}"}
+          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF ${linker[@]+"${linker[@]}"}
       - name: Build the conformance test
         run: cmake --build build --parallel "$JOBS" --target driver_conformance_test
       - name: Conformance of the Claude driver
@@ -1190,6 +1203,7 @@ jobs:
       matrix:
         run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1234,6 +1248,7 @@ jobs:
   # fit this Mac's Xcode, so it starts from what is on this machine.
   macos-release:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1249,6 +1264,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: mac-release
+          tlc-uncapped: "ON"
       - name: Unit tests
         run: bash .github/ctest.sh --test-dir build -L unit -j "$TEST_JOBS" --output-on-failure
       # The link's functional tests reach this machine over `ssh localhost` as the runner's login, which this Mac allows.
@@ -1276,6 +1292,7 @@ jobs:
   # here.
   macos-debug:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1291,6 +1308,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: mac-debug
+          tlc-uncapped: "ON"
       - name: The tier_nightly tests
         run: >-
           bash .github/ctest.sh --test-dir build -L '^tier_nightly$' -LE '^(model|model_nightly|claude_driver)$'
@@ -1301,6 +1319,7 @@ jobs:
   # nexus-nightly runners), in the runner's own build directory outside the checkout (.github/actions/fleet-build).
   linux-nightly:
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
     env:
       CC: clang
       CXX: clang++
@@ -1331,6 +1350,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: linux-release
+          tlc-uncapped: "ON"
           dir: ${{ env.NEXUS_BUILD }}
       # Every target built, so the source times can be recorded for the next run here (.github/source-times.sh).
       - name: Record the sources' times
@@ -1353,6 +1373,7 @@ jobs:
   # their reversed witnesses and the in-app ssh end to end, on a simulator device.
   ios-nightly:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1371,6 +1392,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: ios-simulator
+          tlc-uncapped: "ON"
       - name: The tier_nightly tests on a simulator device
         run: bash .github/ctest.sh --test-dir build -L '^tier_nightly$' -j "$TEST_JOBS" --output-on-failure
 
@@ -1378,6 +1400,7 @@ jobs:
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:
     runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 7200
     defaults:
       run:
         shell: pwsh
@@ -1387,6 +1410,8 @@ jobs:
           persist-credentials: false
       - name: Caches, configure and build
         uses: ./.github/actions/windows-build
+        with:
+          tlc-uncapped: "ON"
       - name: The tier_nightly tests
         run: |
           & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -L '^tier_nightly$' -LE '^(model|model_nightly|claude_driver|wsl2_terminal)$' -j $env:TEST_JOBS --output-on-failure
@@ -1397,6 +1422,7 @@ jobs:
   # request.
   claude-driver-linux:
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1437,7 +1463,7 @@ jobs:
           fi
           build="$RUNNER_WORKSPACE/fleet-build/claude-driver-linux"
           echo "DRIVER_BUILD=$build" >> "$GITHUB_ENV"
-          cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD
+          cmake -S . -B "$build" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD
       - name: Build the conformance test
         run: cmake --build "$DRIVER_BUILD" --parallel "$JOBS" --target driver_conformance_test
       - name: Conformance of the Claude driver
@@ -1460,6 +1486,7 @@ jobs:
         # limited runs share one: each took seconds on macOS (2026-11-15); WSL2 under load is the one to watch.
         run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1500,7 +1527,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B "$SANDBOX_BUILD" -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+          cmake -S . -B "$SANDBOX_BUILD" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
             -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_SANDBOX_TOOLS=ON > /dev/null
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version
@@ -1568,6 +1595,7 @@ jobs:
   # path per pull request leaves it here).
   sanitizers-linux:
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
     env:
       CC: clang
       CXX: clang++
@@ -1595,6 +1623,7 @@ jobs:
         uses: ./.github/actions/nexus-build
         with:
           config: linux-asan
+          tlc-uncapped: "ON"
           dir: ${{ env.NEXUS_BUILD }}
           targets: >-
             model_test overlay_test nexus_terminal_watch_tests sync_test redial_test secrets_test signin_test
@@ -1852,6 +1881,7 @@ jobs:
   # or a sign-in. .github/python-tests.py fails on any skip, so a CLI missing from the runner fails this job by name.
   python-native:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
+    timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
