@@ -148,12 +148,10 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
         clearContinuation();     // the interrupted send may already have run in its provider
         out_.durable = true;
     }
-    // Working when the server stopped: the AI is told to go on, as the person's prompt, before anything else that
-    // waits. A continuation still owed goes on by itself, and is the AI's next send already.
+    // Working when the server stopped: the AI is told to go on, as a system prompt, before anything else that waits.
+    // A continuation still owed goes on by itself, and is the AI's next send already.
     if (interrupted && state_.continuationPrompt.empty()) {
-        effect(Effect::What::Prompt, kInterruptedPrompt);
-        state_.waiting.insert(state_.waiting.begin(), kInterruptedPrompt);
-        out_.durable = true;
+        putFirst(kInterruptedPrompt);
     }
     if (state_.working) {
         state_.working = false;     // in this step, with the prompt: never told twice for one stop
@@ -759,9 +757,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             !held_ && !down_ && config_.here && config_.present &&
             encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
             // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's turn.
-            state_.waiting.insert(state_.waiting.begin(), w->prompt);
+            putFirst(w->prompt);
             wakeNext_ = true;
-            out_.durable = true;
         }
     } else if (std::holds_alternative<Unknown>(message) || std::holds_alternative<AskSecret>(message)) {
         // a kind this version does not know: skipped; an ask for a secret is the server's (Drivers), not the turn's
@@ -1452,8 +1449,9 @@ void Supervisor::dropOwed() {
 }
 
 // The recovery owed, at its time (models/Supervisor.tla Recover): the failure shown is cleared. Working, the AI is
-// also told to go on, first among the waiting prompts (unless the server's prompt is there already), and an idle driver
-// is ended, never counted as a failed start, so that a fresh one resumes the harness session for it.
+// also told to go on, by a system prompt first among the waiting prompts (unless the server's prompt is there
+// already), and an idle driver is ended, never counted as a failed start, so that a fresh one resumes the harness
+// session for it.
 void Supervisor::recover(Millis now) {
     if (recoveries_ == 0) {
         forgetAt_ = now + config_.recoveryWindow;
@@ -1464,9 +1462,7 @@ void Supervisor::recover(Millis now) {
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
         if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
-            effect(Effect::What::Prompt, kInterruptedPrompt);
-            state_.waiting.insert(state_.waiting.begin(), kInterruptedPrompt);
-            out_.durable = true;
+            putFirst(kInterruptedPrompt);
         }
         if (phase_ == Phase::Idle) {
             retiring_ = true;
@@ -1474,6 +1470,14 @@ void Supervisor::recover(Millis now) {
         }
     }
     advance(now);
+}
+
+// A system prompt first among the waiting prompts, as the wake's is: the AI is sent it as the next turn and its turn
+// shows, and no effect is made, so nothing in the transcript is the person's or a notice (Glenn, 2026-11-30:
+// "standardize this so it follows the other pass \"Please continue\""; Supervisor.tla NoSystemPromptAsPerson).
+void Supervisor::putFirst(std::string prompt) {
+    state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
+    out_.durable = true;
 }
 
 Output Supervisor::finish() {

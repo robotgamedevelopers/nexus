@@ -739,8 +739,8 @@ void turnError(Server& s, const std::string& dir, const std::string& fake) {
 }
 
 // The same error with recovery on (Supervisor kMaxRecoveries; Stella's resume, 2026-11-30): never red. After the
-// backoff the idle driver is ended, a fresh one resumes the harness session, and the AI is told to go on as the
-// person's prompt; that turn answers, and the AI is idle.
+// backoff the idle driver is ended, a fresh one resumes the harness session, and the AI is told to go on by a system
+// prompt that shows nothing (Glenn, 2026-11-30); that turn answers, its reply shows, and the AI is idle.
 void turnErrorRecovers(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/args\n" + kHello +
         "emit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
@@ -753,9 +753,8 @@ void turnErrorRecovers(Server& s, const std::string& dir, const std::string& fak
     s.send("first");
     CHECK(s.serveUntil([&] { return s.sup().owed(); }, 10));
     CHECK(s.activity() == sync::Activity::Busy);                         // owed a recovery: not red
-    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 3; }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt,
-        "F going on"}));
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 2; }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", "F going on"}));
     CHECK(s.activity() == sync::Activity::Idle && s.sup().recoveries() == 1 && s.sup().failedStarts() == 0);
     CHECK(readFile(dir + "/starts") == "2\n");
     CHECK(readFile(dir + "/args").find("resume=s-1") != std::string::npos);
@@ -2338,10 +2337,13 @@ int main(int argc, char** argv) {
             CHECK(s.driver().openTurn == 0);
             const std::vector<std::string> t = s.transcript();
             // The cut turn is in the log, not the transcript (Glenn, 2026-11-29); the AI, working when the server
-            // died, is told to go on (kInterruptedPrompt), as turn 2.
-            CHECK((t == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt}));
+            // died, is told to go on (kInterruptedPrompt), as turn 2, by a system prompt that shows nothing (Glenn,
+            // 2026-11-30: no person entry, no notice).
+            CHECK((t == std::vector<std::string>{"P first"}));
+            CHECK(s.driver().waiting == std::vector<std::string>{kInterruptedPrompt});
             CHECK(s.activity() != sync::Activity::Down);     // a restart does not break the session
             CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
+            CHECK(s.driver().waiting.empty() && (s.transcript() == std::vector<std::string>{"P first"}));
             s.send("second");
             CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 4; }, 10));
             CHECK(s.driver().nextTurn == 4);    // the second prompt was turn 3: the first's number is never reused
@@ -2368,8 +2370,9 @@ int main(int argc, char** argv) {
             CHECK(s.driver().waiting == std::vector<std::string>{kInterruptedPrompt});
             CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"queued"});
             const std::vector<std::string> t = s.transcript();
-            // The cut turn is in the log, not the transcript (Glenn, 2026-11-29).
-            CHECK((t == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt}));
+            // The cut turn is in the log, not the transcript (Glenn, 2026-11-29), and the system prompt shows nothing
+            // (Glenn, 2026-11-30).
+            CHECK((t == std::vector<std::string>{"P first"}));
             CHECK(s.drivers->pid(kAda) < 0);
             s.end();
             if (failures != 0) {

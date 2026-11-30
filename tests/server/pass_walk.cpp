@@ -89,8 +89,9 @@ std::string tlaPrompt(const std::pair<std::size_t, std::uint64_t>& p) {
 
 // The turns each recovery cut while the AI worked, in order: each such recovery gives the AI kInterruptedPrompt, which
 // LoopPass.tla names Resume(t) == <<0, t>> after the turn t it cut. The text is the same every time, so a waiting or
-// sent one is the newest (only a turn opened from it, or a later cut, comes after it), and the i-th in a transcript is
-// the i-th recovery's (transcripts only grow, and the recovery's entry is durable before the pass starts).
+// sent one is the newest (only a turn opened from it, or a later cut, comes after it). It is a system prompt and makes
+// no transcript entry (Glenn, 2026-11-30); one that did would be the i-th recovery's, and the trace check rejects it
+// (LoopPass.tla NoSystemPromptAsPerson).
 std::vector<std::uint64_t> resumeTurns;
 
 std::pair<std::size_t, std::uint64_t> resumeLabel(std::size_t index) {

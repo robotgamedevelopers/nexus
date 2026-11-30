@@ -96,8 +96,9 @@
 (* agents, which this spec does not model, models/ResumeInterrupted.tla   *)
 (* does). The next server's start                                         *)
 (* (Restarted) puts its own prompt, "The session was interrupted. Please   *)
-(* continue", first among the waiting prompts, shown as the person's      *)
-(* entry, and clears the mark in the same step: one prompt per stop, only *)
+(* continue", first among the waiting prompts, as a system prompt that    *)
+(* shows nothing (the driver's wake is one too), and clears the mark in    *)
+(* the same step: one prompt per stop, only                                *)
 (* for an AI that was working, never for a driver's own exit. Its prompt  *)
 (* ids are Resumes, one per restart (the restart's number, negated).     *)
 (*                                                                         *)
@@ -110,7 +111,7 @@
 (* recovery owed shows busy, never down. Recover is the backoff passing:   *)
 (* with no driver or an idle one, and starting not held back, the failure  *)
 (* shown is cleared; working, the AI is also told to go on (the server's   *)
-(* prompt, first among the waiting prompts, shown as the person's entry)   *)
+(* prompt, first among the waiting prompts, as a system prompt)           *)
 (* and an idle driver is ended quietly, so that a fresh one resumes the    *)
 (* harness session. A turn that opens settles what is owed.                *)
 (* ForgetRecoveries is the window passing with the AI well: rec goes back  *)
@@ -120,6 +121,13 @@
 (* WSupBrokenStays replaces it. A recovery owed for work is durable work   *)
 (* all the same (OwedWork): a stop keeps the mark for it, and a restart    *)
 (* tells the AI to go on (OwedWorkSurvives; witness WSupOwedWorkLost).     *)
+(*                                                                         *)
+(* A system prompt (the server's, and the driver's wake, which this spec   *)
+(* leaves to models/RpcWake.tla) is sent to the AI and its turn shows, and *)
+(* nothing shows it as the person's entry or as a notice (Glenn,           *)
+(* 2026-11-30: "standardize this so it follows the other pass \"Please    *)
+(* continue\""): NoSystemPromptAsPerson. ShowsSystemPrompt is FALSE; the  *)
+(* witness WSupResumeAsPerson replaces it with TRUE, the code before.      *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -198,6 +206,14 @@ CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open 
 
 \* Whether a session that breaks recovers by itself: TRUE; the witness WSupBrokenStays replaces it with FALSE.
 Recovering == TRUE
+
+\* Whether the server's prompt shows as the person's entry: FALSE, a system prompt shows nothing (Glenn, 2026-11-30);
+\* the witness WSupResumeAsPerson replaces it with TRUE, as the code did before.
+ShowsSystemPrompt == FALSE
+\* The server's prompt r first among the waiting prompts, shown only where ShowsSystemPrompt (never, but the witness).
+PutFirst(x, r) ==
+    LET y == IF ShowsSystemPrompt THEN Fx(x, E("P", 0, r)) ELSE x IN
+    [y EXCEPT !.waiting = <<r>> \o @, !.fate[r] = "waiting"]
 
 \* The open turn's own error: kept to Close, where it owes a recovery, and shown down until the next turn opens
 \* (Supervisor::activity). An instance with no recoveries (MaxRecoveries = 0) leaves it out: there it owes nothing,
@@ -475,12 +491,12 @@ RestartA(R(_), A(_)) ==
     /\ \E v \in BOOLEAN : s' = A(R([Fresh EXCEPT !.known = TRUE, !.absent = IF s.known THEN @ ELSE v]))
 RestartWith(R(_)) == RestartA(R, Advance)
 \* An AI working when the server stopped (the mark a Shutdown kept, or a turn a crash left open) is given the
-\* server's prompt for this restart first, shown as the person's entry, and the mark is cleared in the same step.
+\* server's prompt for this restart first, a system prompt that shows nothing, and the mark is cleared in the same step.
 Interrupted(x) == x.mark \/ x.open # 0 \/ OwedWork(x)
 \* Whether it was interrupted is read before the open turn is cut (the cut clears open).
 Resumed(x, was, r) ==
     IF was
-    THEN [Fx(x, E("P", 0, r)) EXCEPT !.waiting = <<r>> \o @, !.fate[r] = "waiting"]
+    THEN PutFirst(x, r)
     ELSE x
 Restarted(x) ==
     LET y == Resumed(IF x.open # 0 THEN CutOpen(x) ELSE x, Interrupted(x), ResumeOf(restarts + 1)) IN
@@ -612,13 +628,13 @@ AddBack == AddBackA(Advance)
 \* The recovery owed, its backoff passed (Supervisor::recover): with no driver or an idle one, starting not held back,
 \* the server running, the instance here, the AI in ais.json and a driver configured. The failure shown is cleared.
 \* Working, the AI is also told to go on: the server's prompt for this recovery first among the waiting prompts (unless
-\* the server's prompt is there already), shown as the person's entry, and an idle driver ended quietly, never counted
+\* the server's prompt is there already), a system prompt that shows nothing, and an idle driver ended quietly, never counted
 \* as a failed start, so that a fresh one resumes the harness session.
 Recovered(x, w) ==
     IF w
     THEN LET r == RecoverOf(x.rcs)
              y == IF x.waiting # <<>> /\ Head(x.waiting) \in ServerPrompts THEN x
-                  ELSE [Fx(x, E("P", 0, r)) EXCEPT !.waiting = <<r>> \o @, !.fate[r] = "waiting"]
+                  ELSE PutFirst(x, r)
          IN IF y.phase = "idle" THEN [QuietEnd(y) EXCEPT !.retiring = TRUE] ELSE y
     ELSE x
 Recover ==
@@ -995,13 +1011,12 @@ UnknownRunsNothing == ~s.known => s.absent /\ s.procs = 0 /\ s.open = 0
 ----------------------------------------------------------------------------
 \* The interrupted AI told to go on (models/ResumeInterrupted.tla is the abstract model of the same rule).
 
-\* A restart writes the server's prompt exactly when the AI was working as the server before it stopped, as the
-\* person's entry, first among the waiting prompts; and only a restart writes it.
+\* A restart writes the server's prompt exactly when the AI was working as the server before it stopped, first among
+\* the waiting prompts; and only a restart writes it.
 ResumedOnRestart ==
     [][LET r == ResumeOf(restarts') IN
        /\ restarts' > restarts =>
-            /\ (\E i \in 1 .. Len(s'.fx) : s'.fx[i] = E("P", 0, r)) = Interrupted(s)
-            /\ Interrupted(s) => s'.fate[r] # "unsent"
+            /\ (s'.fate[r] # "unsent") = Interrupted(s)
             /\ ~s'.mark
        /\ restarts' = restarts => \A q \in Resumes : s'.fate[q] = "unsent" => s.fate[q] = "unsent"]_vars
 
@@ -1019,6 +1034,12 @@ OneResumeAtATime ==
 
 \* The mark is only ever held while the server stops or after it stopped: a server that runs reads the work itself.
 MarkOnlyWhenStopped == s.mark => s.down
+
+\* A system prompt never becomes a person entry (Glenn, 2026-11-30: "standardize this so it follows the other pass
+\* \"Please continue\""): no step appends the server's prompt as the person's, so the transcript shows the AI's turn
+\* alone, as for a wake.
+NoSystemPromptAsPerson ==
+    \A i \in 1 .. Len(s.fx) : s.fx[i].k = "P" => s.fx[i].p \notin ServerPrompts
 
 ----------------------------------------------------------------------------
 \* A broken session recovers by itself.

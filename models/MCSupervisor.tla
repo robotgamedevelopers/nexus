@@ -16,6 +16,10 @@ NoRecovering == FALSE
 \* WSupOwedWorkLost.cfg).
 NoKeepsOwedWork == FALSE
 
+\* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
+\* WSupResumeAsPerson.cfg).
+YesShowsSystemPrompt == TRUE
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

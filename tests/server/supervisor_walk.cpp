@@ -162,6 +162,12 @@ long long promptId(const std::string& text) {
     return text.size() > 1 && text[0] == 'p' ? static_cast<long long>(std::strtoull(text.c_str() + 1, nullptr, 10)) : 0;
 }
 
+// How many of the server's prompts wait: a system prompt makes no effect (Supervisor::putFirst), so the walk sees the
+// one a step wrote by this count rising.
+std::size_t resumesWaiting(const sync::DriverState& d) {
+    return static_cast<std::size_t>(std::count(d.waiting.begin(), d.waiting.end(), std::string(kInterruptedPrompt)));
+}
+
 [[noreturn]] void fail(const std::string& why) {
     std::fprintf(stderr, "supervisor_walk: %s\n", why.c_str());
     std::exit(1);
@@ -399,10 +405,10 @@ private:
     // The recovery owed, at its time: its prompt, when it writes one, is the model's RecoverOf(rcs).
     bool recover() {
         now_ = std::max(now_, *sup_->recoveryDue());
+        const std::size_t before = resumesWaiting(sup_->state());
         Output out = sup_->tick(now_);
         ++recovered_;
-        if (std::any_of(out.effects.begin(), out.effects.end(),
-                [](const Effect& e) { return e.what == Effect::What::Prompt && e.text == kInterruptedPrompt; })) {
+        if (resumesWaiting(sup_->state()) > before) {
             resumeId = -static_cast<long long>(kMaxRestarts + recovered_);
             ++told_;
         }
@@ -476,9 +482,9 @@ private:
             state.working = false;   // the mark lost: an interrupted AI not told to go on
         }
         Output out;
+        const std::size_t before = resumesWaiting(state);
         sup_.emplace(std::move(c), state, now_, &out, std::move(queue));
-        if (std::any_of(out.effects.begin(), out.effects.end(),
-                [](const Effect& e) { return e.what == Effect::What::Prompt && e.text == kInterruptedPrompt; })) {
+        if (resumesWaiting(sup_->state()) > before) {
             resumeId = -static_cast<long long>(restarts_);
             ++resumes_;
         }

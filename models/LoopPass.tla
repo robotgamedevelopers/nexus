@@ -36,8 +36,9 @@
 (* Recovery reopens the store from what survived on disk, cuts any open    *)
 (* turn with a notice (never resending its prompt), tells the AI whose     *)
 (* turn it cut to go on (the server's prompt "The session was interrupted. *)
-(* Please continue", Resume(t), first among the waiting prompts and shown  *)
-(* as the person's entry; Supervisor.tla Restarted,                        *)
+(* Please continue", Resume(t), first among the waiting prompts, a system  *)
+(* prompt that shows nothing, as a wake does (Glenn, 2026-11-30;           *)
+(* NoSystemPromptAsPerson); Supervisor.tla Restarted,                      *)
 (* models/ResumeInterrupted.tla), takes the oldest queued prompt if        *)
 (* nothing waits, and lets each window reconnect from acked[c] + 1 with    *)
 (* its Applier initialized to disk.applied[c].                             *)
@@ -96,6 +97,10 @@ EntryK    == [k |-> "K", t |-> 0, p |-> NoPrompt]
 \* The server's own prompt, "The session was interrupted. Please continue", written by the recovery that cut turn t
 \* (src/server/supervisor.h kInterruptedPrompt): window 0 is the server, and a turn is cut at most once.
 Resume(t) == <<0, t>>
+\* Whether the recovery shows Resume(t) as the person's entry: FALSE, a system prompt shows nothing (Glenn, 2026-11-30:
+\* "standardize this so it follows the other pass \"Please continue\""); the witness WLoopResumeAsPerson replaces it
+\* with TRUE, as the code did before.
+ShowsResume == FALSE
 
 SendCmd(t, p) == [kind |-> "send", turn |-> t, prompt |-> p, by |-> NoPrompt]
 StopCmd(t, who) == [kind |-> "stop", turn |-> t, prompt |-> NoPrompt, by |-> who]
@@ -412,10 +417,11 @@ RecoverStore(d0) ==
     THEN [st |-> d0, ph |-> "none"]
     ELSE LET \* The cut turn leaves no transcript entry (Glenn, 2026-11-29). The AI was working (the code's
              \* DriverState::working: a turn open, as this walk's driver reports no background agents and owes no
-             \* continuation), so it is told to go on, first, in the same step (Supervisor::Supervisor).
+             \* continuation), so it is told to go on, first, in the same step (Supervisor::Supervisor), by a system
+             \* prompt that adds no entry (Supervisor::putFirst).
              dCut == IF d0.open # 0
                      THEN [d0 EXCEPT !.open = 0,
-                                     !.tr = Append(@, EntryP(Resume(d0.open))),
+                                     !.tr = IF ShowsResume THEN Append(@, EntryP(Resume(d0.open))) ELSE @,
                                      !.waiting = <<Resume(d0.open)>> \o @]
                      ELSE d0
              dTak == TakeStep(dCut)
@@ -536,6 +542,13 @@ DurableMonotonic ==
        /\ \A c \in Clients :
             /\ disk'.applied[c] >= disk.applied[c]
             /\ acked'[c] >= acked[c]]_vars
+
+\* A system prompt never becomes a person entry: no transcript, durable, in memory, staged or sent to a window, holds
+\* the server's prompt (window 0) as the person's (Glenn, 2026-11-30; Supervisor.tla NoSystemPromptAsPerson).
+NoPersonEntryOf(tr) == \A i \in 1..Len(tr) : tr[i].k = "P" => tr[i].p[1] # 0
+NoSystemPromptAsPerson ==
+    /\ NoPersonEntryOf(disk.tr) /\ NoPersonEntryOf(mem.tr)
+    /\ NoPersonEntryOf(linkSnap.tr) /\ NoPersonEntryOf(sentSnap.tr)
 
 \* Release, State (with changes) and Tick never advance while an unflushed batch has uncommitted records.
 NoOutBeforeFlush ==

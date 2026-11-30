@@ -80,12 +80,16 @@ constexpr int kMaxFailedStarts = 3;
 // hello; a judgement, not measured.
 constexpr Millis kLimitRefusalGrace = 1'000;
 
-// What the server writes, as the person's prompt, to an AI that was working when the server stopped (a stop, a crash or
-// a kill), once that server starts again, so the AI goes on by itself (Glenn, 2026-11-29: "write in \"The session was
-// interrupted. Please continue\" ... Only do it for AIs that were working at the time the nexus server stopped.").
-// Working is a turn open or background agents its driver reports (DriverState::working, durable with every step);
-// an AI that was idle gets nothing, and neither a driver's own restart nor a reload of the files writes it
-// (models/ResumeInterrupted.tla; Supervisor.tla Restarted).
+// What the server writes to an AI that was working when the server stopped (a stop, a crash or a kill), once that
+// server starts again, so the AI goes on by itself (Glenn, 2026-11-29: "write in \"The session was interrupted. Please
+// continue\" ... Only do it for AIs that were working at the time the nexus server stopped."), and to an AI working
+// when a broken session recovers (Supervisor::recover). Working is a turn open or background agents its driver reports
+// (DriverState::working, durable with every step); an AI that was idle gets nothing, and neither a driver's own
+// restart nor a reload of the files writes it (models/ResumeInterrupted.tla; Supervisor.tla Restarted).
+//
+// It is a system prompt, as a driver's wake is (Glenn, 2026-11-30: "standardize this so it follows the other pass
+// \"Please continue\""): the AI is sent it and its turn shows, and nothing shows it as the person's message or as a
+// notice (Supervisor::putFirst; Supervisor.tla NoSystemPromptAsPerson).
 inline constexpr const char* kInterruptedPrompt = "The session was interrupted. Please continue";
 
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
@@ -96,7 +100,7 @@ constexpr std::size_t kReportBytes = 1024;
 // overnight ideally."): a driver that fails (it exits, breaks the protocol or misses a deadline) or a turn that ends in
 // an error the driver reports (any but a usage or model limit, which have their own paths)
 // is owed a recovery. After a backoff the server ends an idle driver, starts a fresh one that resumes the same harness
-// session, and, when the AI was working, writes kInterruptedPrompt as the person's prompt; when it was not, the red is
+// session, and, when the AI was working, writes kInterruptedPrompt as a system prompt; when it was not, the red is
 // cleared and the next prompt starts what it needs. A recovery owed shows busy, never red. Red is shown only once
 // kMaxRecoveries recoveries have run within one window that has not yet passed: then the failure stays until the
 // person's next prompt. Only a turn that opens (the person's prompt, a queued one, the recovery's) settles what is
@@ -208,8 +212,8 @@ public:
     // The supervisor of a session whose durable state is `state`, as the server finds it when it starts: a turn left
     // open by the server before is cut, and a waiting prompt starts a driver. A session that was working when that
     // server stopped (state.working, or a turn left open by a server from before the mark) is given
-    // kInterruptedPrompt first among its waiting prompts, shown as the person's entry, once: the same step clears
-    // the mark. Only the server's start constructs a supervisor over a working session (Drivers::start). `queue` is the session's queue as the
+    // kInterruptedPrompt first among its waiting prompts, as a system prompt that shows nothing, once: the same step
+    // clears the mark. Only the server's start constructs a supervisor over a working session (Drivers::start). `queue` is the session's queue as the
     // store holds it: with no turn open and nothing waiting, its oldest prompt is taken. What that takes is written to
     // `out`.
     Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue = {});
@@ -483,6 +487,9 @@ private:
     void owe(bool work, Millis now);
     void dropOwed();
     void recover(Millis now);
+    // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
+    // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
+    void putFirst(std::string prompt);
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
