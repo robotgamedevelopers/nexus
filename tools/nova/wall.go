@@ -76,6 +76,32 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
+// resolvedGrants is nova-sandbox's arguments with each --read and --write value as the file system resolves it now.
+func resolvedGrants(args []string) []string {
+	out := append([]string(nil), args...)
+	for i := 0; i+1 < len(out) && out[i] != "--"; i++ {
+		if out[i] == "--read" || out[i] == "--write" {
+			out[i+1] = realPath(filepath.Clean(out[i+1]))
+			i++
+		}
+	}
+	return out
+}
+
+// wallEnv is the wall's two variables as this helper was given them, for nova-sandbox to check its grants against.
+func wallEnv(env []string) []string {
+	var out []string
+	for _, name := range []string{wallReadVariable, wallWriteVariable} {
+		for i := len(env) - 1; i >= 0; i-- {
+			if strings.HasPrefix(env[i], name+"=") {
+				out = append(out, env[i])
+				break
+			}
+		}
+	}
+	return out
+}
+
 // wallHolds says why a grant is outside the wall, or nil when every one is inside: each read in the read list, each
 // write in the write list, both as given and as the file system resolves it.
 func wallHolds(reads, writes []string, env []string) error {

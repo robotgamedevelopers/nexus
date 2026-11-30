@@ -138,6 +138,10 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		if err := wallHolds(cmd.Reads, cmd.Writes, env); err != nil {
 			return refuse(err)
 		}
+		// nova-sandbox gets each grant as it was checked (resolved), and the wall itself, which it checks again on its
+		// own final resolution: a link swapped in after this check is refused there, never granted.
+		cmd.Args = resolvedGrants(cmd.Args)
+		cmd.Env = append(cmd.Env, wallEnv(env)...)
 	} else if len(context) != 0 {
 		return refuse(errors.New("takes no context"))
 	} else if path, err = resolve(cmd.Program, self, env); err != nil {

@@ -27,6 +27,7 @@ type spec struct {
 	reads, writes, netAllow, passEnv []string
 	netDeny, gpu                     bool
 	argv                             []string
+	outer                            *outerWall // the caller's outer wall (outer.go), or nil
 }
 
 // wall is a checked spec: every path absolute, existing and symlink-free.
@@ -65,11 +66,15 @@ func build(s spec, goos string) (*wall, []refusal) {
 			w.netPorts = append(w.netPorts, uint16(n))
 		}
 	}
-	resolveAll := func(flag string, raw []string, dst *[]string) {
+	resolveAll := func(flag string, raw []string, dst *[]string, outer []string) {
 		for _, r := range raw {
 			got, rf := resolveDir(goos, flag, r)
 			if rf != nil {
 				bad = append(bad, *rf)
+				continue
+			}
+			if s.outer != nil && !s.outer.holds(got, outer) {
+				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s resolves to %s, outside the wall the caller named (%s)", flag, r, got, map[string]string{"--read": outerReadVariable, "--write": outerWriteVariable}[flag]))
 				continue
 			}
 			c := filepath.Clean(r)
@@ -83,8 +88,12 @@ func build(s spec, goos string) (*wall, []refusal) {
 			}
 		}
 	}
-	resolveAll("--read", s.reads, &w.reads)
-	resolveAll("--write", s.writes, &w.writes)
+	var outerReads, outerWrites []string
+	if s.outer != nil {
+		outerReads, outerWrites = s.outer.reads, s.outer.writes
+	}
+	resolveAll("--read", s.reads, &w.reads, outerReads)
+	resolveAll("--write", s.writes, &w.writes, outerWrites)
 	if goos == "darwin" {
 		w.optRoots = developerDir("/var/db/xcode_select_link")
 	}

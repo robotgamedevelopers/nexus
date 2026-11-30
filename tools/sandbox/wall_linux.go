@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
 	"syscall"
@@ -125,6 +126,13 @@ func addPath(rulesetFd int, ru rule, abi int) error {
 		return err
 	}
 	defer syscall.Close(fd)
+	// A caller's path was checked symlink-free when the wall was built; the descriptor is what is granted, so it must
+	// still be that path, not one a link put there since.
+	if ru.must {
+		if err := stillAt(fd, ru.path); err != nil {
+			return err
+		}
+	}
 	mask := ru.mask
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) == nil && st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
@@ -133,6 +141,18 @@ func addPath(rulesetFd int, ru rule, abi int) error {
 	a := pathBeneath{access: mask, fd: int32(fd)}
 	if _, _, errno := syscall.Syscall6(sysAddRule, uintptr(rulesetFd), ruleTypePath, uintptr(unsafe.Pointer(&a)), 0, 0, 0); errno != 0 {
 		return errno
+	}
+	return nil
+}
+
+// stillAt says whether the open descriptor fd is the directory at path itself, as the kernel names it.
+func stillAt(fd int, path string) error {
+	got, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+	if err != nil {
+		return fmt.Errorf("what was opened could not be named: %v", err)
+	}
+	if got != path {
+		return fmt.Errorf("it is now %s: it changed after it was checked", got)
 	}
 	return nil
 }

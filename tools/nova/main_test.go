@@ -201,6 +201,34 @@ func TestAWallRootLinkedToTheRootOrHomeHoldsNothing(t *testing.T) {
 	}
 }
 
+// nova-sandbox is given each grant as it was checked, resolved, and the wall itself, so that it checks the grants
+// again on its own final resolution: a link swapped in after this check is refused there.
+func TestSandboxGetsTheCheckedGrantsAndTheWall(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Join(work, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(work, "real"), filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	read, write := "NEXUS_WALL_READ=/usr:"+work, "NEXUS_WALL_WRITE="+work
+	var got ran
+	code, out := call(t, "sandbox", wall, `{"action":"run","read":["`+work+`/link"],"write":["`+work+`/./real/"],"argv":["/bin/ls","--read","x"]}`,
+		[]string{"HOME=/h", "PATH=/usr/bin", read, write}, fake("", 0, &got))
+	want := []string{"--read", work + "/real", "--write", work + "/real", "--", "/bin/ls", "--read", "x"}
+	if code != 0 || !reflect.DeepEqual(got.args, want) {
+		t.Errorf("exit %d %q: args %v, want %v", code, out, got.args, want)
+	}
+	if !reflect.DeepEqual(got.env, []string{"HOME=/h", "PATH=/usr/bin", read, write}) {
+		t.Errorf("env %v: want the wall passed on", got.env)
+	}
+}
+
 func TestGoCacheCleanMapping(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-go-cache-clean"), "SECRET_TOKEN=x"}
 	var got ran
