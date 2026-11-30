@@ -342,6 +342,7 @@ jobs:
             echo "::error::could not plant: the roadmap's last line does not end in a parenthesis"
             exit 1
           fi
+          set +e
           "$RUNNER_TEMP/nexus-roadmap" check --file "$planted" --out docs/ROADMAP.md
           rc=$?
           # 2 is refused: the data does not parse (1 would be drift, 0 up to date).
