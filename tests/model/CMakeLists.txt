@@ -181,8 +181,9 @@ add_dependencies(model_checks reply_images_test)
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
-# With PYWALK, it is the rpc driver's wake walk (drivers/rpc/wake_walk.py, run under python3 from its directory, which
-# needs nothing installed), and FAULTY one of its faults (running-only, reap). Called from tests/driver.
+# With PYWALK, it is a walk of the rpc driver, run under python3 from its directory, which needs nothing installed: the
+# wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py, writing DATA), and FAULTY one of its faults. Called
+# from tests/driver.
 find_program(NEXUS_PYTHON3 python3)
 find_program(NEXUS_NODE node)
 find_program(NEXUS_GO_LOCAL go HINTS "$ENV{HOME}/sdk/bin")
@@ -195,7 +196,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK)
     cmake_parse_arguments(T "${options}"
-        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA" "" ${ARGN})
+        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
     # of the cfg is checked. TEMPORALCFG optionally appends model configuration to just the temporal parts.
@@ -281,8 +282,14 @@ function(tlc_test name module cfg expect)
     elseif(T_DRIVERTESTS)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DDRIVERTESTS=${driver_dist}/unit/driver.test.js)
     elseif(T_PYWALK)
-        list(APPEND defs -DPYTHON=${NEXUS_PYTHON3} -DPYWALK=${PROJECT_SOURCE_DIR}/drivers/rpc/wake_walk.py
+        if(NOT T_PYSCRIPT)
+            set(T_PYSCRIPT wake_walk.py)
+        endif()
+        list(APPEND defs -DPYTHON=${NEXUS_PYTHON3} -DPYWALK=${PROJECT_SOURCE_DIR}/drivers/rpc/${T_PYSCRIPT}
              -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+        if(T_DATA)
+            list(APPEND defs -DDATA=${T_DATA})
+        endif()
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)

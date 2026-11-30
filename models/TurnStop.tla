@@ -26,7 +26,13 @@
 \* taken in (`delivered`) or refused (`refused`, e.g. its turn had just ended). The driver ends the turn only once every
 \* message written into it is answered (Turn.steered_end); what the harness did not take in is given back and is the
 \* next turn's prompt, first in the queue, started at once, and the harness's sub-agents run on (`agents`): nothing but
-\* the person's stop ends them. /clear discards them with the rest, on purpose.
+\* the person's stop ends them. /clear discards them with the rest, on purpose. Between the harness completing its turn
+\* and the driver's done the driver is "ending" (Turn.steered_end): it writes nothing more into the turn, and a message
+\* the server writes then waits in the driver, for the next turn.
+\*
+\* The code is bound to this module by a trace check: drivers/rpc/turn_walk.py walks the real rpc driver (serve, Turn,
+\* Codex's backend) over a fake Codex app server and writes a trace that TLC checks, under TurnStopTrace.tla, is a
+\* behaviour of this spec.
 EXTENDS Naturals
 
 CONSTANTS MaxQueue, Fault
@@ -38,7 +44,8 @@ ASSUME Fault \in Faults /\ MaxQueue \in Nat
 VARIABLES
     turn,       \* the supervisor's turn: "idle", "running", "stopping"
     asked,      \* a stop the person asked for in the window, not yet at the server
-    driver,     \* the driver's turn: "idle", "working", "cancelling" (stop read), "reaping" (harness ended)
+    driver,     \* the driver's turn: "idle", "working", "ending" (the harness's turn completed, its answers awaited),
+                \* "cancelling" (stop read), "reaping" (harness ended)
     harness,    \* "none", "up", "dead"
     tool,       \* a tool command in a process group of its own: "none", "running"
     queue,      \* prompts queued for the next turn
@@ -60,7 +67,7 @@ vars == <<turn, asked, driver, harness, tool, queue, cut, agents, lost, msgs>>
 TypeOK ==
     /\ turn \in {"idle", "running", "stopping"}
     /\ asked \in BOOLEAN
-    /\ driver \in {"idle", "working", "cancelling", "reaping"}
+    /\ driver \in {"idle", "working", "ending", "cancelling", "reaping"}
     /\ harness \in {"none", "up", "dead"}
     /\ tool \in {"none", "running"}
     /\ queue \in 0..(2 * MaxQueue)
@@ -135,7 +142,7 @@ Steer ==
 \* The harness takes a message into its running turn (Codex and Muse: the turn/steer result; Grok: interject queued;
 \* Antigravity: the new prompt answered in the running turn).
 Accept ==
-    /\ flight > 0 /\ harness = "up" /\ driver = "working"
+    /\ flight > 0 /\ harness = "up" /\ driver \in {"working", "ending"}
     /\ flight' = flight - 1 /\ delivered' = delivered + 1
     /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, agents, lost>>
     /\ UNCHANGED <<inbox, refused, written, requeued, discarded, missed>>
@@ -166,10 +173,17 @@ Requeue == /\ queue' = queue + (IF Fault = "losesonstop" THEN 0 ELSE Back)
            /\ delivered' = delivered + (IF Fault = "endsunanswered" THEN flight ELSE 0)
            /\ UNCHANGED <<written, discarded, missed>>
 
+\* The harness completes its turn (Codex's turn/completed): the driver writes nothing more into it (Turn.steered_end).
+Complete ==
+    /\ turn = "running" /\ driver = "working" /\ tool = "none"
+    /\ driver' = "ending"
+    /\ UNCHANGED <<turn, asked, harness, tool, queue, cut, agents, lost>>
+    /\ UNCHANGED msgs
+
 \* The turn ends by itself: the harness completed it, and the driver has every answer to what it wrote into it
 \* (Turn.steered_end; "endsunanswered" does not wait). Its sub-agents run on.
 Finish ==
-    /\ turn = "running" /\ driver = "working" /\ tool = "none"
+    /\ turn = "running" /\ driver = "ending"
     /\ flight = 0 \/ Fault = "endsunanswered"
     /\ turn' = "idle" /\ driver' = "idle" /\ harness' = "none"
     /\ Requeue
@@ -183,13 +197,14 @@ Press ==
     /\ UNCHANGED msgs
 
 \* The stop reaches the server (Hub::apply, Drivers::stop, Supervisor::stop) and the supervisor writes it to the driver,
-\* which cancels the turn (driver.py serve, active.cancel()). The queue is kept for the next turn.
+\* which cancels the turn (driver.py serve, active.cancel()), whether the harness's turn runs or it awaits the answers.
+\* The queue is kept for the next turn.
 Arrive ==
     /\ asked /\ Fault # "keylost"
     /\ asked' = FALSE
     /\ IF turn = "running"
        THEN /\ turn' = "stopping"
-            /\ driver' = IF driver = "working" THEN "cancelling" ELSE driver
+            /\ driver' = IF driver \in {"working", "ending"} THEN "cancelling" ELSE driver
        ELSE UNCHANGED <<turn, driver>>
     /\ queue' = IF Fault = "stopdropsqueue" THEN 0 ELSE queue
     /\ UNCHANGED <<harness, tool, cut, agents, lost>>
@@ -202,7 +217,7 @@ Clear ==
     /\ queue' = 0
     /\ IF turn = "running"
        THEN /\ turn' = "stopping"
-            /\ driver' = IF driver = "working" THEN "cancelling" ELSE driver
+            /\ driver' = IF driver \in {"working", "ending"} THEN "cancelling" ELSE driver
        ELSE UNCHANGED <<turn, driver>>
     /\ inbox' = 0 /\ flight' = 0 /\ refused' = 0 /\ discarded' = discarded + inbox + flight + refused
     /\ UNCHANGED <<asked, harness, tool, cut, agents, lost, written, delivered, requeued, missed>>
@@ -234,11 +249,14 @@ Deadline ==
     /\ Requeue
     /\ UNCHANGED <<asked, tool, agents, lost>>
 
-Next == Start \/ Queue \/ RunTool \/ Spawn \/ AgentEnds \/ ToolEnds \/ Steer \/ Accept \/ Refuse \/ Interrupt \/ Finish
-        \/ Press \/ Arrive \/ Clear \/ Cancel \/ Reap \/ Deadline
+Next == Start \/ Queue \/ RunTool \/ Spawn \/ AgentEnds \/ ToolEnds \/ Steer \/ Accept \/ Refuse \/ Interrupt
+        \/ Complete \/ Finish \/ Press \/ Arrive \/ Clear \/ Cancel \/ Reap \/ Deadline
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Arrive) /\ WF_vars(Cancel) /\ WF_vars(Reap) /\ WF_vars(Deadline)
-        /\ WF_vars(Finish) /\ WF_vars(Accept \/ Refuse)
+        /\ WF_vars(Complete) /\ WF_vars(Finish) /\ WF_vars(Accept \/ Refuse)
+
+\* The spec without its fairness, which a finite trace cannot meet (TurnStopTrace.tla).
+SafeSpec == Init /\ [][Next]_vars
 
 \* ---- properties ----
 

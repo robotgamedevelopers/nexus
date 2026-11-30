@@ -49,9 +49,10 @@
 #               agents-walk.js), run under NODE; it is run first and writes ClaudeChildAgentsTraceData.tla into WORK,
 #               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear, no-busy, no-shells
 #   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
-#   PYWALK      optional, in place of WALK: the rpc driver's wake walk (drivers/rpc/wake_walk.py), run under PYTHON
-#               (3.11 or newer) from its own directory; it writes RpcWakeTraceData.tla into WORK, with SEED, STEPS and
-#               FAULTY (running-only, reap, no-busy)
+#   PYWALK      optional, in place of WALK: a walk of the rpc driver (drivers/rpc/wake_walk.py, or turn_walk.py), run
+#               under PYTHON (3.11 or newer) from its own directory; it writes DATA.tla (RpcWakeTraceData unless given)
+#               into WORK, with SEED, STEPS and FAULTY (wake_walk.py: running-only, reap, no-busy; turn_walk.py:
+#               ends-unanswered, interrupt-kills, tool-survives)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
 #               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
 #               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
@@ -262,9 +263,12 @@ elseif(DEFINED AGENTSWALK AND NOT "${AGENTSWALK}" STREQUAL "")
     endif()
 elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
     if(NOT PYTHON OR NOT EXISTS "${PYTHON}")
-        message(FATAL_ERROR "the rpc driver's wake walk needs python3 3.11 or newer on PATH; found: ${PYTHON}")
+        message(FATAL_ERROR "the rpc driver's walk ${PYWALK} needs python3 3.11 or newer on PATH; found: ${PYTHON}")
     endif()
-    set(walk_args "${PYWALK}" "${SEED}" "${STEPS}" "${WORK}/RpcWakeTraceData.tla")
+    if(NOT DEFINED DATA OR "${DATA}" STREQUAL "")
+        set(DATA RpcWakeTraceData)
+    endif()
+    set(walk_args "${PYWALK}" "${SEED}" "${STEPS}" "${WORK}/${DATA}.tla")
     if(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         list(APPEND walk_args "--faulty-${FAULTY}")
     endif()
@@ -275,8 +279,8 @@ elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "the rpc driver's ${PYWALK} failed (${walk_rc}): ${walk_out}")
     endif()
-    if(NOT EXISTS "${WORK}/RpcWakeTraceData.tla")
-        message(FATAL_ERROR "${PYWALK} wrote no RpcWakeTraceData.tla into ${WORK}")
+    if(NOT EXISTS "${WORK}/${DATA}.tla")
+        message(FATAL_ERROR "${PYWALK} wrote no ${DATA}.tla into ${WORK}")
     endif()
 elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")

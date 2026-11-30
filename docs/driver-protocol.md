@@ -260,7 +260,8 @@ sub-agent's tool call running on (drivers/rpc/fixtures, recorded on mini-m5). A 
 queue the driver reports. One it refuses (Codex "no active turn to steer", Muse `already_terminal`: its turn had just
 ended) stays queued; the driver ends the turn only once the harness has answered every steer written into it, and the
 server makes what the harness did not take in the next turn's prompt, started at once (models/TurnStop.tla Steer,
-Accept, Refuse, DeliveredOnce, KeepsAgents).
+Accept, Refuse, DeliveredOnce, KeepsAgents). drivers/rpc/turn_walk.py binds the driver to it by a trace check
+(models/TurnStopTrace.tla).
 
 The Claude driver names `"steer"` and `"settled"`: it pushes each steer into the query at once, as a user message with
 a uuid, once the turn's own prompt is in. Claude Code takes it in at the next tool boundary, folded into the running
