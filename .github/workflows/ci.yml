@@ -177,6 +177,8 @@ jobs:
           (cd tools/sandbox && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           # nexus_secrets (tools/secrets): its unit tests, on a store and fake sops made in each test's own directory.
           (cd tools/secrets && GOTOOLCHAIN=local "$go" vet . && GOTOOLCHAIN=local "$go" test -count=1 .)
+          # The fleet records helper (tools/config): its unit tests, on rows alone.
+          (cd tools/config && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           for helper in roadmap cairn reserve; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .)
           done

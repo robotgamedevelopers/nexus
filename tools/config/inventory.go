@@ -110,6 +110,9 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	inv.Meta.Hostvars = map[string]map[string]any{}
 	byMachine := map[string][]invService{}
 	for _, l := range services {
+		if f := templated("service", l); f != "" {
+			return nil, refused("service %s has a %s Ansible would run as a template or that leaves its line; run: nova-config service set %s --%s <value>", l.Name, f, l.Name, f)
+		}
 		for _, f := range []string{"argv", "env", "every"} {
 			if _, err := kinds["service"].findField(f).canonical(l.F[f]); err != nil {
 				return nil, refused("service %s has corrupt %s (%v); run: nova-config service set %s --%s <value>", l.Name, f, err, l.Name, f)
@@ -132,6 +135,9 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	all := []string{}
 	for _, r := range machines {
 		m, v := r.Name, r.F
+		if f := templated("machine", r); f != "" {
+			return nil, refused("machine %s has a %s Ansible would run as a template or that leaves its line; run: nova-config machine set %s --%s <value>", m, f, m, f)
+		}
 		all = append(all, m)
 		runners, _ := strconv.Atoi(v["runners"])
 		hv := map[string]any{"ansible_host": m, "runners": runners, "nova_services": append([]invService{}, byMachine[m]...)}
@@ -157,7 +163,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			if err != nil {
 				return nil, refused("machine %s has corrupt windows_admin_runners (%v); run: nova-config machine set %s --windows_admin_runners <value>", m, err, m)
 			}
-			if err := checkMachine(r); err != nil {
+			if err := checkAdmins(r); err != nil {
 				return nil, refused("%v; run: nova-config machine set %s --windows_admin_runners <value>", err, m)
 			}
 			hv["nova_windows_admin_runners"] = ws
