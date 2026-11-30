@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from . import bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -192,6 +193,10 @@ def github_route(routes):
 def room_setup(keep_out=(), account=None, routes=None, path=None):
     """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
     path = path or login_path()
+    # Inside Nexus the nova-* commands that have a nexus tool answer with its name (policy/nova_steer.py).
+    stand_ins = nova_stand_ins()
+    if stand_ins:
+        path = stand_ins + ":" + path
     # Each folder by its real path: the wall grants real paths, and cannot follow a link in a folder it does not grant.
     path = ":".join(dict.fromkeys(str(Path(f).resolve()) if Path(f).is_dir() else f for f in path.split(":")))
     protected = [Path.home() / p for p in PROTECTED] + [Path(p) for p in keep_out]
