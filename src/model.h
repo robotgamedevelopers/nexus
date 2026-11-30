@@ -26,6 +26,9 @@ struct Entry {
     EntryKind kind;
     std::string text;
     std::uint32_t accountEmailEnd = 0;  // byte offset after the address in an account-switch notice; zero for other entries
+    std::uint64_t origin = 0;           // 1 + the entry's index in its session's transcript on the server (sync/mirror.h);
+                                        // 0 for an entry the window made itself. What the server keeps per entry (a bus
+                                        // message's fold, sync/folds.h) and the find bar's cursor are keyed by it.
     // A notice in plain words with its technical detail after it (a driver's error): the byte where the detail starts.
     // The transcript shows the text before it, and the detail when the person clicks the notice. Zero: no detail.
     std::uint32_t detailStart = 0;
@@ -88,6 +91,10 @@ public:
     bool select_tab(std::size_t i);              // false and no change when i >= tab_count(); else tab i is active and
                                                  // its id goes to the end of selection_history()
     bool set_draft(std::size_t i, std::string text); // false and no change unless i is an AI's tab
+    // The one way text goes into a draft at a place (a quoted AI selection, chat_selection.h quoteForPrompt): `text`
+    // inserted at byte `at` of an AI tab's draft (past its end: at its end; inside a character: before it), and the
+    // byte after the inserted text returned through `after`. False and no change unless i is an AI's tab.
+    bool insert_text(std::size_t i, std::size_t at, std::string_view text, std::size_t* after = nullptr);
     bool send(std::size_t i);   // an AI's tab whose draft is not all-whitespace: append {Person, draft} to the
                                 // transcript, clear that draft, true; else false, no change. Never touches a queue.
     bool queue(std::size_t i);  // an AI's tab whose draft is not all-whitespace: append the draft to that tab's queue,

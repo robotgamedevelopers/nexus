@@ -254,7 +254,7 @@ include(cmake/policy.cmake)
 
 # The non-drawing logic: tabs, transcripts, drafts, send and queue, and when the overlay shows and hides (overlay.h).
 # No OS, no time.
-add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/client_lock.cpp)
+add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/client_lock.cpp src/attachments.cpp)
 target_include_directories(nexus_model PUBLIC src)
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
 
@@ -271,7 +271,7 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/legacy_codec.cpp src/sync/tables_codec.cpp src/sync/tables_actions.cpp
     src/sync/hub.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp
-    src/sync/signin.cpp src/sync/redial.cpp src/sync/dashboards.cpp src/sync/attention.cpp)
+    src/sync/signin.cpp src/sync/redial.cpp src/sync/dashboards.cpp src/sync/folds.cpp src/sync/attention.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -438,7 +438,8 @@ if(NEXUS_WINDOW_LOGIC)
     # them), a terminal tab's label in ssh (remote.h), the saved tab order, the window's home and config (client_home.h),
     # and the sprint tab's (where the board is served, which events go to it, the script nexus adds to it).
     add_library(nexus_window_logic STATIC src/command.cpp src/remote.cpp src/sprint.cpp src/tab_order.cpp
-        src/client_home.cpp src/client_restart.cpp src/server_choice.cpp src/frame_trace.cpp)
+        src/client_home.cpp src/client_restart.cpp src/server_choice.cpp src/frame_trace.cpp
+        src/transcript_find.cpp src/bus_line.cpp)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
@@ -590,11 +591,11 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
     # The app: on macOS a real bundle, nexus.app; on Windows a GUI program (no console window opens at launch, so
     # launch shows nothing), which still starts at main(). The system's part of the overlay is src/platform.h.
     if(APPLE)
-        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm)
+        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm src/key_forward_mac.mm)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
-        set_source_files_properties(src/platform_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/platform_mac.mm src/key_forward_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_source_files_properties(src/lock_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         # UserNotifications: the system notifications of the sessions that need the person (platform.h).
         target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication"
@@ -736,6 +737,11 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_quit_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_quit COMMAND policy_quit_test)
     set_tests_properties(policy_unit_quit PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(policy_close_test tests/policy/close_command.cpp)
+    target_link_libraries(policy_close_test PRIVATE nexus_policy)
+    target_compile_options(policy_close_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME policy_unit_close COMMAND policy_close_test)
+    set_tests_properties(policy_unit_close PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 add_subdirectory(tests/model)
 add_subdirectory(tests/sync)

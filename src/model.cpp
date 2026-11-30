@@ -97,6 +97,19 @@ bool Model::set_draft(std::size_t i, std::string text) {
     return true;
 }
 
+bool Model::insert_text(std::size_t i, std::size_t at, std::string_view text, std::size_t* after) {
+    if (!ai_tab(i))
+        return false;
+    std::string& draft = tabs_[i].draft;
+    at = std::min(at, draft.size());
+    while (at > 0 && at < draft.size() && (static_cast<unsigned char>(draft[at]) & 0xC0) == 0x80)
+        --at;
+    draft.insert(at, text);
+    if (after != nullptr)
+        *after = at + text.size();
+    return true;
+}
+
 bool Model::sendable(std::size_t i) const {
     return ai_tab(i) && !blank(tabs_[i].draft);
 }

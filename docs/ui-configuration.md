@@ -222,6 +222,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `control_muted_ink` | `"#9e9e9e"` |
 | `control_faint_ink` | `"#8c8c8c"` |
 | `clock_ink` | `"#f3f3f3"` |
+| `find_match` | `"#5c4a12"` (the background of each find-bar match) |
+| `find_current` | `"#c77a1a"` (the background of the current match) |
 | `unread_mark` | `"#86c5ff"` |
 | `needs_mark` | `"#ffa94d"` |
 
@@ -232,6 +234,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `submit` | `"Enter"` |
 | `queue` | `"Command+Enter"` |
 | `paste` | `"Command+V"` |
+| `remove_attachment` | `"Backspace"` |
 | `confirm` | `"Enter"` |
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
@@ -324,6 +327,65 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_empty` | `"No files could be read from the clipboard."` |
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
+| `bus_collapsed` | `"{sender} · {subject} · {size}"` (a collapsed bus message's line) |
+| `copy` / `copied` | `"Copy"` / `"Copied"` (the Copy button, and what it says for 1.5 s after a copy) |
+| `find_count` | `"{current} of {total}"` |
+| `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
+| `find_none` | `"No matches"` |
+| `find_previous` / `find_next` | `"↑"` / `"↓"` (the find bar's buttons) |
+| `attachment_loading` | `"{name} · loading… ×"` |
+| `attachment_ready` | `"{name} · {size} ×"` |
+| `attachment_failed` | `"{name} · failed: {reason} ×"` |
+| `attachment_read_failed` | `"Could not read {file}: {reason}"` |
+
+A paste of 4 KiB of text or more, a clipboard image, a clipboard file, a file chosen with the prompt's plus, and a
+file dropped on the window each become an attachment: a chip in a strip above the prompt's text, in paste order,
+showing `attachment_loading` at once while its bytes are read, converted and checked off the frame thread, then
+`attachment_ready` (`{size}` its size) or `attachment_failed` (`{reason}` what went wrong). The draft below is never
+touched, so typing goes on during a load. Enter and Command-Enter send the ready attachments, each as a line naming its
+path in the AI's `incoming/` ahead of the text; a loading one is not sent and stays above the now-empty prompt for the
+next message, as does a failed one until removed. Clicking a chip removes it; so does `ui_keys.remove_attachment` with
+the caret at the start of the prompt and nothing selected (the last chip). Nothing is attached while the window is
+locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
+
+## Reading the transcript
+
+These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`), and `/help`
+lists them. Every one uses Command, as the overlay's keys do.
+
+| Config | Shipped keys | What it does |
+|---|---|---|
+| `output_selection_keys` | `Shift+ArrowUp` / `Shift+ArrowDown` / `Escape` / `Enter` | With an AI paragraph double-clicked: extend, dismiss, and `quote`: the selection goes into the prompt at its caret as a Markdown quote (`> ` lines) followed by two line feeds, the prompt takes the focus with the caret after it, and nothing is sent. The sent message draws the quote in its own outlined box (`quote_style`). |
+| `copy_message_keys` | `Command+Shift+C` | Copies the message holding the output selection, or the newest reply, as its Markdown source (a bus message's body without its sender line). |
+| `bus_fold_keys` | `Command+Shift+E` | Collapses or expands the bus message nearest the bottom of the view (else the newest). |
+| `find_keys` | `Command+F` (`open`), `Command+G` (`next`), `Command+Shift+G` (`previous`) | Opens the find bar over this tab's transcript and focuses its field; the stepping keys are taken only while it is open. |
+| `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
+
+How the keys fit with the others: plain `ArrowUp`/`ArrowDown` keep switching accounts on an empty prompt or a focused
+selection, except while the find bar is open, when they are taken from account switching. `Shift`+arrows stay the
+output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
+focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
+last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
+dashboard tabs bind none of these.
+
+**Bus messages.** A bus (AI-to-AI) message whose body is longer than `transcript_style.bus_collapse_bytes` (shipped
+600; 0 never collapses by default) shows as one line, `bus_collapsed`. A press on that line expands it, and a press on
+an expanded message's first line (its sender) collapses it. Each message's fold is kept by the server (`SetFold`,
+`docs/formats.md`) and shown by every window of that server; a window shows its own choice until the server's state
+says it applied it (`models/Folds.tla`). The server keeps folds in memory: after it restarts every message shows its
+default. A collapsed message holding the find bar's current match shows whole while the match is there.
+
+**Copy buttons.** While the pointer is over a message, or the output selection is in it, a small Copy button stands
+above its top right; over a code block, one stands inside the block. The message's copies its Markdown source; the code
+block's copies its lines without the fence. Command+C on a selected code block copies its lines the same way.
+
+**Finding in the transcript.** The find bar stands above the transcript of the tab it was opened on and closes when
+another tab shows. It searches what the window holds, which is the whole transcript: the link fetches every entry older
+than the server's tail in pages until it has them all (`link/client_port.h` `requestHistory`), so no server-side search
+is needed; while that fetch is still running the count says so (`find_count_loading`) and grows as history arrives.
+ASCII letters match either case. A new query starts on the newest match; next is newer, previous older, both wrap. The
+current match keeps its place when entries arrive at either end (`models/FindCursor.tla`). Hidden notices and tool
+lines are not searched.
 | `show_details` | `"Details"` |
 | `hide_details` | `"Hide details"` |
 | `notification_question_title` | `"{ai} has a question"` |

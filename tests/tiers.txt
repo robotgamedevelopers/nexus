@@ -13,6 +13,8 @@ link_e2e_loopback                           pr       NEXUS_LINK          # conne
 ais_functional_normal                       pr       NEXUS_SERVER_PARTS  # a session turn with an AI
 link_e2e_signin                             pr       NEXUS_LINK          # sign-in, through the link
 ais_functional_fable_switch_account         pr       NEXUS_SERVER_PARTS  # switching an AI's account
+ais_functional_stop_logged                  pr       NEXUS_SERVER_PARTS  # every stop logged with what it did; stop-turn names its session
+ais_functional_steer_into_turn              pr       NEXUS_SERVER_PARTS  # a prompt into a running turn reaches its driver as a steer
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
 window_ios_state_shot_iphone                pr       NEXUS_IOS           # iOS: the window drawn from a state, on a simulator
@@ -22,6 +24,7 @@ reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an im
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison
 policy_unit_stale_bundle_applied            pr       NEXUS_POLICY_TOOL_TESTS            # what apply writes from this commit is not stale
 policy_unit_quit                            pr       NEXUS_POLICY_TOOL_TESTS            # /quit quits the client only, through the shipped policy
+policy_unit_close                           pr       NEXUS_POLICY_TOOL_TESTS            # /close asks, then closes the session through the server
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator
 

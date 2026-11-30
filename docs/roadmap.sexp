@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock" "meta-harness"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock" "meta-harness"))
   (:id "watch" :type :roadmap :title "Apple Watch: talk to your AIs, and they talk back (docs/watch.md)"
    :rows (
      ("watch-turn" "1. The voice turn: hold to talk, the AI named first (\"Hey Rowan, ...\") or with no name the first AI in the server's list, the reply spoken; every refusal said and shown; locked (not on the wrist since the passcode), it neither listens nor reads a reply")
@@ -148,6 +148,10 @@
      ("work-preview-details" "Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup")
      ("ai-paragraph-selection" "AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text")
      ("quoted-ai-paste" "Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble")
+     ("bus-folds" "Collapsible bus messages: an AI-to-AI message longer than transcript_style.bus_collapse_bytes shows as one line (sender, subject, size), expanded or collapsed by a press on its first line or Command-Shift-E; each message's fold held by the server and shown by every window (SetFold, models/Folds.tla)")
+     ("copy-buttons" "Copy buttons over a hovered or selected message (its Markdown source) and over a code block (its lines, no fence); Command-Shift-C copies the selected message or the newest reply")
+     ("transcript-find" "Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla)")
+     ("bus-folds-durable" "Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change" :later t)
      ("scanner-afterglow" "Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering")
      ("output-panel-outline" "Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color")
      ("native-markdown-tables" "Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links")
@@ -158,7 +162,7 @@
      ("sprint-tab" "Sprint tab: nova-sprint's board, always first and always Cmd-1; never moved, closed or typed into; the page opaque, as nova-sprint serves it")
      ("upload" "The plus button uploads a picked file to the server, into the selected AI's incoming/ directory; an image is also posted to the chat (needs layers 2 and 3)" :later t)
      ("upload-store" "The upload's storage on the server: each file a blob in the store by its content hash, sent in chunks that resume after a cut, and placed in the AI's incoming/ in one atomic step; waits for the upload design (an earlier draft is in the git history of src/store)" :later t)
-     ("model-effort-keys" "Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt" :later t)
+     ("model-effort-keys" "Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices")
      ("hdr" "HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white" :later t)
      ("windows-wsl2" "Windows: the native window (Prax's Win32 backend) reaches nexus-server inside WSL2 through the window's link run there, nexus-link-relay, over the relay's standard input and output (mosh's transport does not run natively on Windows), with a functional test across that boundary in CI (wsl2-link on captain runs the window's port through WSL interop); its terminal tabs are WSL2 shells in the WSL2 home directory, never cmd or PowerShell")
      ("window-reattach-takeover" "The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next)")
@@ -179,6 +183,10 @@
      ("work-preview-details" "done" "t-work-preview-details")
      ("ai-paragraph-selection" "done" "t-ai-paragraph-selection")
      ("quoted-ai-paste" "done" "t-quoted-ai-paste")
+     ("bus-folds" "done" "t-bus-folds")
+     ("copy-buttons" "done" "t-copy-buttons")
+     ("transcript-find" "done" "t-transcript-find")
+     ("bus-folds-durable" "done" "t-bus-folds-durable")
      ("scanner-afterglow" "done" "t-scanner-afterglow")
      ("output-panel-outline" "done" "t-output-panel-outline")
      ("native-markdown-tables" "done" "t-native-markdown-tables")
@@ -371,8 +379,18 @@
    :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Keep desktop previews left-aligned at two-thirds width and no chevron. The preview now ends at the last whole character that fits. The full-text popup and latest-three grouping remain open. Preserve private-event filtering, scrolling and modal precedence. Qualify implementation traces and negative witnesses before delivery.")
   (:id "t-ai-paragraph-selection" :type :task :title "AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text" :state :todo
    :note "Mac client double-click and Shift-arrow selection are implemented and covered by window_input. Remaining work includes quote transfer, source-faithful copying and extended history coverage. Selecting AI text gives the output window keyboard focus, not the prompt. Enter inserts that selection into the prompt as a quote and moves focus there without sending. Escape clears the output selection and returns focus to the prompt without quoting or hiding Nexus. Clicking the prompt also clears the output selection and focuses the prompt. Preserve the existing draft. Keep selection stable across virtualized history and streaming. Copy faithful Markdown for paragraphs, lists, headings, quotes, code and tables. Exercise keyboard, pointer and clipboard paths together.")
+  (:id "t-bus-folds" :type :task :title "Collapsible bus messages, folds held by the server" :state :done
+   :note "src/sync/folds.h (FoldTable on the server, FoldView in each window), the SetFold action and SessionChange.folds (docs/formats.md), view.cpp's collapsed line and its press, bus_fold_keys. Folds live in the server's memory (bus-folds-durable). models/Folds.tla with witnesses WFoldsDropEarly and WFoldsLocalOnly, bound by tests/model/fold_walk.cpp; folds_unit; window_input busMessagesFold."
+   :evidence ("tests/sync/folds_test.cpp: folds_unit, the table, window choices, hub, wire and mirror origins" "models/Folds.tla: tlc_folds_spec, witnesses and fold_walk traces" "tests/window/test_input.cpp: window_input busMessagesFold"))
+  (:id "t-bus-folds-durable" :type :task :title "Bus message folds kept across a server restart" :state :todo)
+  (:id "t-copy-buttons" :type :task :title "Copy buttons on messages and code blocks" :state :done
+   :note "View::controls take the button's press ahead of the selection (FrameHost::event); ChatParagraph::codeBlock; copy_message_keys; window_input copyButtons."
+   :evidence ("tests/window/test_input.cpp: window_input copyButtons"))
+  (:id "t-transcript-find" :type :task :title "Find bar over the transcript" :state :done
+   :note "src/transcript_find.h (matches by displayed units, cursor by identity), view.cpp findBar and lightMatches, find_keys and find_bar_keys. No server search: the link fetches the whole history (requestHistory), and the count says when it is still loading. models/FindCursor.tla with witness WFindOrdinal, bound by tests/model/find_walk.cpp; reading_unit; window_input findInTranscript."
+   :evidence ("tests/window/reading_test.cpp: reading_unit" "models/FindCursor.tla: tlc_find_cursor_spec, WFindOrdinal and find_walk traces" "tests/window/test_input.cpp: window_input findInTranscript"))
   (:id "t-quoted-ai-paste" :type :task :title "Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble" :state :todo
-   :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Retain literal double-quote delimiters in the submitted text, with Markdown-aware visual treatment. After transferring the quote, focus the prompt and place the caret after the two newlines, ready for a response. The transfer itself never sends the message. Preserve formatting, editing and the prompt-focused Enter-Enter and Command-Enter submission behavior.")
+   :note "Enter from a focused selection is built: output_selection_keys quote inserts it at the prompt's caret as Markdown `> ` lines and two line feeds through Model::insert_text, focuses the prompt with the caret after it and sends nothing; the sent bubble draws the quote in its outlined quote box (window_input quoteSelectionIntoPrompt). Left: a pasted copy of an AI selection becoming a quote (the paste path), and a quote's look in the editable prompt. Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Retain literal double-quote delimiters in the submitted text, with Markdown-aware visual treatment. After transferring the quote, focus the prompt and place the caret after the two newlines, ready for a response. The transfer itself never sends the message. Preserve formatting, editing and the prompt-focused Enter-Enter and Command-Enter submission behavior.")
   (:id "t-scanner-afterglow" :type :task :title "Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering" :state :todo
    :note "Partial implementation is preserved on codex/work-bubbles; it has not completed qualification or client deployment. Compare different decay settings at the same timestamps; preserve reduced-motion handling and independence from the prompt cursor pulse.")
   (:id "t-output-panel-outline" :type :task :title "Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color" :state :done
@@ -412,16 +430,20 @@
   (:id "t-window-reattach-takeover" :type :task :title "Window: reconnect by itself when its server stops or crashes" :state :done
    :evidence ("models/Reconnect.tla: ctest -L model tlc_reconnect_*" "tests/sync/redial_test.cpp: ctest -L unit sync_unit_redial" "tests/link/link_e2e.cpp: ctest -L functional link_e2e_takeover"))
   (:id "t-sprint-tab" :type :task :title "Sprint tab: nova-sprint's board, first and Cmd-1, pinned" :state :doing)
-  (:id "t-model-effort-keys" :type :task :title "Hotkeys to choose an AI's model and effort" :state :todo)
+  (:id "t-model-effort-keys" :type :task :title "Hotkeys to choose an AI's model and effort: Command-M and Command-E open the model and effort pickers for the selected AI, a repeat steps to the next choice, the draft is kept; model_effort_keys in policy/rules, listed by /help" :state :done
+   :evidence ("policy/rules/client/window.star, policy/rules/config.json: model_effort_keys" "tests/window/model_effort_keys_test.cpp: ctest -L unit model_effort_keys_unit" "src/view.cpp: the picker keeps a draft the key found"))
   (:id "t-hdr" :type :task :title "HDR and wide gamut: Prax's HDR swap chain, once its display pass keeps a see-through window's alpha" :state :todo)
-  (:id "t-upload" :type :task :title "Upload: the plus button sends a file to the selected AI's incoming/, images to the chat too" :state :todo)
+  (:id "t-upload" :type :task :title "Upload: the plus button sends a file to the selected AI's incoming/, images to the chat too" :state :done
+   :evidence ("src/attachments.h, models/PromptAttachments.tla, models/witnesses/WPromptAttachments*.tla, tests/model/attachments_walk.cpp: ctest -L model tlc_prompt_attachments_*" "tests/model/attachments_test.cpp: ctest -L unit attachments_unit" "tests/window/test_input.cpp pasteReturnsBeforeItsLoad, typingDuringALoadKeepsTheDraft, severalPastesInFlight, sendCarriesTheLoadingOnesOver, plusOpensTheFilePicker, nothingStagedOnceLocked: ctest window_input"))
   (:id "t-upload-store" :type :task :title "Upload storage: blobs by content hash in the store, chunks that resume, atomic placement in incoming/" :state :todo)  (:id "t-window" :type :task :title "Window: tabs, transcript and prompt draw and take input" :state :doing)
   (:id "t-server-sync" :type :task :title "Server and sync: server holds the state; mosh-style sync over the tailnet; nothing typed lost or applied twice" :state :doing)
   (:id "t-wire-version" :type :task :title "Wire version: the window names the wire it speaks in its new request, and the server refuses another with which side to update (today an older window against a newer server fails its diffs)" :state :todo)
   (:id "t-writer-thread" :type :task :title "Writer thread: store write and flush off the loop thread; an app-level durable counter in the server's state, the window trimming by it; Link model, Applier and trace binding" :state :todo)
   (:id "t-loop-trace" :type :task :title "Server loop bound to a model: a spec of one pass (hold, flush, release, tick, crash) and the real loop's traces checked against it in CI" :state :done
    :evidence ("models/LoopPass.tla, models/MCLoopPass.tla, models/witnesses/WLoop*.tla: ctest -L model tlc_loop_pass_spec tlc_loop_pass_two tlc_loop_pass_witness_* (11 witnesses, including release, state and tick before flush); -L model_nightly tlc_loop_pass_wide tlc_loop_pass_three" "src/server/pass.h, src/server/server.cpp, src/server/drivers.h, tests/server/pass_walk.cpp, models/LoopPassTrace.tla: ctest -L model tlc_loop_pass_trace_seed_* tlc_loop_pass_trace_faulty_*_rejected" "tests/server/pass_test.cpp: ctest -L unit server_unit_pass" ".github/workflows/ci.yml: model (loop-pass), sanitizers, sanitizers-linux"))
-  (:id "t-session-close" :type :task :title "Closing a session: sessions are never removed, so the limit of 16 counts every session ever made; a closed session frees its place, its id still never reused" :state :todo)
+  (:id "t-session-close" :type :task :title "Closing a session: sessions are never removed, so the limit of 16 counts every session ever made; a closed session frees its place, its id still never reused" :state :done
+   :evidence ("models/SessionLife.tla, models/witnesses/WSession*.cfg: ctest -L model tlc_session_life_spec tlc_session_life_*_rejected" "tests/store/session_close_walk.cpp, models/SessionLifeTrace.tla: ctest -L model tlc_session_life_trace_seed_* tlc_session_life_trace_count_rejected tlc_session_life_trace_volatile_rejected" "tests/store/durable_test.cpp: ctest -L unit durable_unit_close durable_unit_close_batch" "tests/store/store_test.cpp: ctest -L unit store_unit_closed" "tests/sync/sync_test.cpp: sync_test hub_close_frees_the_place close_actions_rules mirror_follows_a_closed_session" "tests/policy/close_command.cpp: ctest -L unit policy_unit_close" "docs/formats.md: Closed sessions (no format number changes)"))
+  (:id "t-session-reopen" :type :task :title "Reopening a closed session, and a way to read its kept transcript (the store keeps it whole; nothing shows it yet), and removing kept sessions the person no longer wants (the snapshot carries every closed transcript)" :state :todo)
   (:id "t-ais" :type :work-set :children ("t-ais-protocol" "t-ais-supervisor" "t-ais-wire"
                                                "t-ais-sessions" "t-ais-claude" "t-ais-claude-model"
                                                "t-ais-accounts"
@@ -518,4 +540,59 @@
   (:id "t-lock-trace-real-view" :type :task :title "Bind the lock trace check to the view's real lock screen and input gate: the walk drives WindowLock and FrameHost::event, not ClientLock alone." :state :todo)
   (:id "t-login-switch-trace" :type :task :title "Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses" :state :todo)
   (:id "t-place-refuses-lock-stand-in" :type :task :title "builds place refuses a nexus.app holding the client lock's stand-in authenticator (the strings cmake/no_test_authenticator.cmake looks for), so a Debug NEXUS_TEST_AUTHENTICATOR build cannot be placed and handed out; today only CMake stops it" :state :todo
-   :note "Found by the cold reader of #97's landing, 2026-11-26 (src/server/builds.cpp place).")))
+   :note "Found by the cold reader of #97's landing, 2026-11-26 (src/server/builds.cpp place).")
+  ; The meta-harness track (Glenn, 2026-11-29): every harness the same under Nexus, nova-sprint and nova-tools moved inside, and in the end one application.
+  (:id "meta-harness" :type :roadmap :title "Meta-harness: every harness the same, then one nexus"
+   :rows (
+     ("mh-uniform" "1. Complete uniformity across harnesses: start, stop, status, delivery, health and goals behave the same under every driver, so nothing above a session depends on which harness runs it")
+     ("mh-conformance" "2. A driver conformance suite every driver passes in CI: start and hello, readiness, stop within 2 s with its tools killed, mid-turn delivery exactly once, the foreground limit with check-ins, harness death and slow resume, bus send and receive, /goal")
+     ("mh-retire-nova-bus" "3. The nova-bus hooks retired for AIs living in Nexus: Nexus's inbox and bus are their only delivery path")
+     ("mh-sprint-workers" "4. nova-sprint workers run as Nexus sessions, so the meta-harness gives them stop, status, delivery and health")
+     ("mh-sprint-events" "5. Lane-ready and stage events for nova-sprint: the server says when a lane is free and which stage each card's session is in")
+     ("mh-sprint-coordinator" "6. The sprint coordinator as a server subsystem: `nova-sprint run` and sprint-landwatch, today service-children of nexus-server, become part of the server")
+     ("mh-sprint-board" "7. The sprint board stays a client tab (sprint_board), fed by the server's state")
+     ("mh-sprint-store" "8. Card, lane and stage state live in the server's store, under its formats rule")
+     ("mh-sprint-verb" "9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus")
+     ("mh-tools-verbs" "10. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>`")
+     ("mh-one-binary" "11. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release")
+     ("mh-freeze-nova" "12. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("mh-uniform" "done" "t-mh-uniform")
+     ("mh-conformance" "done" "t-mh-conformance")
+     ("mh-retire-nova-bus" "done" "t-mh-retire-nova-bus")
+     ("mh-sprint-workers" "done" "t-mh-sprint-workers")
+     ("mh-sprint-events" "done" "t-mh-sprint-events")
+     ("mh-sprint-coordinator" "done" "t-mh-sprint-coordinator")
+     ("mh-sprint-board" "done" "t-mh-sprint-board")
+     ("mh-sprint-store" "done" "t-mh-sprint-store")
+     ("mh-sprint-verb" "done" "t-mh-sprint-verb")
+     ("mh-tools-verbs" "done" "t-mh-tools-verbs")
+     ("mh-one-binary" "done" "t-mh-one-binary")
+     ("mh-freeze-nova" "done" "t-mh-freeze-nova")
+     ))
+  (:id "t-mh-uniform" :type :task :title "Complete uniformity across harnesses" :state :todo
+   :note "Why: nova-sprint and the person both want width across many sessions, which only works if a session behaves the same whatever harness is under it (Claude, Codex, Antigravity, Grok, Muse, pi). Measure: the conformance suite (t-mh-conformance) passes for every driver with no per-driver exceptions, and no code above the driver protocol branches on the harness. Builds on the tool catalog and inbox rows in Layers (nexus-ai-tools, nexus-ai-inbox).")
+  (:id "t-mh-conformance" :type :task :title "A driver conformance suite every driver passes in CI" :state :todo
+   :note "Why: uniformity is a claim until a test says it of every driver. tests/driver/conformance_test.cpp already checks the protocol (hello, turns, stop answered, steer, secrets) against the fake and Claude drivers; this extends it to behaviour and to every driver: start and hello; readiness; stop within 2 s with the turn's tool commands killed; a message delivered mid-turn exactly once; the foreground limit and its check-ins; the harness dying and a slow resume; bus send and receive; /goal. It asserts what is already built and does not rebuild it: the stop of #160 (merged), the bus back-off of #157 (merged), sending from a turn the harness began itself (rowan/bus-send-outside-turn, merged) and heads-down's stop (t-heads-down). Measure: every case green for every driver in CI on each push, a driver with a red case not shipped.")
+  (:id "t-mh-retire-nova-bus" :type :task :title "Retire the nova-bus hooks for AIs living in Nexus" :state :todo
+   :note "Why: two delivery paths for one AI means duplicate or lost messages and two things to keep working. Measure: an AI in Nexus has no nova-bus hook installed, every message reaches it through Nexus (exactly once, across a server restart, per t-mh-conformance), and the existing listeners are handed off as nexus-ai-inbox requires.")
+  (:id "t-mh-sprint-workers" :type :task :title "nova-sprint workers run as Nexus sessions" :state :todo
+   :note "Why: today sprint workers run harnesses on their own, without Nexus's stop, status, delivery or health. As sessions they get all of it for free. Step 1 of moving nova-sprint inside Nexus, usable on its own. Measure: a sprint run's workers are visible and stoppable as Nexus sessions, and the schema benchmark's accepted cards per hour is no lower than with standalone workers.")
+  (:id "t-mh-sprint-events" :type :task :title "Lane-ready and stage events for nova-sprint" :state :todo
+   :note "Why: width means handing a lane to the next card the moment it waits (CI, a review), which needs the server to say so instead of the sprint polling. Measure: the sprint deals on the event, not on a timer; lane idle time between a wait starting and the next card taking the lane, measured before and after.")
+  (:id "t-mh-sprint-coordinator" :type :task :title "The sprint coordinator as a Nexus server subsystem" :state :todo
+   :note "Step 2. `nova-sprint run` and sprint-landwatch are already supervised as nexus-server service-children (docs/service-migration.md); here they become part of the server itself. Measure: no separate sprint process on a host; a server takeover or restart keeps every card's state. Refines t-nexus-ai-sprint in Layers.")
+  (:id "t-mh-sprint-board" :type :task :title "The sprint board as a client tab fed by server state" :state :todo
+   :note "Step 3. The sprint_board tab exists; it reads the server's state instead of a page nova-sprint serves. Measure: the board shows the same cards and stages as `nexus sprint` with no web server running.")
+  (:id "t-mh-sprint-store" :type :task :title "Card, lane and stage state in the server's store" :state :todo
+   :note "Step 4. Under the store's formats rule (a format bump with its model, readable after a rollback). Measure: a sprint's state survives a takeover and a rollback, and no sprint database runs beside the store.")
+  (:id "t-mh-sprint-verb" :type :task :title "nexus sprint: the nova-sprint CLI as a nexus verb" :state :todo
+   :note "Step 5. Measure: every nova-sprint verb the coordinator and workers use has a `nexus sprint` equivalent, and the sprint's own tests run against it.")
+  (:id "t-mh-tools-verbs" :type :task :title "Each nova-tools piece a nexus verb in the one binary" :state :todo
+   :note "nova-tools is converging the same way: nexus-cairn, nexus-roadmap, nexus-reserve, nexus-config and nexus-secrets are already Nexus builds of nova-tools pieces (tools/, nexus-ai-work in Layers). Here each becomes `nexus <verb>` in the one binary, with fleet and sandbox after them, and nova-bus replaced by Nexus's bus (t-mh-retire-nova-bus). Measure: no nova-* binary needed on a host that runs Nexus.")
+  (:id "t-mh-one-binary" :type :task :title "One application, nexus, in client or server mode" :state :todo
+   :note "Glenn, 2026-11-29: \"In the end I want only one application, 'nexus' that runs in either client or server mode.\" Client mode is the window, server mode today's nexus-server; one binary, one install, one release. Goes beyond one-app in Layers (the sole resident process) to one program. Measure: a clean host installs one thing and runs `nexus` and `nexus server`.")
+  (:id "t-mh-freeze-nova" :type :task :title "nova-sprint and nova-tools frozen and archived once parity is proven inside Nexus" :state :todo
+   :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside Nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to Nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to Nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")))

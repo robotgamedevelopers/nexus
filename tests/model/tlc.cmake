@@ -69,10 +69,14 @@
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down
 #   GO          with TSWALK: a go command, 1.21 or newer
+#   ATTACHWALK  optional, in place of WALK: tests/model's attachments_walk; it is run first and writes
+#               PromptAttachmentsTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of sends-loading, drops,
+#               locked
 #   ATTENTIONWALK optional, in place of WALK: tests/model's attention_trace; it is run first and writes
 #               AttentionTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of local, nomend, postviewed
 #   IMAGEWALK   optional, in place of WALK: tests/model's reply_images_walk; it is run first and writes
 #               ReplyImagesTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of recheck, cap, retry
+#   SIMPLEWALK  optional, in place of WALK: a walk run as `<walk> SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`
 #   NOCHECK_DEADLOCK  optional: ON passes -deadlock (TLC then does not report deadlock)
 #   WORKERS     optional: TLC's worker count (-workers), 2 unless given
 #   CAP         optional: the cap on the TLC run in seconds, 60 unless given; 0 for none (NEXUS_TLC_UNCAPPED)
@@ -498,6 +502,19 @@ elseif(DEFINED SERVICEWALK)
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "managed service trace failed (${walk_rc}): ${walk_out}")
     endif()
+elseif(DEFINED ATTACHWALK AND NOT "${ATTACHWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}")
+    if(FAULTY STREQUAL "sends-loading" OR FAULTY STREQUAL "drops" OR FAULTY STREQUAL "locked")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not sends-loading, drops or locked")
+    endif()
+    execute_process(COMMAND "${ATTACHWALK}" ${walk_args} "${WORK}/PromptAttachmentsTraceData.tla"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "attachments_walk failed (${walk_rc}): ${walk_out}")
+    endif()
 elseif(DEFINED ATTENTIONWALK AND NOT "${ATTENTIONWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}" "${WORK}/AttentionTraceData.tla")
     if(FAULTY STREQUAL "local" OR FAULTY STREQUAL "nomend" OR FAULTY STREQUAL "postviewed")
@@ -521,6 +538,16 @@ elseif(DEFINED IMAGEWALK AND NOT "${IMAGEWALK}" STREQUAL "")
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "reply_images_walk failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED SIMPLEWALK AND NOT "${SIMPLEWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}" "${WORK}/${DATA}.tla")
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    endif()
+    execute_process(COMMAND "${SIMPLEWALK}" ${walk_args}
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "${SIMPLEWALK} failed (${walk_rc}): ${walk_out}")
     endif()
 elseif(DEFINED PICKERWALK)
     set(walk_args "${WORK}/AccountPickerTraceData.tla")

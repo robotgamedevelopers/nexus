@@ -1,11 +1,13 @@
 // The window's side of the down state: brings the window's model (model.h) up to the sessions nexus-server sends
 // (sync/sessions.h). Which session an AI's tab shows is the window's own, kept here and nowhere on the server or the
-// wire: the AI's first session (the lowest id) in the first state that holds one, and that one from then on. The
+// wire: the AI's first session (the lowest id) in the first state that holds one, and that one from then on, until
+// the server holds it no more (the person closed it): then the AI's first session in the state, from its start. The
 // mirror appends the session's closed entries in order, each once. Changes to the server's bus sender list can hide
 // or reveal bus rows within those entries. An entry still open (the AI's text as it grows) is not
 // appended: the mirror holds it (open()) for the window to show after the transcript, and appends it once it is
 // closed. When a state's tail starts past what the window has shown (it was away for longer than the tail holds), the
-// window gets a notice of how many entries it did not receive, then the tail. The model's queue is made the server's:
+// window gets a notice of how many entries it did not receive, then the tail. Each entry appended carries its index in
+// the session's transcript, plus one (Entry::origin), so that what the server keeps per entry finds it. The model's queue is made the server's:
 // the prompts the server took from the queue's head (delivered at a turn's end) leave it, and the prompts queued since
 // are appended. Sessions no AI tab shows are left out.
 

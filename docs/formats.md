@@ -62,6 +62,13 @@ later field goes after them.
   every bus row. A missing field identifies an older writer. A current window uses these names to update
   bubbles it has already displayed, including entries preceding the bounded tail. A reconnecting window
   can recover message bodies from the current tail, plus any earlier history the window already received.
+- Bus message folds (`src/sync/folds.h`, no format change): a table link's `SessionChange.folds` lists the server's
+  folds for the session, each a transcript `index` and `collapsed`, in index order and at most 4096, whole in every
+  diff that changes the session. A window from before skips the field; a server from before sends none, and every
+  message shows the window's default. The action kind `SetFold` names the session, the index in `request` and
+  `collapsed` or `expanded` in `text`; a server from before reads it as unknown, counts it and changes nothing. A link
+  of format 1 to 3 carries neither: a window's `SetFold` goes there as a stop naming session 0, refused and counted,
+  as a sign-in's does. Folds are held in the server's memory, never in the store.
 - A format 1 link carries a Tool entry as an AI entry (the line's text unchanged) and no activity.
 - Absent secret requests (a link of format 2 or older): **none**. A window with none shows no dialog and sends no secret
   action; the server, which knows the link's format, never offers that window a request.
@@ -421,6 +428,26 @@ together. Older servers do not execute goals; downgrading and rewriting a sessio
 
 For Antigravity vendor-page enrollment, a client advertises `pastes_code` on its sign-in claim. The owning window reads `code_wanted` in its offer and returns `SignInCode` with the flow ID, claim token and masked code in the secret field. These optional fields default to false. They are independent of `cancel_supported` and `SignInCancel`.
 
+### Closed sessions
+
+No format number changes for closing a session: the record stays 3/3 and the snapshot 4/4, so every build that reads
+today's store reads one with closed sessions, and `nexus-server builds` keeps the same formats line. A closed session
+is kept in the store, transcript, queue and driver as they were, and is marked by an optional tag `0xA5` after every
+other info extension (after `0xA4`'s goal when there is one), in both a framed SetInfo change and the session's
+snapshot frame. A session with no tag is open, so every older store reads as it did. The close is one step: a notice
+that says the session was closed, then a SetInfo of the session's info as it is with the tag, and the window's
+counter, all or none (`store_unit_closed` pins the record's bytes). A closed session takes no step again
+(`server/durable.h` refuses one), no longer counts toward the limit on sessions, and its id is never minted again: the
+next id is durable as before (`models/SessionLife.tla`).
+
+The window asks with the action kind `Close` (schema's `ActionKind`, appended), naming the session. A server from
+before it reads the kind as None (Unknown), counts it and closes nothing; a link of format 2 or older carries it as a
+stop naming session 0, which every server refuses and counts.
+
+Rolling back to a build from before this one: an older reader skips the tag as it skips any trailing extension, so a
+closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
+session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
+carries no tag, so after rolling forward again that session stays open.
 ### Attention marks, the window's view and plain-language notices
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):

@@ -90,6 +90,10 @@ One robust way to put a new server and client in place, built on the takeover la
 | Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup | ❌ |
 | AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text | ❌ |
 | Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble | ❌ |
+| Collapsible bus messages: an AI-to-AI message longer than transcript_style.bus_collapse_bytes shows as one line (sender, subject, size), expanded or collapsed by a press on its first line or Command-Shift-E; each message's fold held by the server and shown by every window (SetFold, models/Folds.tla) | ✅ |
+| Copy buttons over a hovered or selected message (its Markdown source) and over a code block (its lines, no fence); Command-Shift-C copies the selected message or the newest reply | ✅ |
+| Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla) | ✅ |
+| Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change (later) | ❌ |
 | Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering | ❌ |
 | Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color | ✅ |
 | Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links | ❌ |
@@ -98,9 +102,9 @@ One robust way to put a new server and client in place, built on the takeover la
 | Prax cursor-rendering hook: match the prompt HDR pulse while preserving shell and editor cursor behavior | ❌ |
 | Terminal tabs: a shell per tab, after the AIs; added with Cmd-T, closed with Cmd-W | ✅ |
 | Sprint tab: nova-sprint's board, always first and always Cmd-1; never moved, closed or typed into; the page opaque, as nova-sprint serves it | ❌ |
-| The plus button uploads a picked file to the server, into the selected AI's incoming/ directory; an image is also posted to the chat (needs layers 2 and 3) (later) | ❌ |
+| The plus button uploads a picked file to the server, into the selected AI's incoming/ directory; an image is also posted to the chat (needs layers 2 and 3) (later) | ✅ |
 | The upload's storage on the server: each file a blob in the store by its content hash, sent in chunks that resume after a cut, and placed in the AI's incoming/ in one atomic step; waits for the upload design (an earlier draft is in the git history of src/store) (later) | ❌ |
-| Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt (later) | ❌ |
+| Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices | ✅ |
 | HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white (later) | ❌ |
 | Windows: the native window (Prax's Win32 backend) reaches nexus-server inside WSL2 through the window's link run there, nexus-link-relay, over the relay's standard input and output (mosh's transport does not run natively on Windows), with a functional test across that boundary in CI (wsl2-link on captain runs the window's port through WSL interop); its terminal tabs are WSL2 shells in the WSL2 home directory, never cmd or PowerShell | ✅ |
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
@@ -110,7 +114,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds | ❌ |
 | Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) | ❌ |
 | Linux desktop window: waits on Prax's Wayland backend (asked of Patrick); until then the Linux build is the server only | ❌ |
-| complete | 14% |
+| complete | 29% |
 
 [Source data](roadmap.sexp)
 
@@ -259,3 +263,29 @@ Talk to your AIs from the wrist, and they talk back: the watch is a thin client 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:client-lock:end -->
+
+## Meta-harness
+
+Every harness the same under Nexus, proven by one conformance suite; then nova-sprint and the nova-tools pieces move inside Nexus a step at a time, each step usable on its own, until there is one application, `nexus`, in client or server mode. Once parity is proven inside Nexus, nova-sprint and nova-tools are frozen and archived. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.
+
+<!-- nova-work:meta-harness:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Complete uniformity across harnesses: start, stop, status, delivery, health and goals behave the same under every driver, so nothing above a session depends on which harness runs it | ❌ |
+| 2. A driver conformance suite every driver passes in CI: start and hello, readiness, stop within 2 s with its tools killed, mid-turn delivery exactly once, the foreground limit with check-ins, harness death and slow resume, bus send and receive, /goal | ❌ |
+| 3. The nova-bus hooks retired for AIs living in Nexus: Nexus's inbox and bus are their only delivery path | ❌ |
+| 4. nova-sprint workers run as Nexus sessions, so the meta-harness gives them stop, status, delivery and health | ❌ |
+| 5. Lane-ready and stage events for nova-sprint: the server says when a lane is free and which stage each card's session is in | ❌ |
+| 6. The sprint coordinator as a server subsystem: `nova-sprint run` and sprint-landwatch, today service-children of nexus-server, become part of the server | ❌ |
+| 7. The sprint board stays a client tab (sprint_board), fed by the server's state | ❌ |
+| 8. Card, lane and stage state live in the server's store, under its formats rule | ❌ |
+| 9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus | ❌ |
+| 10. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
+| 11. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
+| 12. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:meta-harness:end -->

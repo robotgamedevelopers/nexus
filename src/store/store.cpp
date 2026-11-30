@@ -208,6 +208,19 @@ void get_goal(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, after every other: the session is closed (store.h). Old readers skip it; no tag, still open.
+constexpr std::uint8_t kSessionClosed = 0xA5;
+void put_closed(Writer& w, const Info& info) {
+    if (info.closed) w.u8(kSessionClosed);
+}
+void get_closed(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionClosed) {
+        info.closed = true;
+        r = extension;
+    }
+}
+
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
@@ -224,6 +237,7 @@ void put_change(Writer& w, const Change& c) {
         put_info_tail(w, c.info);
         put_auto_account(w, c.info);
         put_goal(w, c.info);
+        put_closed(w, c.info);
     }
 }
 
@@ -670,6 +684,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_info_tail(in, c.info);
                 get_auto_account(in, c.info);
                 get_goal(in, c.info);
+                get_closed(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -747,6 +762,7 @@ Bytes Store::encode_snapshot() const {
         put_continuation(frame, t.driver);
         put_auto_account(frame, t.info);
         put_goal(frame, t.info);
+        put_closed(frame, t.info);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -832,6 +848,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             get_continuation(in, t.driver);
             get_auto_account(in, t.info);
             get_goal(in, t.info);
+            get_closed(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

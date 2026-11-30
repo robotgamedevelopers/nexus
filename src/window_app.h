@@ -14,7 +14,7 @@
 
 namespace nexus {
 
-enum class WindowCommand { OutputSelection, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu };
+enum class WindowCommand { OutputSelection, Find, CopyMessage, BusFold, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu };
 struct Shortcut {
     PrAppKey key;
     PrAppModifierFlags modifiers;
@@ -22,7 +22,7 @@ struct Shortcut {
     int argument;
     std::string type{};
 };
-enum class Panel { Board, Terminal, Spacer, Transcript, Prompt, Status, Account, LimitChoice, Native, TextArea, Label, ServiceReply };
+enum class Panel { Find, Board, Terminal, Spacer, Transcript, Prompt, Status, Account, LimitChoice, Native, TextArea, Label, ServiceReply };
 struct TabType {
     std::string title, group, native, service;
     bool operator==(const TabType&) const = default;
@@ -119,6 +119,7 @@ struct TranscriptStyle {
     unsigned ink = 0xf3f3f3;
     unsigned personInk = ink;
     unsigned busInk = 0x86c5ff;
+    float busCollapseBytes = 600;   // a bus message whose body is longer shows as one line until expanded; 0: never
     std::map<std::string, unsigned, std::less<>> messageInks;
     std::optional<unsigned> panelFill, linkInk, readPathInk, commandInk, codeInk;
     unsigned codeFill = 0x303030;

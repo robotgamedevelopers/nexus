@@ -150,6 +150,11 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
                 putText(b.main, sender->value, name, scratch);
             }
         }
+        for (const Fold& f : s.folds) {
+            auto* fold = added(wire::SessionChangeFoldsAdd(b.main, x->folds));
+            fold->index = f.index;
+            fold->collapsed = f.collapsed;
+        }
         x->first = s.first;
         x->keep_from = s.keepFrom;
         for (const EntryChange& e : s.entries) {
@@ -298,6 +303,13 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
                     }
                     names.push_back(std::move(name));
                 }
+            }
+            s.folds.reserve(static_cast<std::size_t>(std::min<std::int64_t>(x.folds.size(), FoldTable::kMaxFolds)));
+            for (const wire::Fold& f : x.folds) {
+                if (s.folds.size() >= FoldTable::kMaxFolds || (!s.folds.empty() && f.index <= s.folds.back().index))
+                    throw BadDiff("sessions diff has more than " + std::to_string(FoldTable::kMaxFolds) +
+                        " folds in a session, or folds out of index order");
+                s.folds.push_back(Fold{f.index, f.collapsed});
             }
             s.first = x.first;
             s.keepFrom = x.keep_from;

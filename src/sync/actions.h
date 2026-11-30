@@ -67,10 +67,18 @@ enum class ActionKind : std::uint8_t {
     // reads it as Unknown and counts it; nothing of it is kept. (On the wire each kind rides under its name, so the
     // number here is this build's alone.)
     SignInCode = 23,
+    // The person closes session `session` (sync/hub.h Hub::apply): it leaves every window's state and frees its place
+    // under the limit on sessions; the server keeps it, its transcript included, and never reuses its id. A server
+    // from before it reads it as Unknown and counts it, and the session stays open.
+    Close = 24,
+    // A bus message's fold (sync/folds.h): the message at transcript index `request` of `session` shows collapsed or
+    // expanded (`text`: "collapsed" or "expanded") in every window. Held in the server's memory; a server from before
+    // reads it as Unknown and counts it. Links of formats 1 to 3 carry none.
+    SetFold = 25,
     // The window views session `session` (0: none): its selected AI tab while the window is shown and has the keyboard
     // (sync/attention.h). The server holds it per window, clears that session's attention mark, and tells the window
     // what it holds (Sessions::viewing). A server from before it reads it as Unknown and counts it.
-    View = 24,
+    View = 26,
 };
 
 // The last kind this build knows.

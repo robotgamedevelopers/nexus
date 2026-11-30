@@ -5,7 +5,9 @@
 // what it shows and what it prepares to send.
 //
 // A session's id is minted by the store (SessionStore::nextId): from 1, never reused, across restarts. A session is
-// never removed. Its AI is an attribute: several sessions may be with one AI.
+// never removed. Its AI is an attribute: several sessions may be with one AI. A session the person closes (a Close
+// action) stays in the store, its transcript kept, but leaves the state every window receives, takes no change again,
+// and frees its place under the limit on sessions (models/SessionLife.tla).
 //
 // A prompt sent in a session goes to its Responder: in nexus-server, the session's driver supervisor
 // (server/drivers.h), which puts the prompt in the transcript and writes it to the AI's driver, whose replies it
@@ -82,25 +84,33 @@ struct SessionChange {
     bool take = false;
     std::optional<SessionInfo> info = std::nullopt;
     bool clearTranscript = false;
+    // The session closes: the last change of its step. It stays in the store as it is, and takes no step again.
+    bool close = false;
 };
 
 // The take change: the oldest queued prompt leaves the queue.
 SessionChange takeQueued();
 // The info change.
 SessionChange infoChange(SessionInfo info);
+// The close change.
+SessionChange closeChange();
 
 class SessionStore {
 public:
     virtual ~SessionStore() = default;
+    // The open sessions: find, size and ids know only these. A closed session is kept (closedIds), never found.
     virtual const StoredSession* find(SessionId id) const = 0;
-    virtual std::size_t size() const = 0;   // how many sessions it holds
+    virtual std::size_t size() const = 0;   // how many open sessions it holds: what the limit on sessions counts
     virtual std::vector<SessionId> ids() const = 0;     // in order
+    virtual std::vector<SessionId> closedIds() const = 0;   // the closed sessions it keeps, in order
+    virtual bool closed(SessionId id) const = 0;
     // The id the next session made gets: one past every id ever minted, from 1. Durable: a restart never lowers it.
     virtual SessionId nextId() const = 0;
     // One step, all or none: `changes` to session `id`, and, when `client` is not empty, that client's applied counter
     // set to `num`. A session the store does not hold is made only by a step to id nextId() whose first change is an
-    // info; a step with no changes names no session (id 0). False, with why, when the step was not taken; a store that
-    // failed to write takes no later step either (failed()).
+    // info; a step with no changes names no session (id 0); a step to a closed session, or with a change after a close,
+    // is refused. False, with why, when the step was not taken; a store that failed to write takes no later step
+    // either (failed()).
     virtual bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                         std::uint64_t num, std::string* why) = 0;
     virtual std::uint64_t applied(const std::string& client) const = 0;   // 0 for a client never seen
@@ -120,6 +130,8 @@ public:
     const StoredSession* find(SessionId id) const override;
     std::size_t size() const override { return sessions_.size(); }
     std::vector<SessionId> ids() const override;
+    std::vector<SessionId> closedIds() const override;
+    bool closed(SessionId id) const override { return closed_.contains(id); }
     SessionId nextId() const override { return next_; }
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
@@ -128,6 +140,7 @@ public:
 
 private:
     std::map<SessionId, StoredSession> sessions_;
+    std::map<SessionId, StoredSession> closed_;
     std::map<std::string, std::uint64_t> applied_;
     SessionId next_ = 1;
 };
@@ -203,6 +216,8 @@ public:
         (void)id;
         (void)present;
     }
+    // Session `id` was just closed, durable: its driver is ended, and nothing of it is written again.
+    virtual void closed(SessionId id) { (void)id; }
 };
 
 // Where the secret dialog's effects go besides the sessions (sync/secrets.h): each asker's one answer, and the log's
@@ -264,8 +279,11 @@ public:
     //
     // Refused, changing no session but counted: an action naming a session the store does not hold (nothing is made
     // for it); a create or an ensure past the limit on sessions, with an AI name empty or too long, or carrying
-    // text; a create copying a session the store does not hold; a stop carrying text. Refused with a notice in the
-    // session's transcript: a prompt empty or past the limits, a setting too long or not printable. Either way, with
+    // text; a create copying a session the store does not hold; a stop carrying text; a close of a session closed
+    // already, of the primary conversation, or carrying text. Refused with a notice in the session's transcript: a
+    // prompt empty or past the limits, a setting too long or not printable, a close while the AI works in the session
+    // or prompts wait in it. A close takes the session out of the state, its transcript kept in the store (with a
+    // notice that says it was closed), and tells the responder (Responder::closed). Either way, with
     // `client` given, the store's counter for it becomes action.num in the same step, and `why` says why. Returns
     // false when refused, or when the store did not take the step (failed() then says whether it can take any more).
     bool apply(const Action& action, std::string* why = nullptr, const std::string& client = std::string());
@@ -530,6 +548,7 @@ private:
     void secretEffects(const SecretEffects& effects);
     bool secretAction(const Action& action, std::string* why, const std::string& client);
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
+    bool closeSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
     bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false);
     bool set(const Action& action, std::string* why, const std::string& client, bool announce = false, const std::optional<std::string>& effort = {});
@@ -569,6 +588,14 @@ private:
         std::vector<std::string> allowed; // their sorted intersection with the current Nova roster
     };
     std::map<SessionId, BusHistory> busHistory_;
+    // The person's folds of each session's bus messages (sync/folds.h), for the context they were made in: in memory
+    // only, as activity is.
+    struct Folds {
+        std::uint64_t contextEpoch = 0;
+        FoldTable table;
+    };
+    std::map<SessionId, Folds> folds_;
+    bool setFold(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle

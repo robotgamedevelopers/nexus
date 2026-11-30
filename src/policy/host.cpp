@@ -205,6 +205,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Stop;
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
+        } else if (client && !text.data && name == "close_session" && std::string_view(intent) == "Enter") {
+            plan.delivery = Delivery::CloseSession;
         } else if (client && !text.data && (name == "hold" || name == "release")) {
             plan.delivery = name == "hold" ? Delivery::Hold : Delivery::Release;
         } else if (name == "send" || name == "queue") {

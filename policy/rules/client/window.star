@@ -52,7 +52,7 @@ _COMMAND_HELP = {
     "/secrets": "View this account’s vault. Use /secrets set NAME to store a value.",
     "/usage": "Show subscription usage for this conversation’s selected account.",
     "/info": "Show the AI, account, model, effort, repository and working directories.",
-    "/clear": "Clear the conversation and its context. When signed out, clear the local conversation.",
+    "/clear": "Stop the current turn, discard queued prompts and clear the conversation and its context. When signed out, clear the local conversation.",
     "/goal": "Show the active goal for this session.",
     "/goal <text>": "Send the text now, then repeat every five minutes across any harness. Replaces the previous goal.",
     "/goal clear": "Stop future goal repetitions and remove its orange bubble (same as /goal off).",
@@ -67,8 +67,25 @@ _COMMAND_HELP = {
     "/loud": "Turn sounds back on (same as /quiet off).",
     "/restart": "Quit and relaunch this Nexus window, keeping its tabs, drafts and overlay. Restarts the client only: never the server or any AI's session.",
     "/stop": "Stop the current AI turn (same as Command–Escape).",
+    "/close": "Close this session, after a confirm. Its place under the session limit is freed; the server keeps its transcript, never reuses its id, and starts a new session for this AI.",
     "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
 }
+
+# The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
+# choice. A fork changes or empties them with model_effort_keys in its config.
+_MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
+
+# What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
+# close_session in its config.
+_CLOSE_SESSION = {
+    "confirm": "/close confirm",
+    "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open.",
+}
+
+def _close_words(config):
+    words = dict(_CLOSE_SESSION)
+    words.update(config.get("close_session", {}))
+    return words
 
 def _cell(text):
     # A table cell holds one line: a literal bar would split it, and a line feed would end the table.
@@ -138,12 +155,19 @@ def _help(config):
         ("account_picker_shortcuts", {}, "Open the account picker.", prompt),
         ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker.", prompt),
         ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown.", prompt),
+        ("output_selection_keys", _OUTPUT_SELECTION_KEYS, "With an AI paragraph double-clicked: extend up / down, dismiss, quote it into the prompt (Enter).", prompt),
+        ("copy_message_keys", _COPY_MESSAGE_KEYS, "Copy the selected message, or the newest reply, as Markdown. Hovering a message or a code block shows a Copy button.", prompt),
+        ("bus_fold_keys", _BUS_FOLD_KEYS, "Collapse or expand the bus message nearest the bottom of the view. Clicking its first line does the same.", prompt),
+        ("find_keys", _FIND_KEYS, "Find in this conversation: open the find bar, next / previous match.", prompt),
+        ("find_bar_keys", _FIND_BAR_KEYS, "In the find bar: next / previous match, close.", prompt),
     ]
     for name, defaults, description, rows in references:
         value = config.get(name, defaults)
         keys = list(value.values()) if name == "limit_choice_keys" else list(value)
         if keys:
             rows.append((" / ".join(["`" + k + "`" for k in keys]), description))
+    for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+        prompt.append((_key(chord), "Open the " + kind + " picker for the selected AI; press it again to step to the next " + kind + ". The draft is kept."))
     for chord, command in config.get("account_shortcuts", {}).items():
         prompt.append(("`" + chord + "`", "Account command: " + command + "."))
     for plugin in config.get("tab_types", []):
@@ -159,6 +183,16 @@ def _help(config):
     out += _section("Prompt and transcript", ["Key", "Action"], prompt)
     out += _section("Editing the prompt", ["Key", "Action"], editing)
     return out
+
+# Keys of a focused AI-output selection (a double-clicked paragraph). Enter quotes it into the prompt.
+_OUTPUT_SELECTION_KEYS = {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"}
+# Copy the message holding the output selection, or the newest reply, as its Markdown source.
+_COPY_MESSAGE_KEYS = ["Command+Shift+C"]
+# Collapse or expand the bus message nearest the bottom of the view.
+_BUS_FOLD_KEYS = ["Command+Shift+E"]
+# The find bar: open it (or focus it), and step through its matches while it is open.
+_FIND_KEYS = {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"}
+_FIND_BAR_KEYS = {"Enter": "next", "Shift+Enter": "previous", "Escape": "close"}
 
 def _shortcuts():
     keys = [["Command+" + digit, "select_tab", pos] for pos, digit in enumerate("1234567890".elems())]
@@ -251,6 +285,10 @@ def handle(event, state, config):
         if state["tab"] == "ai":
             for chord, edge in config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}).items():
                 shortcuts = _bind(shortcuts, chord, ["select_prompt", edge])
+            if state["prompt_open"] and not state.get("account_picker_open"):
+                for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+                    if kind in ["model", "effort"]:
+                        shortcuts = _bind(shortcuts, chord, ["account_action", "picker:" + kind])
             for chord, command in config.get("account_shortcuts", {}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_command", command])
             for chord, command in config.get("account_picker_shortcuts", {}).items():
@@ -411,6 +449,12 @@ def handle(event, state, config):
                 window["panels"] = ["transcript", "account", "prompt"]
                 window["shortcuts"] = [b for b in window["shortcuts"] if b[1] == "select_tab"]
                 keys = {"Escape": "picker:close"}
+                # The picker's own key steps to its next choice, wrapping; the other picker's key changes to it.
+                for chord, other in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+                    if other == kind and values:
+                        keys[chord] = "point:" + values[(index+1) % len(values)]
+                    elif other in ["model", "effort"]:
+                        keys[chord] = "picker:" + other
                 if values:
                     keys.update({"ArrowUp": "point:" + values[(index-1) % len(values)],
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
@@ -447,9 +491,6 @@ def handle(event, state, config):
                         index = (saved.index(current) + step) % len(saved) if current in saved else (0 if step > 0 else -1)
                         if saved[index] != current:
                             window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
-            if ui.get("ai_selection"):
-                for chord, op in config.get("output_selection_keys", {"Shift+ArrowUp":"previous", "Shift+ArrowDown":"next", "Escape":"dismiss"}).items():
-                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["output_selection", op])
             command = ui.get("draft", "").strip()
             if command.split()[:1] == ["/select"]:
                 for chord in ["Enter", "Command+Enter"]:
@@ -457,8 +498,30 @@ def handle(event, state, config):
             elif command in ["/account", "/login"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", command[1:]])
+            # A focused AI selection owns its keys over the draft's: Enter quotes it into the prompt even while the
+            # draft holds /select, and its Shift+Up/Down are not the plain Up/Down of account switching.
+            if ui.get("ai_selection"):
+                for chord, op in config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS).items():
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["output_selection", op])
             for chord in config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["clear_composer"])
+            for chord in config.get("copy_message_keys", _COPY_MESSAGE_KEYS):
+                window["shortcuts"] = _bind(window["shortcuts"], chord, ["copy_message"])
+            for chord in config.get("bus_fold_keys", _BUS_FOLD_KEYS):
+                window["shortcuts"] = _bind(window["shortcuts"], chord, ["bus_fold"])
+            # The find bar over this tab's transcript. While it is open its keys come last, so they win: Enter and
+            # Shift+Enter step through the matches instead of holding or sending, Escape closes the bar before it
+            # hides the overlay, and plain Up/Down stay out of account switching.
+            for chord, op in config.get("find_keys", _FIND_KEYS).items():
+                if op == "open" or ui.get("find_open"):
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["find", op])
+            if ui.get("find_open"):
+                window["shortcuts"] = [b for b in window["shortcuts"] if b[1] != "account_action" or not b[2].startswith("switch:")]
+                for chord, op in config.get("find_bar_keys", _FIND_BAR_KEYS).items():
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["find", op])
+                if "transcript" in window["panels"]:
+                    at = window["panels"].index("transcript")
+                    window["panels"] = window["panels"][:at] + ["find"] + window["panels"][at:]
         if state["tab"] == "ai" and state.get("needs_sign_in"):
             if state.get("ui", {}).get("help_visible") and state.get("ui", {}).get("dismissed") and not state.get("account_picker_open"):
                 window["panels"] = ["transcript", "prompt"]
@@ -480,6 +543,13 @@ def handle(event, state, config):
             return [{"op": "stop"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
+        close = _close_words(config)
+        if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
+            return [{"op": "close_session"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/close":
+            return [{"op": "draft", "text": close["confirm"]}, {"op": "notice", "text": close["ask"]}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/close"]:
+            return [{"op": "notice", "text": "Type /close and press Enter: it asks before it closes this session."}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
             return [{"op": "clear_local"}]
         if state["text"] == "/logout":

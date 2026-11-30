@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <set>
@@ -32,6 +33,11 @@
 #include "pr/kit.h"
 #include "pr/ui.h"
 
+#include "attachments.h"
+#include "build_parts.h"
+#if NEXUS_PROCESSES
+#include "command.h"
+#endif
 #include "hitch.h"
 #include "link_port.h"
 #include "model.h"
@@ -198,18 +204,47 @@ bool lockScreenTakes(const PrAppEvent& e);
 bool resetsIdle(const PrAppEvent& e);
 
 inline constexpr size_t kMaxAttachmentBytes = 32 * 1024 * 1024;
-struct StagedFile {
-    size_t tab;
-    unsigned frame;
-    std::string marker, name;
-    std::shared_ptr<const std::string> bytes;
-};
+inline constexpr size_t kMaxAttachmentsHeld = 4 * kMaxAttachmentBytes;
+
+// A load of an attachment's bytes, run off the frame thread (FrameHost::loadAttachment): the bytes, or empty with
+// `error` set to what went wrong and what to do.
+using AttachmentLoad = std::function<std::string(std::string* error)>;
 
 struct FrameHost {
     void finishUpload(); // also runs on wake when the overlay is hidden
-    bool stageFile(std::string name, std::string bytes);
-    std::function<void()> uploadWake;
+    std::function<void()> uploadWake;   // any thread: a frame soon, or pollBackground while the overlay is hidden
+    // A paste of this many bytes or more becomes an attachment (pasted.txt) above the prompt; less goes into the
+    // draft as text, at once.
     size_t pastePreviewBytes = 4096;
+
+    // The prompt's pending attachments (attachments.h, models/PromptAttachments.tla): a paste that becomes a file is
+    // listed above the prompt's text at once, loading, and its bytes are read, converted and checked off the frame
+    // thread; the frame takes each result in (pollAttachments) and its attachment turns ready or failed. Enter and
+    // Command-Enter send the ready ones with the text; the loading and failed ones stay for the next message.
+    //
+    // beginAttachment lists a loading attachment named `name` in the active tab and returns its id, or 0, the problem
+    // line saying why, when nothing may be staged: the window locked, no prompt to attach to, the secret dialog up, a
+    // name that cannot be a file's, or a build that cannot upload. loadAttachment runs `load` through
+    // attachmentLoader and hands its result to the frame; failAttachment ends a load that could not start.
+    std::uint64_t beginAttachment(std::string name);
+    void loadAttachment(std::uint64_t id, AttachmentLoad load);
+    void failAttachment(std::uint64_t id, std::string why);
+    // The bytes already in hand (a clipboard file, a large text): begin, then a load that only checks them.
+    bool stageFile(std::string name, std::string bytes);
+    // The person removes an attachment (its chip clicked, or the remove key at the prompt's start).
+    void removeAttachment(std::uint64_t id);
+    // The loads that ended taken in, the lock followed (a lock cancels the loads; nothing is staged while it is up),
+    // and the attachments of tabs that went let go. Never waits. Runs in pollBackground.
+    void pollAttachments();
+    const PromptAttachments& attachments() const { return attachments_; }
+    // Runs a load's job, and a send's upload, off the frame thread. Unset: a thread of its own for each load, and the
+    // upload's worker. A test sets one that keeps the jobs and runs them when it chooses.
+    std::function<void(std::function<void()>)> attachmentLoader;
+#if NEXUS_PROCESSES
+    // Runs the upload of a send's attachments (ssh running nexus-receive on the server). Unset: runCommandWithInput. A
+    // test sets one that answers as nexus-receive does, with no process.
+    std::function<CommandResult(const Command&, int, std::string_view)> uploadCommand;
+#endif
 
     Model* model = nullptr;
     View* view = nullptr;
@@ -321,14 +356,29 @@ private:
     void watchTap(const PrAppEvent& e);
     bool tapping_ = false;
     PrVec2 tapDown_{};
+    PrLayoutNode pressedControl_ = kPrLayoutNodeNone;  // the transcript control (View::controls) a press began on
+    std::map<std::size_t, std::uint64_t> foldEpochs_;    // by Tab::id: the context the tab's folds belong to
     std::size_t tapTab_ = ~std::size_t(0);      // the active tab's id when the prompt was dismissed
-    std::vector<StagedFile> stagedFiles_;
-    unsigned stagedCount_ = 0, pasteFrame_ = 0;
+    PromptAttachments attachments_;
+    struct LoadedAttachment {
+        std::uint64_t id;
+        std::string bytes, error;
+    };
+    // The loads' results, handed from their threads to the frame's (pollAttachments). Shared with each job, so that a
+    // job that ends after the host is gone writes into nothing that has gone.
+    struct AttachmentInbox {
+        std::mutex lock;
+        std::vector<LoadedAttachment> done;
+    };
+    std::shared_ptr<AttachmentInbox> inbox_ = std::make_shared<AttachmentInbox>();
     std::future<void> uploadWorker_;
     struct UploadResult {
         sync::Action action;
         size_t tab;
         std::string original, error;
+        std::vector<Attachment> attachments;    // what the send took, listed again if the upload fails
+        std::string typed;                      // the text typed with them, given back if it fails
+        std::vector<std::pair<std::string, std::shared_ptr<const std::string>>> placed;  // incoming/ path, bytes
     };
     std::future<UploadResult> upload_;
     sync::Sessions accountState_;

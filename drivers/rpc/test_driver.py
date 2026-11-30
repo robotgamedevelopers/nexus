@@ -5,11 +5,19 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime, backends
+from nexus_rpc import account_runtime, backends, driver
+
+
+def alive(pid):
+    """Whether process `pid` runs: a zombie, killed and waiting to be reaped, does not."""
+    state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 HERE = Path(__file__).resolve().parent
 HARNESSES = ("codex", "antigravity", "grok", "muse")
@@ -28,6 +36,9 @@ def run_fixture():
             if "--keep-out" in sys.argv:
                 assert sys.argv[sys.argv.index("--keep-out") + 1] in kwargs["keep_out"]
         (home / "room").mkdir(mode=0o700, exist_ok=True)
+        # The driver's tool socket, for a fake harness that calls the tools the driver serves.
+        if kwargs.get("project_socket"):
+            (home / "mcp-socket").write_text(str(kwargs["project_socket"]))
         return [binary]
 
     with patch.object(provider, "chat_command", fake_command):
@@ -126,10 +137,19 @@ class Protocol(unittest.TestCase):
         p.stdin.flush()
 
     def reply(self, p, turn):
+        """The turn's events to its done. A driver that names settled writes it just before every done: checked here,
+        and left out of what is returned, so that a turn's last events read alike for every harness."""
         self.send(p, "send", turn=turn, prompt="Example?")
         events = []
         while not events or events[-1]["kind"] != "done":
             events.append(self.read(p))
+        settled = [e for e in events if e["kind"] == "settled"]
+        if "settled" in p.driver_features:
+            self.assertEqual(settled, [events[-2]])
+            self.assertEqual(settled[0]["turn"], turn)
+            del events[-2]
+        else:
+            self.assertEqual(settled, [])
         return events
 
     def test_roundtrip(self):
@@ -404,6 +424,113 @@ class Protocol(unittest.TestCase):
                     pass
                 self.assertEqual(event["outcome"], "stopped")
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+
+    def test_stop_ends_a_tool_command_in_its_own_group(self):
+        # The failure this guards: a stop ended the turn, but a shell command the harness ran in a process group of
+        # its own (as Codex runs one) went on after the harness was killed.
+        for h in HARNESSES:
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                self.send(p, "send", turn=1, prompt="hold-tool")
+                marker = account / "tool-pid"
+                while (event := self.read(p))["kind"] != "session":
+                    self.assertNotIn(event["kind"], {"done", "error"}, event)
+                for _ in range(500):
+                    if marker.exists() and marker.read_text():
+                        break
+                    time.sleep(0.01)
+                tool = int(marker.read_text())
+                try:
+                    self.send(p, "stop", turn=1)
+                    # Before the fix the driver never wrote its done: it waited on the harness's output, which the
+                    # orphaned tool held open. The wait is bounded so that the failure is a failure, not a hang.
+                    done = []
+                    reader = threading.Thread(target=lambda: done.append(
+                        next(e for e in iter(lambda: self.read(p), None) if e["kind"] == "done")), daemon=True)
+                    reader.start()
+                    reader.join(20)
+                    if not done:
+                        p.kill()
+                        self.fail(f"no done within 20 s of the stop: the tool command {tool} held the turn open")
+                    self.assertEqual(done[0]["outcome"], "stopped")
+                    # The driver kills the tool before its done: by then the process is gone or a zombie waiting for
+                    # init to reap it.
+                    self.assertFalse(alive(tool), f"the tool command {tool} outlived the stopped turn")
+                finally:
+                    if alive(tool):
+                        os.kill(tool, 9)
+
+    def test_process_tree_follows_children_across_groups(self):
+        table = [(10, 1, 10), (11, 10, 10), (12, 11, 12), (13, 12, 12), (20, 1, 20), (21, 20, 20)]
+        self.assertEqual(driver.process_tree(table, 10), {11: 10, 12: 12, 13: 12})
+        self.assertEqual(driver.process_tree(table, 13), {})
+        self.assertEqual(driver.process_tree([(5, 5, 5)], 5), {})
+
+    def until(self, p, kind):
+        events = []
+        while not events or events[-1]["kind"] != kind:
+            events.append(self.read(p))
+        return events
+
+    def test_steer_goes_in_with_the_next_tool_result(self):
+        # Glenn could not talk with Emma while she worked (2026-11-29): a message waited for the whole turn. Antigravity
+        # has no way to take input into a turn, so the driver gives it with the next result of a tool it serves.
+        with self.driver("antigravity") as (p, account):
+            self.assertIn("steer", p.driver_features)
+            self.assertIn("settled", p.driver_features)
+            self.send(p, "server", features=["native-bus"])
+            self.send(p, "send", turn=1, prompt="tool-steer")
+            self.until(p, "session")
+            self.send(p, "steer", turn=1, id=1, text="Glenn: check the build log first")
+            self.send(p, "steer", turn=1, id=2, text="Glenn: and tell me what you find")
+            self.assertEqual(self.read(p), {"kind": "queue", "turn": 1, "steer": [1], "follow_up": []})
+            self.assertEqual(self.read(p), {"kind": "queue", "turn": 1, "steer": [1, 2], "follow_up": []})
+            (account / "go").touch()            # the harness calls a tool now
+            sent = self.until(p, "bus-send")[-1]
+            self.send(p, "bus-result", nonce=sent["nonce"], receipt="nx-1-" + "0" * 32, error="")
+            events = self.until(p, "done")
+            kinds = [e["kind"] for e in events]
+            self.assertEqual(events[kinds.index("queue")], {"kind": "queue", "turn": 1, "steer": [], "follow_up": []})
+            self.assertEqual(kinds[-2:], ["settled", "done"])
+            self.assertEqual(events[-2], {"kind": "settled", "turn": 1, "aborted": False})
+            self.assertEqual(events[-1]["outcome"], "ok")
+            self.assertEqual(kinds.count("queue"), 1)
+            texts = [c["text"] for c in json.loads((account / "tool-reply.json").read_text())["result"]["content"]]
+            self.assertEqual(len(texts), 2)
+            self.assertEqual(texts[1].count("Glenn: check the build log first"), 1)
+            self.assertLess(texts[1].index("check the build log"), texts[1].index("tell me what you find"))
+            # A steer for the turn just ended crossed its end: ignored, answered by nothing; the next turn is clean.
+            self.send(p, "steer", turn=1, id=3, text="late")
+            events = self.reply(p, 2)
+            self.assertEqual(events[-1]["outcome"], "ok")
+            self.assertNotIn("queue", [e["kind"] for e in events])
+
+    def test_steer_not_taken_stays_queued_at_a_stop(self):
+        # No tool boundary before the stop: the queue the driver settles with still holds the message, which the
+        # server then keeps for the next turn. Nothing is lost, and nothing of the turn follows settled but done.
+        with self.driver("antigravity") as (p, _):
+            self.send(p, "send", turn=1, prompt="hold")
+            self.until(p, "session")
+            self.send(p, "steer", turn=1, id=1, text="Glenn: stop and look at this")
+            self.assertEqual(self.read(p)["steer"], [1])
+            self.send(p, "stop", turn=1)
+            events = self.until(p, "done")
+            self.assertEqual([e["kind"] for e in events][-2:], ["settled", "done"])
+            self.assertEqual(events[-2]["aborted"], True)
+            self.assertEqual(events[-1]["outcome"], "stopped")
+            self.assertNotIn("queue", [e["kind"] for e in events])
+
+    def test_steer_refusals(self):
+        # Codex's driver names no steer yet: one written to it is the server's bug, refused. So is an id not above the
+        # last, and one for a turn never opened.
+        for harness, lines in (("codex", [{"kind": "steer", "turn": 0, "id": 1, "text": "x"}]),
+                               ("antigravity", [{"kind": "steer", "turn": 1, "id": 1, "text": "x"}]),
+                               ("antigravity", [{"kind": "follow-up", "turn": 0, "id": 1, "text": "x"}])):
+            with self.subTest(harness=harness, lines=lines), self.driver(harness) as (p, _):
+                for line in lines:
+                    p.stdin.write(json.dumps(line) + "\n")
+                p.stdin.flush()
+                self.assertEqual(self.read(p)["code"], "protocol")
+                self.assertEqual(p.wait(timeout=5), 1)
 
     def test_pasted_images_reach_the_harness(self):
         # A 1 x 1 PNG as the window encodes a pasted one, uploaded by nexus-receive into the session's incoming folder.

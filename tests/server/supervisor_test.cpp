@@ -1112,6 +1112,19 @@ void testCredentialAndErrors() {
 // ---- stop ----
 
 void testStop() {
+    {
+        Supervisor s = working();
+        s.prompt("old waiting prompt", kStart + 2);
+        s.queued("old queued prompt", kStart + 3);
+        const Output o = s.resetContext(false, kStart + 4);
+        CHECK(ended(s, o) && kinds(o) == (std::vector<Kind>{Kind::Write, Kind::CloseInput}));
+        CHECK(s.queue().empty() && s.state().waiting.empty() && s.state().openTurn == 0);
+        CHECK(s.state().nextTurn == 2);
+        CHECK(s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5).effects.empty());
+        CHECK(s.exited("ended", kStart + 6).commands.empty());
+        s.prompt("fresh prompt", kStart + 7);
+        CHECK(sends(s.message(Hello{1, "h"}, kStart + 8), 2, "fresh prompt"));
+    }
     Supervisor none = make();
     CHECK(none.stop(kStart).commands.empty());
     {

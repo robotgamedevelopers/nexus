@@ -235,6 +235,12 @@ the person's message waits as the next prompt.
   second `settled`, anything of the turn but its `done` after `settled`, and a `done` before `settled` are the
   driver's: the server ends it.
 
+The rpc driver (drivers/rpc) names `"steer"` and `"settled"` for Antigravity, whose ACP has no way to take input
+into a turn: it gives every steer waiting to the AI with the next result of a tool the driver serves itself (the
+project shell, the bus, cairn, reserve and the other `nexus_project` tools), framed as messages that arrived meanwhile,
+and reports the queue empty. A turn with no such boundary before its end settles with them still queued, and the
+server makes them the next turn's prompt (models/TurnStop.tla Deliver, NotHeldAtBoundary, DeliveredOnce).
+
 These came into version 1 as kinds an older reader skips (rule 8), offered only to a driver that names them, so the
 version stays 1: an older driver never names them and is never written them, and an older server skips the `queue`
 and `settled` of a newer driver, whose `done` still closes each turn. `models/Steering.tla` is the model, bound to the
@@ -268,7 +274,10 @@ server's supervisor and to the driver's side (`src/driver/steering.h`, which the
    (and its `text-end`, if a text block is open), then `done` with outcome `stopped`. If no text block is open, the
    driver writes just the `done`. Any other `stop` (for a turn that is not open, or with no turn open) is ignored and
    answered by nothing. So a `stop` that crosses a turn's `done` on the way, or that is meant for a turn already ended,
-   does nothing.
+   does nothing. A stopped turn's tool commands end with it: before its `done` the driver ends the harness and every
+   process group the harness started, a shell command the harness ran in a group of its own among them, and it never
+   waits on output such a command holds open. The server's stop deadline (10 s) ends a driver that has not written the
+   `done` by then (models/TurnStop.tla).
 8. A message of an unknown kind is skipped silently, by either side.
 9. When its standard input ends, the driver stops the harness and exits, owing no `done` for an open turn (above). If
    the driver exits for any reason, the open turn gets no `done` from it; the server ends that turn itself and marks it

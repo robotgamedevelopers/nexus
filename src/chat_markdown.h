@@ -31,6 +31,7 @@ struct ChatParagraph {
     std::string image;
     std::string alt;
     std::vector<std::vector<ChatCell>> tableRows;
+    bool codeBlock = false;     // a fenced or indented code block's lines (its Copy button copies them, no fence)
 };
 using ChatMarkdown = std::vector<ChatParagraph>;
 

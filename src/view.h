@@ -33,6 +33,7 @@
 #include "pr/ui.h"
 
 #include "account_menu.h"
+#include "attachments.h"
 #include "account_picker.h"
 #include "chat_markdown.h"
 #include "chat_selection.h"
@@ -40,6 +41,8 @@
 #include "cursor.h"
 #include "hitch.h"
 #include "model.h"
+#include "sync/folds.h"
+#include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
 #include "native_tabs.h"
@@ -257,6 +260,20 @@ struct View {
     // Each shown image's picture, made when first drawn and let go with its slot (dropImage).
     struct Picture { const PrTextureSource* source = nullptr; std::string error; };
     std::map<ImageRef, Picture> pictures;
+    // The images this window sent as attachments, kept from the send (FrameHost::finishUpload) and drawn in the
+    // person's message, under its line that names the image's path in incoming/: by tab id and that path. The window's
+    // own copy, so nothing is asked of the server; the oldest go past kMaxSentPictures (their messages then show the
+    // path alone, as before the window held them).
+    struct SentPicture {
+        std::shared_ptr<const std::string> bytes;
+        ImageFacts facts;
+        Picture picture;
+        std::uint64_t order = 0;
+    };
+    static constexpr std::size_t kMaxSentPictures = 16;
+    std::map<std::pair<std::size_t, std::string>, SentPicture> sentPictures;
+    std::uint64_t sentPictureCount = 0;
+    void keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes);
     void dropImage(const ImageRef& ref);
     ~View();
     struct TableFrame {
@@ -277,6 +294,36 @@ struct View {
     std::optional<uint32_t> marginAnchor;
     std::function<bool(const std::string&)> copy;
     std::function<void(const std::string&)> openLink;
+    // Bus message folds (sync/folds.h), by Tab::id: the server's folds and the person's choices not yet applied.
+    std::map<std::size_t, sync::FoldView> folds;
+    // With a server: sends a SetFold for the message at transcript index `index` of the session an AI's tab (Tab::id)
+    // shows, and returns the action's number; 0 when nothing was sent. Unset: a fold is the window's alone.
+    std::function<std::uint64_t(std::size_t tab, std::uint64_t index, bool collapsed)> sendFold;
+    // With a server: whether entries older than the window holds are still being fetched for an AI's tab (Tab::id).
+    std::function<bool(std::size_t tab)> historyLoading;
+    // The find bar (Command-F) over one AI tab's transcript (transcript_find.h). It belongs to the tab it was opened
+    // on and closes when another tab shows.
+    struct FindBar {
+        bool open = false;
+        bool focus = false;         // the field takes the focus, its text selected, at the next round
+        bool reveal = false;        // the current match is scrolled into view at the next round
+        std::size_t tab = ~std::size_t(0);
+        TranscriptFind matches;
+        PrLayoutNode field = kPrLayoutNodeNone;
+    } find;
+    // What in the transcript takes a press this round (a Copy button, a bus message's first line), and what the press
+    // does: FrameHost gives a press over one to it, ahead of the selection.
+    struct Control {
+        PrLayoutNode node;
+        std::function<void()> act;
+    };
+    std::vector<Control> controls;
+    // The last copy made from a Copy button or the copy key, whose button says so for a moment.
+    struct Copied {
+        std::size_t tab = ~std::size_t(0);
+        std::uint64_t key = 0;
+        double at = -100;
+    } copied;
     Model* model = nullptr;
     Look* look = nullptr;
     Terminals* terminals = nullptr;             // the terminal tabs' shells; unset, Command-T adds none
@@ -327,8 +374,14 @@ struct View {
                                                 // windowed, where Escape does nothing
     std::function<void()> stop;                 // Command-Escape on an AI's tab: stops the AI's work (with a
                                                 // server, a stop action for the server to decide); unset, nothing
+    std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
+                                                // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
     // (sync/mirror.h Mirror::open), shown after the transcript as it grows; null or empty for none. Unset: none.
+    // Chords the platform takes ahead of the view's keys and hands over for the next round, as if pressed then
+    // (key_forward.h: macOS never gives the view a keyDown for Command-Escape). Matched against the shortcuts like a
+    // captured key, under the same modal rules, and cleared each round.
+    std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
     std::function<const std::string*(std::size_t id)> growing;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
     std::function<CursorState(std::size_t id)> cursor;
@@ -384,6 +437,17 @@ struct View {
     // Command-V in the prompt: reads the clipboard, whose text comes back as a Paste event through the host, which cuts
     // it to the room the prompt has left (frame_host.h); unset, the text area pastes on its own, uncut.
     std::function<void()> paste;
+    // The prompt's pending attachments (frame_host.h FrameHost::attachments): the active tab's are drawn as chips in a
+    // strip above the prompt's text, in paste order, each loading, ready or failed (ui_text attachment_*). A chip
+    // clicked, or the remove key (ui_keys remove_attachment) pressed with the caret at the start of the prompt and
+    // nothing selected, removes it (the last one, by the key) through removeAttachment. Null: no strip.
+    const PromptAttachments* attachments = nullptr;
+    std::function<void(std::uint64_t)> removeAttachment;
+    // The plus by the prompt: opens the system's file picker, whose files come back as attachments. Unset: the plus
+    // is drawn and does nothing.
+    std::function<void()> attachFiles;
+    // Files dropped on the window, as the source the drop names (valid during the round): read as attachments.
+    std::function<void(PrAppDataSource)> dropFiles;
     // Text cut to fit the prompt (kPromptBytes): one dim line at the end of the transcript of the AI's tab it was
     // cut on (`cutTab`, by Tab::id), saying how much was left out (cutLine), until that draft changes. The transcript
     // goes to its end once to show it (`cutFollow`). While the cut text is on its way into the prompt (`cutComing`, a
@@ -421,6 +485,8 @@ struct View {
     std::vector<TranscriptItems> items;         // each AI's transcript as laid out, by Tab::id
     std::size_t shown = ~std::size_t(0);        // the AI (Tab::id) the transcript showed last round
     std::size_t prompted = ~std::size_t(0);     // the AI (Tab::id) whose draft the prompt edited last round
+    std::optional<std::uint32_t> promptCaret;   // where the caret goes when the draft comes back (a quote's end); its end
+                                                // when none
     std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it

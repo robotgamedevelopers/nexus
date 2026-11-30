@@ -3,9 +3,13 @@
 // description it rejects keeps none of its keys, so each check below also proves this binary accepts the packaged rules.
 //   - ArrowUp / ArrowDown on an empty prompt switch the conversation to the previous / next signed-in account
 //     (account_switch_keys), wrapping, and never to the account already in use.
-//   - Shift+ArrowUp / Shift+ArrowDown move an AI output selection, and Escape dismisses it (output_selection_keys).
+//   - Shift+ArrowUp / Shift+ArrowDown move an AI output selection, Escape dismisses it and Enter quotes it into the
+//     prompt (output_selection_keys), ahead of /select's Enter.
 //   - /select, typed, binds Enter and Command+Enter to the account menu's select ("account_menu", "select").
 //   - With a draft typed, plain arrows stay the prompt's (no account switch).
+//   - Command+F opens the find bar (find_keys); while it is open Enter / Shift+Enter and Command+G / Command+Shift+G
+//     step through its matches and Escape closes it (find_bar_keys), and plain arrows switch no account.
+//   - Command+Shift+C copies a message (copy_message_keys); Command+Shift+E folds a bus message (bus_fold_keys).
 // Pure logic: no files, no clock, no network. tests/window/test_account_menu.cpp drives /select through the window.
 
 #include <cstdio>
@@ -94,6 +98,14 @@ int main() {
         CHECK(is(bound(window, "Shift+ArrowUp"), WindowCommand::OutputSelection, "previous"));
         CHECK(is(bound(window, "Shift+ArrowDown"), WindowCommand::OutputSelection, "next"));
         CHECK(is(bound(window, "Escape"), WindowCommand::OutputSelection, "dismiss"));
+        CHECK(is(bound(window, "Enter"), WindowCommand::OutputSelection, "quote"));
+    }
+    // A focused AI selection keeps Enter for its quote even with /select in the draft; Command+Enter stays /select's.
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":true,"draft":"/select")");
+        CHECK(is(bound(window, "Enter"), WindowCommand::OutputSelection, "quote"));
+        CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
     // /select typed: Enter and Command+Enter open the account menu's select, and the description is accepted.
     for (const char* draft : {"/select", "/select a2@example.test"}) {
@@ -104,10 +116,42 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, "select"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
+    // Reading keys on an AI tab: Command+F opens the find bar, Command+Shift+C copies a message, Command+Shift+E folds a
+    // bus message; Command+G is not taken until the bar is open.
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":"")");
+        CHECK(is(bound(window, "Command+F"), WindowCommand::Find, "open"));
+        CHECK(bound(window, "Command+G") == nullptr);
+        const auto* copy = bound(window, "Command+Shift+C");
+        CHECK(copy != nullptr && copy->command == WindowCommand::CopyMessage);
+        const auto* fold = bound(window, "Command+Shift+E");
+        CHECK(fold != nullptr && fold->command == WindowCommand::BusFold);
+        CHECK(is(bound(window, "ArrowUp"), WindowCommand::AccountAction, "switch:a2"));
+        CHECK(window.panels.empty() || window.panels.front() != nexus::Panel::Find);
+    }
+    // The find bar open: its keys win over holding, the selection's Enter and the overlay's Escape; plain arrows stay
+    // out of account switching; the bar stands above the transcript.
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":true,"find_open":true,"draft":"")");
+        CHECK(is(bound(window, "Enter"), WindowCommand::Find, "next"));
+        CHECK(is(bound(window, "Shift+Enter"), WindowCommand::Find, "previous"));
+        CHECK(is(bound(window, "Command+G"), WindowCommand::Find, "next"));
+        CHECK(is(bound(window, "Command+Shift+G"), WindowCommand::Find, "previous"));
+        CHECK(is(bound(window, "Escape"), WindowCommand::Find, "close"));
+        const auto* up = bound(window, "ArrowUp");
+        CHECK(up == nullptr || up->command != WindowCommand::AccountAction);
+        CHECK(is(bound(window, "Shift+ArrowUp"), WindowCommand::OutputSelection, "previous"));
+        bool findBeforeTranscript = false;
+        for (std::size_t i = 0; i + 1 < window.panels.size(); ++i)
+            findBeforeTranscript |= window.panels[i] == nexus::Panel::Find && window.panels[i + 1] == nexus::Panel::Transcript;
+        CHECK(findBeforeTranscript);
+    }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("travel keys: account switching, output selection and /select in the shipped profile\n");
+    std::printf("travel keys: account switching, output selection, /select and the reading keys in the shipped profile\n");
     return 0;
 }
