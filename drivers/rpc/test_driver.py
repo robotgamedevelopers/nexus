@@ -125,7 +125,10 @@ class Protocol(unittest.TestCase):
                         **os.environ, "HOME": root,
                         **dict.fromkeys(("META_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY",
                                          "SSH_AUTH_SOCK", "OPENAI_BASE_URL", "NEXUS_TEST_SECRET",
-                                         "NEXUS_SIGNIN_SOCKET"), "synthetic-test-value"),
+                                         "NEXUS_SIGNIN_SOCKET", "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+                                         "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+                                         "NOVA_SECRETS_PASSPHRASE", "DATABASE_PASSWORD", "NEXUS_SERVER_ONLY"),
+                                       "synthetic-test-value"),
                     },
                 )
                 try:
