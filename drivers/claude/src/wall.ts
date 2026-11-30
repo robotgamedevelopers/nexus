@@ -766,6 +766,11 @@ export type WallOptions = Required<Pick<Options, 'spawnClaudeCodeProcess' | 'san
 /** The driver's own directory (its package: dist/, node_modules/ and the Claude executable in it). */
 export const kDriverDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
+/** Whether a path holds a character Claude's sandbox reads as a pattern (* ? [ ]) or a control character. */
+export function hasWildcard(path: string): boolean {
+    return Array.from(path).some(c => c.charCodeAt(0) < 32 || '*?[]'.includes(c));
+}
+
 /**
  * The wall for `account`, for a session working in `cwd`, with HOME `home`, its commands' network through the driver's
  * proxy on `egressPort` (egress.ts), and `env` the driver's (its PATH and NEXUS_SANDBOX_BIN name the programs it
@@ -779,6 +784,12 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
     layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
     readDirs: readonly string[] = []): WallOptions {
+    // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
+    // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
+    const refuseWildcard = (path: string) => {
+        if (hasWildcard(path)) throw new Error(`${path} holds a wildcard character (* ? [ ]) or a control character, which the sandbox would read as a pattern; use a directory without one`);
+    };
+    [home, cwd, ...keepsOut].forEach(refuseWildcard);
     const programs = programsOf(home, process.execPath, kDriverDir, env);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'])];
@@ -787,6 +798,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // Its directory by its real path, as the driver resolves a limited AI's once (run.ts prepare): Claude's file tools
     // name paths that way (macOS: /tmp is /private/tmp).
     const realCwd = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
+    refuseWildcard(realCwd);
     const wide = limited ? undefined : processWallDirs(env, home, realCwd);
     const here = wide ? realCwd : cwd;
     const limit = limited || wide ? limitOf(home, here, account.configDir, programs, process.platform, env, process.execPath,

@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { promptImages, promptText, type ImageBlock, type ImageFiles } from './images.js';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { hasWildcard } from './wall.js';
 
 import type {
     AccountInfo,
@@ -253,8 +254,8 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
                 break;
             case '--keep-out':
                 // One more directory a limited AI is kept out of: absolute and not the root, or refused.
-                if (!isAbsolute(value) || value === '/') {
-                    return { error: `--keep-out ${value} is not an absolute directory other than /` };
+                if (!isAbsolute(value) || value === '/' || hasWildcard(value)) {
+                    return { error: `--keep-out ${value} is not an absolute directory other than / without wildcard characters` };
                 }
                 a.keepsOut.push(value);
                 break;
