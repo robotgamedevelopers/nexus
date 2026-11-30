@@ -4800,6 +4800,86 @@ int scannerShot(const char* dir) {
     return writePng(sheet, {cropW * kZoom, cropH * kZoom * rows}, (std::string(dir) + "/scanner-sweep.png").c_str()) ? 0 : 1;
 }
 
+// `nexus_input_tests --scanner-frames DIR [--fps N] [--seconds S] [--ink RRGGBB] [--hdr H]`: the working scanner of eight
+// lamps drawn frame by frame at exact moments (a function of time, never real time), S seconds from a moment two cycles
+// into its sweep so the afterglow is all there, N frames a second, at 2x, each frame cropped to the strip and a margin
+// of the window around it: DIR/frame-00000.png (straight alpha), or with --hdr DIR/frame-00000.f16, raw RGBA half
+// floats of the extended sRGB the renderer gives for a display of headroom H (as an XDR display's, the window draws its
+// scanner brighter with it). --ink sets ui_style scanner_ink for the render (as the config does). With S a whole
+// number of cycles the last frame is one frame short of the first. DIR/size.txt holds "width height".
+int scannerFrames(int argc, char** argv) {
+    const char* dir = argv[2];
+    int fps = 60;
+    double seconds = 1.5, headroom = 0;
+    std::optional<unsigned> ink;
+    for (int i = 3; i + 1 < argc; i += 2) {
+        const std::string flag = argv[i];
+        if (flag == "--fps") fps = std::atoi(argv[i + 1]);
+        else if (flag == "--seconds") seconds = std::atof(argv[i + 1]);
+        else if (flag == "--ink") ink = unsigned(std::strtoul(argv[i + 1], nullptr, 16));
+        else if (flag == "--hdr") headroom = std::atof(argv[i + 1]);
+        else { std::fprintf(stderr, "scanner-frames: unknown flag %s\n", flag.c_str()); return 2; }
+    }
+    if (fps < 1 || seconds <= 0) return 2;
+    const PrVec2 extent{520, 260};
+    const float ratio = 2;
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.view.windowApp.transcriptStyle.scannerInk = ink; // as the ui_style config gives it (window_app.cpp)
+    h.model.append(0, Entry{EntryKind::AI, "Working with eight agents."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [](std::size_t) { return 8u; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    if (headroom > 0) shot.setHeadroom(float(headroom));
+    shot.frameAt(1000, 1.0 / 60); // the sweep starts here
+    constexpr double kWarm = 3.0; // two cycles: the afterglow reaches back decay * ln 510 seconds, at most
+    const int frames = int(std::lround(seconds * fps));
+    uint32_t x0 = 0, y0 = 0, cw = 0, ch = 0;
+    for (int f = 0; f < frames; ++f) {
+        shot.frameAt(1000 + kWarm + double(f) / fps, 1.0 / fps);
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        PrLayoutNode last = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            last = n;
+        if (!cw) {
+            PrRect strip{1e9f, 1e9f, -1e9f, -1e9f};
+            for (auto n = prLayoutNodeFirstChild(tree, last); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+                const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+                strip = {std::min(strip.left, r.left), std::min(strip.top, r.top), std::max(strip.right, r.right),
+                    std::max(strip.bottom, r.bottom)};
+            }
+            const float padX = 28 * ratio, padTop = 6 * ratio, padBottom = 20 * ratio;
+            x0 = uint32_t(std::max(0.f, strip.left * ratio - padX));
+            y0 = uint32_t(std::max(0.f, strip.top * ratio - padTop));
+            cw = std::min(w - x0, uint32_t((strip.right - strip.left) * ratio + 2 * padX)) & ~1u;
+            ch = std::min(hgt - y0, uint32_t((strip.bottom - strip.top) * ratio + padTop + padBottom)) & ~1u;
+            std::FILE* size = std::fopen((std::string(dir) + "/size.txt").c_str(), "w");
+            if (!size) return 1;
+            std::fprintf(size, "%u %u\n", cw, ch);
+            std::fclose(size);
+        }
+        char name[64];
+        const size_t pixel = headroom > 0 ? 8 : 4;
+        std::vector<uint8_t> bytes, crop(size_t(cw) * ch * pixel);
+        if (!(headroom > 0 ? shot.pixelsHdr(bytes, false) : shot.pixels(bytes, false))) return 1;
+        for (uint32_t y = 0; y < ch; ++y)
+            std::memcpy(&crop[size_t(y) * cw * pixel], &bytes[(size_t(y0 + y) * w + x0) * pixel], size_t(cw) * pixel);
+        if (headroom > 0) {
+            std::snprintf(name, sizeof name, "/frame-%05d.f16", f);
+            std::FILE* out = std::fopen((std::string(dir) + name).c_str(), "wb");
+            if (!out) return 1;
+            std::fwrite(crop.data(), 1, crop.size(), out);
+            std::fclose(out);
+        } else {
+            std::snprintf(name, sizeof name, "/frame-%05d.png", f);
+            if (!writePng(crop, {cw, ch}, (std::string(dir) + name).c_str())) return 1;
+        }
+    }
+    return 0;
+}
+
 // `nexus_input_tests --cursor-states-shot DIR`: the state cursor in its four looks (cursor.h CursorLook) drawn at 2x
 // (offscreen.h) under one reply, side by side, left to right: idle (solid grey: stopped, waiting for input), working
 // (the pulse), lost (the hollow outline: nexus does not know right now) and broken (red). Writes
@@ -7277,6 +7357,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
+    if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 2 && std::string(argv[1]) == "--scanner") {
         scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();

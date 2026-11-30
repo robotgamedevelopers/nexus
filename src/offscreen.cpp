@@ -117,6 +117,22 @@ bool OffscreenFrame::write(const char* path, bool stripes) {
 }
 
 bool OffscreenFrame::pixels(std::vector<uint8_t>& bytes, bool stripes) {
+    return render(bytes, stripes, PrPixelFormat_Rgba8, 4);
+}
+
+bool OffscreenFrame::pixelsHdr(std::vector<uint8_t>& bytes, bool stripes) {
+    return render(bytes, stripes, PrPixelFormat_RgbaF16, 8);
+}
+
+void OffscreenFrame::frameAt(double time, double delta) {
+    view_.time = time;
+    PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent_, .maxRounds = 4,
+        .display = display_, .preferences = {}};
+    Build b{&view_, kit_};
+    prUiFrame(ui_, &desc, buildOffscreen, &b);
+}
+
+bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFormat format, size_t pixelBytes) {
     const PrLayoutScene* scene = prLayoutTreeScene(tree_);
     std::vector<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(tree_, scene, nullptr, 0));
     prLayoutSceneScrolls(tree_, scene, scrolls.data(), uint32_t(scrolls.size()));
@@ -146,9 +162,9 @@ bool OffscreenFrame::pixels(std::vector<uint8_t>& bytes, bool stripes) {
         std::fprintf(stderr, "nexus: no GPU device or renderer for the screenshot\n");
     } else {
         PrUVec2 size{uint32_t(extent_.x * ratio_), uint32_t(extent_.y * ratio_)};
-        bytes.assign(size_t(size.x) * size.y * 4, 0);
-        PrPixels pixels{bytes.data(), size_t(size.x) * 4, size};
-        PrStatus status = prDrawRendererRenderPixels(renderer, list, pixels, PrPixelFormat_Rgba8);
+        bytes.assign(size_t(size.x) * size.y * pixelBytes, 0);
+        PrPixels pixels{bytes.data(), size_t(size.x) * pixelBytes, size};
+        PrStatus status = prDrawRendererRenderPixels(renderer, list, pixels, format);
         if (status != PrStatus_Ok)
             std::fprintf(stderr, "nexus: rendering the screenshot failed (status %d)\n", int(status));
         else
