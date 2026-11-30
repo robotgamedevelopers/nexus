@@ -61,12 +61,17 @@ def record(call):
         f.write(json.dumps(call) + "\n")
 
 
+prompts = 0
 for line in sys.stdin:
     msg = json.loads(line)
+    if "method" not in msg:
+        continue    # the answer to a request of the fake's (an approval a script sent)
     m = msg["method"]
     p = msg.get("params", {})
     if "id" not in msg:
         continue
+    with open(home / "methods.log", "a") as f:
+        f.write(m + "\n")
     result = {}
     if m == "initialize":
         result = {
@@ -155,7 +160,8 @@ for line in sys.stdin:
             check_context(parts[0]["text"])
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
-        assert prompt in ("Example?", "hold", "hold-tool", "tool-steer")
+        assert prompt in ("Example?", "hold", "hold-tool", "tool-steer") or (home / "any-prompt").exists()
+        prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
@@ -232,3 +238,8 @@ for line in sys.stdin:
     for method, params in pending:
         event(method, **params)
     pending = []
+    # A test's notifications after the first turn has ended, with the harness kept: sub-agents that outlived it.
+    later = home / "after-turn.json"
+    if m in {"session/prompt", "turn/start"} and prompts == 1 and later.exists():
+        for e in json.loads(later.read_text()):
+            event(e["method"], **e["params"])

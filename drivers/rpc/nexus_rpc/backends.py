@@ -709,22 +709,14 @@ async def muse(rpc, turn):
     if turn.model and result["session"].get("modelId") != turn.model:
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
-    opts = {
-        "sessionId": sid,
-        "commandId": uuid7(),
-        "input": [text(turn.instructions + "\n\n"), text(with_images(turn, False)[0])],
-        "displayText": turn.prompt,
-    }
-    if turn.effort:
-        opts["reasoningEffort"] = turn.effort
-    result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
-    tid = result["turnId"]
-    rpc.interrupt = {
-        "id": -1,
-        "method": "turn/interrupt",
-        "params": {"commandId": uuid7(), "sessionId": sid, "turnId": tid},
-    }
-    agents = MuseAgents()
+    turn.sid = sid
+    turn.agents = MuseAgents()
+    await muse_prompt(rpc, turn)
+
+
+async def muse_turn(rpc, turn, tid):
+    """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota."""
+    sid, agents = turn.sid, turn.agents
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -745,4 +737,75 @@ async def muse(rpc, turn):
             return
 
 
+async def muse_prompt(rpc, turn):
+    """One Nexus turn on a host that is up: first the turn Muse began itself to give the AI its sub-agents' results,
+    if one waits (muse_idle), then, unless this turn opened for that wake, the prompt."""
+    sid = turn.sid
+    own = turn.adopt
+    turn.adopt = None
+    if own:
+        rpc.interrupt = {"id": -1, "method": "turn/interrupt",
+                         "params": {"commandId": uuid7(), "sessionId": sid, "turnId": own}}
+        await muse_turn(rpc, turn, own)
+    if turn.wake:
+        return
+    opts = {
+        "sessionId": sid,
+        "commandId": uuid7(),
+        "input": [text(turn.instructions + "\n\n"), text(with_images(turn, False)[0])],
+        "displayText": turn.prompt,
+    }
+    if turn.effort:
+        opts["reasoningEffort"] = turn.effort
+    result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
+    tid = result["turnId"]
+    rpc.interrupt = {
+        "id": -1,
+        "method": "turn/interrupt",
+        "params": {"commandId": uuid7(), "sessionId": sid, "turnId": tid},
+    }
+    await muse_turn(rpc, turn, tid)
+
+
+async def muse_idle(rpc, turn):
+    """The host between turns while sub-agents outlive the last one (driver.Turn.idle): reads its notifications, so
+    each sub-agent's tool calls are approved and its end is counted, until Muse begins a turn of its own, which it does
+    to give the AI the results once its sub-agents have them (fixtures/muse-1.4.25-subagent-after-turn.json). That
+    turn's start is left for the Nexus turn that takes it (muse_prompt); returns the wake's prompt: the results as the
+    session shows them. Muse begins no such turn after the AI's turn was interrupted: it gives the results with the next
+    prompt instead (fixtures/muse-1.4.25-subagent-interrupt-wait.json)."""
+    sid, agents = turn.sid, turn.agents
+    done = {}
+    while True:
+        method, params = await rpc.event()
+        if method == "usage/changed":
+            muse_quota(turn, params.get("usage"))
+            continue
+        if params.get("sessionId") != sid:
+            continue
+        turn.child_agents(agents.update(method, params))
+        item = params.get("item") if isinstance(params.get("item"), dict) else {}
+        if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":
+            result = item.get("result") if isinstance(item.get("result"), dict) else {}
+            name = item.get("role") or item.get("subagentId") or "sub-agent"
+            summary = result.get("summary") or result.get("text") or result.get("errorKind") or "no result text"
+            done[item.get("itemId")] = f"{name}: {summary}" if isinstance(summary, str) else name
+        if method == "turn/started" and isinstance(params.get("turnId"), str):
+            rpc.events.appendleft((method, params))
+            turn.adopt = params["turnId"]
+            return woke(list(done.values()))
+
+
+def woke(results):
+    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result."""
+    lines = [r if len(r) <= 400 else r[:400] + "…" for r in results[:16]]
+    head = (f"{len(results)} sub-agent{'s' if len(results) != 1 else ''} finished" if results
+            else "Sub-agents finished")
+    return head + (":\n" + "\n".join(f"- {line}" for line in lines) if lines else ".")
+
+
 BACKENDS = {"codex": codex, "antigravity": acp, "grok": acp, "muse": muse}
+# The harnesses whose host outlives a turn while its sub-agents run (driver.Turn.run): the next turn on it, and
+# what it does between turns.
+PROMPTS = {"muse": muse_prompt}
+IDLE = {"muse": muse_idle}

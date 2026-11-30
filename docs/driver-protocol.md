@@ -136,7 +136,7 @@ a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/ne
 
 | kind | fields | meaning |
 |---|---|---|
-| `send` | `turn` (required), `prompt` (string, required) | a prompt; opens turn `turn` |
+| `send` | `turn` (required), `prompt` (string, required), `wake` (`true`, optional) | a prompt; opens turn `turn`. `wake` when the turn opens for the driver's own `wake` (below, "Waking the AI"): its prompt is the wake's |
 | `stop` | `turn` (required) | stop turn `turn`, if it is the open turn |
 | `settings` | `model` (non-empty string, optional), `effort` (non-empty string, optional); at least one | the model and effort for the turns that follow |
 | `server` | `features` (array of strings, required) | what this server takes beyond version 1, written once, right after the driver's `hello` and before any `send`: `"secrets"` means it takes `ask-secret` (docs/secrets.md). A driver that does not know the kind skips it (rule 8) and never asks. |
@@ -175,6 +175,7 @@ cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value t
 | `error` | `cause` (non-empty string, required), `fix` (non-empty string, required: what a person does about it), `turn` (optional), `code` (string, optional) | something went wrong |
 | `queue` | `turn` (required), `steer` (array of ids, required), `follow_up` (array of ids, required) | the driver's whole queue for turn `turn`: the ids of the steers and of the follow-ups it took and has not yet given its harness, oldest first; written after every change of either list, never a diff (below) |
 | `settled` | `turn` (required), `aborted` (`true` or `false`, required) | turn `turn` has no automatic work left; written once, just before its `done`, by a driver whose hello names `"settled"`; `aborted` when a stop ended it (below) |
+| `wake` | `prompt` (non-empty string, required) | the harness has work for the AI with no turn open: sub-agents that outlived the last turn have finished. The server opens the next turn for it (below, "Waking the AI") |
 | `ask-secret` | `ask` (whole number from 1, required: the driver's own number, unique within its process), `account` (non-empty string, required), `what` (non-empty string, required: a file the account's provider documents, as `"oauth-token"`), `why` (string, required: one line, no control characters, at most 200 bytes) | ask the person, in nexus's window, for a secret for the account (docs/secrets.md); written only after a `server` line naming `"secrets"`. The server answers with one `secret` line; an ask it cannot take (an account not set up, a file not documented, a `why` past its limit) is refused as a malformed line: no request is made and, as for any line the server refuses, the driver is ended. |
 
 `turn` is required wherever the table names it without saying optional.
@@ -261,6 +262,36 @@ version stays 1: an older driver never names them and is never written them, and
 and `settled` of a newer driver, whose `done` still closes each turn. `models/Steering.tla` is the model, bound to the
 server's supervisor and to the driver's side (`src/driver/steering.h`, which the fake driver plays) by
 `tests/driver/steering_walk.cpp`.
+
+## Waking the AI
+
+Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (Glenn, 2026-11-29:
+"yes this is very good because nobody has to remember", "Everybody should have this."). A sub-agent the AI starts
+keeps running after the AI's turn ends, the AI shows working while one runs (`child-agents`, above), and when they
+finish their results reach the AI as a new turn of their own.
+
+- **The host stays up.** A driver whose harness runs sub-agents keeps the harness's process after a turn that ends
+  with one still running, reads it between turns (approving the sub-agents' tool calls as in a turn, and counting
+  them), and runs the next turn on it. Only a stop, the driver's end, or the harness closing ends it early; a host
+  that runs nothing and has no work for the AI is ended after a grace period.
+- **`wake`.** When the harness has work for the AI with no turn open (its sub-agents finished), the driver writes one
+  `wake`, its `prompt` saying which finished and the start of each result, and reads the host no further until the
+  next `send`. With the driver idle and nothing waiting, the server shows the prompt as a notice and opens the next
+  turn for it at once, ahead of the prompts that wait, its `send` naming `wake`. A wake that crosses a `send` on the
+  way (a turn open, a stop written, the driver starting or ending) is dropped: the driver gives the turn that send
+  opened what the wake held, before its prompt. So each batch of finished results opens at most one turn, and none
+  while a turn is open.
+- **The wake's turn.** A harness that begins a turn of its own to give its AI the results (Muse) has that turn taken
+  as the wake's: its replies are the Nexus turn's, and no prompt goes to the harness. A harness that does not is
+  given the wake's prompt as the turn's prompt.
+- **Stop.** A person's `stop` naming the last turn, with no turn open while the driver reports sub-agents, ends them:
+  the driver ends the host and every process it ran, and writes `child-agents` zero. The server writes it only then;
+  a driver that keeps no host skips it (rule 7).
+- **Restart.** A driver that exits ends its host; the server resets the count (above).
+
+`wake`, and `send`'s `wake`, came into version 1 as a kind and a field an older reader skips (rule 8): an older server
+skips a wake, and the AI then has the results with its next prompt; an older driver never writes one, so it is never
+sent a `wake` send. The rpc driver (drivers/rpc) keeps the host for Muse.
 
 ## Sequence rules
 
@@ -382,7 +413,7 @@ the server sends it as the next turn's prompt:
 > {"kind":"send","turn":5,"prompt":"And commit."}
 ```
 
-A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit. The Claude driver counts Claude Code's `task_started` messages for agents (`local_agent`, never a shell or an `ambient` task) by task and run, ends one on the `task_notification` for that same run, keeps background agents counted after the parent's turn ends until they finish, and writes zero when it starts a new harness (`models/ClaudeChildAgents.tla`, bound to the driver by a trace check). The rpc driver counts Codex's spawned agents (Codex's `subAgentActivity` and `collabAgentToolCall` items, and each agent's own turns), Grok's sub-agents (its `_x.ai/session_notification` updates `subagent_spawned` and `subagent_finished`) and Muse's `subagent` and `reminderChild` items, and writes zero when a turn ends, however it ends, before its `done`: the harness process, and every agent in it, ends with the turn (`models/RpcChildAgents.tla`). Codex 0.167.2 offers its model the agent tools even with `features.multi_agent=false`, so a Codex AI can start agents. A Grok AI with the served tools has Grok's task tool and may start sub-agents of one type only, `nexus-worker`, which has the same served tools and nothing else; the driver refuses a spawn of any other type, Grok's general-purpose type among them (`project_tools.permission`). A Muse AI with the served tools has Muse's sub-agent tools (`subagent_spawn` and the rest) and no other built-in tool; its sub-agents have the same served tools, and each served call a sub-agent makes is approved on the parent's session (`muse_account.chat_command`, `project_tools.muse_choice`). A sub-agent counts while its item's `controlStatus` is `accepted`, `starting`, `running` or `closing`. Without the served tools Muse's toolset is empty. An Antigravity AI with the served tools has `invoke_subagent` and `manage_subagents` and may start sub-agents of one type only, `nexus-worker`, which has the same served tools and `send_message` and nothing else (agy refuses any other type; `define_subagent` is never offered); each served call a sub-agent makes is asked for on the parent's session (`antigravity_account.write_project_agents`, `project_tools.permission`). agy reports no end of a sub-agent and keeps the prompt open while one runs, so the driver counts each from its completed `invoke_subagent` until the prompt ends.
+A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit. The Claude driver counts Claude Code's `task_started` messages for agents (`local_agent`, never a shell or an `ambient` task) by task and run, ends one on the `task_notification` for that same run, keeps background agents counted after the parent's turn ends until they finish, and writes zero when it starts a new harness (`models/ClaudeChildAgents.tla`, bound to the driver by a trace check). The rpc driver counts Codex's spawned agents (Codex's `subAgentActivity` and `collabAgentToolCall` items, and each agent's own turns), Grok's sub-agents (its `_x.ai/session_notification` updates `subagent_spawned` and `subagent_finished`) and Muse's `subagent` and `reminderChild` items, and writes zero when a turn ends, however it ends, before its `done`: the harness process, and every agent in it, ends with the turn (`models/RpcChildAgents.tla`), except where it keeps the host for sub-agents that outlive the turn ("Waking the AI", above): then the count stays, and goes to zero as they end. Codex 0.167.2 offers its model the agent tools even with `features.multi_agent=false`, so a Codex AI can start agents. A Grok AI with the served tools has Grok's task tool and may start sub-agents of one type only, `nexus-worker`, which has the same served tools and nothing else; the driver refuses a spawn of any other type, Grok's general-purpose type among them (`project_tools.permission`). A Muse AI with the served tools has Muse's sub-agent tools (`subagent_spawn` and the rest) and no other built-in tool; its sub-agents keep running after its turn ends, and Muse begins a turn of its own with their results, which the driver takes as the wake's turn (fixtures/muse-1.4.25-subagent-after-turn.json); its sub-agents have the same served tools, and each served call a sub-agent makes is approved on the parent's session (`muse_account.chat_command`, `project_tools.muse_choice`). A sub-agent counts while its item's `controlStatus` is `accepted`, `starting`, `running` or `closing`. Without the served tools Muse's toolset is empty. An Antigravity AI with the served tools has `invoke_subagent` and `manage_subagents` and may start sub-agents of one type only, `nexus-worker`, which has the same served tools and `send_message` and nothing else (agy refuses any other type; `define_subagent` is never offered); each served call a sub-agent makes is asked for on the parent's session (`antigravity_account.write_project_agents`, `project_tools.permission`). agy reports no end of a sub-agent and keeps the prompt open while one runs, so the driver counts each from its completed `invoke_subagent` until the prompt ends.
 
 A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
 included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates

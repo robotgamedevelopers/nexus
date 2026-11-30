@@ -299,9 +299,42 @@ class Protocol(unittest.TestCase):
         with self.driver("muse") as (p, home):
             (home / "muse-events.json").write_text(json.dumps(script))
             events = self.reply(p, 1)
-            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 1, 0])
-            self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
+            # The reminder agent still runs as the turn ends: the host is kept for it, and its count stays.
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 1])
             self.assertEqual(events[-1]["outcome"], "ok", events)
+
+    def test_muse_subagents_outlive_the_turn_and_wake_the_ai(self):
+        # Muse 1.4.25 kept alive after the AI's turn ended with a worker running (fixtures/muse-1.4.25-subagent-
+        # after-turn.json): the worker's end comes after the turn's done, then Muse begins a turn of its own with the
+        # result. The driver keeps the host, writes a wake naming the result, and the server's wake send takes Muse's
+        # own turn: its reply is the turn's text, and no prompt goes to Muse for it.
+        recorded = json.loads((HERE / "fixtures" / "muse-1.4.25-subagent-after-turn.json").read_text())
+        messages = json.loads(json.dumps(recorded["messages"]).replace(recorded["session"], "provider-session"))
+        ends = [i for i, (method, _) in enumerate(messages) if method == "turn/completed"]
+        def script(part):
+            return [{"method": method, "params": params} for method, params in part
+                    if method not in {"approval/request"} and params.get("sessionId") == "provider-session"]
+        during = [e for e in script(messages[:ends[0]]) if e["params"].get("item", {}).get("kind") == "subagent"]
+        with self.driver("muse") as (p, home):
+            (home / "muse-events.json").write_text(json.dumps(during))
+            (home / "after-turn.json").write_text(json.dumps(script(messages[ends[0] + 1:ends[1] + 1])))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            after = [self.read(p), self.read(p)]
+            self.assertEqual(after[0], {"kind": "child-agents", "count": 0})
+            self.assertEqual(after[1]["kind"], "wake")
+            self.assertEqual(after[1]["prompt"], "1 sub-agent finished:\n- worker: SUBAGENT-RESULT-5")
+            self.send(p, "send", turn=2, prompt=after[1]["prompt"], wake=True)
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read(p))
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            wake_reply = [i["text"] for m, i in ((m, pr.get("item", {})) for m, pr in messages[ends[0]:ends[1]])
+                          if m == "item/completed" and i.get("kind") == "agentMessage"]
+            self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], wake_reply)
+            methods = (home / "methods.log").read_text().split()
+            self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 1))
 
     def test_grok_reports_its_sub_agents(self):
         # Grok 1.0.88's own notifications during the prompt (fixtures/grok-1.0.88-task-*.json), on the fake's

@@ -566,6 +566,31 @@ void testHoldsWork() {
     CHECK(s.phase() == Phase::None && !s.holdsWork());
 }
 
+// ---- wake: sub-agents that outlived a turn finished (docs/driver-protocol.md, "Waking the AI") ----
+
+// A wake with the driver idle opens the next turn for it at once, its send marked wake and its prompt shown as a
+// notice; one that crosses a send (a turn open) is dropped; a stop with no turn open while agents run stops the last
+// turn, which ends them; with none running it writes nothing.
+void testWake() {
+    Supervisor s = working();
+    s.message(ChildAgents{1}, kStart + 2);
+    Output o = s.message(Wake{"Sub-agents finished."}, kStart + 3);
+    CHECK(written(o).empty() && o.effects.empty());     // a turn is open: the wake is dropped
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+    CHECK(s.phase() == Phase::Idle);
+    o = s.stop(kStart + 5);
+    CHECK(written(o).size() == 1 && written(o)[0] == ServerMessage(Stop{1}));
+    s.message(ChildAgents{0}, kStart + 6);
+    o = s.stop(kStart + 7);
+    CHECK(written(o).empty());
+    o = s.message(Wake{"Sub-agents finished: hostname."}, kStart + 8);
+    CHECK(written(o).size() == 1 && written(o)[0] == ServerMessage(Send{2, "Sub-agents finished: hostname.", true}));
+    CHECK(whats(o) == std::vector<What>{What::Notice} && s.state().openTurn == 2);
+    s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 9);
+    o = s.prompt("next", kStart + 10);
+    CHECK(sends(o, 3, "next"));     // the person's own prompt is no wake
+}
+
 // ---- activity: the window's state cursor ----
 
 // Busy from the prompt until the turn's done (the start, the turn, the stop); Idle with nothing running, waiting or to
@@ -2005,6 +2030,7 @@ const Group kGroups[] = {
     {"limit", testLimit},
     {"activity", testActivity},
     {"holds_work", testHoldsWork},
+    {"wake", testWake},
     {"signin", testSignIn},
     {"steering", testSteering},
 };

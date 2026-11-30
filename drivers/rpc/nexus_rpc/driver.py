@@ -16,7 +16,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, Failure, turn_quota, usage_limit
+from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
 
 LIMIT = 1 << 20
 # The harnesses whose driver takes a message into a turn that runs (docs/driver-protocol.md "Steering a turn"): it goes
@@ -33,6 +33,9 @@ DECIDE = "nexus-decide-"
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
 # default: every AI the server adds must run and work. Codex has its own sandboxed shell.
 PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
+# How long a host kept for its sub-agents (Turn.idle) waits, once none runs, for the turn its harness begins itself to
+# give the AI their results, before it is ended. Muse begins it within a second of the last result; a judgement.
+IDLE_GRACE = 30
 
 
 def emit(kind, **fields):
@@ -209,6 +212,53 @@ class Turn:
         self.children = 0
         self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
         self.settled = False
+        # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
+        # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
+        self.host = None
+        self.resources = None
+        self.wake = False       # this turn opened for the driver's own wake
+        self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
+
+    def renew(self, prompt, number, wake):
+        """The next Nexus turn on the host this one kept."""
+        self.prompt, self.number, self.wake = prompt, number, wake
+        self.writing = self.abandoned = self.settled = False
+        self.steers = []
+
+    async def idle(self):
+        """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
+        returns the wake's prompt; the host is ended, and None returned, when it closes, or when nothing runs on it
+        and no such work comes within IDLE_GRACE."""
+        proc, rpc = self.host
+        reader = asyncio.ensure_future(IDLE[self.harness](rpc, self))
+        try:
+            while True:
+                await asyncio.wait([reader], timeout=IDLE_GRACE)
+                if reader.done():
+                    return reader.result()
+                if self.children == 0:
+                    break
+        except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        finally:
+            if not reader.done():
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+        await self.release()
+        return None
+
+    async def release(self, stopped=False):
+        """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools)."""
+        if self.host is None:
+            return
+        proc, _ = self.host
+        self.host = None
+        await reap(proc, None, stopped=True)
+        if self.resources is not None:
+            await self.resources.aclose()
+            self.resources = None
+        if not self.abandoned:
+            self.child_agents(0)
 
     def queue_report(self):
         emit("queue", turn=self.number, steer=[i for i, _ in self.steers], follow_up=[])
@@ -306,12 +356,18 @@ class Turn:
     async def run(self):
         home = self.account_home
         env = process_env(self.harness, home)
-        resources = AsyncExitStack()
-        proc = None
-        rpc = None
+        kept = self.host
+        resources = self.resources if kept else AsyncExitStack()
+        proc, rpc = kept if kept else (None, None)
+        receipt = None
         outcome = "error"
         fatal = False
+        keep = False
         try:
+            if kept:
+                await PROMPTS[self.harness](rpc, self)
+                outcome = "ok"
+                return False
             try:
                 receipt = enrolled(home_for(self.harness, self.account), self.harness)
             except FileNotFoundError:
@@ -381,10 +437,10 @@ class Turn:
                     self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
                                           " Nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
                 if self.harness == "muse":
-                    # The host, and every sub-agent in it, ends with the turn (Turn.run).
+                    # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
                     self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your Nexus tools and"
-                                          " no others. They stop when your reply ends, so wait for each with"
-                                          " subagent_wait before you finish.")
+                                          " no others. They keep running after your reply ends, and when they finish"
+                                          " Nexus gives you their results in a new turn.")
                 if self.harness == "grok":
                     self.instructions += ("\nYour Nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
@@ -420,6 +476,7 @@ class Turn:
                 limit=4 * LIMIT,
             )
             rpc = Rpc(proc)
+            self.host, self.resources = (proc, rpc), resources
             await BACKENDS[self.harness](rpc, self)
             outcome = "ok"
         except asyncio.CancelledError:
@@ -446,44 +503,22 @@ class Turn:
                 turn=self.number,
             )
         finally:
-            if proc is not None:
-                # A stopped turn ends its tool commands too: the harness's processes are read while it still holds
-                # them, and every group among them is ended once the harness is, so that a shell command running in
-                # a group of its own does not outlive the turn (models/TurnStop.tla StopEndsTools).
-                tree = {}
-                if outcome == "stopped" or self.abandoned:
-                    try:
-                        tree = await asyncio.to_thread(harness_tree, proc.pid)
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        tree = {}
-                # Allow the provider to persist a completed or interrupted turn before reaping it.
-                try:
-                    async with asyncio.timeout(1):
-                        if outcome == "stopped" and rpc is not None and rpc.interrupt:
-                            await rpc.write(rpc.interrupt)
-                        proc.stdin.close()
-                        await proc.communicate()
-                except (OSError, TimeoutError):
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    # The tools go before the reaping: one holding the harness's output open would keep that from
-                    # ever reaching its end, and the turn from its done.
-                    end_tree(tree, keep=(os.getpgrp(),))
-                    try:
-                        async with asyncio.timeout(2):
-                            await proc.communicate()
-                    except TimeoutError:
-                        # Something outside the harness's processes still holds its output: the harness is dead,
-                        # and the turn ends without waiting for that.
-                        proc._transport.close()
-                end_tree(tree, keep=(os.getpgrp(),))
-            await resources.aclose()
+            # A turn that ends well while sub-agents it started still run keeps the host for them: they go on, and
+            # their results wake the AI (Turn.idle, docs/driver-protocol.md "Waking the AI"). Any other end reaps it.
+            keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE and self.children > 0
+                    and proc is not None and proc.returncode is None)
+            if not keep:
+                self.host = None
+                self.resources = None
+                if proc is not None:
+                    await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
+                               interrupt=outcome == "stopped")
+                await resources.aclose()
             if not self.abandoned:
                 # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
                 # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
-                self.child_agents(0)
+                if not keep:
+                    self.child_agents(0)
                 self.end()
                 if self.harness in STEERS:
                     # The queue is final: what it still holds was never given the AI, and the server keeps it for
@@ -492,6 +527,41 @@ class Turn:
                     emit("settled", turn=self.number, aborted=outcome == "stopped")
                 emit("done", turn=self.number, outcome=outcome)
         return fatal
+
+
+async def reap(proc, rpc, *, stopped, interrupt=False):
+    """Ends the harness. A stopped turn ends its tool commands too: the harness's processes are read while it still
+    holds them, and every group among them is ended once the harness is, so that a shell command running in a group of
+    its own does not outlive the turn (models/TurnStop.tla StopEndsTools)."""
+    tree = {}
+    if stopped:
+        try:
+            tree = await asyncio.to_thread(harness_tree, proc.pid)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            tree = {}
+    # Allow the provider to persist a completed or interrupted turn before reaping it.
+    try:
+        async with asyncio.timeout(1):
+            if interrupt and rpc is not None and rpc.interrupt:
+                await rpc.write(rpc.interrupt)
+            proc.stdin.close()
+            await proc.communicate()
+    except (OSError, TimeoutError):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        # The tools go before the reaping: one holding the harness's output open would keep that from ever reaching
+        # its end, and the turn from its done.
+        end_tree(tree, keep=(os.getpgrp(),))
+        try:
+            async with asyncio.timeout(2):
+                await proc.communicate()
+        except TimeoutError:
+            # Something outside the harness's processes still holds its output: the harness is dead, and the turn
+            # ends without waiting for that.
+            proc._transport.close()
+    end_tree(tree, keep=(os.getpgrp(),))
 
 
 def project_enabled(harness, limit, cwd, project_root):
@@ -521,17 +591,27 @@ async def serve(args):
     )
     line = asyncio.create_task(reader.readline())
     active = None
+    watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
     turn = None
     last = 0
     last_steer = 0
     invalid_turn = {}
     try:
         while True:
-            await asyncio.wait([line, active] if active else [line], return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait([line, *(t for t in (active, watch) if t)], return_when=asyncio.FIRST_COMPLETED)
             if active and active.done():
                 if active.result():
                     return 1
                 active = None
+                if turn.host:
+                    watch = asyncio.create_task(turn.idle())
+            if watch and watch.done():
+                prompt = watch.result()
+                watch = None
+                if prompt:
+                    # The harness has work for the AI: the server opens a turn for it (docs/driver-protocol.md,
+                    # "Waking the AI"); the host is read again once that turn, or a send that crossed this, runs.
+                    emit("wake", prompt=prompt)
             if not line.done():
                 continue
             invalid_turn = {}
@@ -555,11 +635,25 @@ async def serve(args):
                 if active or n <= last or not isinstance(msg.get("prompt"), str):
                     raise ValueError("Unexpected send or invalid prompt.")
                 last = n
-                turn = Turn(args, msg["prompt"], n)
+                if watch:
+                    watch.cancel()
+                    await asyncio.gather(watch, return_exceptions=True)
+                    watch = None
+                if turn and turn.host:
+                    turn.renew(msg["prompt"], n, msg.get("wake") is True)
+                else:
+                    turn = Turn(args, msg["prompt"], n)
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
                 if turn_number(msg) == last and active:
                     active.cancel()
+                elif turn_number(msg) == last and turn and turn.host:
+                    # The person's stop with no turn open: the sub-agents that outlived the last turn end.
+                    if watch:
+                        watch.cancel()
+                        await asyncio.gather(watch, return_exceptions=True)
+                        watch = None
+                    await turn.release()
             elif kind == "steer":
                 n, ident, text = turn_number(msg), msg.get("id"), msg.get("text")
                 if (args.harness not in STEERS or type(ident) is not int or ident <= last_steer or n > last
@@ -642,6 +736,12 @@ async def serve(args):
             turn.abandoned = True
             active.cancel()
             await asyncio.gather(active, return_exceptions=True)
+        if watch:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+        if turn and turn.host:
+            turn.abandoned = True
+            await turn.release()
         transport.close()
 
 
