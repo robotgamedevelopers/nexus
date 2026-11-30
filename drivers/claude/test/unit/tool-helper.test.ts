@@ -29,4 +29,5 @@ void test('a command run through a helper gets its own wait, and secrets exec sa
 void test('the registry tool says it is nova-config and records writes under the AI', () => {
     assert.match(kRegistryDescription, /^nova-config: /u);
     assert.match(kRegistryDescription, /recorded under your name/u);
+    assert.match(kRegistryDescription, /needs the admin mark or the registry\.<kind>\.<op> capability/u);
 });

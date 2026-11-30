@@ -184,6 +184,11 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 	case "init", "seat add", "seat remove", "grant":
 		grant = "secrets." + strings.ReplaceAll(q.Action, " ", ".")
 	case "registry":
+		// Checked before anything else, as exec is: who may run what (registry.go registryPermit).
+		who := registryPermit{adminAI(root, ai, account), func(grant string) bool { return capabilities.Granted(root, ai, grant) }}
+		if err := who.allows(q.Args); err != nil {
+			return err
+		}
 		host, err := machine()
 		if err != nil {
 			return err

@@ -11,6 +11,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -61,4 +63,108 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 		lines = lines[:n-1]
 	}
 	return strings.Join(lines, ""), status
+}
+
+// registryPermit is who a nexus_registry call runs for: ais.json's admin (adminAI, as the server decides it) runs
+// nova-config with its arguments as given, as before; any other AI runs the calls that only read, and a write only
+// with the server's tool-grants line for it (granted, tools/capabilities).
+type registryPermit struct {
+	admin   bool
+	granted func(capability string) bool
+}
+
+// The global flags only the server sets: the registry's address (NOVA_PG_DSN), the actor a write is recorded under
+// (NOVA_ACTOR), and friend watch's file. Go's flag package takes one dash or two, with or without "=".
+var serverFlag = regexp.MustCompile(`^--?(pg|actor|output)(=|$)`)
+
+// registryGrant is what nova-config args need from an AI that is not the admin: "" for a call that only reads
+// (help, schema, inventory, history, <kind> list, <kind> show, friend watch, each with its own arguments), the
+// capability registry.<kind>.<op> for an add, set or remove, or an error for anything else.
+func registryGrant(args []string) (string, error) {
+	refused := errors.New("nova-config: without the admin mark an AI runs help, schema, inventory [--list | --host <name>], " +
+		"history [<kind> [<name>]] [--since <t>] [--max <n>] [--json], <kind> list [--json], <kind> show <name> [--json], " +
+		"friend watch, and with its capability <kind> add|set|remove <name> [--<field> <value>]... [--reason <line>] [--dry-run]")
+	plain := func(v string) bool { return v != "" && !strings.HasPrefix(v, "-") }
+	for _, a := range args {
+		if serverFlag.MatchString(a) {
+			return "", errors.New("nova-config: --pg, --actor and --output are set by Nexus, never by an AI")
+		}
+	}
+	if len(args) == 0 {
+		return "", refused
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "help":
+		if len(rest) <= 2 && !slices.ContainsFunc(rest, func(v string) bool { return !plain(v) }) {
+			return "", nil
+		}
+		return "", refused
+	case "schema":
+		if len(rest) == 0 {
+			return "", nil
+		}
+		return "", refused
+	case "inventory":
+		if len(rest) == 0 || slices.Equal(rest, []string{"--list"}) || len(rest) == 2 && rest[0] == "--host" && plain(rest[1]) {
+			return "", nil
+		}
+		return "", refused
+	case "history":
+		words := 0
+		for i := 0; i < len(rest); i++ {
+			switch a := rest[i]; {
+			case a == "--json":
+			case (a == "--since" || a == "--max") && i+1 < len(rest) && plain(rest[i+1]):
+				i++
+			case strings.HasPrefix(a, "--since=") || strings.HasPrefix(a, "--max="):
+			case plain(a) && words < 2:
+				words++
+			default:
+				return "", refused
+			}
+		}
+		return "", nil
+	}
+	if !registryKinds[args[0]] || len(rest) == 0 {
+		return "", refused
+	}
+	switch op, more := rest[0], rest[1:]; op {
+	case "list":
+		if len(more) == 0 || slices.Equal(more, []string{"--json"}) {
+			return "", nil
+		}
+	case "show":
+		if len(more) == 1 && plain(more[0]) || len(more) == 2 && plain(more[0]) && more[1] == "--json" {
+			return "", nil
+		}
+	case "watch":
+		if args[0] == "friend" && len(more) == 0 {
+			return "", nil
+		}
+	case "add", "set", "remove":
+		if len(more) > 0 && plain(more[0]) {
+			return "registry." + args[0] + "." + op, nil
+		}
+	}
+	return "", refused
+}
+
+// The kinds of row nova-config keeps (its manual, tools/toolkit/assets/help.json).
+var registryKinds = map[string]bool{"machine": true, "service": true, "friend": true, "harness": true, "provider": true,
+	"model": true, "rented": true}
+
+// allows is nil when who may run nova-config with args (registryPermit, registryGrant), else the one-line refusal.
+func (who registryPermit) allows(args []string) error {
+	if who.admin {
+		return nil
+	}
+	grant, err := registryGrant(args)
+	if err != nil {
+		return err
+	}
+	if grant != "" && (who.granted == nil || !who.granted(grant)) {
+		return errors.New("nova-config: " + strings.Join(args[:2], " ") + " requires the admin mark or an explicit " + grant + " capability")
+	}
+	return nil
 }
