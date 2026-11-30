@@ -208,7 +208,7 @@ public:
         if (s.recoveryDue() && r % 4 == 0) {
             return recover();
         }
-        if (s.forgetDue() && r % 40 == 1 && (!s.phaseDeadline() || *s.phaseDeadline() > std::max(now_, *s.forgetDue()))) {
+        if (s.forgetDue() && r % 8 == 1 && (!s.phaseDeadline() || *s.phaseDeadline() > std::max(now_, *s.forgetDue()))) {
             return later();
         }
         if (s.phaseDeadline() && (r < 30 || (ending && r < 300))) {
