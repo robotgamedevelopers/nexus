@@ -27,6 +27,7 @@
 #include "server/driver_messages.h"
 #include "server/home.h"
 #include "server/one_home.h"
+#include "sync/bus_envelope.h"
 #include "policy/host.h"
 
 extern char** environ;
@@ -244,9 +245,9 @@ std::string tailOf(const std::string& text, std::size_t bytes) {
 }
 
 // What goes before the prompt of a driver started afresh on another account or in another directory: the conversation's newest entries,
-// oldest first, within kSummaryBytes, each said whose it is. Only the turns before `prompt`: the transcript already
-// ends with it (the person's entry, shown when it left the queue, and what followed it), and the send carries it
-// after.
+// oldest first, within kSummaryBytes, each said whose it is, its lines indented under that (sync::summaryLines). Only
+// the turns before `prompt`: the transcript already ends with it (the person's entry, shown when it left the queue,
+// and what followed it), and the send carries it after.
 std::string summaryOf(const std::string& aiName, const sync::StoredSession& session,
                       const std::string& prompt, const std::vector<std::string>* waiting = nullptr) {
     const auto& transcript = session.transcript;
@@ -308,7 +309,7 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
         }
         // The bus envelope holds the subject and attachment path that the small display body may omit.
         const auto* envelope = (*it)->kind == EntryKind::Bus ? submitted(it) : nullptr;
-        part += tailOf(envelope ? *envelope : (*it)->text, left - part.size() - 1) + "\n";
+        part += tailOf(sync::summaryLines(envelope ? *envelope : (*it)->text), left - part.size() - 1) + "\n";
         left -= part.size();
         parts.push_back(std::move(part));
     }

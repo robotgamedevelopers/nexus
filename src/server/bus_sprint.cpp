@@ -1,6 +1,7 @@
 #include "server/bus_sprint.h"
 
 #include "pr/json.h"
+#include "sync/bus_envelope.h"
 
 #include <algorithm>
 #include <bit>
@@ -78,13 +79,30 @@ bool blank(std::string_view line) { return line.find_first_not_of(" \t\r") == li
 // NUDGE.
 bool nagLine(std::string_view line) { return line.starts_with("NUDGE ") || line.starts_with("MERGING "); }
 
-// The first line of `text` that is not blank, at most `most` bytes of it.
+// The first line of `text` that is not blank, at most `most` bytes of it, cut at a character's start, on one line: each
+// control character in it is a space (sync::busSubjectLine), so that where Nexus quotes it (its note on a deal it
+// could not take, which stands after the sprint's text; the server's log) it never starts a line of its own.
 std::string firstLine(std::string_view text, std::size_t most) {
     for (const std::string_view line : linesOf(text)) {
         if (blank(line)) continue;
-        return line.size() <= most ? std::string(line) : std::string(line.substr(0, most)) + "...";
+        if (line.size() <= most) return sync::busSubjectLine(line);
+        std::size_t cut = most;
+        while (cut > 0 && (static_cast<unsigned char>(line[cut]) & 0xC0) == 0x80) --cut;
+        return sync::busSubjectLine(line.substr(0, cut)) + "...";
     }
     return {};
+}
+
+// A card's reference as nova-sprint writes it in a take, `<card>@<generation>` ("c1@2"), quoted for a shell or not: the
+// card's id in nova's name characters, the generation in digits. Nothing else is one, so that a reference Nexus repeats
+// in its own note is never more than that.
+bool cardRef(std::string_view ref) {
+    if (ref.size() >= 2 && ref.front() == '\'' && ref.back() == '\'') ref = ref.substr(1, ref.size() - 2);
+    const auto at = ref.find('@');
+    return at != 0 && at != ref.npos && at + 1 < ref.size() && ref.size() <= 128 &&
+           ref.substr(0, at).find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==
+               ref.npos &&
+           ref.substr(at + 1).find_first_not_of("0123456789") == ref.npos;
 }
 
 // nova-secrets exec's own line, which the sprint helper puts on its standard error (seat, key count, command; never a
@@ -182,7 +200,7 @@ std::string sprintTakeRef(std::string_view line, std::string_view ai) {
         if (words[flag] == "--as") as = words[flag + 1];
         if (words[flag] == "--epoch") epoch = words[flag + 1];
     }
-    if (as != ai || epoch.empty()) return {};
+    if (as != ai || epoch.empty() || !cardRef(words[0])) return {};
     return std::string(words[0]);
 }
 
@@ -193,10 +211,10 @@ std::string sprintWakeRequest(const BusMessage& message) {
     return "{\"action\":\"wake\",\"args\":[],\"stdin\":" + jsonString(line) + "}";
 }
 
-std::string sprintTaken(std::string_view ai, const BusMessage& message, const CommandResult& wake, int seconds) {
+SprintShown sprintTaken(std::string_view ai, const BusMessage& message, const CommandResult& wake, int seconds) {
     const auto notTaken = [&](const std::string& why) {
-        return message.body + "\n\nnexus could not take this deal for you (" + why +
-               "); take it with nexus_sprint, as it says.";
+        return SprintShown{message.body, "nexus could not take this deal for you (" + why +
+                                             "); take it with nexus_sprint, as it says."};
     };
     switch (wake.end) {
     case CommandResult::End::NotFound:
@@ -230,20 +248,25 @@ std::string sprintTaken(std::string_view ai, const BusMessage& message, const Co
     }
     if (!shown) return notTaken("the sprint helper's answer did not read as the message");
     const std::vector<std::string_view> lines = linesOf(*shown);
-    std::string notes;
+    // A deal that wake answered with nova-sprint's refusal goes at the end of the sprint's text, as the sprint
+    // wrote it: it is the sprint's, and stays inside its text; Nexus's note says only where it is.
+    std::string text = *shown, notes;
+    const auto note = [&notes](const std::string& words) { notes += (notes.empty() ? "" : "\n\n") + words; };
     for (const std::string_view line : linesOf(message.body)) {
         const std::string ref = sprintTakeRef(line, ai);
         if (ref.empty()) continue;
         const std::string receipt = "TAKEN " + std::string(cardOf(ref)) + " ";
         if (std::ranges::any_of(lines, [&](std::string_view l) { return l.starts_with(receipt); })) continue;
-        if (std::ranges::find(lines, line) != lines.end())
-            notes += "\n\nnexus could not take " + ref + " for you: nova-sprint's wake had no time left for its take, so "
-                     "its line above is as the sprint wrote it. Take it as it says.";
-        else
-            notes += "\n\nnexus could not take " + ref + " for you: nova-sprint's answer is in its place above. The deal "
-                     "as the sprint wrote it:\n" + std::string(line);
+        if (std::ranges::find(lines, line) != lines.end()) {
+            note("nexus could not take " + ref + " for you: nova-sprint's wake had no time left for its take, so its "
+                 "line is as the sprint wrote it. Take it as it says.");
+        } else {
+            text += "\n" + std::string(line);
+            note("nexus could not take " + ref + " for you: nova-sprint's answer is in its place, and the deal as the "
+                 "sprint wrote it is at the end of the sprint's text. Take it as it says.");
+        }
     }
-    return *shown + notes;
+    return SprintShown{text, notes};
 }
 
 SprintDesk::SprintDesk(std::string helper, std::string services, Runner run, Spawn spawn,
@@ -269,12 +292,12 @@ void SprintDesk::count(const std::string& ai, const BusMessage& message, std::ui
 }
 
 SprintDesk::Step SprintDesk::receive(const std::string& ai, const std::string& dir, const BusMessage& message,
-                                     std::string* body) {
+                                     SprintShown* shown) {
     SprintSorted sorted = sortSprintMail(message.subject, message.body);
     if (sorted.nags > 0) count(ai, message, sorted.nags);
     switch (sorted.kind) {
     case SprintMail::Quiet: return Step::Quiet;
-    case SprintMail::Turn: *body = std::move(sorted.body); return Step::Show;
+    case SprintMail::Turn: *shown = SprintShown{std::move(sorted.body), {}}; return Step::Show;
     case SprintMail::Take: break;
     }
     BusMessage deal = message;
@@ -289,7 +312,7 @@ SprintDesk::Step SprintDesk::receive(const std::string& ai, const std::string& d
     }
     if (take == takes_.end()) {
         if (helper_.empty() || !run_) {
-            *body = sprintTaken(ai, deal, CommandResult{}, kTakeSeconds);
+            *shown = sprintTaken(ai, deal, CommandResult{}, kTakeSeconds);
             return Step::Show;
         }
         // As a driver runs it for nexus_sprint: no environment, the AI's name, the services.json, the AI's directory.
@@ -303,7 +326,7 @@ SprintDesk::Step SprintDesk::receive(const std::string& ai, const std::string& d
                                                          : std::async(std::launch::async, std::move(job));
             take = takes_.emplace(ai, Take{message.id, std::move(running), {}}).first;
         } catch (const std::system_error&) {
-            *body = sprintTaken(ai, deal, CommandResult{}, kTakeSeconds);
+            *shown = sprintTaken(ai, deal, CommandResult{}, kTakeSeconds);
             return Step::Show;
         }
     }
@@ -318,7 +341,7 @@ SprintDesk::Step SprintDesk::receive(const std::string& ai, const std::string& d
                     ", went to nexus-sprint wake to take its deals before it is shown, which " + ended(wake));
         }
     }
-    *body = *take->second.shown;
+    *shown = *take->second.shown;
     return Step::Show;
 }
 

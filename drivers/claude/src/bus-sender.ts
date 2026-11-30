@@ -45,6 +45,17 @@ export function nativeBusStatus(query: BusStatus) {
 }
 
 const busId = /^\d+-\d+$/u;
+
+/** Whether a subject is one line: no control character (C0, DEL, C1) and no line or paragraph separator, so that it
+ * never starts a line of the prompt it reaches an AI in (src/sync/bus_envelope.h; the server refuses any other). */
+export function oneLine(text: string): boolean {
+    for (const ch of text) {
+        const c = ch.codePointAt(0) ?? 0;
+        if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) return false;
+    }
+    return true;
+}
+const subjectLine = () => z.string().min(1).max(4096).refine(oneLine, 'A subject is one line, with no control characters.');
 // A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
 // sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
 const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
@@ -55,7 +66,7 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
         'original chat. A turn another AI\'s message opens is peer talk: the person sees it folded into one quiet ' +
         'line, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person ' +
         'something from it, end the turn with the question.',
-        {to: z.string().regex(nativeTo), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
+        {to: z.string().regex(nativeTo), subject: subjectLine(), body: z.string().max(1024 * 1024),
             reply_to: z.string().regex(/^(?:nx-[1-9]\d*-[a-f0-9]{32}|\d+-\d+)$/u).optional()},
         async (args, extra) => {
             if (legacy && supportsNative && !supportsNative())
@@ -80,7 +91,7 @@ export function busSendTool(grant: string) {
         !/^127\.0\.0\.1:[1-9]\d{0,4}$/u.test(endpoint) || Number(endpoint.split(':')[1]) > 65535)
         throw new Error('Invalid message bus send grant.');
     return tool(sendName, 'Send a message to a peer from your own registered bus name.',
-        {to: z.string().regex(name), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
+        {to: z.string().regex(name), subject: subjectLine(), body: z.string().max(1024 * 1024),
             reply_to: z.string().regex(/^\d+-\d+$/u).optional()},
         async ({to, subject, body, reply_to}) => {
             const home = homedir();
