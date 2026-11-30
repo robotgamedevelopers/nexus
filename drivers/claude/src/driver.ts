@@ -37,6 +37,7 @@ import type {
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { cairnTool } from './cairn.js';
+import { registryTool } from './registry.js';
 import { vaultTool, type VaultContext } from './vault.js';
 import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
@@ -421,7 +422,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(cairn ? [cairnTool(cairn)] : []),
             ...(queryBus ? [nativeBusStatus(queryBus)] : []),
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
-            ...(vault ? [vaultTool(vault)] : []),
+            ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(

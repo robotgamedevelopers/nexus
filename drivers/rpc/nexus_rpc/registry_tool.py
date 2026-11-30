@@ -1,0 +1,19 @@
+"""nova-config inside Nexus: the fleet's registry, through the account's secrets helper (tools/secrets/registry.go)."""
+from .tool_helper import call as call_helper
+
+NAME = "nexus_registry"
+TOOL = {
+    "name": NAME, "description": ("nova-config: the fleet's registry of machines, services, friends, harnesses, providers, "
+        "models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], "
+        "[\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; "
+        "[\"help\"] lists every verb. Writes are recorded under your name. The output and exit status are nova-config's own."),
+    "inputSchema": {"type": "object", "required": ["args"], "additionalProperties": False, "properties": {
+        "args": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "nova-config's arguments"},
+        "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
+    }},
+}
+
+
+def call(context, arguments):
+    helper, *binding = context
+    return call_helper(helper, {**arguments, "action": "registry"}, *binding)

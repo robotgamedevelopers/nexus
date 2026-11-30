@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { helperWait, logLine } from '../../src/tool-helper.js';
 import { kVaultDescription } from '../../src/vault.js';
+import { kRegistryDescription } from '../../src/registry.js';
 
 void test('a helper call logs its helper, action and exit, never an argument', () => {
     assert.equal(logLine('/srv/nexus-secrets', { action: 'exec', name: 'hunter2-job' }, 0), 'nexus-mcp: nexus-secrets exec exit 0');
@@ -20,4 +21,9 @@ void test('a command run through a helper gets its own wait, and secrets exec sa
     assert.equal(helperWait('/srv/nexus-secrets', 'names'), 15);
     assert.equal(helperWait('/srv/nexus-cairn', 'exec'), 15);
     assert.match(kVaultDescription, /no value ever comes back/u);
+});
+
+void test('the registry tool says it is nova-config and records writes under the AI', () => {
+    assert.match(kRegistryDescription, /^nova-config: /u);
+    assert.match(kRegistryDescription, /recorded under your name/u);
 });

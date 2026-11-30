@@ -155,89 +155,89 @@
     "tool": "config",
     "verb": "friend add",
     "status": "available",
-    "nexus": "nexus_config friend add",
-    "scope": "Nexus fleet records; explicit config.friend.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry friend add (the fleet's registry); also nexus_config friend add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "friend list",
     "status": "available",
-    "nexus": "nexus_config friend list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry friend list (the fleet's registry); also nexus_config friend list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "friend remove",
     "status": "available",
-    "nexus": "nexus_config friend remove",
-    "scope": "Nexus fleet records; explicit config.friend.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry friend remove (the fleet's registry); also nexus_config friend remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "friend set",
     "status": "available",
-    "nexus": "nexus_config friend set",
-    "scope": "Nexus fleet records; explicit config.friend.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry friend set (the fleet's registry); also nexus_config friend set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "friend show",
     "status": "available",
-    "nexus": "nexus_config friend show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry friend show (the fleet's registry); also nexus_config friend show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "friend watch",
     "status": "adapted",
-    "nexus": "nexus_config friend watch with a resumable revision cursor",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry friend watch (the fleet's registry); also nexus_config friend watch (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "harness add",
     "status": "available",
-    "nexus": "nexus_config harness add",
-    "scope": "Nexus fleet records; explicit config.harness.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry harness add (the fleet's registry); also nexus_config harness add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "harness list",
     "status": "available",
-    "nexus": "nexus_config harness list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry harness list (the fleet's registry); also nexus_config harness list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "harness remove",
     "status": "available",
-    "nexus": "nexus_config harness remove",
-    "scope": "Nexus fleet records; explicit config.harness.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry harness remove (the fleet's registry); also nexus_config harness remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "harness set",
     "status": "available",
-    "nexus": "nexus_config harness set",
-    "scope": "Nexus fleet records; explicit config.harness.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry harness set (the fleet's registry); also nexus_config harness set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "harness show",
     "status": "available",
-    "nexus": "nexus_config harness show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry harness show (the fleet's registry); also nexus_config harness show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
@@ -251,177 +251,177 @@
     "tool": "config",
     "verb": "history",
     "status": "available",
-    "nexus": "nexus_config history",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry history (the fleet's registry); also nexus_config history (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "inventory",
     "status": "available",
-    "nexus": "nexus_config inventory",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry inventory (the fleet's registry); also nexus_config inventory (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "machine add",
     "status": "available",
-    "nexus": "nexus_config machine add",
-    "scope": "Nexus fleet records; explicit config.machine.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry machine add (the fleet's registry); also nexus_config machine add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "machine list",
     "status": "available",
-    "nexus": "nexus_config machine list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry machine list (the fleet's registry); also nexus_config machine list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "machine remove",
     "status": "available",
-    "nexus": "nexus_config machine remove",
-    "scope": "Nexus fleet records; explicit config.machine.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry machine remove (the fleet's registry); also nexus_config machine remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "machine set",
     "status": "available",
-    "nexus": "nexus_config machine set",
-    "scope": "Nexus fleet records; explicit config.machine.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry machine set (the fleet's registry); also nexus_config machine set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "machine show",
     "status": "available",
-    "nexus": "nexus_config machine show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry machine show (the fleet's registry); also nexus_config machine show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "model add",
     "status": "available",
-    "nexus": "nexus_config model add",
-    "scope": "Nexus fleet records; explicit config.model.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry model add (the fleet's registry); also nexus_config model add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "model list",
     "status": "available",
-    "nexus": "nexus_config model list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry model list (the fleet's registry); also nexus_config model list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "model remove",
     "status": "available",
-    "nexus": "nexus_config model remove",
-    "scope": "Nexus fleet records; explicit config.model.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry model remove (the fleet's registry); also nexus_config model remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "model set",
     "status": "available",
-    "nexus": "nexus_config model set",
-    "scope": "Nexus fleet records; explicit config.model.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry model set (the fleet's registry); also nexus_config model set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "model show",
     "status": "available",
-    "nexus": "nexus_config model show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry model show (the fleet's registry); also nexus_config model show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "provider add",
     "status": "available",
-    "nexus": "nexus_config provider add",
-    "scope": "Nexus fleet records; explicit config.provider.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry provider add (the fleet's registry); also nexus_config provider add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "provider list",
     "status": "available",
-    "nexus": "nexus_config provider list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry provider list (the fleet's registry); also nexus_config provider list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "provider remove",
     "status": "available",
-    "nexus": "nexus_config provider remove",
-    "scope": "Nexus fleet records; explicit config.provider.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry provider remove (the fleet's registry); also nexus_config provider remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "provider set",
     "status": "available",
-    "nexus": "nexus_config provider set",
-    "scope": "Nexus fleet records; explicit config.provider.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry provider set (the fleet's registry); also nexus_config provider set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "provider show",
     "status": "available",
-    "nexus": "nexus_config provider show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry provider show (the fleet's registry); also nexus_config provider show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "rented add",
     "status": "available",
-    "nexus": "nexus_config rented add",
-    "scope": "Nexus fleet records; explicit config.rented.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry rented add (the fleet's registry); also nexus_config rented add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "rented list",
     "status": "available",
-    "nexus": "nexus_config rented list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry rented list (the fleet's registry); also nexus_config rented list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "rented remove",
     "status": "available",
-    "nexus": "nexus_config rented remove",
-    "scope": "Nexus fleet records; explicit config.rented.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry rented remove (the fleet's registry); also nexus_config rented remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "rented set",
     "status": "available",
-    "nexus": "nexus_config rented set",
-    "scope": "Nexus fleet records; explicit config.rented.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry rented set (the fleet's registry); also nexus_config rented set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "rented show",
     "status": "available",
-    "nexus": "nexus_config rented show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry rented show (the fleet's registry); also nexus_config rented show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
@@ -435,41 +435,41 @@
     "tool": "config",
     "verb": "service add",
     "status": "available",
-    "nexus": "nexus_config service add",
-    "scope": "Nexus fleet records; explicit config.service.add capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry service add (the fleet's registry); also nexus_config service add (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "service list",
     "status": "available",
-    "nexus": "nexus_config service list",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry service list (the fleet's registry); also nexus_config service list (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "service remove",
     "status": "available",
-    "nexus": "nexus_config service remove",
-    "scope": "Nexus fleet records; explicit config.service.remove capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry service remove (the fleet's registry); also nexus_config service remove (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "service set",
     "status": "available",
-    "nexus": "nexus_config service set",
-    "scope": "Nexus fleet records; explicit config.service.set capability",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry service set (the fleet's registry); also nexus_config service set (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "config",
     "verb": "service show",
     "status": "available",
-    "nexus": "nexus_config service show",
-    "scope": "Nexus fleet records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_registry service show (the fleet's registry); also nexus_config service show (Nexus's own records)",
+    "scope": "Every AI; writes recorded under the AI's name",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "fleet",

@@ -72,7 +72,7 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertIn("use the nexus MCP tools, not the nova-* commands", instructions)
                 for command, tool in (("nova-bus send", "nexus_bus_send"), ("nova-bus who", "nexus_bus_status"),
                                       ("nova-cairn", "nexus_cairn"), ("nova-roadmap", "nexus_roadmap"),
-                                      ("nova-reserve", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets")):
+                                      ("nova-reserve", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets"), ("nova-config", "nexus_registry")):
                     self.assertIn(f"`{command}` -> {tool}", instructions)
                 here = environ["NEXUS_NOVA_STAND_INS"]
                 self.assertEqual(environ["PATH"].split(":")[0], here)

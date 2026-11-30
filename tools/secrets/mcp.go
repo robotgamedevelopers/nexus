@@ -28,6 +28,8 @@ type vaultRequest struct {
 	Command        []string
 	Cwd            string
 	TimeoutSeconds int
+	// registry: nova-config's arguments (registry.go)
+	Args []string
 }
 
 // A model chooses an operator-installed job by name. Only the owner chooses its
@@ -122,6 +124,21 @@ func mcpVault(args []string, in io.Reader, out io.Writer) error {
 	case "names", "seat list":
 	case "init", "seat add", "seat remove", "grant":
 		grant = "secrets." + strings.ReplaceAll(q.Action, " ", ".")
+	case "registry":
+		host, err := serverHost()
+		if err != nil {
+			return err
+		}
+		c, err := readRegistry(root)
+		if err != nil {
+			return err
+		}
+		text, status := registry(host, c, ai, q.Args, project, q.TimeoutSeconds)
+		if status != 0 {
+			return errors.New(strings.TrimRight(text, "\n"))
+		}
+		_, err = io.WriteString(out, text)
+		return err
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
 			host, err := serverHost()

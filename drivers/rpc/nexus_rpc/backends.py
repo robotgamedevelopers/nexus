@@ -414,14 +414,14 @@ async def acp_efforts(rpc, sid, configs):
 
 def served_methods(turn):
     """The tools the driver serves this turn (project_tools): the only ones a harness's approval request may run."""
-    from . import bus_tool, config_tool, vault_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
+    from . import bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
     methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
     if getattr(turn, "bus_status", False):
         methods.add(bus_tool.STATUS)
     if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
         methods.add(bus_tool.TOOL)
     for attribute, name in (("toolkit", toolkit.NAME), ("reserve", reserve_tool.NAME), ("fleet_config", config_tool.NAME),
-                            ("vault", vault_tool.NAME), ("cairn", cairn_tool.NAME), ("roadmap", roadmap_tool.NAME)):
+                            ("vault", vault_tool.NAME), ("vault", registry_tool.NAME), ("cairn", cairn_tool.NAME), ("roadmap", roadmap_tool.NAME)):
         if getattr(turn, attribute, None):
             methods.add(name)
     return methods
