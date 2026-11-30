@@ -459,8 +459,6 @@
     "attachment_failed": "{name} · failed: {reason} ×",
     "attachment_read_failed": "Could not read {file}: {reason}",
     "bus_collapsed": "{sender} · {subject} · {size}",
-    "copy": "Copy",
-    "copied": "Copied",
     "find_count": "{current} of {total}",
     "find_count_loading": "{current} of {total}, history still loading",
     "find_none": "No matches",

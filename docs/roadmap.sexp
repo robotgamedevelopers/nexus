@@ -149,7 +149,7 @@
      ("ai-paragraph-selection" "AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text")
      ("quoted-ai-paste" "Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble")
      ("bus-folds" "Collapsible bus messages: an AI-to-AI message longer than transcript_style.bus_collapse_bytes shows as one line (sender, subject, size), expanded or collapsed by a press on its first line or Command-Shift-E; each message's fold held by the server and shown by every window (SetFold, models/Folds.tla)")
-     ("copy-buttons" "Copy buttons over a hovered or selected message (its Markdown source) and over a code block (its lines, no fence); Command-Shift-C copies the selected message or the newest reply")
+     ("copy-message-key" "Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed)")
      ("transcript-find" "Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla)")
      ("bus-folds-durable" "Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change" :later t)
      ("scanner-afterglow" "Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering")
@@ -184,7 +184,7 @@
      ("ai-paragraph-selection" "done" "t-ai-paragraph-selection")
      ("quoted-ai-paste" "done" "t-quoted-ai-paste")
      ("bus-folds" "done" "t-bus-folds")
-     ("copy-buttons" "done" "t-copy-buttons")
+     ("copy-message-key" "done" "t-copy-buttons")
      ("transcript-find" "done" "t-transcript-find")
      ("bus-folds-durable" "done" "t-bus-folds-durable")
      ("scanner-afterglow" "done" "t-scanner-afterglow")
@@ -383,8 +383,8 @@
    :note "src/sync/folds.h (FoldTable on the server, FoldView in each window), the SetFold action and SessionChange.folds (docs/formats.md), view.cpp's collapsed line and its press, bus_fold_keys. Folds live in the server's memory (bus-folds-durable). models/Folds.tla with witnesses WFoldsDropEarly and WFoldsLocalOnly, bound by tests/model/fold_walk.cpp; folds_unit; window_input busMessagesFold."
    :evidence ("tests/sync/folds_test.cpp: folds_unit, the table, window choices, hub, wire and mirror origins" "models/Folds.tla: tlc_folds_spec, witnesses and fold_walk traces" "tests/window/test_input.cpp: window_input busMessagesFold"))
   (:id "t-bus-folds-durable" :type :task :title "Bus message folds kept across a server restart" :state :todo)
-  (:id "t-copy-buttons" :type :task :title "Copy buttons on messages and code blocks" :state :done
-   :note "View::controls take the button's press ahead of the selection (FrameHost::event); ChatParagraph::codeBlock; copy_message_keys; window_input copyButtons."
+  (:id "t-copy-buttons" :type :task :title "Copy message key (the copy buttons were removed, Glenn 2026-11-29)" :state :done
+   :note "copy_message_keys; ChatParagraph::codeBlock; window_input copyButtons (no copy button is drawn or hit)."
    :evidence ("tests/window/test_input.cpp: window_input copyButtons"))
   (:id "t-transcript-find" :type :task :title "Find bar over the transcript" :state :done
    :note "src/transcript_find.h (matches by displayed units, cursor by identity), view.cpp findBar and lightMatches, find_keys and find_bar_keys. No server search: the link fetches the whole history (requestHistory), and the count says when it is still loading. models/FindCursor.tla with witness WFindOrdinal, bound by tests/model/find_walk.cpp; reading_unit; window_input findInTranscript."

@@ -769,10 +769,9 @@ void toggleBusFold(View& view, const Tab& tab, std::size_t i) {
     view.folds[tab.id].choose(sync::FoldView::key(e.origin, i), want, action);
 }
 
-void copyFrom(View& view, std::size_t tab, std::uint64_t key, const std::string& text) {
+void copyFrom(View& view, const std::string& text) {
     if (text.empty() || !view.copy || !view.copy(text)) return;
     view.chirp(view.windowApp.surface.copyChirp);
-    view.copied = {tab, key, view.time};
 }
 
 struct Builder {
@@ -2154,7 +2153,7 @@ struct Builder {
         return table;
     }
 
-    // ---- Reading: bus folds, Copy buttons, the find bar (docs/ui-configuration.md) ----
+    // ---- Reading: bus folds, the find bar (docs/ui-configuration.md) ----
 
     // An entry the transcript leaves out (a hidden tool or notice): the items skip it and the find bar finds nothing in
     // it.
@@ -2171,34 +2170,7 @@ struct Builder {
     static std::string copySource(const Entry& e) {
         return e.kind == EntryKind::Bus ? std::string(busLine(e.text).body) : e.text;
     }
-    void copyText(const Tab& tab, std::uint64_t key, const std::string& text) { copyFrom(view, tab.id, key, text); }
-
-    // A small Copy button at the top right of `parent` (a message, above its first line; a code block, inside it),
-    // which says it copied for a moment after a copy. Its press is the window's (View::controls).
-    void copyButton(PrLayoutNode parent, const Tab& tab, std::uint64_t key, std::string text, bool above) {
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
-        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-        if (box.position == PrLayoutPosition_Static) {
-            box.position = PrLayoutPosition_Relative;
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, parent, prLayoutStyleIntern(tree, &record));
-        }
-        const bool recent = view.copied.tab == tab.id && view.copied.key == key && view.time - view.copied.at < 1.5;
-        if (recent) view.energyAnimating = true;    // frames go on until the word goes back
-        const auto& words = look.words;
-        const auto button = prKitButton(kit, parent, {.key = prHashMixKeys(prHashString(sv("copy"), tab.id), key),
-            .text = sv(recent ? words.copied : words.copy)}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Xs});
-        auto placed = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
-        auto at = prLayoutBoxStyleRecord(tree, placed.groups[PrLayoutGroup_Box]);
-        at.position = PrLayoutPosition_Absolute;
-        at.inset[PrRectSide_Right] = px(0);
-        at.inset[PrRectSide_Top] = px(above ? -22 * k() : 0);
-        placed.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &at);
-        prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &placed));
-        view.controls.push_back({button, [v = &view, id = tab.id, key, text = std::move(text)] {
-            copyFrom(*v, id, key, text);
-        }});
-    }
+    void copyText(const std::string& text) { copyFrom(view, text); }
 
     // The texts the find bar searches in the entry at a place, as the view sets them (TranscriptFind::Units).
     std::vector<std::string> findUnits(const Tab& tab, std::size_t i) {
@@ -2553,10 +2525,6 @@ struct Builder {
             } else {
                 list = kPrLayoutNodeNone;
             }
-            // A code block of a message in the transcript stands in a box of its own, which shows a Copy button for
-            // its lines (no fence) while the pointer is over it.
-            const bool codeCopy = paragraph.codeBlock && tab != nullptr && entryIndex < tab->transcript.size();
-            if (codeCopy) row = prKitBox(kit, row, {}, {});
             const auto text = prKitText(kit, row, {}, body);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             for (const auto& run : paragraph.runs) {
@@ -2613,13 +2581,6 @@ struct Builder {
                 if (!run.href.empty()) view.selection.link(leaf, run.href);
             }
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
-            if (codeCopy && prUiIsHovered(ui, row)) {
-                std::string code;
-                for (const auto& run : paragraph.runs) code += run.text;
-                while (code.ends_with('\n')) code.pop_back();
-                const auto& owner = tab->transcript[entryIndex];
-                copyButton(row, *tab, prHashMixKeys(sync::FoldView::key(owner.origin, entryIndex), i + 1), std::move(code), false);
-            }
             if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
@@ -2709,8 +2670,6 @@ struct Builder {
                     body.remove_prefix(separator + 1);
                 }
                 message(bubble, body, e.kind);
-                if (prUiIsHovered(ui, row))
-                    copyButton(bubble, tab, sync::FoldView::key(e.origin, index), copySource(e), true);
                 return row;
             }
             case EntryKind::Person:
@@ -2744,10 +2703,6 @@ struct Builder {
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
                     if (e.kind == EntryKind::Person) sentPictures(bubble, tab, e.text);
-                    // Its Copy button, while the pointer is over it or the output selection is in it.
-                    const auto tip = view.selection.tip();
-                    if (prUiIsHovered(ui, entry) || (e.kind == EntryKind::AI && tip && tip->entry == items.first[i]))
-                        copyButton(bubble, tab, sync::FoldView::key(e.origin, items.first[i]), copySource(e), true);
                 }
                 return entry;
             }
@@ -4345,9 +4300,9 @@ struct Builder {
                 if (!entry) break;
                 if (*entry < tab.transcript.size()) {
                     const Entry& e = tab.transcript[*entry];
-                    copyText(tab, sync::FoldView::key(e.origin, *entry), copySource(e));
+                    copyText(copySource(e));
                 } else if (const std::string* growing = view.growing ? view.growing(tab.id) : nullptr) {
-                    copyText(tab, sync::FoldView::key(0, *entry), *growing);
+                    copyText(*growing);
                 }
                 break;
             }
@@ -4911,7 +4866,7 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
             }
         }
         for (const auto& run : block.runs) text += run.text;
-        if (block.codeBlock) while (text.ends_with('\n')) text.pop_back();   // a code block's lines, as its Copy gives them
+        if (block.codeBlock) while (text.ends_with('\n')) text.pop_back();   // a code block's lines, as Command-C copies them
         result.push_back(std::move(text));
     }
     return result;

@@ -1610,9 +1610,10 @@ void busMessagesFold() {
     CHECK(w.hasText(w.window(), "Status report") && !w.hasText(w.window(), "All green."));
 }
 
-// Copy buttons: over a message, a Copy button copies its Markdown source; over a code block, one copies its lines with
-// no fence; the copy key copies the newest reply's source, and the message holding an output selection; a code block
-// selected copies as its lines too. The button says it copied for a moment.
+// There are no copy buttons (Glenn, 2026-11-29): hovering a message or a code block, or selecting in it, draws no Copy
+// button and registers no press region (View::controls holds only bus folds), a press where a button used to stand
+// copies nothing; the copy key still copies the newest reply's source and the message holding an output selection, and
+// a selected code block copies as its lines.
 void copyButtons() {
     Harness h;
     FrameHost host;
@@ -1628,30 +1629,16 @@ void copyButtons() {
     CHECK(code);
     if (!code) return;
     hoverNode(h, host, code);
-    // Two buttons: the message's and the code block's; the code block's stands inside the block, by the code.
-    std::vector<PrLayoutNode> buttons;
-    std::function<void(PrLayoutNode)> collect = [&](PrLayoutNode n) {
-        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
-            const auto t = prLayoutNodeText(h.tree, n);
-            if (std::string_view(t.data, t.size) == "Copy") buttons.push_back(n);
-            return;
-        }
-        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) collect(c);
-    };
-    collect(h.window());
-    CHECK(buttons.size() == 2);
-    if (buttons.size() != 2) return;
+    h.frame();
+    CHECK(!h.hasText(h.window(), "Copy") && !h.hasText(h.window(), "Copied"));
+    CHECK(h.view.controls.empty());
+    // A press at the top right of the message, where the button stood, copies nothing.
     const auto codeBox = h.bounds(code);
-    const auto inBlock = buttons[0];     // made inside the message, before the message's own
-    const auto onMessage = buttons[1];
-    CHECK(h.bounds(onMessage).bottom <= h.bounds(inBlock).top);
-    clickNode(h, host, inBlock);
-    CHECK(copied == "int a = 1;\nint b = 2;");
-    CHECK(h.hasText(h.window(), "Copied"));
-    hoverNode(h, host, code);
-    clickNode(h, host, onMessage);
-    CHECK(copied == source);
-    copied.clear();
+    {
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {codeBox.right - 4, codeBox.top + 2});
+        host.event(e); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+        CHECK(copied.empty() && !h.hasText(h.window(), "Copied"));
+    }
     h.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand | PrAppModifierFlag_Shift);
     CHECK(copied == source);
     // A selected code block copies as its lines.

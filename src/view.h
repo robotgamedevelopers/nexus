@@ -312,19 +312,13 @@ struct View {
         TranscriptFind matches;
         PrLayoutNode field = kPrLayoutNodeNone;
     } find;
-    // What in the transcript takes a press this round (a Copy button, a bus message's first line), and what the press
+    // What in the transcript takes a press this round (a bus message's first line), and what the press
     // does: FrameHost gives a press over one to it, ahead of the selection.
     struct Control {
         PrLayoutNode node;
         std::function<void()> act;
     };
     std::vector<Control> controls;
-    // The last copy made from a Copy button or the copy key, whose button says so for a moment.
-    struct Copied {
-        std::size_t tab = ~std::size_t(0);
-        std::uint64_t key = 0;
-        double at = -100;
-    } copied;
     Model* model = nullptr;
     Look* look = nullptr;
     Terminals* terminals = nullptr;             // the terminal tabs' shells; unset, Command-T adds none

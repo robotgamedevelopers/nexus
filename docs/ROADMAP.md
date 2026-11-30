@@ -91,7 +91,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text | ❌ |
 | Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble | ❌ |
 | Collapsible bus messages: an AI-to-AI message longer than transcript_style.bus_collapse_bytes shows as one line (sender, subject, size), expanded or collapsed by a press on its first line or Command-Shift-E; each message's fold held by the server and shown by every window (SetFold, models/Folds.tla) | ✅ |
-| Copy buttons over a hovered or selected message (its Markdown source) and over a code block (its lines, no fence); Command-Shift-C copies the selected message or the newest reply | ✅ |
+| Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed) | ✅ |
 | Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla) | ✅ |
 | Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change (later) | ❌ |
 | Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering | ❌ |

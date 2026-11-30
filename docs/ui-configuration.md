@@ -329,7 +329,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
 | `bus_collapsed` | `"{sender} · {subject} · {size}"` (a collapsed bus message's line) |
-| `copy` / `copied` | `"Copy"` / `"Copied"` (the Copy button, and what it says for 1.5 s after a copy) |
 | `find_count` | `"{current} of {total}"` |
 | `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
 | `find_none` | `"No matches"` |
@@ -376,9 +375,9 @@ an expanded message's first line (its sender) collapses it. Each message's fold 
 says it applied it (`models/Folds.tla`). The server keeps folds in memory: after it restarts every message shows its
 default. A collapsed message holding the find bar's current match shows whole while the match is there.
 
-**Copy buttons.** While the pointer is over a message, or the output selection is in it, a small Copy button stands
-above its top right; over a code block, one stands inside the block. The message's copies its Markdown source; the code
-block's copies its lines without the fence. Command+C on a selected code block copies its lines the same way.
+**Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
+please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the
+fence, and `copy_message_keys` (shipped Command+Shift+C) copies the selected message, or the newest reply, as Markdown.
 
 **Finding in the transcript.** The find bar stands above the transcript of the tab it was opened on and closes when
 another tab shows. It searches what the window holds, which is the whole transcript: the link fetches every entry older
