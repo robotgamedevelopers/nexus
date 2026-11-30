@@ -652,7 +652,11 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
         return refuse(problem);
     }
     const auto label = native ? std::string(kNativeBusPrefix) + sender : sender;
-    changes.insert(changes.begin(), SessionChange{entry(EntryKind::Bus, label + "\n" + displayBody), promptBody});
+    // After the AI's text the steer closed (Supervisor::into flushes its growing block first): the message stands below
+    // every word of the reply shown when it was taken in (models/SteerPlace.tla Placed).
+    auto at = changes.begin();
+    while (at != changes.end() && at->entry && at->entry->kind == EntryKind::AI) ++at;
+    changes.insert(at, SessionChange{entry(EntryKind::Bus, label + "\n" + displayBody), promptBody});
     const bool accepted = store_.commit(sessionId, changes, receipt, 1, &problem);
     responder_->sent(sessionId, accepted);
     if (!accepted) return refuse(problem);

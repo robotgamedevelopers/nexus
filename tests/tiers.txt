@@ -15,6 +15,7 @@ link_e2e_signin                             pr       NEXUS_LINK          # sign-
 ais_functional_fable_switch_account         pr       NEXUS_SERVER_PARTS  # switching an AI's account
 ais_functional_stop_logged                  pr       NEXUS_SERVER_PARTS  # every stop logged with what it did; stop-turn names its session
 ais_functional_steer_into_turn              pr       NEXUS_SERVER_PARTS  # a prompt into a running turn reaches its driver as a steer
+ais_functional_steer_place                  pr       NEXUS_SERVER_PARTS  # a steered message stands below the reply so far, stored and drawn
 ais_functional_isolation                    pr       NEXUS_SERVER_PARTS  # two AIs, three sessions on one account: each item in its own session, once
 ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usage limit with no account to take the work: out, once, nothing said; back when answered
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab

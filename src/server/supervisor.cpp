@@ -574,6 +574,7 @@ bool Supervisor::queueIntoTurn(const std::string& join) {
     queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(parts));
     out_.taken += parts;
     ++nextWritten_;
+    flush();    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined});
     command(Command::Kind::Write, {}, line.line);
@@ -939,6 +940,9 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now) {
             return finish();
         }
         ++nextWritten_;
+        // Taken in now: the AI's block still growing closes here, so the person's entry stands below every word of the
+        // reply shown so far, and the reply after it flows below (Glenn, 2026-11-30; models/SteerPlace.tla Placed).
+        flush();
         effect(Effect::What::Prompt, text, state_.openTurn);
         written_.push_back(Written{id, followUp, text});
         command(Command::Kind::Write, {}, line.line);
