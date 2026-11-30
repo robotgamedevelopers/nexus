@@ -302,9 +302,12 @@ private:
     std::uint64_t watchAck_ = 0;
     struct Await {
         std::string aiName;
+        std::string text;                   // the prompt's words, which its own Person entry carries
         std::uint64_t since = 0;            // the transcript length when the prompt was handed
     };
-    std::map<std::uint64_t, Await> awaits_; // by session: a reply owed to the watch
+    // By session, in the order handed: each a reply owed to the watch. Two prompts to one AI before it answers are
+    // two replies owed, each told (never only the newest).
+    std::map<std::uint64_t, std::deque<Await>> awaits_;
     LinkView last_;
     bool unlocked_ = false;
     std::uint64_t switchSeen_ = 0;

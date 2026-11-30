@@ -878,10 +878,61 @@ void screen() {
 
 } // namespace
 
+// Two prompts to one AI before it answers (roadmap watch-two-prompts): two replies owed, each told once, in order,
+// each with the words that followed its own prompt; a prompt to another AI in between keeps its own.
+void twoPrompts() {
+    using A = LinkSession::Activity;
+    using K = LinkEntry::Kind;
+    PhoneRelay r{{}, 42};
+    r.setUnlocked(true);
+    WatchFrame w;
+    w.watch = "watch-1";
+    w.prompts = {{1, "Emma", "first"}, {2, "Emma", "second"}, {3, "Rowan", "third"}};
+    r.exchange(w);
+    std::vector<LinkAction> out = r.link(connected({session(7, "Emma", A::Idle), session(8, "Rowan", A::Idle)}, 0,
+                                                   true));
+    CHECK(out.size() == 3);
+    CHECK(out[0].session == 7 && out[0].text == "first" && out[1].session == 7 && out[1].text == "second");
+    CHECK(out[2].session == 8 && out[2].text == "third");
+    // Emma answers the first while the second waits: nothing is told until she is done with both.
+    std::vector<LinkEntry> emma{{K::Person, "first", true}, {K::Ai, "one", true}};
+    r.link(connected({session(7, "Emma", A::Busy, emma), session(8, "Rowan", A::Busy)}, 3, true));
+    CHECK(r.events().empty());
+    emma.push_back({K::Person, "second", true});
+    emma.push_back({K::Tool, "ls", true});
+    emma.push_back({K::Ai, "two", true});
+    std::vector<LinkEntry> rowan{{K::Person, "third", true}, {K::Ai, "three", true}};
+    r.link(connected({session(7, "Emma", A::Idle, emma), session(8, "Rowan", A::Idle, rowan)}, 3, true));
+    CHECK(r.events().size() == 3);
+    if (r.events().size() == 3) {
+        CHECK((r.events()[0] == Event{1, Event::Kind::Reply, 0, "Emma", "one"}));
+        CHECK((r.events()[1] == Event{2, Event::Kind::Reply, 0, "Emma", "two"}));
+        CHECK((r.events()[2] == Event{3, Event::Kind::Reply, 0, "Rowan", "three"}));
+    }
+    // Told once: the same state again tells nothing more.
+    r.link(connected({session(7, "Emma", A::Idle, emma), session(8, "Rowan", A::Idle, rowan)}, 3, true));
+    CHECK(r.events().size() == 3);
+
+    // Someone else's prompt in the session between the watch's two (the person typed at the Mac): each of the watch's
+    // prompts finds its own entry by its words, and the other's reply goes to neither.
+    PhoneRelay q{{}, 43};
+    q.setUnlocked(true);
+    w.prompts = {{1, "Emma", "a"}, {2, "Emma", "b"}};
+    q.exchange(w);
+    CHECK(q.link(connected({session(7, "Emma", A::Idle)}, 0, true)).size() == 2);
+    std::vector<LinkEntry> mixed{{K::Person, "a", true}, {K::Ai, "for a", true}, {K::Person, "typed", true},
+                                 {K::Ai, "for typed", true}, {K::Person, "b", true}, {K::Ai, "for b", true}};
+    q.link(connected({session(7, "Emma", A::Idle, mixed)}, 2, true));
+    CHECK(q.events().size() == 2);
+    if (q.events().size() == 2) {
+        CHECK(q.events()[0].text == "for a" && q.events()[1].text == "for b");
+    }
+}
+
 int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, std::function<void()>>> groups{
         {"match", match}, {"turn", turn}, {"frames", frames}, {"watchlink", watchlink}, {"phone", phone},
-        {"capi", capi}, {"screen", screen}, {"accounts", accounts}};
+        {"capi", capi}, {"screen", screen}, {"accounts", accounts}, {"twoprompts", twoPrompts}};
     bool ran = false;
     for (const auto& [name, run] : groups) {
         if (argc < 2 || name == argv[1]) {
