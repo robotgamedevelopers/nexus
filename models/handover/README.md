@@ -10,7 +10,10 @@ records (`handover/state`) before acting, drains the running server's open turns
 cut. An upgrade never interrupts a working AI (`docs/roadmap.sexp`, `t-takeover-no-interrupt`): a draining server
 exits only at a quiet point (no open turn, no starting driver, no background agent), withdraws the drain when work
 outlasts its deadline, and the handover is then deferred, never cutting the work, unless the operator passed
-`--interrupt`.
+`--interrupt`. Where the running build and the target both take a swap (`Swaps`), the handover asks the server to
+*swap* instead (`docs/builds.md`, "The swap"): it execs the target in place, keeping its store lock, its drivers and
+services and its login session, and the new image adopts them, so nothing running ends and nothing is shown as the
+person's act. The quiet-point drain stays as the fallback for a target that takes no swap and a swap refused.
 
 ## What is modelled
 
@@ -27,7 +30,8 @@ Variables:
 | `cur`, `prev` | `builds/active` current and previous build |
 | `hf`, `hfd` | files in `handover/`, now and as last `fsync`'d |
 | `hdir`, `hdirD`, `hpend` | directory entries in `handover/`, now, as last `fsync`'d, and pending changes since |
-| `srv` | running server: `b` (`0` down, `1..3`, or `LegacyBuild`), `draining`, `turn` (open turn or starting driver), `agents` (a background agent runs), `late` (drain deadline passed; stays set after a withdrawal until the next `drain`) |
+| `srv` | running server: `b` (`0` down, `1..3`, or `LegacyBuild`), `draining`, `turn` (open turn or starting driver), `agents` (a background agent runs), `late` (drain deadline passed; stays set after a withdrawal until the next `drain`), `to` (the build a swap was asked to, `0` none), `sent` (ghost: times the open turn's prompt was written to a driver) |
+| `asPerson`, `orphan` | ghosts: something the person did not do was shown as theirs; a driver runs that no server holds |
 | `failed` | each command's outcome: `TRUE` once it ended with neither its target nor its previous build serving |
 | `stopMark` | `supervise/stopped`: `"none"`, `"person"` (a person's `nexus-server stop`) or `"handover"` (left by a handover's stop of an older server, or by the bug) |
 | `ops`, `crashes`, `deaths`, `turns`, `stops` | bounds (`stops`: a person's `stop`, `PersonStop`, at most `MaxStops`) |
@@ -54,6 +58,10 @@ Actions, one per step of `Handover::Run` (`Options::hook`):
 - server and environment: `TurnOpen`, `TurnEnd`, `AgentsStart`, `AgentsEnd`, `DrainLate`, `SrvDrainExit` (at a quiet
   point: `server/drain.h` `drainVerdict`), `Withdraw` (work still running past the deadline), `Die` (`SIGKILL`: OS
   lock released, disk unchanged), `Crash` (all processes end, server down, unsynced bytes/directory ops subsetted).
+- the swap: `DrainStep` asks a `Swappable` server (its build and the target both in `Swaps`) to swap rather than drain, and
+  `DrainWait` waits while it is asked; `SrvSwap` is the server carrying it out at the end of a round: the target adopts
+  everything and serves (work kept), the swap is refused (the old build serves on and drains instead), or a broken
+  target crashes once exec'd (work cut, as in a crash).
 
 Properties:
 
@@ -72,6 +80,13 @@ Properties:
 | `StartServes` | temporal | a command that reaches `"start"` (with a working target, or a previous build to roll back to) ends without `failed`: its target or its previous build serves. A command killed or cut by a crash does not fail; resume finishes it |
 | `AlwaysRecoversToServing` | temporal | cut anywhere (`Die` or `Crash`, target working or broken, turn open or not), `handover resume` brings a working tested build to `SERVING`, clears `handover/state`, and leaves `cur = srv.b`, or work keeps running on the build serving (a deferral) |
 | `ServingOrRestarting` | invariant | with `Agent`, whenever no command is mid-handover, some build serves or the supervisor will start one (`SupWants`): a stop's `supervise/stopped` never outlasts an unfinished `handover/state`, and only a person's stop leaves nothing serving |
+| `SwapKeepsWork` | action | whenever the serving build changes with no stop between (only a swap does that), every open turn and background agent is still there |
+| `PromptOnce` | invariant | the open turn's prompt is written to a driver once, across any swap |
+| `NothingAsPerson` | invariant | nothing the handover does is shown in a conversation as the person's act, such as a `/model` |
+| `NoOrphanDriver` | invariant | every driver running is held by the server: none is left beside a new one for its session |
+
+`NeverCutsWork`, `DrainCutsOnlyLate` and `StopOnlyLegacy` exempt `SwapCrashed`: a target that crashes once exec'd ends the
+process as a crash does. Placed builds carry test evidence; this is a broken build's path, not a deploy's.
 
 ## Instances
 
@@ -84,6 +99,10 @@ Properties:
 | `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
 | `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | per commit | pass: 18,723 distinct states, 8 s on 4 workers |
 | `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
+| `HandoverSwap.cfg` | as `Handover.cfg` with builds 1 and 2 taking a swap (`Swaps`), 2 broken (it crashes once exec'd), 3 tested but older (drained to): `SwapKeepsWork`, `PromptOnce`, `NothingAsPerson`, `NoOrphanDriver` with the rest | per commit | pass: 39,399 distinct states, 31 s on 4 workers |
+| `HandoverSwapCutResume.cfg` | as `HandoverCutResume.cfg` with the swap: cut anywhere, `resume` recovers (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 2,660 distinct states, 7 s on 4 workers |
+| `HandoverAgentSwap.cfg` | the swap with `Agent = TRUE`: two commands and the supervisor, the swap to broken 2 crashing and its start handed to the supervisor (the 2026-11-28 path), death + crash + one piece of work | per commit | pass: 157,154 distinct states, 124 s on 4 workers |
+| `HandoverAgentSwapWide.cfg` | as `HandoverSwap.cfg` with `Agent = TRUE`; every property but `StartServes` (its header says why: a drain-path report found 2026-11-30, not the swap's) | nightly | pass: 261,789 distinct states, 138 s on 4 workers |
 
 ## Reversed witnesses
 
@@ -107,6 +126,11 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HDeferStops` | a handover without `--interrupt` stops a server whose drain was withdrawn | `NeverCutsWork` | 201 |
 | `HHoldLockStart` | the code before 2026-11-29 (the studio, 2026-11-28): with `Agent`, the command kicks the agent and awaits `SERVING` holding the lock, so the supervisor never starts anything; the start times out, the rollback's start times out, the command fails, and only then does the supervisor roll back | `StartServes` | 65 |
 | `HInterruptMarksStopped` | the code before 2026-11-29 (the studio, 2026-11-29): `--interrupt` stops the old server with `stop`, which leaves `supervise/stopped`; the supervisor the start is handed to exits `stopped`, launchd restarts no clean exit, and nothing serves | `ServingOrRestarting` | 72 |
+| `HSwapDropsDrivers` | the image swapped to ends the drivers it is handed and starts again from the store, as a restart does | `SwapKeepsWork` | 140 |
+| `HSwapResends` | the image swapped to takes the open turn for one interrupted and writes its prompt (or "please continue") again | `PromptOnce` | 140 |
+| `HSwapAsPerson` | the image swapped to re-applies each session's model and effort, which Claude Code shows as the person's `/model` (the studio, 2026-11-28) | `NothingAsPerson` | 131 |
+| `HSwapToOlder` | a swap to a build without `server-swap`: its fresh image leaves the drivers it was handed running unowned beside new ones | `NoOrphanDriver` | 131 |
+| `HHoldLockStartSwap` | the 2026-11-28 deadlock on the swap's failure path: the swap to broken 2 crashes, and the start of 2 through the launch agent is awaited holding the lock | `StartServes` | 67 |
 
 ## The code bound to the model
 

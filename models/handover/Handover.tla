@@ -50,6 +50,26 @@
 (*     the supervisor exited `stopped` and nothing served                  *)
 (*     (ServingOrRestarting). `--interrupt` stops a draining server once   *)
 (*     its short grace passes, not at the drain's 10-minute deadline.      *)
+(*   - A swap (docs/builds.md "The swap"): where the running build and the *)
+(*     target both take a swap (`Swaps`), the handover asks the server to *)
+(*     swap instead of draining it. The server, at the end of a round of   *)
+(*     its loop, writes what it holds of its drivers and services to a     *)
+(*     record and execs the target's binary in place: same process, same   *)
+(*     store lock, same children, same login session. The new image adopts *)
+(*     the drivers it is handed, so a turn in progress and its background  *)
+(*     agents run on untouched (SwapKeepsWork); nothing is written to a    *)
+(*     driver again (PromptOnce) and nothing the person did not do is      *)
+(*     shown as theirs, such as a model switch (NothingAsPerson). The     *)
+(*     launch agent's supervisor sees its child go on serving and does     *)
+(*     nothing. A swap the server refuses (no swap point, exec failed, the *)
+(*     new image refused the record and exec'd back) leaves the old build  *)
+(*     serving with its work, and the handover is deferred. A target that  *)
+(*     crashes once exec'd cuts the work as a crash does (the one way a    *)
+(*     swap cuts: NeverCutsWork's exemption), and the handover starts and  *)
+(*     rolls back as for any target that fails. A target that does not     *)
+(*     take a swap is never swapped to (swap_to_older: its image would      *)
+(*     leave the drivers it was handed running with no server, and start   *)
+(*     new ones beside them, NoOrphanDriver); it is drained.               *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -66,6 +86,8 @@ CONSTANTS
     MaxTurns,     \* AI work begun on the running server: turns opened and background agents started
     Agent,        \* TRUE: a launchd agent's supervisor (Sup) runs the server, and only it forks one
     MaxStops,     \* the person's `nexus-server stop` (PersonStop): an intentional stop, which writes supervise/stopped
+    Swaps,        \* subset of Builds that take a swap: a server of one swaps, and one exec'd adopts what it is handed
+                  \* (the `server-swap` format in docs/builds.md); {} is every build before the swap
     Bug           \* "none", or one reversed witness's break
 
 LegacyBuild == 9
@@ -81,9 +103,11 @@ ASSUME Builds \subseteq 1..3 /\ Tested \subseteq Builds /\ Broken \subseteq Buil
 ASSUME Initial \in (Tested \ Broken)
 ASSUME StartSrv \in {0, Initial, LegacyBuild}
 ASSUME Agent \in BOOLEAN /\ Sup \notin Actors
+ASSUME Swaps \subseteq Builds
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
-                "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks"}
+                "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
+                "swap_drops", "swap_resends", "swap_as_person", "swap_to_older"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -91,8 +115,13 @@ Verbs == {"to", "to!", "resume"}
 IsTo(v) == v \in {"to", "to!"}
 
 FreeFile == [kind |-> "free", target |-> 0, prev |-> 0, stage |-> "switching"]
-DownSrv == [b |-> 0, draining |-> FALSE, turn |-> FALSE, agents |-> FALSE, late |-> FALSE]
-UpSrv(b) == [b |-> b, draining |-> FALSE, turn |-> FALSE, agents |-> FALSE, late |-> FALSE]
+\* `to`: the build a swap was asked to (0: none asked); `sent`: how many times the open turn's prompt has been written
+\* to a driver (a ghost: PromptOnce).
+DownSrv == [b |-> 0, draining |-> FALSE, turn |-> FALSE, agents |-> FALSE, late |-> FALSE, to |-> 0, sent |-> 0]
+UpSrv(b) == [b |-> b, draining |-> FALSE, turn |-> FALSE, agents |-> FALSE, late |-> FALSE, to |-> 0, sent |-> 0]
+
+\* The running server may be swapped to `t`: both its build and `t` take a swap (swap_to_older: `t` need not).
+Swappable(s, t) == s.b \in Swaps /\ s.b # t /\ (t \in Swaps \/ Bug = "swap_to_older")
 
 \* The server holds work: an open turn (or a driver starting one) or a background agent in some session
 \* (Drivers::busy, from each session's Supervisor::holdsWork).
@@ -129,12 +158,15 @@ VARIABLES
     failed,   \* each command's outcome: TRUE once it ended with neither its target nor its previous build serving
     stopMark, \* `<dir>/supervise/stopped` (durable): "none", or present, with who wrote it as a ghost: "person" (their
               \* `nexus-server stop`) or "handover" (a handover's stop, Bug "stop_marks" only)
-    ops, crashes, deaths, turns, stops
+    ops, crashes, deaths, turns, stops,
+    asPerson, \* ghost: something the person did not do was shown in a conversation as theirs (a /model the swap sent)
+    orphan    \* ghost: a driver runs that no server holds (handed to an image that did not adopt it)
 
 vars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-          hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops>>
+          hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, asPerson, orphan>>
 
-Marks == <<stopMark, stops>>
+\* The ghosts and the person's stop: only PersonStop and SrvSwap change them.
+Marks == <<stopMark, stops, asPerson, orphan>>
 
 Remove(d, n) == [m \in DOMAIN d \ {n} |-> d[m]]
 Add(d, n, f) == (n :> f) @@ d
@@ -196,6 +228,8 @@ Init ==
     /\ failed = [a \in Procs |-> FALSE]
     /\ stopMark = "none"
     /\ stops = 0
+    /\ asPerson = FALSE
+    /\ orphan = FALSE
     /\ ops = [a \in Procs |-> 0]
     /\ crashes = 0
     /\ deaths = 0
@@ -321,12 +355,12 @@ Inspect(a) ==
                     /\ rprev' = [rprev EXCEPT ![a] = prevChoice]
                     /\ didOwn' = [didOwn EXCEPT ![a] = TRUE]
                     /\ pc' = [pc EXCEPT ![a] = "wswitch"]
-    \* A fresh `handover <t>` of a build that passes the checks clears supervise/stopped (noteHandoverBegin).
+    \* A fresh `handover <t>` of a build that swaps the checks clears supervise/stopped (noteHandoverBegin).
     /\ stopMark' = IF IsTo(verb[a]) /\ ~(HasState /\ ~(Bug = "overwrite_prev" /\ IsTo(verb[a])))
                       /\ tgt[a] \in Builds /\ (tgt[a] \in Tested \/ Bug = "allow_untested")
                       /\ Bug # "in_memory_only"
                    THEN "none" ELSE stopMark
-    /\ UNCHANGED <<verb, tgt, wf, lock, cur, prev, HDisk, srv, Counts, stops>>
+    /\ UNCHANGED <<verb, tgt, wf, lock, cur, prev, HDisk, srv, Counts, stops, asPerson, orphan>>
 
 \* Write `.state-*` (synced unless `no_sync`) and rename it over `handover/state`; `in_memory_only` writes nothing.
 \* Old inodes remain intact until `SyncH` commits the directory, matching POSIX rename semantics.
@@ -372,33 +406,44 @@ Switch(a) ==
 HandoverStopMark ==
     stopMark' = IF Bug = "stop_marks" /\ srv.b # 0 /\ srv'.b = 0 THEN "handover" ELSE stopMark
 
-\* Drain (or, for LegacyBuild, stop) any running server not already serving `rtgt[a]`: ask it to drain (a new request
-\* starts a new deadline), then wait in "drain_wait".
+\* Replace any running server not already serving `rtgt[a]`. One that can be swapped to it (Swappable) is asked to swap:
+\* it execs the target in place with its drivers (SrvSwap), and nothing it runs ends. Any other is drained (or, for
+\* LegacyBuild, stopped): asked to drain (a new request starts a new deadline). Then wait in "drain_wait". A swap
+\* already asked (by a command that died) is waited for as it is.
 DrainStep(a) ==
     /\ pc[a] = "drain"
     /\ IF srv.b = 0
        THEN /\ pc' = [pc EXCEPT ![a] = "wstart"]
             /\ UNCHANGED srv
+       ELSE IF srv.to # 0
+       THEN /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
+            /\ UNCHANGED srv
        ELSE IF srv.b = rtgt[a] /\ ~srv.draining
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
             /\ UNCHANGED srv
+       ELSE IF Swappable(srv, rtgt[a])
+       THEN /\ srv' = [srv EXCEPT !.to = rtgt[a], !.draining = FALSE, !.late = FALSE]
+            /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
        ELSE IF srv.b = LegacyBuild \/ Bug = "stop_cuts"
        THEN /\ srv' = DownSrv
             /\ pc' = [pc EXCEPT ![a] = "wstart"]
        ELSE /\ srv' = IF srv.draining THEN srv ELSE [srv EXCEPT !.draining = TRUE, !.late = FALSE]
             /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
     /\ HandoverStopMark
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops>>
+    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops, asPerson, orphan>>
 
-\* Wait for the draining server: it exits at a quiet point (then start), or a server of `rtgt[a]` serves (done), or it
-\* withdrew the drain because work outlasted the deadline. Withdrawn, the handover is deferred: `builds/active` goes back
-\* to `rprev[a]` when that is the build still serving (nothing is stopped), and otherwise is left as it is. Only "to!"
-\* (--interrupt) stops the server then; `defer_stops` stops it for any handover.
+\* Wait for the server: a swap asked is carried out or refused (SrvSwap); a draining server exits at a quiet point
+\* (then start), or a server of `rtgt[a]` serves (done: a swap carried out, or a drain's restart), or the drain was
+\* withdrawn because work outlasted the deadline. Withdrawn, or the swap refused, the handover is deferred:
+\* `builds/active` goes back to `rprev[a]` when that is the build still serving (nothing is stopped), and otherwise is
+\* left as it is. Only "to!" (--interrupt) stops the server then; `defer_stops` stops it for any handover.
 DrainWait(a) ==
     /\ pc[a] = "drain_wait"
     /\ IF srv.b = 0
        THEN /\ pc' = [pc EXCEPT ![a] = "wstart"]
             /\ UNCHANGED srv
+       ELSE IF srv.to # 0
+       THEN UNCHANGED <<pc, srv>>
        ELSE IF srv.b = rtgt[a] /\ ~srv.draining
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
             /\ UNCHANGED srv
@@ -415,7 +460,7 @@ DrainWait(a) ==
        ELSE /\ pc' = [pc EXCEPT ![a] = IF rprev[a] # 0 /\ srv.b = rprev[a] THEN "wrollback" ELSE "clear"]
             /\ UNCHANGED srv
     /\ HandoverStopMark
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops>>
+    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops, asPerson, orphan>>
 
 \* Start `rtgt[a]` (through `current/bin/nexus-server serve`) and wait for it to answer SERVING.
 \* Where the launch agent runs the server, a command other than its supervisor starts it with `launchctl kickstart`
@@ -449,7 +494,7 @@ StartStep(a) ==
             /\ StartFails(a, Bug = "no_rollback" \/ rprev[a] = 0)
             /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_rollback" \/ rprev[a] = 0 THEN "clear" ELSE "wrollback"]
     /\ StartClearsStop
-    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops>>
+    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops, asPerson, orphan>>
 
 \* Switch `builds/active` back to `rprev[a]` (idempotent via `Builds::makeCurrent(rprev[a])`).
 RollbackSwitch(a) ==
@@ -461,7 +506,7 @@ RollbackSwitch(a) ==
        ELSE UNCHANGED <<cur, prev>>
     /\ pc' = [pc EXCEPT ![a] = "start_rb"]
     /\ HandoverStopMark
-    /\ UNCHANGED <<Locals, lock, HDisk, Counts, stops>>
+    /\ UNCHANGED <<Locals, lock, HDisk, Counts, stops, asPerson, orphan>>
 
 \* Start `rprev[a]` and wait for it to answer SERVING.
 StartRollback(a) ==
@@ -480,7 +525,7 @@ StartRollback(a) ==
             /\ failed' = [failed EXCEPT ![a] = TRUE]
             /\ UNCHANGED <<srv, lock>>
     /\ StartClearsStop
-    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops>>
+    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops, asPerson, orphan>>
 
 \* A command that handed the start to the launch agent waits, without the lock, until no `handover/state` is left (the
 \* supervisor finished it, rolled back or not, or a later handover did). Its own handover done, it reports what serves;
@@ -517,7 +562,7 @@ SupStart ==
     /\ failed' = [failed EXCEPT ![Sup] = FALSE]
     \* Resuming an unfinished handover, it clears the marker the earlier stop left (yieldStopToHandover).
     /\ stopMark' = IF HasState /\ Bug # "stop_marks" THEN "none" ELSE stopMark
-    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies, stops>>
+    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies, stops, asPerson, orphan>>
 
 \* A command awaiting the supervisor gives up after agent_wait_ms (handover.cpp Await): only once the supervisor will
 \* not take `handover/state` (it exited, as with `stop_marks`). The record stays for a later resume.
@@ -557,14 +602,14 @@ Unlock(a) ==
 \* Server and environment actions.
 TurnOpen ==
     /\ srv.b # 0 /\ ~srv.turn /\ turns < MaxTurns
-    /\ srv' = [srv EXCEPT !.turn = TRUE]
+    /\ srv' = [srv EXCEPT !.turn = TRUE, !.sent = 1]
     /\ turns' = turns + 1
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, failed, ops, crashes, deaths>>
     /\ UNCHANGED Marks
 
 TurnEnd ==
     /\ srv.turn
-    /\ srv' = [srv EXCEPT !.turn = FALSE]
+    /\ srv' = [srv EXCEPT !.turn = FALSE, !.sent = 0]
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
     /\ UNCHANGED Marks
 
@@ -603,6 +648,42 @@ Withdraw ==
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
     /\ UNCHANGED Marks
 
+\* A server asked to swap (srv.to) does so at the end of a round of its loop (server/swap.h swapVerdict): it writes the
+\* swap record (its drivers' and services' processes, pipes, unwritten bytes and the supervisors' state) and execs the
+\* target's binary in place, keeping the store lock, its children and its login session. Then one of:
+\*   - the target adopts it all and serves (`to` takes a swap and works): every turn and background agent goes on as it
+\*     was, nothing is written to a driver again, and nothing is shown in a conversation (the drivers are not started
+\*     again, so no harness re-applies a model). `swap_drops` puts back a target that ends the drivers it is handed;
+\*     `swap_resends` one that writes the open turn's prompt again (as a resume of an interrupted turn would);
+\*     `swap_as_person` one that re-applies each session's settings, which a harness shows as the person's /model.
+\*   - `swap_to_older`: the target does not take a swap. It starts as a fresh server: the drivers it was handed run on
+\*     with no server holding them, and it starts new ones for their sessions.
+\*   - the swap is refused: no swap point came, the exec failed, or the target refused the record and exec'd back. The
+\*     old build serves on with its work and drains instead, as a server that cannot swap would: it exits at a quiet
+\*     point, or withdraws and the handover is deferred (DrainWait).
+\*   - the target crashes once exec'd (`to \in Broken`): the process ends and its drivers with it, as in a crash.
+SrvSwap ==
+    /\ srv.b # 0 /\ srv.to # 0
+    /\ LET t == srv.to
+           kept == Bug # "swap_drops"
+       IN \/ /\ t \notin Broken /\ t \in Swaps
+             /\ srv' = [b |-> t, draining |-> FALSE, late |-> FALSE, to |-> 0,
+                        turn |-> srv.turn /\ kept, agents |-> srv.agents /\ kept,
+                        sent |-> IF ~kept THEN 0
+                                 ELSE IF Bug = "swap_resends" /\ srv.turn THEN srv.sent + 1 ELSE srv.sent]
+             /\ asPerson' = (asPerson \/ Bug = "swap_as_person")
+             /\ UNCHANGED orphan
+          \/ /\ t \notin Broken /\ t \notin Swaps
+             /\ srv' = UpSrv(t)
+             /\ orphan' = TRUE
+             /\ UNCHANGED asPerson
+          \/ /\ srv' = [srv EXCEPT !.to = 0, !.draining = TRUE, !.late = FALSE]
+             /\ UNCHANGED <<asPerson, orphan>>
+          \/ /\ t \in Broken
+             /\ srv' = DownSrv
+             /\ UNCHANGED <<asPerson, orphan>>
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts, stopMark, stops>>
+
 \* The person's `nexus-server stop`: the server writes supervise/stopped, then ends; the supervisor honours it
 \* (SupWants) until a handover or `supervise --start` starts a build again.
 PersonStop ==
@@ -610,7 +691,7 @@ PersonStop ==
     /\ srv' = DownSrv
     /\ stopMark' = "person"
     /\ stops' = stops + 1
-    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts, asPerson, orphan>>
 
 \* Actor killed (SIGKILL): disk stays as it is, OS lock released at once.
 Die(a) ==
@@ -662,7 +743,7 @@ Step(a) ==
 Done ==
     /\ \A a \in Actors : pc[a] = "idle" /\ ops[a] = MaxOps
     /\ \A a \in Procs : pc[a] = "idle"
-    /\ ~srv.draining
+    /\ ~srv.draining /\ srv.to = 0
     /\ UNCHANGED vars
 
 Next ==
@@ -670,7 +751,7 @@ Next ==
     \/ \E a \in Procs : Step(a) \/ Die(a)
     \/ SupStart
     \/ PersonStop
-    \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
+    \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw \/ SrvSwap
     \/ Crash
     \/ Done
 
@@ -686,6 +767,7 @@ Live ==
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
     /\ WF_vars(Withdraw)
+    /\ WF_vars(SrvSwap)
 
 \* Cut-and-resume spec: actor "a1" starts one handover (to any build, good or broken) and may be killed or crashed at
 \* any step; actor "a2" runs `handover resume` after "a1" has ended and finishes unhindered.
@@ -698,7 +780,7 @@ CutResumeNext ==
     \/ ResumeTrigger
     \/ Step("a2")
     \/ (Agent /\ (Step(Sup) \/ SupStart))
-    \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
+    \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw \/ SrvSwap
     \/ (ops["a2"] = 0 /\ Crash)
     \/ Done
 
@@ -711,6 +793,7 @@ CutResumeLive ==
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
     /\ WF_vars(Withdraw)
+    /\ WF_vars(SrvSwap)
     /\ WF_vars(ResumeTrigger)
     /\ WF_vars(Agent /\ Step(Sup))
     /\ WF_vars(SupStart)
@@ -733,7 +816,9 @@ TypeOK ==
     /\ prev \in Builds \cup {0}
     /\ srv.b \in Builds \cup {0, LegacyBuild}
     /\ srv.draining \in BOOLEAN /\ srv.turn \in BOOLEAN /\ srv.agents \in BOOLEAN /\ srv.late \in BOOLEAN
+    /\ srv.to \in Builds \cup {0} /\ srv.sent \in 0..2
     /\ stopMark \in {"none", "person", "handover"}
+    /\ asPerson \in BOOLEAN /\ orphan \in BOOLEAN
 
 \* At most one handover runs past the lock at a time, and its holder owns every step. A command awaiting the launch
 \* agent's supervisor holds no lock and takes no step on disk or on the server.
@@ -761,22 +846,42 @@ IdleCurrentWorks ==
     (~HasState /\ \A a \in Procs : pc[a] = "idle") => cur \in (Tested \ Broken)
 
 \* A non-legacy server with an open turn never stops for a handover before its drain deadline, except by the operator's
-\* `--interrupt` (which stops once its short grace passes, not at the deadline), the person's own stop, or a crash.
+\* `--interrupt` (which stops once its short grace passes, not at the deadline), the person's own stop, a crash, or a
+\* crash of the build it was swapped to (SwapCrashed).
+SwapCrashed == srv.to \in Broken
 DrainCutsOnlyLate ==
     [][(srv.b # 0 /\ srv.b # LegacyBuild /\ srv'.b = 0 /\ srv.turn /\ crashes' = crashes /\ stops' = stops)
-         => srv.late \/ \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
+         => srv.late \/ SwapCrashed \/ \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
 
 \* A running server that was not asked to drain stops only when it is a pre-drain legacy server, or one whose drain was
-\* withdrawn (late) that the operator's --interrupt stops (or the machine crashes).
+\* withdrawn (late) that the operator's --interrupt stops (or the machine crashes, or the build it was swapped to does).
 StopOnlyLegacy ==
-    [][(srv.b # 0 /\ ~srv.draining /\ srv'.b = 0 /\ crashes' = crashes /\ stops' = stops) => srv.b = LegacyBuild \/ srv.late]_vars
+    [][(srv.b # 0 /\ ~srv.draining /\ srv'.b = 0 /\ crashes' = crashes /\ stops' = stops)
+         => srv.b = LegacyBuild \/ srv.late \/ SwapCrashed]_vars
 
 \* An upgrade never interrupts a working AI: a server that knows `drain` and holds work (an open turn, a driver starting
 \* one, or a background agent) is never stopped by a handover, except by the operator's explicit --interrupt (or the
-\* machine crashes). docs/roadmap.sexp, t-takeover-no-interrupt.
+\* machine crashes, or the build it was swapped to crashes once exec'd, as a crash does). docs/roadmap.sexp,
+\* t-takeover-no-interrupt.
 NeverCutsWork ==
     [][(srv.b # 0 /\ srv.b # LegacyBuild /\ Work(srv) /\ srv'.b = 0 /\ crashes' = crashes /\ stops' = stops)
-         => \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
+         => SwapCrashed \/ \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
+
+\* The swap replaces the build in place and the work goes on: whenever the serving build changes with no stop between
+\* (only a swap does that), every open turn and background agent is still there, as it was. docs/roadmap.sexp,
+\* t-takeover-no-interrupt: "the driver outlives the old server and the new one reattaches it".
+SwapKeepsWork ==
+    [][(srv.b # 0 /\ srv'.b # 0 /\ srv'.b # srv.b) => (srv'.turn = srv.turn /\ srv'.agents = srv.agents)]_vars
+
+\* No prompt reaches a driver twice: the open turn's prompt is written once, across any swap (a resume would write it,
+\* or a "please continue", again).
+PromptOnce == srv.sent <= 1
+
+\* Nothing the handover does is shown in a conversation as the person's act, such as a model switch.
+NothingAsPerson == ~asPerson
+
+\* Every driver running is held by the server: none is left running unowned beside a new one for its session.
+NoOrphanDriver == ~orphan
 
 \* Every handover or resume begun finishes (done, rolled back, refused, or busy).
 HandoverEnds == \A a \in Procs : (pc[a] # "idle") ~> (pc[a] = "idle")
@@ -806,7 +911,7 @@ ServingOrRestarting ==
 \* working tested build to SERVING, clears `handover/state`, and leaves `current` matching the serving build, unless
 \* work kept running on the serving build and the handover was deferred rather than cut it.
 AlwaysRecoversToServing ==
-    <>[](srv.b \in (Tested \ Broken) /\ ~srv.draining /\ (cur = srv.b \/ Work(srv)) /\ ~HasState
+    <>[](srv.b \in (Tested \ Broken) /\ ~srv.draining /\ srv.to = 0 /\ (cur = srv.b \/ Work(srv)) /\ ~HasState
          /\ \A a \in Procs : pc[a] = "idle")
 
 =============================================================================

@@ -528,7 +528,8 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         pcs += ">>";
         const std::string srvRec = "[b |-> " + std::to_string(srv.b) + ", draining |-> " + boolLiteral(srv.draining) +
                                    ", turn |-> " + boolLiteral(srv.turn) + ", agents |-> " + boolLiteral(srv.agents) +
-                                   ", late |-> " + boolLiteral(srv.late) + "]";
+                                   ", late |-> " + boolLiteral(srv.late) + ", to |-> 0, sent |-> " +
+                                   (srv.turn ? "1" : "0") + "]";
 
         std::ostringstream line;
         line << "[op |-> \"" << op << "\""

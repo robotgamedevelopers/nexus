@@ -19,7 +19,8 @@ EXTENDS Integers, Sequences, FiniteSets, TLC, HandoverTraceData
 
 VARIABLES
     pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-    hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, l
+    hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, asPerson, orphan,
+    l
 
 Unbounded == 1000000
 
@@ -36,6 +37,7 @@ S == INSTANCE Handover WITH
     MaxTurns <- Unbounded,
     Agent <- TAgent,
     MaxStops <- 0,
+    Swaps <- {},
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -102,7 +104,8 @@ Step(r) ==
       [] OTHER               -> FALSE
 
 traceVars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-               hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, l>>
+               hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, asPerson,
+               orphan, l>>
 
 TraceInit == l = 1 /\ S!Init /\ TraceMatches
 

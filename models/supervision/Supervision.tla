@@ -30,6 +30,12 @@
 (*     `builds/active` back to `previous` (if non-zero and not shunned),   *)
 (*     and starts `previous`. If no unshunned `previous` exists, backs off *)
 (*     and halts (`kExitHalted = 78`) at `MaxRestarts`.                    *)
+(*   - A swap (Handover.tla SrvSwap, docs/builds.md "The swap"): a        *)
+(*     handover may replace the serving child's build in place, the same  *)
+(*     process exec'ing the target with its drivers. The supervisor sees  *)
+(*     its child go on serving, and judges a stale child by the build the *)
+(*     child reports, never by the build it spawned, so it never drains a *)
+(*     swapped child serving `current` (NeverDrainsCurrent).               *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -46,6 +52,7 @@ CONSTANTS
     MaxSupDeaths,             \* crashes of the supervisor process itself
     MaxHandovers,             \* external `handover <build>` transitions
     MaxStops,                 \* intentional `nexus-server stop` requests
+    Swaps,                   \* subset of Builds that take a swap ({} : no handover swaps)
     Bug                       \* "none", or one reversed witness break
 
 None == "none"
@@ -61,7 +68,8 @@ ASSUME Initial \in Tested
 ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
-                "in_memory_sup_state", "serve_untested"}
+                "in_memory_sup_state", "serve_untested", "watch_by_spawned"}
+ASSUME Swaps \subseteq Builds
 
 DownChild == [b |-> 0, state |-> "down", code |-> 0]
 EmptyDisk == [build |-> 0, crashes |-> 0, shunned |-> {}, halted |-> FALSE, stopped |-> FALSE]
@@ -252,7 +260,9 @@ SupWatch(s) ==
           /\ UNCHANGED child
        \/ /\ hlock = None
           /\ child.state = "serving"
-          /\ child.b # cur
+          \* Stale by the build the child reports on `status` (obs.build); `watch_by_spawned` judges by the build this
+          \* supervisor spawned, which a swap changed in place.
+          /\ IF Bug = "watch_by_spawned" THEN sbuild[s] # cur ELSE child.b # cur
           /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitDrain]
           /\ pc' = [pc EXCEPT ![s] = "reap"]
     /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
@@ -441,6 +451,25 @@ HandoverFinish ==
        /\ hTarget' = 0
     /\ UNCHANGED <<pc, SupLocals, supLock, child, stopped, halted, Counts>>
 
+\* An external `handover <t>` that swaps (Handover.tla SrvSwap): the serving child, a build that takes a swap, execs
+\* `t` in place under the handover lock. The same process serves `t`, or (`t` broken at startup) crashes once exec'd.
+\* HandoverFinish then switches `builds/active` as for any handover.
+HandoverSwap(t) ==
+    /\ handovers < MaxHandovers
+    /\ hlock = None
+    /\ t \in Tested /\ t \in Swaps
+    /\ child.state = "serving" /\ child.b \in Swaps /\ child.b # t
+    /\ hlock' = HandoverHolder
+    /\ hTarget' = t
+    /\ stopped' = FALSE
+    /\ halted' = FALSE
+    /\ disk' = [disk EXCEPT !.stopped = FALSE, !.halted = FALSE]
+    /\ handovers' = handovers + 1
+    /\ child' = IF t \in StartupBroken
+                THEN [b |-> t, state |-> "exited", code |-> ExitCrash]
+                ELSE [b |-> t, state |-> "serving", code |-> 0]
+    /\ UNCHANGED <<pc, SupLocals, supLock, explicitPick, cur, prev, rbHistory, races, supDeaths, stops>>
+
 SupStep(s) ==
     \/ SupLockTry(s) \/ SupLockGiveUp(s) \/ SupLoad(s) \/ SupCheck(s)
     \/ SupSpawn(s) \/ SupWatch(s) \/ SupReap(s) \/ SupBackoff(s)
@@ -460,7 +489,7 @@ Next ==
     \/ \E s \in SupActors : RaceSupStart(s) \/ SupStep(s) \/ SupDie(s)
     \/ ChildLateCrash
     \/ UserStop
-    \/ \E t \in Builds : HandoverBegin(t)
+    \/ \E t \in Builds : HandoverBegin(t) \/ HandoverSwap(t)
     \/ HandoverFinish
     \/ Done
 
@@ -478,6 +507,12 @@ AnyHandover == \E t \in (Builds \ {Initial}) : HandoverBegin(t)
 RollbackLive ==
     /\ Live
     /\ WF_vars(AnyHandover)
+
+\* The same where the handover swaps: the late-broken target serves in place, crashes, and is rolled back from.
+AnySwap == \E t \in (Builds \ {Initial}) : HandoverSwap(t)
+SwapRollbackLive ==
+    /\ Live
+    /\ WF_vars(AnySwap)
 
 -----------------------------------------------------------------------------
 \* Properties
@@ -542,5 +577,12 @@ SupervisorSettles ==
 \* starts, crashes after serving, rolls `cur` back to `Initial`, and settles serving `Initial`!
 SettledHealthy ==
     <>([] (child.state = "serving" /\ child.b = cur /\ cur \in (Tested \ (StartupBroken \cup LateBroken)) /\ ~stopped /\ ~halted))
+
+
+\* A supervisor never drains a child that serves `current`: after a swap the child serves the build the handover made
+\* current, though it is not the build this supervisor spawned, and draining it would end the work the swap kept.
+NeverDrainsCurrent ==
+    [][\A s \in SupActors :
+         (pc[s] = "watch" /\ pc'[s] = "reap" /\ child.state = "serving" /\ child'.code = ExitDrain) => child.b # cur]_vars
 
 =============================================================================
