@@ -21,6 +21,30 @@ bool takesSwap(const builds::Formats& formats) {
     return f != nullptr && readsSwapRecord(kSwapRecordVersion, f->writes);
 }
 
+bool swapBackBinary(const std::string& serverDir, const std::string& from, const std::string& binary, std::string* why) {
+    if (!builds::isHash(from)) {
+        *why = "it names no placed build it came from";
+        return false;
+    }
+    builds::Manifest m;
+    const store::Status s = builds::checkBuild(serverDir + "/builds", from, &m);
+    if (!s.is_ok()) {
+        *why = "build " + from + ", which it came from, does not check: " + s.message();
+        return false;
+    }
+    const std::string own = serverDir + "/builds/" + from + "/bin/nexus-server";
+    char* ownReal = ::realpath(own.c_str(), nullptr);
+    char* named = ::realpath(binary.c_str(), nullptr);
+    const bool same = ownReal != nullptr && named != nullptr && std::strcmp(ownReal, named) == 0;
+    ::free(ownReal);
+    ::free(named);
+    if (!same) {
+        *why = "the binary it names, " + binary.substr(0, 256) + ", is not build " + from + "'s nexus-server";
+        return false;
+    }
+    return true;
+}
+
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
                 std::string* binary, std::string* why) {
     if (!builds::isHash(hash)) {

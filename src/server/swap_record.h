@@ -96,6 +96,7 @@ bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why);
 // The binary a record names to go back to, read whatever the record's version: a new image that refuses a record, even
 // one of a version it does not read, execs that binary back with it (--swap-back). Every version of the record keeps
 // `nexus-swap <version>`, `from <hash>` and `binary <path>` as its first three lines. Empty when these do not read.
-std::string swapRecordBinary(std::string_view text);
+// `from`, when given, is set to the build the record says it came from.
+std::string swapRecordBinary(std::string_view text, std::string* from = nullptr);
 
 } // namespace nexus::server
