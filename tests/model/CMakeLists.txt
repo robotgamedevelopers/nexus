@@ -99,13 +99,8 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
     target_compile_options(reply_images_walk PRIVATE ${warnings})
 
-    # Bus message folds across windows (src/sync/folds.h), for FoldsTrace.tla.
-    add_executable(fold_walk fold_walk.cpp)
-    target_link_libraries(fold_walk PRIVATE nexus_sync)
-    target_compile_options(fold_walk PRIVATE ${warnings})
-
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk strip_walk watch_walk account_menu_walk)
-    add_dependencies(model_checks reply_images_walk fold_walk find_walk)
+    add_dependencies(model_checks reply_images_walk find_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
     add_executable(attachments_walk attachments_walk.cpp)
@@ -175,7 +170,7 @@ add_dependencies(model_checks reply_images_test)
 # no-shells). Each needs
 # `npm ci && npm run build` in drivers/claude first. Called from tests/driver.
 # With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
-# [--faulty-<FAULTY>]` (fold_walk, find_walk).
+# [--faulty-<FAULTY>]` (find_walk).
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
@@ -920,18 +915,6 @@ foreach(fault recheck cap retry)
     tlc_test(tlc_reply_images_trace_faulty_${fault} ReplyImagesTrace ReplyImagesTrace.cfg invariant PROPERTY Matches
              IMAGEWALK SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
-
-# Bus message folds across windows (src/sync/folds.h, models/Folds.tla): the spec, its reversed witnesses (a window that
-# drops its choice at a state from before it was applied, one that keeps its choice to itself), the code's walks on
-# three seeds checked against it, and the walk of the window that drops early rejected.
-tlc_test(tlc_folds_spec Folds Folds.cfg pass WORKERS 4)
-tlc_test(tlc_folds_drop_early Folds witnesses/WFoldsDropEarly.cfg invariant PROPERTY NoStaleFlip)
-tlc_test(tlc_folds_local_only Folds witnesses/WFoldsLocalOnly.cfg liveness)
-foreach(seed 1 2 3)
-    tlc_test(tlc_folds_trace_${seed} FoldsTrace FoldsTrace.cfg pass SIMPLEWALK fold_walk DATA FoldsTraceData SEED ${seed} STEPS 600)
-endforeach()
-tlc_test(tlc_folds_trace_faulty_drop_early FoldsTrace FoldsTrace.cfg invariant PROPERTY Matches
-         SIMPLEWALK fold_walk DATA FoldsTraceData SEED 1 STEPS 400 FAULTY drop-early)
 
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and

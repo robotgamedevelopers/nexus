@@ -12,16 +12,10 @@ set(warnings ${NEXUS_WARNINGS})
 # beside it.
 add_executable(sync_test sync_test.cpp crafted_tables.cpp)
 target_link_libraries(sync_test PRIVATE nexus_sync)
-# The state format 1 fixtures, written by a nexus from before formats (fixtures/main_state_fixture.cpp).
+# The fixtures main's code wrote: format 1 from before formats (fixtures/main_state_fixture.cpp), and format 5's
+# bus message folds (fixtures/main_folds_fixture.cpp).
 target_compile_definitions(sync_test PRIVATE NEXUS_SYNC_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_options(sync_test PRIVATE ${warnings})
-
-# Bus message folds (src/sync/folds.h): the table, the window's choices, the hub, the wire and the mirror's origins.
-add_executable(folds_test folds_test.cpp)
-target_link_libraries(folds_test PRIVATE nexus_sync)
-target_compile_options(folds_test PRIVATE ${warnings})
-add_test(NAME folds_unit COMMAND folds_test)
-set_tests_properties(folds_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 # The window's link making its session again (src/sync/redial.h): logic only, so it builds everywhere sync_test does.
 add_executable(redial_test redial_test.cpp)

@@ -71,20 +71,16 @@ enum class ActionKind : std::uint8_t {
     // under the limit on sessions; the server keeps it, its transcript included, and never reuses its id. A server
     // from before it reads it as Unknown and counts it, and the session stays open.
     Close = 24,
-    // A bus message's fold (sync/folds.h): the message at transcript index `request` of `session` shows collapsed or
-    // expanded (`text`: "collapsed" or "expanded") in every window. Held in the server's memory; a server from before
-    // reads it as Unknown and counts it. Links of formats 1 to 3 carry none.
-    SetFold = 25,
     // The window views session `session` (0: none): its selected AI tab while the window is shown and has the keyboard
     // (sync/attention.h). The server holds it per window, clears that session's attention mark, and tells the window
     // what it holds (Sessions::viewing). A server from before it reads it as Unknown and counts it.
-    View = 26,
+    View = 25,
     // Enter on an empty prompt while the AI of session `session` works with prompts queued (no text): the person wants
     // the AI to stop and read them. The server decides (its policy's take_queue, sync/hub.h Hub::apply): with a turn
     // open and prompts queued, the turn is stopped as by Stop, and the next turn carries every queued prompt, in order,
     // as one prompt (server/supervisor.h Supervisor::takeQueue); otherwise nothing. A server from before it reads it as
     // Unknown and counts it.
-    TakeQueue = 27,
+    TakeQueue = 26,
 };
 
 // The last kind this build knows.
