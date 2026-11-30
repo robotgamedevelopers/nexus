@@ -102,7 +102,7 @@ func TestBuildRefusals(t *testing.T) {
 		{"relative deny", "darwin", spec{denies: []string{"rel"}}, "bad_deny"},
 		{"deny of the root", "darwin", spec{denies: []string{"/"}}, "bad_deny"},
 		{"deny inside a grant on Linux", "linux", spec{writes: []string{a}, denies: []string{filepath.Join(a, "keep")}}, "deny_inside"},
-		{"deny inside a system root on Linux", "linux", spec{denies: []string{"/opt/keep"}}, "deny_inside"},
+		{"deny inside a system root on Linux", "linux", spec{denies: []string{"/usr/keep"}}, "deny_inside"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
