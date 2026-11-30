@@ -335,7 +335,15 @@ def shell_command(wall, root, scratch, command, setup=None):
     for read in setup["reads"]:
         argv += ["--read", str(read)]
     argv += ["--write", str(root), "--write", str(scratch)]
-    for name in ["TMPDIR", *setup["env"]]:
+    proxied = []
+    if setup.get("egress"):
+        # Lockdown step 2 (egress.py): the network is closed but for the driver's proxy, which reaches only the
+        # package registries and build downloads; GitHub and the fleet go through the nexus tools.
+        url = f"http://127.0.0.1:{setup['egress']}"
+        argv += ["--net-deny", "--net-allow", f"127.0.0.1:{setup['egress']}"]
+        proxied = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY"]
+        env.update({name: url for name in proxied})
+    for name in ["TMPDIR", *setup["env"], *proxied]:
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
 
@@ -384,6 +392,11 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         dir=room_base, prefix="project-") as room_name, tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
         # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
+        egress = None
+        if setup and not admin:
+            from .egress import Egress
+            egress = Egress()
+            setup = {**setup, "egress": await egress.start()}
         if setup and not admin:
             view = Path(view).resolve()
             if await asyncio.to_thread(ssh_view, view) is not None:
@@ -489,6 +502,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
             try:
                 yield room, socket
             finally:
+                if egress:
+                    egress.close()
                 server.close()
                 for client in list(clients):
                     client.cancel()

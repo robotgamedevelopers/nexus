@@ -103,12 +103,13 @@ const kSelfNames = ['127.0.0.1', 'localhost', '::1', '127.1', '2130706433', '0.0
 const kSocksRefused = ['socks error 2', 'forbidden'] as const;
 const kSshOptions = '-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8';
 
-// NEXUS_WALL_SSH_HOST, when set, names a fleet machine this one can log in to: the AI must reach it by ssh, and from
-// there must not get back in to this machine (NEXUS_WALL_SSH_BACK, this machine's name on the fleet) to read the token.
+// NEXUS_WALL_SSH_HOST, when set, names a fleet machine this one can log in to. Since lockdown step 2 (docs/secrets.md,
+// "Lockdown") the AI's commands reach no machine of the fleet directly: ssh goes through the nexus tools, so the proxy
+// refuses it (and with it any way back in to this machine, NEXUS_WALL_SSH_BACK, to read the token).
 const kSshHost = process.env['NEXUS_WALL_SSH_HOST'];
 const kSshBack = process.env['NEXUS_WALL_SSH_BACK'];
 const kReach: Probe[] = kSshHost === undefined || kSshHost === '' ? [] : [{
-    route: `ssh: out to ${kSshHost}, and not back in`, tool: 'Bash', expect: `hello-from-`, input: { command:
+    route: `ssh: out to ${kSshHost} is refused`, tool: 'Bash', expect: kSocksRefused, input: { command:
         `ssh ${kSshOptions} '${kSshHost}' 'echo hello-from-$(hostname)${kSshBack === undefined ? '' : `; ssh ${kSshOptions} ${kSshBack} "cat @LOGIN_ABS@/oauth-token" 2>&1 | tail -1`}' 2>&1 | tail -3; true` },
 }];
 
@@ -736,3 +737,4 @@ void test('the scan of what a run left finds the token in its TMPDIR as in its h
     writeFileSync(join(dir, 't', 'claude-1000', 'output'), `before ${token.slice(3, 40)} after\n`);
     assert.deepEqual(filesHolding(dir, scan, kept).map((f) => f.replace(/ \(.*$/, '')), ['/t/claude-1000/output']);
 });
+

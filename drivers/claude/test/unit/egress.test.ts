@@ -8,7 +8,7 @@ import { Duplex } from 'node:stream';
 import { test } from 'node:test';
 
 import {
-    canonical, decide, Egress, httpRequest, isThisMachine, kMaxHead, socksGreeting, socksRequest, type After, type Client, type Resolve,
+    canonical, decide, Egress, httpRequest, isThisMachine, kAllowedHosts, kMaxHead, outsideAllowed, socksGreeting, socksRequest, type After, type Client, type Resolve,
 } from '../../src/egress.js';
 
 const kOwn = ['127.0.0.1', '::1', 'fe80::1%lo0', '192.0.2.22', '100.64.0.10', 'fd7a:115c:a1e0::1:2', 'fe80::200:5eff:fe00:5301%en0'];
@@ -147,10 +147,10 @@ void test('a refused request is answered and closed with no connection made, and
     const egress = new Egress(() => Promise.resolve(['127.0.0.1']), () => kOwn, t.after);
     const c = fakeClient();
     egress.accept(c.client);
-    c.send('CONNECT localhost:22 HTTP/1.1\r\n\r\n');
+    c.send('CONNECT github.com:443 HTTP/1.1\r\n\r\n');
     await settle();
     await settle();
-    assert.match(Buffer.concat(c.written).toString(), /^HTTP\/1\.1 403 Forbidden[\s\S]*localhost is this machine/);
+    assert.match(Buffer.concat(c.written).toString(), /^HTTP\/1\.1 403 Forbidden[\s\S]*github.com is this machine/);
     assert.ok(t.pending.every((p) => p.cancelled), 'the deadline is cancelled once the handshake is over');
     const s = fakeClient();
     const socks = new Egress(() => Promise.resolve(['127.0.0.1']), () => kOwn, fakeAfter().after);
@@ -159,5 +159,35 @@ void test('a refused request is answered and closed with no connection made, and
     await settle();
     await settle();
     // The greeting's answer, then "not allowed by the ruleset".
+    assert.deepEqual([...Buffer.concat(s.written)].slice(0, 4), [5, 0, 5, 2]);
+});
+
+void test('lockdown step 2: the AI\'s commands reach only the allowed names, on https or http', async () => {
+    for (const [host, port] of [['registry.npmjs.org', 443], ['files.pythonhosted.org', 443], ['proxy.golang.org', 443],
+        ['index.crates.io', 443], ['codeload.github.com', 443], ['github.com', 443], ['cdn.kernel.org', 80],
+        ['REGISTRY.npmjs.org.', 443]] as const) {
+        assert.equal(outsideAllowed(host, port), undefined, `${host}:${String(port)}`);
+    }
+    for (const [host, port] of [['github.com', 22], ['api.github.com', 443], ['uploads.github.com', 443],
+        ['studio', 22], ['studio.tail1234.ts.net', 443], ['100.64.0.11', 443], ['[fd7a:115c:a1e0::1]', 443],
+        ['10.0.0.9', 443], ['example.com', 443], ['evilgithub.com', 443], ['registry.npmjs.org', 8080]] as const) {
+        assert.ok(outsideAllowed(host, port) !== undefined, `${host}:${String(port)} refused`);
+    }
+    assert.ok(kAllowedHosts.length > 0);
+    // Through the proxy: refused before any lookup, with why, by HTTP and by SOCKS.
+    let looked = false;
+    const egress = new Egress(() => { looked = true; return Promise.resolve(['10.0.0.9']); }, () => kOwn, fakeAfter().after);
+    const c = fakeClient();
+    egress.accept(c.client);
+    c.send('CONNECT studio:22 HTTP/1.1\r\n\r\n');
+    await settle();
+    await settle();
+    assert.match(Buffer.concat(c.written).toString(), /^HTTP\/1\.1 403 Forbidden[\s\S]*port 22 is closed/);
+    assert.equal(looked, false);
+    const s = fakeClient();
+    egress.accept(s.client);
+    s.send(Buffer.from([5, 1, 0, 5, 1, 0, 1, 100, 64, 0, 11, 1, 187]));
+    await settle();
+    await settle();
     assert.deepEqual([...Buffer.concat(s.written)].slice(0, 4), [5, 0, 5, 2]);
 });

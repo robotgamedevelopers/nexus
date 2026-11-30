@@ -104,6 +104,42 @@ const realResolve: Resolve = async (host) => {
     return (await lookup(host, { all: true, order: 'verbatim' })).map((r) => r.address);
 };
 
+/**
+ * Lockdown step 2 (docs/secrets.md, "Lockdown"): the only places an AI's commands reach, by name, on https or http.
+ * Measured from what builds fetch (the lockfiles and CMake downloads of the repositories the fleet builds: npm, PyPI,
+ * the Go module proxy and toolchains, crates.io and rustup, GitHub's release and archive downloads, kernel.org and
+ * socat's site). Nothing else: no address given as a number, no other port, so no ssh and no machine of the fleet;
+ * those, and GitHub's API, go through the server's tools. A name matches itself and its subdomains. The rpc driver
+ * keeps the same list (drivers/rpc/nexus_rpc/egress.py ALLOWED_HOSTS; test_egress checks they agree).
+ */
+export const kAllowedHosts = [
+    'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org', 'proxy.golang.org', 'sum.golang.org',
+    'dl.google.com', 'go.dev', 'golang.org', 'crates.io', 'static.rust-lang.org', 'github.com',
+    'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'raw.githubusercontent.com',
+    'cdn.kernel.org', 'mirrors.edge.kernel.org', 'www.dest-unreach.org',
+] as const;
+/** Under the allowed names, the ones that are the tools' only: GitHub's API and uploads. */
+export const kDeniedHosts = ['api.github.com', 'uploads.github.com'] as const;
+export const kAllowedPorts = [443, 80] as const;
+
+/** Why the AI's commands may not reach `host`:`port` (lockdown step 2), or undefined when they may. */
+export function outsideAllowed(host: string, port: number): string | undefined {
+    const name = host.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '').toLowerCase();
+    const under = (h: string): boolean => name === h || name.endsWith('.' + h);
+    if (isIP(name) !== 0) {
+        return `${host} is an address, not a name: the AI's commands reach only the package registries and build ` +
+            'downloads by name; other machines go through the nexus tools';
+    }
+    if (!(kAllowedPorts as readonly number[]).includes(port)) {
+        return `port ${String(port)} is closed to the AI's commands (https and http only); ssh goes through the nexus tools`;
+    }
+    if (kDeniedHosts.some(under) || !kAllowedHosts.some(under)) {
+        return `${host} is not a package registry or build download the AI's commands may reach; GitHub and the ` +
+            'fleet go through the nexus tools';
+    }
+    return undefined;
+}
+
 /** Where to connect for `host`, or why not: every address it resolves to is checked, and the first is used. */
 export async function decide(host: string, resolve: Resolve = realResolve, own: () => readonly string[] = ownAddresses):
     Promise<{ address: string } | { refused: string }> {
@@ -323,6 +359,10 @@ export class Egress {
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
             return `bad port ${String(port)}`;
         }
+        const outside = outsideAllowed(host, port);
+        if (outside !== undefined) {
+            return outside;
+        }
         const d = await decide(host, this.resolve, this.own);
         if ('refused' in d) {
             return d.refused;
@@ -376,7 +416,8 @@ export class Egress {
         const rest = handOver();
         const target = await this.open(r.host, r.port);
         if (typeof target === 'string') {
-            reply(target.includes('this machine') ? 2 : 5);    // not allowed by the ruleset; refused
+            // Not allowed by the ruleset (this machine, or outside lockdown step 2's list); refused.
+            reply(target.includes('this machine') || target.includes('nexus tools') ? 2 : 5);
             return;
         }
         client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
