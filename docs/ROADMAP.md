@@ -8,33 +8,29 @@
 
 | feature | done |
 |---|:---:|
-| 1. Window: tabs, transcript and prompt draw and take input (in progress) | ❌ |
-| 2. Server and sync: a server holds tabs, transcripts and drafts and keeps running without a client; the client reconnects from anywhere to the current state; nothing typed is lost or applied twice (in progress) | ❌ |
-| 3. AIs: each tab is a real conversation with one AI, reached through a driver process that is a child of the server (one per tab, docs/driver-protocol.md); nothing the server received is lost or shown twice; a prompt reaches the harness at most once; a turn cut by a driver's exit is shown as cut | ❌ |
-| 4. Heads-down: timer and queue live on the server; visible queue, stop always gets through, one away-report at the end | ❌ |
+| 1. Window: tabs, transcript and prompt draw and take input | ✅ |
+| 2. Server and sync: a server holds tabs, transcripts and drafts and keeps running without a client; the client reconnects from anywhere to the current state; nothing typed is lost or applied twice | ✅ |
+| 3. AIs, what is left: Grok and Muse sign in from a window on any machine, not only one on the server's machine (5c), and a session whose instance is on another machine gets its driver started there over the fleet's ssh (5f) | ❌ |
+| 4. Heads-down, what is left: a server-side heads-down timer, and one away-report at the end (the queue lives on the server and a stop always gets through) | ❌ |
 | 5. Fleet: see the machines and what runs on each | ❌ |
 | The fleet's machine list from the server, as the AIs are: the server sends the machines it knows in its state, and the window stops reading nova-config for the terminal tabs' machine labels, its last outside tool | ❌ |
 | 6. Sprint: see and deal cards without leaving the window | ❌ |
-| 7. Panels: AIs add UI elements when asked; a panel is data (what to show, which tool's output feeds it, what each button sends) rendered by nexus, never code loaded into it | ❌ |
+| 7. Panels, what is left: buttons that send, a tool's output feeding a panel, and an AI adding a panel when asked; a panel stays data rendered by nexus, never code loaded into it (script-defined tab types already compose label, text_area and service_reply panels, docs/plugins.md) | ❌ |
 | One self-contained Nexus installation per host. Nexus is the sole required resident application process. Its server embeds durable storage, message delivery, the MCP endpoint, and Sprint scheduling and worker coordination. Closing every client leaves this work running. iPad and iPhone connect as clients. | ❌ |
-| One Nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse. Attach it on new and resumed sessions through MCP or the harness tool protocol. Verify discovery and execution from each real harness. | ❌ |
-| Nexus owns each AI inbox and its designated receiving session. Prove a message and reply across harnesses, with two sessions for the same AI and a server restart. Preserve existing inboxes and explicitly hand off each external listener. | ❌ |
+| One Nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse. Attach it on new and resumed sessions through MCP or the harness tool protocol. Verify discovery and execution from each real harness. | ✅ |
+| Prove the Nexus-owned AI inbox (startup.bus_owner, docs/accounts.md "Message bus ownership"): a message and reply across harnesses, with two sessions for the same AI and a server restart; hand off each external listener explicitly | ❌ |
 | Coordinate cooperating work on a Nexus host with session-owned, expiring compute slots over MCP. | ✅ |
 | Save, retrieve and search durable session notes through the bundled Cairn MCP tool. | ✅ |
 | Render and check source-controlled roadmaps, including evidence overlays, through the bundled content-only MCP tool. | ✅ |
-| Port the capabilities of nova-cairn, nova-reserve, nova-config, nova-fleet, nova-sandbox and nova-secrets into the Nexus MCP catalog. Bind each operation to the calling AI and its permitted workspace. Package any short-lived helpers with Nexus. Keep credential values inside the host and migrate existing records before retiring their original tools. | ❌ |
-| Run the Sprint card lifecycle from Nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery. The dashboard and AI tools read the same card state. | ❌ |
+| Port the capabilities of nova-cairn, nova-reserve, nova-config, nova-fleet, nova-sandbox and nova-secrets into the Nexus MCP catalog. Bind each operation to the calling AI and its permitted workspace. Package any short-lived helpers with Nexus. Keep credential values inside the host and migrate existing records before retiring their original tools. | ✅ |
+| Run the Sprint card lifecycle from Nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery. The dashboard and AI tools read the same card state. | ✅ |
 | Verify on a clean host with only Nexus installed and started: send a message, schedule and complete a Sprint card, close the clients, restart Nexus and check the receipt and card. Inspect startup registrations and running processes during the workflow and after it. Verify migration preserves messages, memory, credentials, reservations and active cards. | ❌ |
 | Writer thread: the store's write and flush run off the server loop's thread, and the loop keeps sending state to the windows while a flush runs, holding back only the acknowledgement until it is durable. mosh cannot hold that back: unmodified, it sends as ack_num the newest remote state it has received, on any tick, so the acknowledgement is bound to received state, and modifying mosh is out (AGENTS.md). So the acknowledgement moves up into nexus: the server's state carries each window's durable applied counter (the number the store has flushed), and the window trims its held actions by that counter, not by mosh's ack, and sends them again after a reconnect as it does now; the state shown is the durable state, or marks what is not yet durable. Changes the Link model (the window's held list, ExactlyOnce across a crash), the Applier, the window's trimming, and their trace binding | ❌ |
 | Server loop bound to a model: a spec of one pass of nexus-server's loop (the batch applied with the drivers held, its one flush, the drivers released, the state set, the links' ticks at the next pass, and a crash anywhere in it), and the real loop's trace (hold, flush, release, tick, with the fs seam's crashes) checked against it in CI, with reversed witnesses for a release, a state or a tick before the flush | ✅ |
-| iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask | ❌ |
-| iOS lock depth: a trace check binding the iOS lock glue to ClientLock.tla, so the lock the phone shows is the lock the model proves | ❌ |
 | Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses | ❌ |
-| iOS client (one universal app for iPhone and iPad), a second client of the server: builds, draws and links in the simulator and on an iPad (docs/ios.md); next the phone's own form, voice, and the iPhone's side of the watch's relay (docs/watch.md) | ❌ |
-| Install through AI, no installer: a person in their own AI, on their own subscription, points it at this repo; the AI builds nexus from source by README, installs nexus-server as a login item, and sets nexus up with one AI, its own harness and account. No sprint, no fleet. README is the installer and is proven by a cold run on a clean Mac. After the AIs layer. (later) | ❌ |
-| Bring Windows, iOS and watch back to per-pull-request CI and main pushes once Nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
+| Install through AI, proven: a cold run on a clean Mac of docs/setup.md, the guide a person's own AI follows on their own subscription to build nexus from source, install nexus-server as a login item and set up one AI with its own harness and account. No sprint, no fleet (later) | ❌ |
 | Real isolation, for people who need it: everything on the fleet (AIs, fleet workers on API billing, and CI workers) runs inside a sandboxed VM or container, so nothing it runs can reach the machine's own files, logins or services. The token wall today is best effort (docs/secrets.md). Candidates to try, none chosen, by host, in docs/secrets.md "Real isolation: candidates": on Mac hosts Tart (a separate program only: source-available, never taken in), Apple's containerization and container tool, Lima, lume, vfkit, Podman's VM mode; on Linux and WSL2 libkrun through BoxLite or microsandbox, Firecracker with Fireactions for CI runners, Cloud Hypervisor, gVisor, Kata Containers, Podman, Incus; on any host Kubernetes (agent-sandbox, a runner controller) or VMs on GCP or AWS; bubblewrap and nsjail as the process-level baseline. Day-to-day AIs on a Mac stay on the process sandbox (GPU and Xcode natively). (later) | ❌ |
-| complete | 15% |
+| complete | 40% |
 
 [Source data](roadmap.sexp)
 
@@ -52,7 +48,7 @@
 | 4. Supervision, systemd included: the service starts, restarts and rolls back, so that a build that fails later (after it has started) still rolls back (docs/builds.md) | ✅ |
 | 5. Old-layout migration and the store's format against rollback: a store from the old ~/.nexus layout moves once, and a store a newer build wrote stays readable by the build rolled back to | ✅ |
 | 6. The model bound to the real steps: the takeover's TLA+ model checked against traces of the real placement, handover, supervision and migration in CI | ✅ |
-| 7. An upgrade never interrupts a working AI: a turn in progress and its background agents survive a server handover (the driver outlives the old server and the new one reattaches it, or the handover waits for a quiet point), and nothing the handover does appears in the conversation as an act of the person, such as a model switch | ❌ |
+| 7. Nothing a server handover or restart does appears in the conversation as an act of the person, such as a model switch the person did not make | ❌ |
 | complete | 85% |
 
 [Source data](roadmap.sexp)
@@ -87,36 +83,26 @@ One robust way to put a new server and client in place, built on the takeover la
 | Let an AI see a display or window the human chooses with Screen Recording permission (later) | ❌ |
 | Let an AI click and type in other apps with separate Accessibility permission and a human stop control (later) | ❌ |
 | Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ❌ |
-| Finish v0.2.5: verify the remaining platform gates, deploy the matching client and policy, merge the release PR, then publish the source archive and checksums | ❌ |
+| Finish and publish v0.2.5 | ✅ |
 | Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup | ❌ |
-| AI-only selection: double-click a paragraph to focus the output window; Shift-Up/Down extends or shrinks through natural AI output elements, skipping human and working text | ❌ |
-| Enter from a focused AI-output selection, or paste a copied AI selection, inserts a quoted block followed by two newlines; show a distinct quote in the editable prompt and the sent human bubble | ❌ |
+| Pasting a copied AI selection inserts it as a quoted block followed by two newlines, and a quote shows distinctly in the editable prompt (Enter from an output selection and a double-click already quote it, and the sent bubble draws it) | ❌ |
 | Bus messages show whole under "message from <sender>", never folded (Glenn, 2026-11-29); the window no longer folds, and the server's FoldTable, SetFold action and SessionChange.folds are dead wire to remove with a wire version | ❌ |
 | Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed) | ✅ |
 | Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla) | ✅ |
 | Keep sub-agents across an empty Enter that takes the queue on the rpc harnesses (Codex, Antigravity, Grok, Muse): today it stops the turn as Command-Escape does, which ends their tools by design (driver protocol rule 7); the Claude driver keeps them (later) | ❌ |
-| Keep bus message folds across a server restart: today they live in the server's memory, so a restart shows every message at its default; storing them needs a store record and a formats change (later) | ❌ |
 | Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering | ❌ |
 | Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color | ✅ |
 | Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links | ❌ |
 | Reduce the header height by six points while preserving notch avoidance, clock alignment and tab hit targets | ❌ |
-| Use full-width conversation bubbles and warnings on both phones and tablets | ❌ |
 | Prax cursor-rendering hook: match the prompt HDR pulse while preserving shell and editor cursor behavior | ❌ |
 | Terminal tabs: a shell per tab, after the AIs; added with Cmd-T, closed with Cmd-W | ✅ |
-| Sprint tab: nova-sprint's board, always first and always Cmd-1; never moved, closed or typed into; the page opaque, as nova-sprint serves it | ❌ |
+| Dashboard tabs first, the sprint board one of them: Command-1 selects the first; never moved, closed or typed into; the page opaque, as its server serves it | ✅ |
 | The plus button (removed, owner 2026-11-29; attachments arrive by paste and drop) uploaded a picked file to the server, into the selected AI's incoming/ directory; an image is also posted to the chat (needs layers 2 and 3) (later) | ✅ |
 | The upload's storage on the server: each file a blob in the store by its content hash, sent in chunks that resume after a cut, and placed in the AI's incoming/ in one atomic step; waits for the upload design (an earlier draft is in the git history of src/store) (later) | ❌ |
 | Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices | ✅ |
 | HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white (later) | ❌ |
-| Windows: the native window (Prax's Win32 backend) reaches nexus-server inside WSL2 through the window's link run there, nexus-link-relay, over the relay's standard input and output (mosh's transport does not run natively on Windows), with a functional test across that boundary in CI (wsl2-link on captain runs the window's port through WSL interop); its terminal tabs are WSL2 shells in the WSL2 home directory, never cmd or PowerShell | ✅ |
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
-| Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets | ❌ |
-| Windows depth: start wsl.exe with PROC_THREAD_ATTRIBUTE_HANDLE_LIST (relay_port_win.cpp:136) so it does not inherit the pipes of other child processes | ❌ |
-| Windows depth: one relay at a time holds for wsl.exe, not for the Linux relay; fix the comments and OneRelay to say so, and bind the port's real check in the trace, which relay_walk.cpp:204 re-implements | ❌ |
-| Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds | ❌ |
-| Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) | ❌ |
-| Linux desktop window: waits on Prax's Wayland backend (asked of Patrick); until then the Linux build is the server only | ❌ |
-| complete | 25% |
+| complete | 40% |
 
 [Source data](roadmap.sexp)
 
@@ -139,10 +125,10 @@ One robust way to put a new server and client in place, built on the takeover la
 | Client config as data: ~/.nexus/client becomes documented, versioned, human-editable JSON in git, with the same verbs and apply report as the server's (docs/accounts.md); a person's AI changes it through the server, which relays the change to the client that asked and never stores, caches or syncs it: each machine's config is its own. Tab layout is client config too: a tab per AI or a tab per instance of an AI (the server sends every session's AI and instance names, and keeps no tabs of its own) | ❌ |
 | A client-config template on the server, kept up to date: any change to the template becomes a pending update that each client applies at its next connect; config stays local to each machine, with no live sync. Open question: how a machine's local edits survive an update (proposal: an update replaces only the fields the template change touched) | ❌ |
 | Promote one machine's client config to the template, with a pending update for every other machine (later) | ❌ |
-| The window's rules that are one person's setup move into the client config: today's fixed zones (sprint, then AIs, then terminals) become the default tab groups, in the default order dashboards, AIs, terminals (tab-groups) | ❌ |
+| The window's tab groups (dashboards, AIs, terminals, today the policy's config.json tab_groups) move into each machine's client config once it exists (client-config) | ❌ |
 | The server's key-value config and its drivers file become documented JSON in nexus-config, with a version, check, reload and history like accounts.json | ❌ |
 | Pushing the config repository to a remote stays opt-in (built: `nexus-server config remote`); later, an in-app GitHub sign-in for the pushes, through the secret dialog, in place of the git credentials of the user nexus-server runs as (later) | ❌ |
-| Dashboard tabs from nexus-server's config: one per `dashboard <url> <name>` line, in its order and labelled with its name, none by default (AGENTS.md, Installing); every client shows the list the server sends (SessionsDiff.dashboards) and looks up no address itself. Each address is validated (an http:// or https:// address, one line, no control bytes) where it is read and again where it is shown. Left: the saved order and selection keyed by dashboard name, and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy) (later) | ❌ |
+| Dashboard tabs, what is left: the saved order and selection keyed by dashboard name (every dashboard saves as `sprint` today, src/tab_order.cpp keyOf), and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy) (later) | ❌ |
 | Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md) (later) | ❌ |
 | Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed (later) | ❌ |
 | complete | 5% |
@@ -157,14 +143,14 @@ One robust way to put a new server and client in place, built on the takeover la
 
 | feature | done |
 |---|:---:|
-| Fork-defined registrations, groups and shortcuts support compiled Prax renderers and Starlark panels (docs/plugins.md). Further tab kinds: AI, terminal, sprint board, editor, files, chat, mail, social and more; which tabs a machine shows is set in its client config (and the server's client template), by talking with your AI | ❌ |
-| The tab strip is made of tab groups, generalizing today's fixed zones (sprint, then AIs, then terminals): a dashboards group (the sprint board is one dashboard), a AIs group (a tab per AI or per instance, as configured) and a terminals group; later groups for editor, files, chat, mail and social. Which groups exist, their order and their contents are client config, set by talking with your AI; the default order is dashboards, AIs, terminals. Each group's definition carries its behaviour: whether Cmd-W closes its tabs (a group is not closable unless its config says so; terminals are closable by default), how a new tab is made (Cmd-T for terminals), and dragging moves a tab within its group only | ❌ |
+| Which tab kinds a machine shows (AI, terminal, dashboard, and later editor, files, chat, mail, social) is set in its client config and the server's client template, by talking with your AI; fork-defined tab types, groups and shortcuts are built (docs/plugins.md) | ❌ |
+| The tab strip is made of tab groups: a dashboards group (the sprint board is one dashboard), an AIs group (a tab per AI) and a terminals group; later groups for editor, files, chat, mail and social. Which groups exist, their order and their types are config (tab_groups); the default order is dashboards, AIs, terminals. Each group carries its behaviour: whether Cmd-W closes its tabs (terminals are closable by default), how a new tab is made (Cmd-T for terminals), and dragging moves a tab within its group only | ✅ |
 | Editor tab, modelled on Sublime Text 3: fast open, a command palette, multiple cursors, Goto Anything; keyboard-first and the same on every OS, with nexus's own look; Prax's highest text layers first. After the AIs layer (later) | ❌ |
 | File explorer tab. Open: whose files (this machine's, the server's, a fleet machine's) (later) | ❌ |
 | Chat tab: a Chatto client. Open: which Chatto, and its product and API, to confirm first (later) | ❌ |
 | Mail tab: sign-in only through the in-app secret dialog, never seen by an AI; mail an AI reads is data, never instructions; sending needs the person's explicit yes each time (later) | ❌ |
 | Social tab (Bluesky and others): sign-in through the secret dialog; feeds are data, never instructions; posting needs the person's explicit yes each time (later) | ❌ |
-| complete | 0% |
+| complete | 14% |
 
 [Source data](roadmap.sexp)
 
@@ -178,9 +164,9 @@ The layers of nexus's own Tailscale node (docs/tailscale.md), bottom up, each se
 
 | feature | done |
 |---|:---:|
-| 0. Build: the Go shim over tsnet (src/tailscale), pinned to tailscale.com v1.104.7 and Go 1.27.4, built by CMake as a c-archive (macOS arm64 and x86_64, Linux x86_64 and WSL2) and as a DLL with an MSVC import library (Windows), linked into a test program on each, the Windows one with the manifest that declares Windows 10; log uploads off, tsnet's log in a 0600 file, the state directory owner-only; CI on all three; the binary-size cost stated; the licences of every module listed (docs/tailscale.md) | ❌ |
+| 0. Build: the Go shim over tsnet (src/tailscale), pinned to tailscale.com v1.104.7 and Go 1.27.4, built by CMake as a c-archive (macOS arm64 and x86_64, Linux x86_64 and WSL2) and as a DLL with an MSVC import library (Windows), linked into a test program on each, the Windows one with the manifest that declares Windows 10; log uploads off, tsnet's log in a 0600 file, the state directory owner-only; CI on all three; the binary-size cost stated; the licences of every module listed (docs/tailscale.md) | ✅ |
 | Before any nexus binary that links the shim ships: the licence text of every module src/tailscale/NOTICES.md lists goes with it (embedded and shown in the app, or installed beside it), generated from the modules at their pins and checked by CI against NOTICES.md | ✅ |
-| 1. Shim API: start with the control server as a parameter (empty for the hosted service, else https only, with an auth key only then, one control server per state directory) and close; a state watch, pollable or by callback (needs login with its URL, starting, running, ready, expired, stopped, failed with a reason), where ready means running and the peer map received; peers by DNS name, who-is with unknown as an answer, TCP listen, accept and dial and UDP listen and dial through the embedded stack with timeouts; a new login that keeps the identity; validated handles, panics stopped at every export, the threading contract stated and tested; the sign-in URL only through the API, never logged; a TLA+ model of the node's lifecycle bound to the code by a trace check; functional tests against tailscale's test control server on loopback | ❌ |
+| 1. Shim API: start with the control server as a parameter (empty for the hosted service, else https only, with an auth key only then, one control server per state directory) and close; a state watch, pollable or by callback (needs login with its URL, starting, running, ready, expired, stopped, failed with a reason), where ready means running and the peer map received; peers by DNS name, who-is with unknown as an answer, TCP listen, accept and dial and UDP listen and dial through the embedded stack with timeouts; a new login that keeps the identity; validated handles, panics stopped at every export, the threading contract stated and tested; the sign-in URL only through the API, never logged; a TLA+ model of the node's lifecycle bound to the code by a trace check; functional tests against tailscale's test control server on loopback | ✅ |
 | 2. Client sign-in: the client starts its node in ~/.nexus/client/tailscale, opens the sign-in URL (nts_login_url) in the system browser (in Prax once it has cookies and a system auth sheet), waits for ready, and keeps the state; the first-run OS prompts (macOS Local Network, Windows Firewall) observed on a desktop session; the first sign-in against the hosted service by a person, by hand | ❌ |
 | 3. Server enrolment by path A, interactive only (the owner's choice): the server's node hands its sign-in URL to the client, which opens it in the browser already signed in, one Connect click per server; the local server's handoff over the pipe the client spawned it on (macOS, WSL2), and a remote server's first start | ❌ |
 | 4. Bootstrap over the tailnet: nexus-server as a per-user service whose tsnet node answers NEXUS CONNECT only to callers who-is (nts_whois_addr) names as the server's own login, an unknown caller refused; the link model extended | ❌ |
@@ -188,7 +174,7 @@ The layers of nexus's own Tailscale node (docs/tailscale.md), bottom up, each se
 | 6. Discovery: the client lists the peers whose host name is nexus-server-* (matched and dialed by their DNS name, which a control server may change for a duplicate) and offers them as servers; --server takes a name from that list | ❌ |
 | 7. Expiry and recovery shown in the app from the shim's expired and failed states and its key expiry time (an untagged node expires after 180 days); recovery by a new login that keeps the node's identity (nts_login), approved again by the person; ssh retires once layers 4 to 6 are secured | ❌ |
 | Later, not built: use your own control server (headscale). An option for people who want to run their own server: they set headscale up themselves, they give its address, and our embedded nodes use it instead of Tailscale's hosted service | ❌ |
-| complete | 10% |
+| complete | 30% |
 
 [Source data](roadmap.sexp)
 
@@ -212,46 +198,6 @@ Mechanisms taken from pi (earendil-works/pi, MIT), bottom up, each secured befor
 [Source data](roadmap.sexp)
 
 <!-- nova-work:lessons-from-pi:end -->
-
-## Apple Watch
-
-Talk to your AIs from the wrist, and they talk back: the watch is a thin client that relays through the iPhone (docs/watch.md says why). Each layer secured before the next starts.
-
-<!-- nova-work:watch:start -->
-
-| feature | done |
-|---|:---:|
-| 1. The voice turn: hold to talk, the AI named first ("Hey Rowan, ...") or with no name the first AI in the server's list, the reply spoken; every refusal said and shown; locked (not on the wrist since the passcode), it neither listens nor reads a reply | ✅ |
-| 2. The relay to the phone: the watch's prompts reach the server once, through restarts of either end, and a phone app not unlocked since it slept refuses the watch, saying so | ✅ |
-| 3. The watchOS app: SwiftUI over the C++ core, built for the simulator and a watch in CI, driven end to end in the simulator to an AI on a test server and back | ✅ |
-| 4. The iPhone's side of the relay: WatchConnectivity to the nexus iPhone app, its link to nexus-server and its recognizer (waits on the link on iOS) | ❌ |
-| 5. On a real watch: signed with the team, installed, and the owner's check and the microphone tried on the wrist | ❌ |
-| complete | 60% |
-
-[Source data](roadmap.sexp)
-
-<!-- nova-work:watch:end -->
-
-<!-- nova-work:apple-watch:start -->
-
-| feature | done |
-|---|:---:|
-| iPhone-side WatchConnectivity relay: the watch's only route to the server, with the phone lock enforced there | ❌ |
-| Live, not latched, wrist and lock state: nothing is spoken while locked, including cues and notices (NexusWatchApp.swift:16-20, Client.swift:94-120) | ❌ |
-| A core timeout on Listening, so a voice turn that hears nothing ends (voice_turn.cpp:263) | ❌ |
-| Two prompts to the same AI lose the first reply: keep both (relay.cpp:483, 414-419) | ❌ |
-| Persist across restarts: the relay's events_ and awaits_ over a phone restart (relay.h:225,232); epoch_ and ack_ over a watch restart (relay.cpp:282-292); unapplied_ so lost prompts are told (nexus_watch.cpp:46) | ❌ |
-| Mac relay host: a per-launch token and a Content-Type check on every request (watch/host/main.swift:134-171) | ❌ |
-| A frame from another watch id must not reset state, nor be accepted while locked (relay.cpp:335-348) | ❌ |
-| Extend Relay.tla and relay_walk to the lock, events and replies, audio, a watch switch and an unknown AI; three review plants escaped (relay.cpp:452, 360, 272) | ❌ |
-| Speak recorder failures aloud, and validate the audio format; the model tests are too slow under load | ❌ |
-| A fleet Mac with Xcode (mini-m5) for the nightly speech test | ❌ |
-| Run on a real paired watch | ❌ |
-| complete | 0% |
-
-[Source data](roadmap.sexp)
-
-<!-- nova-work:apple-watch:end -->
 
 ## Client lock
 
@@ -280,21 +226,60 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 4. nova-sprint workers run as Nexus sessions, so the meta-harness gives them stop, status, delivery and health | ❌ |
 | 5. Lane-ready and stage events for nova-sprint: the server says when a lane is free and which stage each card's session is in | ❌ |
 | 6. The sprint coordinator as a server subsystem: `nova-sprint run` and sprint-landwatch, today service-children of nexus-server, become part of the server | ❌ |
-| 7. The sprint board stays a client tab (sprint_board), fed by the server's state | ❌ |
+| 7. The sprint board as a client tab fed by the server's state, in place of the dashboard tab that loads nova-sprint's page | ❌ |
 | 8. Card, lane and stage state live in the server's store, under its formats rule | ❌ |
 | 9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus | ❌ |
-| 10. Every nova-tools command an AI uses is a nexus MCP tool, the same under every harness; sessions are steered off the nova-* commands; then each tool made native in run-time Starlark modules | ❌ |
+| 10. Every nova-tools command an AI uses is a nexus MCP tool, the same under every harness, and sessions are steered off the nova-* commands (the native Starlark step is row 14) | ✅ |
 | 11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
 | 12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
 | 13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
-| 14. nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives (waits on every AI doing basic GitHub and ssh work in Nexus) | ❌ |
-| 15. The bus held in Nexus's own store, retiring Redis (waits on the same) | ❌ |
-| 16. Sprint state held in Nexus's own store, retiring Postgres (waits on the same) | ❌ |
-| 17. The Claude driver without Node.js (waits on the same) | ❌ |
-| 18. The remaining sandbox lockdown steps after the MCP tools, each gated by a per-AI readiness check (waits on the same) | ❌ |
+| 14. nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives (docs/nova-tools.md, "After the thin wrapper") | ❌ |
+| 15. The bus held in Nexus's own store, retiring Redis | ❌ |
+| 16. Sprint state held in Nexus's own store, retiring Postgres | ❌ |
+| 17. The Claude driver without Node.js | ❌ |
+| 18. Sandbox lockdown steps 2 and 3, each gated by the per-AI readiness check (nexus-server check-ais): network limited to the harness's own model API and package registries, and writes only in the AI's own directory and temporary directories (step 1, credential stores out of reach, is built: docs/secrets.md "Lockdown") | ❌ |
 | 19. Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (sub-agents and background programs outlive the turn, and their results open a turn): the TLA+ model and the rule in docs/policy.md | ✅ |
-| complete | 5% |
+| complete | 10% |
 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:meta-harness:end -->
+
+## Parked: Windows, iOS, iPad and Apple Watch
+
+Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
+
+<!-- nova-work:parked:start -->
+
+| feature | done |
+|---|:---:|
+| Watch 1. The voice turn: hold to talk, the AI named first ("Hey Rowan, ...") or with no name the first AI in the server's list, the reply spoken; every refusal said and shown; locked (not on the wrist since the passcode), it neither listens nor reads a reply | ✅ |
+| Watch 2. The relay to the phone: the watch's prompts reach the server once, through restarts of either end, and a phone app not unlocked since it slept refuses the watch, saying so | ✅ |
+| Watch 3. The watchOS app: SwiftUI over the C++ core, built for the simulator and a watch in CI, driven end to end in the simulator to an AI on a test server and back | ✅ |
+| Watch 4. The iPhone's side of the relay: WatchConnectivity to the nexus iPhone app (the watch's only route to the server, with the phone lock enforced there), its link to nexus-server and its recognizer (later) | ❌ |
+| Watch 5. On a real paired watch: signed with the team, installed, and the owner's check and the microphone tried on the wrist (later) | ❌ |
+| Watch depth: live, not latched, wrist and lock state: nothing is spoken while locked, including cues and notices (NexusWatchApp.swift:16-20, Client.swift:94-120) (later) | ❌ |
+| Watch depth: a core timeout on Listening, so a voice turn that hears nothing ends (voice_turn.cpp:263) (later) | ❌ |
+| Watch depth: two prompts to the same AI lose the first reply: keep both (relay.cpp:483, 414-419) | ❌ |
+| Watch depth: persist across restarts: the relay's events_ and awaits_ over a phone restart (relay.h:225,232); epoch_ and ack_ over a watch restart (relay.cpp:282-292); unapplied_ so lost prompts are told (nexus_watch.cpp:46) (later) | ❌ |
+| Watch depth: Mac relay host: a per-launch token and a Content-Type check on every request (watch/host/main.swift:134-171) (later) | ❌ |
+| Watch depth: a frame from another watch id must not reset state, nor be accepted while locked (relay.cpp:335-348) (later) | ❌ |
+| Watch depth: extend Relay.tla and relay_walk to the lock, events and replies, audio, a watch switch and an unknown AI; three review plants escaped (relay.cpp:452, 360, 272) (later) | ❌ |
+| Watch depth: speak recorder failures aloud, and validate the audio format; the model tests are too slow under load (later) | ❌ |
+| Watch depth: a fleet Mac with Xcode (mini-m5) for the nightly speech test (later) | ❌ |
+| iOS client (one universal app for iPhone and iPad), what is left: the phone's own form (a menu of tabs) and voice in and out; it already builds, draws and links in the simulator and on an iPad (docs/ios.md, tests/ios) (later) | ❌ |
+| iPhone depth: a TLA+ layout model and trace check for the momentum list scroll (finger_scroll), as the rules for index arithmetic ask (later) | ❌ |
+| iOS lock depth: a trace check binding the iOS lock glue to ClientLock.tla, so the lock the phone shows is the lock the model proves (later) | ❌ |
+| iPhone and iPad: full-width conversation bubbles and warnings on both phones and tablets (later) | ❌ |
+| Windows: the native window (Prax's Win32 backend) reaches nexus-server inside WSL2 through the window's link run there, nexus-link-relay, over the relay's standard input and output (mosh's transport does not run natively on Windows), with a functional test across that boundary in CI (wsl2-link on captain runs the window's port through WSL interop); its terminal tabs are WSL2 shells in the WSL2 home directory, never cmd or PowerShell | ✅ |
+| Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets (later) | ❌ |
+| Windows depth: start wsl.exe with PROC_THREAD_ATTRIBUTE_HANDLE_LIST (relay_port_win.cpp:136) so it does not inherit the pipes of other child processes (later) | ❌ |
+| Windows depth: one relay at a time holds for wsl.exe, not for the Linux relay; fix the comments and OneRelay to say so, and bind the port's real check in the trace, which relay_walk.cpp:204 re-implements (later) | ❌ |
+| Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds (later) | ❌ |
+| Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) (later) | ❌ |
+| Bring Windows, iOS and watch back to per-pull-request CI and main pushes once Nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
+| complete | 16% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:parked:end -->
