@@ -115,8 +115,8 @@ struct Over {
 };
 
 // The most a window's first frame may take: half the budget, so that a host that does the same work at half the speed
-// (every core busy) still keeps the budget. Its fonts' faces are made before it (font_prefetch.h warmShaper), so it needs
-// about 1 ms.
+// (every core busy) still keeps the budget. Its fonts' faces are made before it (font_prefetch.h warmShaper) and its
+// client policy compiled (policy::Host::watch), as the app does, so it needs about 1 ms, 2 over a long history.
 constexpr double kFirstFrameMs = 4;
 
 // The hitch lines as the app logs them, kept for the case's report.
@@ -328,6 +328,14 @@ struct Window {
         // Command-V in the prompt: the app reads the clipboard here, and its text comes back later (commandV).
         view.paste = [this] { ++pastes; };
         host.connect(&link, "server.test");
+        // As the app does before its first frame (main.cpp, a live window): the client policy compiled and watched
+        // (policy::Host::watch; here its bundle path is in the working directory and holds none, so the packaged
+        // rules), and the window application decided once. A later bundle compiles on the policy's own thread and a
+        // frame only adopts it (Host::refresh). Without this, the window's first frame compiled the whole client
+        // policy, which no frame of the app does (docs/frame-budget.md).
+        view.application->watch(terminals->directory + "/policy.bundle.json");
+        view.windowApp.update(*view.application, "dashboard", {}, false, false, 0, model.tab_count(), {});
+        model.set_tab_groups(view.windowApp.groups);
         model.select_tab(1);    // alex
     }
 
@@ -816,8 +824,11 @@ void terminals(Window& w) {
         const auto style = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
         return prLayoutDecorationStyleRecord(w.tree, style.groups[PrLayoutGroup_Decoration]).background;
     };
+    // The pane is that one layer, at the overlay opacity the window applied from the client policy (the shipped
+    // policy/rules/config.json overlay_opacity, which window_input checks: 1 since 2026-11-27, once 0.7 here).
     CHECK(background(root).a == 0);
-    CHECK(background(pane).a > 0.695f && background(pane).a < 0.705f);    // the shipped overlay_opacity, 0.7
+    const float opacity = w.view.windowApp.overlayOpacity;
+    CHECK(background(pane).a > opacity - 0.005f && background(pane).a < opacity + 0.005f);
     w.frames(30, true);
     for (int i = 0; i < 2; ++i) {
         w.command('T', PrAppKeyCode_KeyT);
@@ -1147,9 +1158,16 @@ void manyAIsWhileStreaming(Window& w) {
         w.frame();
         CHECK(held.aisList() == w.link.state.sessions.aisList());
     }
-    // The sprint tab and the first 256 AIs, alex, emma and stella among them; an ensure for each new one, once.
+    // The sprint tab and the first 256 AIs, alex, emma and stella among them; an ensure for each new one, once. The
+    // window's one other action is the View of the session its tab shows (sync/attention.h AttentionReporter), once.
     CHECK(w.model.tab_count() == 1 + sync::kMaxAITabs);
-    CHECK(w.link.sent.size() == sync::kMaxAITabs - 3);
+    const auto sentOf = [&](sync::ActionKind kind) {
+        return std::size_t(std::count_if(w.link.sent.begin(), w.link.sent.end(),
+            [&](const sync::Action& a) { return a.kind == kind; }));
+    };
+    CHECK(sentOf(sync::ActionKind::Ensure) == sync::kMaxAITabs - 3);
+    CHECK(sentOf(sync::ActionKind::View) == 1);
+    CHECK(w.link.sent.size() == sync::kMaxAITabs - 3 + 1);
     w.frames(10);
 }
 
