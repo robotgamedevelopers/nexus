@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace nexus::policy {
-enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop, CloseSession };
+enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop, CloseSession, TakeQueue };
 struct MessagePlan {
     Delivery delivery = Delivery::None;
     std::optional<std::string> text;
@@ -34,5 +34,6 @@ struct MessageState {
     std::string accountEmail{}, loginState{}, aiInfo{};
     std::vector<UsageRow> usage{};
     bool creditsAvailable = false;
+    bool held = false;    // the window holds something to release (held messages, attachments ready)
 };
 } // namespace nexus::policy

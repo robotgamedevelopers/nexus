@@ -1503,6 +1503,17 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             link->send(std::move(action));
         }
     };
+    // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
+    // names it; the server stops the turn and opens the next with every queued prompt.
+    view->takeQueue = [this] {
+        sync::SessionId session = 0;
+        if (sync::stopTarget(*model, model->active(), mirror, &session)) {
+            sync::Action action;
+            action.kind = sync::ActionKind::TakeQueue;
+            action.session = session;
+            link->send(std::move(action));
+        }
+    };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {
         const auto actions = sync::closeActions(*model, model->active(), mirror);

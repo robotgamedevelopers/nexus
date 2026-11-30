@@ -552,6 +552,11 @@ def handle(event, state, config):
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]
             return [{"op": "notice", "text": "Press Enter to sign out of the selected account."}]
+        # An empty Enter while the AI works with prompts queued, and nothing held to release: stop what it is doing and
+        # read the queue (Glenn, 2026-11-30). The server stops the turn and opens the next with every queued prompt.
+        if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and
+                state.get("busy", False) and state.get("queued", 0) > 0):
+            return [{"op": "take_queue"}]
         if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
                 return [{"op": "release"}]

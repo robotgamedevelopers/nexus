@@ -379,6 +379,8 @@ struct View {
                                                 // windowed, where Escape does nothing
     std::function<void()> stop;                 // Command-Escape on an AI's tab: stops the AI's work (with a
                                                 // server, a stop action for the server to decide); unset, nothing
+    std::function<void()> takeQueue;            // an empty Enter on an AI's tab while it works with prompts queued:
+                                                // a take-queue action for the server to decide; unset, nothing
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
