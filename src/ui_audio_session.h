@@ -55,6 +55,10 @@ public:
     // What to report since the last call, at most one line per change: a refusal starting a streak, a recovery, a loss.
     Note note();
     int refusals() const { return refusals_; }
+    // For the model's walk (tests/model/ui_audio_walk.cpp): the replays of the cue in a row without a render heard, and
+    // the count of renders the last look heard.
+    int replays() const { return replays_; }
+    std::uint64_t heard() const { return heard_; }
 
 private:
     std::uint64_t queued_ = 0, heard_ = 0;
