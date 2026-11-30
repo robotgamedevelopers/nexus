@@ -383,6 +383,8 @@ tlc_test(tlc_supervisor_witness_summary_lost WSupSummaryLost WSupSummaryLost.cfg
 tlc_test(tlc_supervisor_witness_limit_not_retired WSupLimitNotRetired WSupLimitNotRetired.cfg invariant
          PROPERTY NeverWeaker)
 tlc_test(tlc_supervisor_witness_limit_no_stop WSupLimitNoStop WSupLimitNoStop.cfg invariant PROPERTY NeverWeaker)
+tlc_test(tlc_supervisor_witness_adopt_keeps_weaker WSupAdoptKeepsWeaker WSupAdoptKeepsWeaker.cfg invariant
+         PROPERTY NeverWeaker)
 # The state cursor's activity (ActivityOf): idle while a prompt waits, a crash shown as idle, and down that turns idle
 # when its driver is collected.
 tlc_test(tlc_supervisor_witness_idle_while_waiting WSupIdleWhileWaiting WSupIdleWhileWaiting.cfg invariant
@@ -1291,7 +1293,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay)
+foreach(group midturn refusals presentfirst relay newconfig)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

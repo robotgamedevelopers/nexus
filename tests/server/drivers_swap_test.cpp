@@ -189,6 +189,12 @@ struct Image {
     std::vector<sync::SessionId> presentFirst;
     BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
     BusRelay::Spawn busSpawn;
+    // The accounts and AIs this image reads at its start: ada, limited, unless a test says otherwise.
+    accounts::Registry registry = [] {
+        accounts::Registry r;
+        r.ais.push_back(accounts::AI{"ada", {}, std::string()});
+        return r;
+    }();
 
     // Opens over `fs` and `host`: the drivers started as a boot starts them, or, with `adopt`, adopting those.
     bool open(store::MemFs& fs, FakeHost& host, const std::vector<SwapSession>* adopt, std::string* why) {
@@ -212,9 +218,7 @@ struct Image {
         sync::Limits limits;
         hub = std::make_unique<sync::Hub>(*store, limits, drivers.get());
         drivers->attach(*hub);
-        accounts::Registry reg;
-        reg.ais.push_back(accounts::AI{"ada", {}, std::string()});
-        hub->useAccounts(reg, nullptr);
+        hub->useAccounts(registry, nullptr);
         for (sync::SessionId id : presentFirst) drivers->present(id, true);
         if (adopt != nullptr) return drivers->adopt(*adopt, why);
         if (!drivers->start(kNow)) {
@@ -538,6 +542,34 @@ void testRelay() {
     CHECK(runs.size() == 3);
 }
 
+// Adopted under a configuration that differs from the one the image before ran: the work is held to the new one, as a
+// reload would hold it. A turn running on a driver started unlimited, adopted where ada is limited now, is stopped
+// through the person's stop; so is one adopted where ada is no longer in ais.json. Adopted where nothing changed,
+// nothing is written (testMidturn).
+void testNewConfig() {
+    for (const bool removed : {false, true}) {
+        Run r;
+        r.image.registry.ais[0].limit = false;
+        r.begin();
+        CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Working);
+        const std::vector<SwapSession> sessions = throughText(r.image.drivers->swapSessions());
+        const std::vector<std::string> toldBefore = r.host.events;
+        r.image.vanish(r.host);
+        if (removed) {
+            r.image.registry.ais.clear();
+        } else {
+            r.image.registry.ais[0].limit = true;
+        }
+        std::string why;
+        CHECK(r.image.open(r.fs, r.host, &sessions, &why));
+        std::vector<std::string> told = toldBefore;
+        told.push_back("stop " + std::to_string(r.turn));
+        CHECK(r.host.events == told);   // the open turn stopped, nothing else written, no driver started
+        CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Stopping);
+        CHECK(r.image.drivers->pid(r.id) == r.pid);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -546,7 +578,7 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
-                            {"presentfirst", testPresentFirst}, {"relay", testRelay}};
+                            {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;
