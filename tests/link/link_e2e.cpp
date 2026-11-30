@@ -2420,7 +2420,11 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     std::atomic<bool> installed{false};
     int rc = -1;
     std::thread installer([&] {
-        rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result);
+        // The server is this test's child: the session it must run in is this test's (no login session under ssh
+        // or a CI job).
+        server::install::Options options;
+        options.session = server::install::thisSession();
+        rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
     while (!installed) step(ws, nullptr, 20);
@@ -2445,6 +2449,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(::kill(driver, 0) == 0 && ::kill(board, 0) == 0);
 
     // The turn goes on after the swap and its done arrives: every word, then idle.
+    std::printf("ada after the install: %zu bytes, %s\n", textAtSwap.size(), openAtSwap ? "open" : "idle");
     CHECK(openAtSwap && textAtSwap.find("w30") == std::string::npos);
     CHECK(whileProgressing([&] {
         const sync::SessionView* v = adaView();

@@ -134,6 +134,9 @@ struct Options {
     std::function<std::uint64_t()> now_ms;
     std::function<void(std::uint64_t)> sleep_ms;
     std::uint64_t supervisor_end_ms = kSupervisorEndMs;
+    // The session the confirm wants the server in: "login" (its keychain readable). The functional test, run from ssh
+    // or a CI job where no login session exists, names its own session (the server is its child).
+    std::string session = "login";
     Fault fault = Fault::None;
 };
 
