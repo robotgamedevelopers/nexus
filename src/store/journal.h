@@ -26,9 +26,10 @@ namespace nexus::store {
 // Open recovers: it removes the temporaries, checks the snapshot (written whole and synced before it got its name,
 // so a damaged one is a disk fault: Failed), then reads the log from the start and keeps the longest run of whole,
 // checksummed records numbered one after another. Whatever follows that run is a torn tail (bytes written and never
-// synced, cut short or damaged by the crash): open truncates the log there and syncs it, so that the next record
-// starts at a clean end. Records the snapshot covers are skipped; the first record after the snapshot must be
-// seq + 1 (a gap is a disk fault: Failed).
+// synced, cut short or damaged by the crash): open truncates the log there. It then syncs the log, cut or not, so that
+// the next record starts at a clean end and nothing it read is trusted before it is durable (a process that ended
+// between a write and its flush leaves bytes readable that no sync has made durable). Records the snapshot covers are
+// skipped; the first record after the snapshot must be seq + 1 (a gap is a disk fault: Failed).
 //
 // Durability: append() keeps the record in memory and writes nothing; sync() writes every record appended since the
 // last sync to the log in one write, then syncs it, so that a batch of records costs one write and one flush. A
@@ -47,8 +48,10 @@ namespace nexus::store {
 // refused before anything is written (append() and compact() return Refused, the journal is as it was and goes on), so
 // a length is never cut short on disk.
 //
-// After any failed write or sync the journal refuses every later call: what reached the disk is unknown until the
-// process restarts and open() reads it back.
+// After any failed write or sync the journal cuts that batch off the log, back to the length its last sync made
+// durable (a failed flush can leave the bytes readable in the page cache though they never reach the disk, and the next
+// open would take them for records), and refuses every later call until the process restarts and open() reads the log
+// back.
 class Journal {
 public:
     static constexpr std::uint32_t kRecordHeader = 16;
@@ -61,7 +64,11 @@ public:
     //   NoTruncate  open leaves the torn tail in place and appends after it
     //   NoSync      sync() writes the batch and reports success without syncing it: a record acknowledged before it
     //               is durable
-    enum class Fault { None, AcceptTorn, CutTooFar, NoTruncate, NoSync };
+    //   NoOpenSync  open syncs the log only when it cut a torn tail (as it did before): bytes a process wrote and
+    //               never synced are taken as durable
+    //   NoFailCut   a failed write or flush leaves the batch in the log (main before the cut): a process started
+    //               next reads it from the page cache as records, though it never reached the disk
+    enum class Fault { None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut };
 
     // Told what open() found, before it truncates: the last record number (k), the snapshot's (s) and the bytes of
     // the log kept (cut). For the trace walk.
@@ -95,6 +102,7 @@ public:
 
 private:
     Status fail(Status s);
+    Status fail_unsynced(Status s);
     Status check() const;
     std::string path(const char* name) const { return dir_ + "/" + name; }
 
@@ -107,6 +115,7 @@ private:
     std::uint64_t last_ = 0;
     std::uint64_t durable_ = 0;
     std::uint64_t log_bytes_ = 0;
+    std::uint64_t durable_bytes_ = 0;   // the log's length at its last sync: what a failed batch is cut back to
     bool open_ = false;
     bool failed_ = false;
     std::uint64_t max_payload_ = kMaxPayload;

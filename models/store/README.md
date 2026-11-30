@@ -12,7 +12,7 @@ A snapshot's length field holds at most `SnapCap` payload units (2^32 - 1 in the
 
 A unit is one byte in the code. A record of n units is `<<1, s, i, n, w>>` at its i-th unit (record number s, the write w that put it there, a ghost so that two writes of one number differ as their checksums do); a snapshot's are `<<2, S, i, n, w>>`; a damaged unit is `NoUnit`. The reader's checksum is exact in the model: a record is whole when every unit is the one written (a CRC-32C collision is outside the model). The index arithmetic is the code's: a record at offset o spans o .. o + n - 1, its header (`Hdr` units) must be present before its length is read, and the cut is the offset after the last record kept.
 
-Each action is one filesystem call of the code, the recovery's decision, a crash, or an acknowledgement:
+Each action is one filesystem call of the code, the recovery's decision, a crash, a sync's I/O error, the process ending, or an acknowledgement:
 
 | Action | The code |
 |---|---|
@@ -24,7 +24,9 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 | `Crash` / `CrashWith(keep, fate)` | the machine stops anywhere; memory is lost |
 | `RemoveTmp(n)` | `Journal::open`, first: the temporaries of an unfinished compaction go |
 | `Recover` | `Journal::open`: the snapshot checked, the longest run of whole records numbered one after another, those the snapshot stands for skipped, the decision `found = [k, s, cut]` |
-| `Truncate`, `SyncFile("log")` | `Journal::open`, last: the torn tail cut off and the cut synced, so the next record follows cleanly |
+| `Truncate`, `SyncFile("log")` | `Journal::open`, last: the torn tail cut off, and the log synced whether or not it was cut, so the next record follows cleanly and nothing read is trusted before it is durable |
+| `SyncFail`, `TruncAfterFail` | `Journal::sync`'s write or flush fails with an I/O error and the process goes on: the bytes since the last sync stay readable and never reach the disk (`lost`; a later sync or a crash leaves them damaged), and `Journal::fail_unsynced` cuts the log back to its durable length before the journal refuses. A cut that fails too is not modelled: the code says so in its refusal |
+| `Exit` | the process ends with no crash (killed, or exiting after a failure): memory is lost, every file and the directory stay as they are |
 
 `Bug` selects a broken variant for the reversed witnesses; `"none"` is the code.
 
@@ -43,8 +45,8 @@ Each action is one filesystem call of the code, the recovery's decision, a crash
 
 | Config | Instance | Result |
 |---|---|---|
-| `Journal.cfg` | header 2 units, records of 3, snapshot of 2, up to 4 writes, 3 crashes, 2 compactions | 309,507 distinct states, depth 27, 13 s on four workers |
-| `JournalLens.cfg` | records of 3 or 4 units, 3 writes, 3 crashes, 1 compaction | 172,606 distinct states, depth 19, 7 s on four workers |
+| `Journal.cfg` | header 2 units, records of 3, snapshot of 2, up to 4 writes, 3 crashes, 2 compactions | 353,237 distinct states, depth 29, 44 s on four workers (space) |
+| `JournalLens.cfg` | records of 3 or 4 units, 3 writes, 3 crashes, 1 compaction | 209,830 distinct states, depth 21, 23 s on four workers (space) |
 | `JournalLarge.cfg` (nightly) | records of 3 or 4 units, 4 writes, 3 crashes, 2 compactions | 2,358,570 distinct states, depth 27, 54 s on eight workers |
 
 Capacity four (four records or snapshots written) is where a torn tail after a compaction, a crash inside the next compaction and a second recovery all fit in one behaviour.
@@ -65,14 +67,16 @@ Each config in `witnesses/` sets `Bug` to one broken variant on a small instance
 | `JNoSkip` | records the snapshot stands for are replayed again | `RecoveredWritten` | append, sync, a snapshot of record 1, rename, crash, recover returns record 1 twice (from the snapshot and from the log) |
 | `JTruncOffByOne` | the cut leaves one unit of the torn tail | `CutExact` | crash tears a record, recover, truncate one past the cut |
 | `JSnapTooLong` | a snapshot whose payload its length cannot hold is written with the length cut short (`SnapCap`, 2^32 - 1 in the code) | `NotBroken` | a snapshot of two payload units under a length that holds one, synced, renamed; crash keeps the rename, recover finds the snapshot damaged (on main, a 4 GiB + 16 byte snapshot on a real disk: compact Ok, the next open "the snapshot is damaged") |
+| `JNoOpenSync` | open syncs the log only when it cuts a torn tail | `NoAckedLost` | append, the process ends before the flush (Exit), recover takes the unsynced record and goes on with no sync, ack, crash reverts the log, record 1 is gone (store_unit_journal on main: the reopened log is not durable) |
+| `JNoFailCut` | a flush that fails with an I/O error leaves its batch in the log | `NoAckedLost` | append, the flush fails (SyncFail: the bytes stay readable and never reach the disk), Exit, recover reads the record from the page cache, the sync writes it damaged, ack, crash, recover cuts it (store_unit_journal on main: the record acknowledged after the reopen is lost at the crash) |
 
 ## The binding: code traces checked against the spec
 
-`tests/store/journal_walk.cpp` drives the real `Journal` on a `MemFs` with a seeded random walk (`journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync] <out.tla>`): appends of 1 to 8 bytes, syncs, compactions with snapshots of 0 to 8 bytes, crashes armed at the batch's write or its flush, or at any of the next nine filesystem calls of a compaction, and crashes inside open as well. Each crash takes a plan drawn from the seed: which of the directory's pending changes survive and, for every file changed, revert or keep a prefix with a damaged run. The walk records every successful filesystem call (its name and length; a write to the log also with each record's length, as one write holds every record since the last sync), each recovery's decision (`Journal::Observer`, called before the decision is checked, so a faulty decision shows even when the disk it leaves is then refused), each crash's plan, and each acknowledgement, with the size of every file and the highest number acknowledged after each step. It writes `JournalTraceData.tla`; seed 1 at 1000 steps gives 1,723 trace steps with 214 crashes, 19 torn tails cut and 74 compactions.
+`tests/store/journal_walk.cpp` drives the real `Journal` on a `MemFs` with a seeded random walk (`journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync|no-open-sync|no-fail-cut] <out.tla>`): appends of 1 to 8 bytes, syncs, compactions with snapshots of 0 to 8 bytes, crashes armed at the batch's write or its flush, or at any of the next nine filesystem calls of a compaction, and crashes inside open as well; a flush that fails with an I/O error the process survives (`MemFs::fail_sync_at`, the step `syncfail`: the journal cuts the batch off, refuses, and the process then ends or crashes), and the process ending with no crash (`MemFs::exit`, the step `exit`: every file as it is, synced or not). Each crash takes a plan drawn from the seed: which of the directory's pending changes survive and, for every file changed, revert or keep a prefix with a damaged run. The walk records every successful filesystem call (its name and length; a write to the log also with each record's length, as one write holds every record since the last sync), each recovery's decision (`Journal::Observer`, called before the decision is checked, so a faulty decision shows even when the disk it leaves is then refused), each crash's plan, and each acknowledgement, with the size of every file and the highest number acknowledged after each step. It writes `JournalTraceData.tla`; seed 1 at 1000 steps gives 1,989 trace steps with 158 crashes, 48 exits, 20 failed syncs, 22 torn tails cut and 82 compactions.
 
 `JournalTrace.tla` instantiates `Journal` with the code's sizes (`Hdr` 16, `SnapHdr` 24, the lengths the walk wrote) and takes, at each trace step, the action the record names with its arguments (a write to the log is that many `AppendRec` steps, one per record, with the sizes matched after the last); `TraceMatches` requires the files' sizes, the recovery's decision and the acknowledgements to be the code's, and every `Journal` invariant is checked on the trace. A step the spec cannot take has no successor and TLC reports a deadlock.
 
-The binding is shown to fail four times. `Journal::Fault` builds a faulty journal (test-only, never set by the store): `accept-torn` keeps a record whose checksum fails and `cut-too-far` drops the last whole record with a torn tail, and TLC reports `TraceMatches` violated at that recovery; `no-truncate` leaves the torn tail and `no-sync` writes the batch and acknowledges it without syncing (a write acknowledged before it is durable), and the spec cannot take the next step (deadlock). A faulty journal may leave a disk its own open refuses; the walk stops there and the trace up to it goes to TLC.
+The binding is shown to fail six times. `Journal::Fault` builds a faulty journal (test-only, never set by the store): `accept-torn` keeps a record whose checksum fails and `cut-too-far` drops the last whole record with a torn tail, and TLC reports `TraceMatches` violated at that recovery; `no-truncate` leaves the torn tail and `no-sync` writes the batch and acknowledges it without syncing (a write acknowledged before it is durable), and the spec cannot take the next step (deadlock); so do `no-open-sync` (open goes on without syncing a log it did not cut) and `no-fail-cut` (a batch whose flush failed stays in the log, where the spec has the cut back to the durable length). A faulty journal may leave a disk its own open refuses; the walk stops there and the trace up to it goes to TLC.
 
 ## StoreLock.tla: one writer, the start and the stop
 

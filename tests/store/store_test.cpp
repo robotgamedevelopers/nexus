@@ -266,6 +266,56 @@ void test_journal() {
         CHECK(contents(o.rec) == want);
     }
 
+    // A flush that fails with an I/O error, and the process goes on to exit (no crash): the batch's bytes stay readable
+    // in the page cache but never reach the disk. The journal cuts the batch off the log before it refuses, so the
+    // next process reads only what is durable, and a record it then acknowledges is never built on bytes the disk
+    // does not hold.
+    {
+        MemFs io;
+        std::uint64_t durable_len = 0;
+        {
+            OpenedJournal o = open_journal(io);
+            CHECK_OK(o.j->append(span_of(rec_text(1))));
+            CHECK_OK(o.j->sync());
+            durable_len = o.j->log_bytes();
+            CHECK_OK(o.j->append(span_of(rec_text(2))));
+            io.fail_sync_at(2);     // the batch's write, then its flush
+            Status s = o.j->sync();
+            CHECK(s.code() == Status::Code::Failed &&
+                  s.message().find("injected I/O error on sync") != std::string::npos);
+            CHECK(o.j->failed() && io.data("j/log").size() == durable_len);
+        }
+        io.exit();
+        {
+            OpenedJournal o = open_journal(io);
+            CHECK_OK(o.st);
+            CHECK(o.j->last_seq() == 1 && contents(o.rec) == std::vector<std::string>{rec_text(1)});
+            CHECK_OK(o.j->append(span_of(rec_text(2))));
+            CHECK_OK(o.j->sync());          // record 2, acknowledged
+        }
+        io.crash(io.plan_all(false));
+        OpenedJournal o = open_journal(io);
+        CHECK_OK(o.st);
+        CHECK(o.j->last_seq() == 2 && (contents(o.rec) == std::vector<std::string>{rec_text(1), rec_text(2)}));
+    }
+    // A process that ends between a batch's write and its flush leaves the bytes readable and not durable: the next
+    // open syncs the log before it trusts what it read, so that nothing it builds on is lost to a power cut.
+    {
+        MemFs ended;
+        {
+            OpenedJournal o = open_journal(ended);
+            CHECK_OK(o.j->append(span_of(rec_text(1))));
+            ended.fail_at(2);       // the process stops at the flush
+            CHECK(!o.j->sync().is_ok());
+        }
+        ended.exit();
+        CHECK(ended.durable("j/log").size() < ended.data("j/log").size());
+        OpenedJournal o = open_journal(ended);
+        CHECK_OK(o.st);
+        CHECK(o.j->last_seq() == 1 && o.j->durable_seq() == 1);
+        CHECK(ended.durable("j/log") == ended.data("j/log"));
+    }
+
     // A torn tail at every length and with every damaged byte: the synced records stay, whole unsynced records stay,
     // the rest is cut, and the log is truncated so that the next record follows cleanly.
     MemFs base;

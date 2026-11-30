@@ -22,9 +22,10 @@
 (* the offset after the last record kept.                                 *)
 (*                                                                         *)
 (* Each action is one filesystem call of the code, or the recovery's      *)
-(* decision, or a crash, or the acknowledgement of a synced record. pc is *)
-(* where the code is. Bug selects a broken variant for the reversed       *)
-(* witnesses; "none" is the code.                                         *)
+(* decision, or a crash, or a sync that fails with an I/O error, or the   *)
+(* process ending with no crash, or the acknowledgement of a synced       *)
+(* record. pc is where the code is. Bug selects a broken variant for the *)
+(* reversed witnesses; "none" is the code.                                 *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -45,7 +46,7 @@ ASSUME \A n \in SnapLens : n >= SnapHdr
 ASSUME SnapCap \in Nat
 
 Bugs == {"none", "accepttorn", "cuttoofar", "notruncate", "ackbeforesync", "renamebeforesync", "nodirsync",
-         "compactnosync", "noskip", "truncoffbyone", "nosizecheck"}
+         "compactnosync", "noskip", "truncoffbyone", "nosizecheck", "noopensync", "nofailcut"}
 ASSUME Bug \in Bugs
 
 Names == {"log", "snapshot", "snapshot.tmp", "log.new"}
@@ -79,16 +80,18 @@ VARIABLES
     torn,      \* a recovery kept a record that was not whole
     wrong,     \* a recovery returned a history that was not the one written
     broken,    \* a recovery found the disk inconsistent and refused to open
-    found      \* what the last recovery found: [k, s, cut]
+    found,     \* what the last recovery found: [k, s, cut]
+    lost       \* [Inos -> <<lo, hi>>]: units lo+1 .. hi a failed sync left readable that never reach the disk
 
 vars == <<data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, acked, writes, crashes, compacts, torn, wrong,
-          broken, found>>
+          broken, found, lost>>
 
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 Last(s) == s[Len(s)]
 
-Pcs == {"up", "open", "trunc", "truncsync", "c2", "c3", "c4", "c4b", "c5", "c6", "c7", "c8", "dead"}
+Pcs == {"up", "open", "trunc", "truncsync", "c2", "c3", "c4", "c4b", "c5", "c6", "c7", "c8", "failcut", "failed",
+        "dead"}
 
 -----------------------------------------------------------------------------
 (* Files and directory *)
@@ -123,6 +126,14 @@ FatesFor(d, du) ==
     IN {NoFate} \cup {[revert |-> FALSE, keep |-> k, bf |-> 0, bt |-> 0] : k \in 0..w}
        \cup {f \in [revert : {FALSE}, keep : 1..w, bf : p..(p + w), bt : p..(p + w)] :
                f.bf >= p /\ f.bf < f.bt /\ f.bt <= p + f.keep}
+
+\* A failed sync (SyncFail) leaves the units it was to make durable readable, as a page cache keeps them, but they never
+\* reach the disk (Linux marks those pages clean): MemFs::fail_sync_at. lost[i] = <<lo, hi>> names them, units lo+1 ..
+\* hi; NoLost: none. What reaches the disk of a file, by a later sync or a crash, has them damaged.
+NoLost == <<0, 0>>
+Damage(f, l) == [j \in 1..Len(f) |-> IF j > l[1] /\ j <= l[2] THEN NoUnit ELSE f[j]]
+\* A truncate to n units drops the lost units past it.
+Clip(l, n) == IF Min(l[2], n) <= l[1] THEN NoLost ELSE <<l[1], Min(l[2], n)>>
 
 -----------------------------------------------------------------------------
 (* The reader *)
@@ -176,6 +187,7 @@ Init ==
     /\ wrong = FALSE
     /\ broken = FALSE
     /\ found = [k |-> 0, s |-> 0, cut |-> 0]
+    /\ lost = [i \in Inos |-> NoLost]
 
 ghosts == <<hist, whist, acked, writes, crashes, compacts, torn, wrong, broken, found>>
 LogI == dnow["log"]
@@ -190,18 +202,49 @@ AppendRec(n) ==
     /\ seq' = seq + 1
     /\ writes' = writes + 1
     /\ hist' = Append(hist, writes + 1)
-    /\ UNCHANGED <<dur, dnow, ddur, dpend, pc, dseq, whist, acked, crashes, compacts, torn, wrong, broken, found>>
+    /\ UNCHANGED <<dur, dnow, ddur, dpend, pc, dseq, whist, acked, crashes, compacts, torn, wrong, broken, found, lost>>
 
-\* sync(name): the file's units are durable. The log while running (only when something is new) and after a cut;
-\* the snapshot under its temporary name before the rename (BROKEN renamebeforesync: under its name, after).
+\* sync(name): the file's units are durable (those a failed sync lost, damaged). The log while running (only when
+\* something is new) and at every open, cut or not (BROKEN noopensync: only after a cut); the snapshot under its
+\* temporary name before the rename (BROKEN renamebeforesync: under its name, after).
 SyncFile(n) ==
     /\ dnow[n] # 0
     /\ \/ n = "log" /\ pc = "up" /\ dseq # seq /\ dseq' = seq /\ pc' = pc
        \/ n = "log" /\ pc = "truncsync" /\ pc' = "up" /\ UNCHANGED dseq
        \/ n = "snapshot.tmp" /\ pc = "c3" /\ Bug # "renamebeforesync" /\ pc' = "c4" /\ UNCHANGED dseq
        \/ n = "snapshot" /\ pc = "c4b" /\ pc' = "c5" /\ UNCHANGED dseq
-    /\ dur' = [dur EXCEPT ![dnow[n]] = data[dnow[n]]]
-    /\ UNCHANGED <<data, dnow, ddur, dpend, seq, ghosts>>
+    /\ dur' = [dur EXCEPT ![dnow[n]] = Damage(data[dnow[n]], lost[dnow[n]])]
+    /\ UNCHANGED <<data, dnow, ddur, dpend, seq, ghosts, lost>>
+
+\* The log's sync while running fails with an I/O error (Journal::sync, a failed write or flush) and the process goes
+\* on: the units since the last sync stay readable and are lost. The journal then cuts the log back to its durable
+\* length (TruncAfterFail; BROKEN nofailcut: it does not) and refuses everything until the process ends (Exit).
+SyncFail ==
+    /\ pc = "up" /\ dseq # seq /\ crashes < MaxCrashes
+    /\ LET i == LogI
+           p == CommonPrefix(data[i], dur[i])
+       IN lost' = [lost EXCEPT ![i] = <<IF @[2] > @[1] THEN Min(@[1], p) ELSE p, Len(data[i])>>]
+    /\ pc' = IF Bug = "nofailcut" THEN "failed" ELSE "failcut"
+    /\ UNCHANGED <<data, dur, dnow, ddur, dpend, seq, dseq, ghosts>>
+
+\* Journal::fail_unsynced: the log cut back to the length its last sync made durable. (A cut that fails too is not
+\* modelled: the code says so and the server must not be started again until the disk works.)
+TruncAfterFail ==
+    /\ pc = "failcut"
+    /\ data' = [data EXCEPT ![LogI] = SubSeq(@, 1, Len(dur[LogI]))]
+    /\ lost' = [lost EXCEPT ![LogI] = Clip(@, Len(dur[LogI]))]
+    /\ pc' = "failed"
+    /\ UNCHANGED <<dur, dnow, ddur, dpend, seq, dseq, ghosts>>
+
+\* The process ends with no crash (killed, or exiting after a failure): memory is lost; every file and the directory
+\* stay as they are, durable or not, as the kernel keeps them for the next process (MemFs::exit).
+Exit ==
+    /\ pc \in {"up", "failed"} /\ crashes < MaxCrashes
+    /\ pc' = "open"
+    /\ seq' = 0 /\ dseq' = 0
+    /\ crashes' = crashes + 1
+    /\ UNCHANGED <<data, dur, dnow, ddur, dpend, hist, whist, acked, writes, compacts, torn, wrong, broken, found,
+                   lost>>
 
 \* The code acknowledges record a once sync has returned (BROKEN ackbeforesync: once it is appended).
 Ack(a) ==
@@ -210,7 +253,7 @@ Ack(a) ==
     /\ a > acked
     /\ acked' = a
     /\ UNCHANGED <<data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, writes, crashes, compacts, torn, wrong,
-                   broken, found>>
+                   broken, found, lost>>
 
 -----------------------------------------------------------------------------
 (* Compaction: snapshot.tmp written, synced, renamed to snapshot, directory synced; then log.new created and renamed
@@ -225,6 +268,7 @@ CreateSnapTmp ==
        /\ dpend' = Append(dpend, [from |-> "", to |-> "snapshot.tmp", ino |-> i])
        /\ data' = [data EXCEPT ![i] = <<>>]
        /\ dur' = [dur EXCEPT ![i] = <<>>]
+       /\ lost' = [lost EXCEPT ![i] = NoLost]
     /\ pc' = "c2"
     /\ compacts' = compacts + 1
     /\ UNCHANGED <<ddur, seq, dseq, hist, whist, acked, writes, crashes, torn, wrong, broken, found>>
@@ -239,7 +283,7 @@ AppendSnap(n) ==
     /\ whist' = whist @@ ((writes + 1) :> hist)
     /\ writes' = writes + 1
     /\ pc' = "c3"
-    /\ UNCHANGED <<dur, dnow, ddur, dpend, seq, dseq, hist, acked, crashes, compacts, torn, wrong, broken, found>>
+    /\ UNCHANGED <<dur, dnow, ddur, dpend, seq, dseq, hist, acked, crashes, compacts, torn, wrong, broken, found, lost>>
 
 RenameSnap ==
     /\ \/ pc = "c4"
@@ -247,7 +291,7 @@ RenameSnap ==
     /\ dnow' = [dnow EXCEPT !["snapshot"] = dnow["snapshot.tmp"], !["snapshot.tmp"] = 0]
     /\ dpend' = Append(dpend, [from |-> "snapshot.tmp", to |-> "snapshot", ino |-> dnow["snapshot.tmp"]])
     /\ pc' = IF pc = "c3" THEN "c4b" ELSE "c5"
-    /\ UNCHANGED <<data, dur, ddur, seq, dseq, ghosts>>
+    /\ UNCHANGED <<data, dur, ddur, seq, dseq, ghosts, lost>>
 
 \* sync_dir: the directory's changes are durable. After the snapshot's rename (BROKEN nodirsync: skipped there), and
 \* after the log's.
@@ -258,7 +302,7 @@ SyncDir ==
     /\ data' = Clean(data, dnow, dnow, <<>>)
     /\ dur' = Clean(dur, dnow, dnow, <<>>)
     /\ pc' = IF pc = "c5" THEN "c6" ELSE "up"
-    /\ UNCHANGED <<dnow, seq, dseq, ghosts>>
+    /\ UNCHANGED <<dnow, seq, dseq, ghosts, lost>>
 
 CreateLogNew ==
     /\ \/ pc = "c6"
@@ -269,6 +313,7 @@ CreateLogNew ==
        /\ dpend' = Append(dpend, [from |-> "", to |-> "log.new", ino |-> i])
        /\ data' = [data EXCEPT ![i] = <<>>]
        /\ dur' = [dur EXCEPT ![i] = <<>>]
+       /\ lost' = [lost EXCEPT ![i] = NoLost]
     /\ pc' = "c7"
     /\ UNCHANGED <<ddur, seq, dseq, ghosts>>
 
@@ -277,28 +322,29 @@ RenameLog ==
     /\ dnow' = [dnow EXCEPT !["log"] = dnow["log.new"], !["log.new"] = 0]
     /\ dpend' = Append(dpend, [from |-> "log.new", to |-> "log", ino |-> dnow["log.new"]])
     /\ pc' = "c8"
-    /\ UNCHANGED <<data, dur, ddur, seq, dseq, ghosts>>
+    /\ UNCHANGED <<data, dur, ddur, seq, dseq, ghosts, lost>>
 
 -----------------------------------------------------------------------------
 (* Crash and recovery *)
 
 \* A crash at any point: the directory keeps the kept changes, each file its fate; memory is lost. The process starts
-\* again at once.
+\* again at once. Units a failed sync lost were never going to reach the disk: what of them a file keeps is damaged.
 CrashWith(keep, fate) ==
     /\ pc # "dead" /\ crashes < MaxCrashes
     /\ DOMAIN keep = 1..Len(dpend)
     /\ LET nd == ApplyOps(ddur, dpend, keep, 1)
            nf == [i \in Inos |-> IF \E n \in Names : nd[n] = i
-                                 THEN Survive(data[i], dur[i], fate[CHOOSE n \in Names : nd[n] = i])
+                                 THEN Survive(Damage(data[i], lost[i]), dur[i], fate[CHOOSE n \in Names : nd[n] = i])
                                  ELSE <<>>]
        IN /\ dnow' = nd /\ ddur' = nd /\ dpend' = <<>>
           /\ data' = nf /\ dur' = nf
     /\ pc' = "open"
     /\ seq' = 0 /\ dseq' = 0
     /\ crashes' = crashes + 1
+    /\ lost' = [i \in Inos |-> NoLost]
     /\ UNCHANGED <<hist, whist, acked, writes, compacts, torn, wrong, broken, found>>
 
-FS(nd, n) == IF nd[n] = 0 THEN {NoFate} ELSE FatesFor(data[nd[n]], dur[nd[n]])
+FS(nd, n) == IF nd[n] = 0 THEN {NoFate} ELSE FatesFor(Damage(data[nd[n]], lost[nd[n]]), dur[nd[n]])
 Crash ==
     \E keep \in [1..Len(dpend) -> BOOLEAN] :
         LET nd == ApplyOps(ddur, dpend, keep, 1) IN
@@ -312,7 +358,7 @@ RemoveTmp(n) ==
     /\ n = "log.new" => dnow["snapshot.tmp"] = 0
     /\ dnow' = [dnow EXCEPT ![n] = 0]
     /\ dpend' = Append(dpend, [from |-> n, to |-> "", ino |-> 0])
-    /\ UNCHANGED <<data, dur, ddur, pc, seq, dseq, ghosts>>
+    /\ UNCHANGED <<data, dur, ddur, pc, seq, dseq, ghosts, lost>>
 
 \* Open, then: read the snapshot and the log, keep the longest run of whole records numbered one after another, skip
 \* what the snapshot stands for, and decide where the log is cut. A damaged snapshot, a missing log, a log that ends
@@ -348,16 +394,19 @@ Recover ==
                /\ torn' = (torn \/ \E j \in 1..Len(recs) : ~recs[j].ok)
                /\ wrong' = (wrong \/ IF Len(rh) > Len(hist) THEN TRUE ELSE rh # SubSeq(hist, 1, Len(rh)))
                /\ hist' = rh
-               \* BROKEN (notruncate): the torn tail stays and the next record goes after it
-               /\ pc' = IF cut < Len(lf) /\ Bug # "notruncate" THEN "trunc" ELSE "up"
+               \* Then the log is synced, cut or not (BROKEN noopensync: only when cut; BROKEN notruncate: the torn tail
+               \* stays and the next record goes after it)
+               /\ pc' = IF cut < Len(lf) /\ Bug # "notruncate" THEN "trunc"
+                        ELSE IF Bug = "noopensync" THEN "up" ELSE "truncsync"
                /\ UNCHANGED broken
-    /\ UNCHANGED <<data, dur, dnow, ddur, dpend, whist, acked, writes, crashes, compacts>>
+    /\ UNCHANGED <<data, dur, dnow, ddur, dpend, whist, acked, writes, crashes, compacts, lost>>
 
 \* Open, last: the log is cut where the run ends, then synced (SyncFile("log") in "truncsync"). BROKEN
 \* (truncoffbyone): one unit of the torn tail stays.
 Truncate ==
     /\ pc = "trunc"
     /\ data' = [data EXCEPT ![LogI] = SubSeq(@, 1, IF Bug = "truncoffbyone" THEN found.cut + 1 ELSE found.cut)]
+    /\ lost' = [lost EXCEPT ![LogI] = Clip(@, IF Bug = "truncoffbyone" THEN found.cut + 1 ELSE found.cut)]
     /\ pc' = "truncsync"
     /\ UNCHANGED <<dur, dnow, ddur, dpend, seq, dseq, ghosts>>
 
@@ -376,6 +425,7 @@ Next ==
     \/ Crash
     \/ \E n \in {"snapshot.tmp", "log.new"} : RemoveTmp(n)
     \/ Recover \/ Truncate
+    \/ SyncFail \/ TruncAfterFail \/ Exit
     \/ Idle
 
 Spec == Init /\ [][Next]_vars
