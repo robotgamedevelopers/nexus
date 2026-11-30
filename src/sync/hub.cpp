@@ -784,8 +784,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                             refused = "Native service output exceeds the message limit.";
                         else
                             notices.emplace_back(entry(EntryKind::Notice, result), std::string());
-                    } catch (const std::exception&) {
-                        refused = "Native service " + plan.service + " failed to handle the request.";
+                    } catch (const std::exception& e) {
+                        // The cause, in the handler's own words: an error never fails silently.
+                        refused = "Native service " + plan.service + " failed to handle the request: " + e.what();
                     }
                 }
             }
