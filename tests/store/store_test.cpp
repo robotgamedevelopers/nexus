@@ -1514,6 +1514,71 @@ void test_instance() {
     }
 }
 
+// A closed session (Info::closed, the trailing tag 0xA5): its SetInfo record is main's record with the tag after every
+// other, at the frame's end, so a reader from before skips it (and reads the session open) as it skips what any later
+// frame adds; neither format's number nor its reader byte changes. A frame without it reads open. The closed session is
+// kept whole, its transcript included, across a crash and a compaction, and the next id stays past it.
+void test_closed() {
+    MemFs fs;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada", {append("hello")})));
+        CHECK_OK(o.s->commit(2, made("bo")));
+        CHECK(!o.s->session(1)->info.closed);
+        Change c = info("ada");
+        c.info.closed = true;
+        CHECK_OK(o.s->commit(1, std::vector<Change>{append("closed", 2), c}, "w1", 1));
+        CHECK(o.s->session(1)->info.closed && o.s->next_session() == 3);
+    }
+    {
+        Writer want;
+        want.u8(kRecordFormat);
+        want.u8(kRecordReader);
+        want.u64(1);
+        want.u32(2);
+        want.u8(std::uint8_t(Change::Kind::Append));
+        Writer entryFrame;
+        entryFrame.u8(2);
+        entryFrame.u8(1);
+        entryFrame.str("closed");
+        Writer appendFrame;
+        appendFrame.bytes(entryFrame.out());     // the change's frame holds the entry's own
+        want.bytes(appendFrame.out());
+        want.u8(std::uint8_t(Change::Kind::SetInfo));
+        Writer infoFrame;
+        put_main_info(infoFrame, {"ada", "claude", "", "", ""});
+        infoFrame.str("");
+        infoFrame.u8(0xA5);
+        want.bytes(infoFrame.out());
+        want.str("w1");
+        want.u64(1);
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        CHECK(!r.records.empty() && r.records.back() == want.out());
+    }
+    fs.crash(fs.plan_all(false));
+    StoreOptions small;
+    small.compact_bytes = 1;
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.closed && !o.s->session(2)->info.closed);
+        CHECK(o.s != nullptr && o.s->session(1)->transcript.size() == 2);
+        CHECK(o.s != nullptr && o.s->next_session() == 3 && o.s->applied("w1") == 1);
+        CHECK_OK(o.s->commit(3, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.closed && o.s->session(1)->transcript.size() == 2 &&
+              o.s->session(1)->transcript[0].text == "hello" && o.s->session(1)->transcript[1].text == "closed");
+        CHECK(o.s != nullptr && !o.s->session(2)->info.closed && !o.s->session(3)->info.closed && o.s->next_session() == 4);
+    }
+}
+
 // ---- lock ----
 
 // The store's lock (Fs::lock, Store::open, Store::inspect; models/store/StoreLock.tla) on MemFs: on the store's
@@ -1806,6 +1871,7 @@ const Group kGroups[] = {
     {"migrate", test_migrate},
     {"dequeue", test_dequeue},
     {"instance", test_instance},
+    {"closed", test_closed},
     {"formats", test_formats},
     {"lock", test_lock},
     {"start_order", test_start_order},

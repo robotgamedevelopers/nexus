@@ -26,6 +26,14 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
+        # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
+        # the pickers, and a repeat steps through the choices. Pure logic.
+        add_executable(nexus_model_effort_keys_tests model_effort_keys_test.cpp)
+        target_compile_options(nexus_model_effort_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_model_effort_keys_tests PRIVATE nexus_view)
+        add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
+        set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
+
         # The links the prompt and the tool lines show, found as the bubbles find them (chat_markdown.h chatLinks).
         add_executable(nexus_chat_links_tests test_chat_links.cpp)
         target_compile_options(nexus_chat_links_tests PRIVATE ${NEXUS_WARNINGS})

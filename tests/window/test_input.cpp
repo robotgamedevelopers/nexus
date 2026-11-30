@@ -4702,6 +4702,45 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(!link.sent.empty() && link.sent.back().text == "/effort high");
+        // Command-M opens the model picker over a draft, which stays; a repeat steps to the next model; Enter applies
+        // it as /model, and the draft comes back. Command-E opens the effort picker; Escape leaves the draft as it was.
+        h.type("keep this");
+        h.key('M', PrAppKeyCode_KeyM, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceKind == "model" && h.active().draft == "keep this");
+        h.key('M', PrAppKeyCode_KeyM, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceValue == "model-b");
+        h.enter();
+        h.frame();
+        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-b");
+        CHECK(h.active().draft == "keep this");
+        h.key('E', PrAppKeyCode_KeyE, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceKind == "effort" && h.active().draft == "keep this");
+        h.key('M', PrAppKeyCode_KeyM, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceKind == "model");
+        h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        h.frame();
+        CHECK(h.view.choiceKind.empty() && h.hides == 0 && h.active().draft == "keep this");
+        h.model.set_draft(h.model.active(), {});
+        // /close asks first, by its draft; Enter on the confirm sends the server a close of the tab's session and an
+        // ensure of its AI, and nothing else.
+        h.type("/close");
+        h.enter();
+        h.frame();
+        CHECK(h.active().draft == "/close confirm" && h.view.problem.find("close this session") != std::string::npos);
+        const auto beforeClose = link.sent.size();
+        h.enter();
+        h.frame();
+        CHECK(link.sent.size() == beforeClose + 2);
+        if (link.sent.size() == beforeClose + 2) {
+            CHECK(link.sent[beforeClose].kind == sync::ActionKind::Close && link.sent[beforeClose].session == 17);
+            CHECK(link.sent[beforeClose + 1].kind == sync::ActionKind::Ensure &&
+                  link.sent[beforeClose + 1].aiName == "f1");
+        }
+        CHECK(h.active().draft.empty());
         CHECK(h.look.prompt.width == 98 && h.view.windowApp.centeredAccounts && h.look.transcriptStyle.glyphPeak == 3);
         link.sent.clear();
         h.type("first held");

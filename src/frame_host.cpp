@@ -1492,6 +1492,15 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             link->send(std::move(action));
         }
     };
+    // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
+    view->closeSession = [this] {
+        const auto actions = sync::closeActions(*model, model->active(), mirror);
+        if (actions.empty()) {
+            view->problem = "This tab shows no session the server can close.";
+            return;
+        }
+        for (auto action : actions) link->send(std::move(action));
+    };
     // The AI tabs, and a session with each, come with the server's state (takeAIs).
     view->notice.clear();
     wire();

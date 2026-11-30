@@ -154,6 +154,9 @@ public:
     // out, its open turn gets the person's stop and its driver is ended; while out, no driver starts for it, a prompt
     // sent is refused with a notice, and what is queued stays queued; put back, what waits goes on.
     void present(sync::SessionId id, bool present) override;
+    // sync::Responder: the session was closed, idle (the hub closes no session a turn runs in or prompts wait in): its
+    // driver is ended quietly, as at a server's stop, and nothing of it is committed from then on (commit drops it).
+    void closed(sync::SessionId id) override;
 
     // The secret dialog (docs/secrets.md): a driver's ask-secret goes to the hub once every slot is served (serve());
     // a malformed one (Hub::askSecret: not names, an account not set up or not linked to its AI, a file its

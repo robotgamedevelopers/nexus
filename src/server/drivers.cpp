@@ -911,6 +911,17 @@ void Drivers::present(sync::SessionId id, bool present) {
     run(id, std::move(out), now, false);
 }
 
+void Drivers::closed(sync::SessionId id) {
+    unresolved_.erase(id);
+    auto it = slots_.find(id);
+    if (it == slots_.end()) {
+        return;
+    }
+    log(id, "the session was closed: its driver is ended");
+    const Millis now = options_.clock();
+    run(id, it->second.sup.shutdown(now), now, false);
+}
+
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
     auto it = slots_.find(id);
     if (id == 0 || it == slots_.end() || !it->second.proc) {
@@ -1014,6 +1025,12 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
 bool Drivers::commit(sync::SessionId id, const Output& out, bool* changed) {
     const std::vector<sync::SessionChange> changes = this->changes(out, slots_.at(id).sup);
     if (changes.empty()) {
+        return true;
+    }
+    if (store_.closed(id)) {
+        // A closed session takes nothing more: what its ending driver reports is dropped, and said in the log.
+        log(id, "the session is closed: " + std::to_string(changes.size()) + " change" +
+            (changes.size() == 1 ? "" : "s") + " from its driver dropped");
         return true;
     }
     std::string why;

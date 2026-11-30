@@ -29,6 +29,12 @@ SessionChange infoChange(SessionInfo info) {
     return c;
 }
 
+SessionChange closeChange() {
+    SessionChange c;
+    c.close = true;
+    return c;
+}
+
 bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std::vector<SessionChange>& changes,
               std::string* why) {
     auto refuse = [&](const std::string& what) {
@@ -49,9 +55,18 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
     if (had == nullptr && !changes.front().info) {
         return refuse("session " + std::to_string(id) + " is not held, and the step does not make it");
     }
+    // A close ends the step, and closes a session the step does not make.
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        if (changes[i].close && (had == nullptr || i + 1 != changes.size())) {
+            return refuse("session " + std::to_string(id) + ": a close is the last change of a step to a session held");
+        }
+    }
     // Every take must find a prompt in the queue at its point of the step.
     std::size_t queued = had == nullptr ? 0 : had->queue.size();
     for (const SessionChange& c : changes) {
+        if (c.close) {
+            continue;
+        }
         if (c.take && queued == 0) {
             return refuse("session " + std::to_string(id) + ": a take from a queue with nothing left in it");
         }
@@ -65,6 +80,9 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
 }
 
 void applyStoredChange(StoredSession& s, const SessionChange& c) {
+    if (c.close) {
+        return;     // the store keeps the session aside as it is (SessionStore::closedIds)
+    }
     if (c.clearTranscript) {
         s.transcript.clear();
         s.busPrompts.clear();
@@ -96,6 +114,14 @@ std::vector<SessionId> MemoryStore::ids() const {
     return out;
 }
 
+std::vector<SessionId> MemoryStore::closedIds() const {
+    std::vector<SessionId> out;
+    for (const auto& [id, s] : closed_) {
+        out.push_back(id);
+    }
+    return out;
+}
+
 bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                          std::uint64_t num, std::string* why) {
     if (changes.empty() && client.empty()) {
@@ -110,6 +136,12 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         }
         return false;
     }
+    if (!changes.empty() && closed(id)) {
+        if (why != nullptr) {
+            *why = "session " + std::to_string(id) + " is closed: it takes no change";
+        }
+        return false;
+    }
     if (!stepFits(id, find(id), next_, changes, why)) {
         return false;
     }
@@ -120,6 +152,10 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
         StoredSession& s = sessions_[id];
         for (const SessionChange& c : changes) {
             applyStoredChange(s, c);
+        }
+        if (changes.back().close) {
+            closed_.emplace(id, std::move(s));
+            sessions_.erase(id);
         }
     }
     if (!client.empty()) {
@@ -240,6 +276,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     if (action.kind == ActionKind::ResolveLimit)
         return resolveLimit(action, why, client);
+    if (action.kind == ActionKind::Close)
+        return closeSession(action, why, client);
     if (action.kind >= ActionKind::AddAccount) {
         return accountAction(action, why, client);
     }
@@ -248,7 +286,9 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     const StoredSession* session = store_.find(action.session);
     if (session == nullptr) {
         // Nothing runs in a session the server does not hold, and no session is made for it: refused, and counted.
-        return counted(action, "no session " + std::to_string(action.session), why, client);
+        return counted(action, store_.closed(action.session) ?
+            "session " + std::to_string(action.session) + " is closed: nothing is " + verb(action.kind) + " in it" :
+            "no session " + std::to_string(action.session), why, client);
     }
     if (isSet(action.kind)) {
         return set(action, why, client);
@@ -310,6 +350,55 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
     if (accounts_)
         info.harness = harnessOf(info.account, info.harness);
     return make(action, info, why, client);
+}
+
+// A close: the session leaves the state and its place under the limit is free; the store keeps it, its transcript with
+// the notice that says it was closed, and never writes it again (models/SessionLife.tla). The server decides against
+// what it holds now: a session the AI works in, or with prompts waiting, is not closed, and says why.
+bool Hub::closeSession(const Action& action, std::string* why, const std::string& client) {
+    const SessionId id = action.session;
+    if (!action.text.empty())
+        return counted(action, "a close carries no text", why, client);
+    if (store_.closed(id))
+        return counted(action, "session " + std::to_string(id) + " is closed already", why, client);
+    const StoredSession* session = store_.find(id);
+    if (session == nullptr)
+        return counted(action, "no session " + std::to_string(id) + " to close", why, client);
+    if (isPrimary(id) || session->info.aiName == kPrimaryChat)
+        return counted(action, "The primary conversation cannot be closed.", why, client);
+    const auto activity = activity_.find(id);
+    const bool working = activity != activity_.end() &&
+        (activity->second.first == Activity::Busy || activity->second.first == Activity::Working);
+    const auto& driver = session->driver;
+    if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
+            driver.modelLimitPending || !session->queue.empty()) {
+        const std::string refused = "This session was not closed: " + session->info.aiName +
+            " is working in it, or prompts are waiting in it. Stop it (Command-Escape), let it finish, and close it "
+            "again.";
+        std::string failed;
+        if (!store_.commit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
+            if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
+            return false;
+        }
+        refresh(id);
+        if (why != nullptr) *why = refused;
+        return false;
+    }
+    std::string failed;
+    if (!store_.commit(id, {{entry(EntryKind::Notice, "Session " + std::to_string(id) + " was closed. Its "
+            "transcript is kept on the server; its place is free for a new session."), {}}, closeChange()},
+            client, action.num, &failed)) {
+        if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
+        return false;
+    }
+    open_.erase(id);
+    activity_.erase(id);
+    busHistory_.erase(id);
+    askTimes_.erase(id);
+    for (auto& [account, sessions] : switchOnSignIn_) sessions.erase(id);
+    refresh(id);
+    if (responder_ != nullptr) responder_->closed(id);
+    return true;
 }
 
 bool Hub::ignoreBus(const std::string& recipient, const std::string& id, std::string* why, const std::string& source) {
@@ -2502,7 +2591,8 @@ bool Hub::setBusSenders(const std::map<std::string, std::set<std::string>>& name
 // The session's new tail, in place of its old one; every other session is shared with the state before.
 void Hub::refresh(SessionId id) {
     const StoredSession* stored = store_.find(id);
-    if (stored->info.aiName == kPrimaryChat && !isPrimary(id)) {
+    if (stored == nullptr || (stored->info.aiName == kPrimaryChat && !isPrimary(id))) {
+        // A closed session, or a primary conversation no longer the primary: no window receives it.
         if (!state_.find(id)) return;
         auto sessions = state_.sessions();
         std::erase_if(sessions, [id](const SessionRef& s) { return s->id == id; });
