@@ -1,5 +1,6 @@
 // The way out of the sandbox for the AI's commands: a proxy the driver runs, which Claude's sandbox uses in place of
-// its own (sandbox.network.httpProxyPort and socksProxyPort, wall.ts). It connects anywhere but to this machine's own addresses
+// its own (sandbox.network.httpProxyPort and socksProxyPort, wall.ts). It connects anywhere but to link-local addresses
+// (a cloud machine's metadata service, isMetadata) and this machine's own addresses
 // (best effort: another machine that can reach this one is reachable too; docs/secrets.md, what stays open).
 //
 // Why: the sandbox lets a command's connections leave only through the proxy, so the proxy decides what a command can
@@ -107,6 +108,25 @@ export function reachedThisMachine(local: string | undefined, remote: string | u
     return canonical(local) === canonical(remote);
 }
 
+/**
+ * Whether `address` is link-local or a cloud machine's metadata service, where a rented machine hands out its
+ * credentials: 169.254/16 and fe80::/10, AWS's IPv6 metadata address and Alibaba's. Never connected to.
+ */
+export function isMetadata(address: string): boolean {
+    const a = canonical(address);
+    if (isIP(a) === 4) {
+        return a.startsWith('169.254.') || a === '100.100.100.200';
+    }
+    if (isIP(a) === 6) {
+        const g = groups(a);
+        return g !== undefined && (((g[0] ?? 0) & 0xffc0) === 0xfe80 || a === canonical('fd00:ec2::254'));
+    }
+    return false;
+}
+
+/** Why a refusal names a place the ruleset never allows (SOCKS answers it 2, "not allowed by the ruleset"). */
+const kNotAllowed = /this machine|metadata/;
+
 export type Resolve = (host: string) => Promise<string[]>;
 
 const realResolve: Resolve = async (host) => {
@@ -132,6 +152,9 @@ export async function decide(host: string, resolve: Resolve = realResolve, own: 
     }
     if (addresses.some((a) => isThisMachine(a, mine))) {
         return { refused: `${host} is this machine: the AI's commands may reach other machines, never this one` };
+    }
+    if (addresses.some(isMetadata)) {
+        return { refused: `${host} is link-local, where a cloud machine serves its metadata and credentials: never reached` };
     }
     return { address: addresses[0] ?? '' };
 }
@@ -242,12 +265,18 @@ export const kHandshakeMs = 10_000;
 /** The part of a socket the proxy uses: a seam, so that the unit tests drive it with a stream and no socket. */
 export type Client = Pick<Socket, 'on' | 'off' | 'once' | 'pause' | 'resume' | 'write' | 'end' | 'destroy' | 'pipe'>;
 
+/** Opens a connection to a checked address: a seam, so that the unit tests connect to a stream. */
+export type Connect = (address: string, port: number) => Socket;
+
+const realConnect: Connect = (address, port) => createConnection({ host: address, port });
+
 /** The proxy, listening on 127.0.0.1; `port()` once listening. */
 export class Egress {
     private readonly server: Server;
 
     constructor(private readonly resolve: Resolve = realResolve, private readonly own: () => readonly string[] = ownAddresses,
-        private readonly after: After = realAfter, private readonly handshakeMs = kHandshakeMs) {
+        private readonly after: After = realAfter, private readonly handshakeMs = kHandshakeMs,
+        private readonly connect: Connect = realConnect) {
         this.server = createServer((socket) => { this.accept(socket); });
     }
 
@@ -277,7 +306,15 @@ export class Egress {
     accept(client: Client): void {
         client.on('error', () => { client.destroy(); });
         const cancel = this.after(this.handshakeMs, () => { client.destroy(); });
-        client.on('close', cancel);
+        let closed = false;
+        client.on('close', () => { closed = true; cancel(); });
+        // The client went away while its connection was being opened: the connection is closed too, never left open.
+        const keep = (s: Socket): boolean => {
+            if (closed) {
+                s.destroy();
+            }
+            return !closed;
+        };
         let buf = Buffer.alloc(0);
         let waiting: (() => void) | undefined;
         let ended = false;
@@ -324,9 +361,9 @@ export class Egress {
                 }
             }
             if (buf[0] === 5) {
-                await this.socks(client, more, take, handOver, () => buf);
+                await this.socks(client, more, take, handOver, () => buf, keep);
             } else {
-                await this.http(client, more, handOver, () => buf);
+                await this.http(client, more, handOver, () => buf, keep);
             }
         })();
     }
@@ -340,7 +377,7 @@ export class Egress {
             return d.refused;
         }
         return await new Promise<Socket | string>((done) => {
-            const s = createConnection({ host: d.address, port });
+            const s = this.connect(d.address, port);
             s.once('connect', () => {
                 if (reachedThisMachine(s.localAddress, s.remoteAddress)) {
                     s.destroy();
@@ -368,7 +405,7 @@ export class Egress {
 
     // SOCKS5 (RFC 1928): no authentication, CONNECT only.
     private async socks(client: Client, more: () => Promise<boolean>, take: (n: number) => Buffer, handOver: () => Buffer,
-        now: () => Buffer): Promise<void> {
+        now: () => Buffer, keep: (s: Socket) => boolean): Promise<void> {
         for (let g = socksGreeting(now()); 'need' in g; g = socksGreeting(now())) {
             if (!await more()) {
                 client.destroy();
@@ -395,7 +432,10 @@ export class Egress {
         const rest = handOver();
         const target = await this.open(r.host, r.port);
         if (typeof target === 'string') {
-            reply(target.includes('this machine') ? 2 : 5);    // not allowed by the ruleset; refused
+            reply(kNotAllowed.test(target) ? 2 : 5);    // not allowed by the ruleset; refused
+            return;
+        }
+        if (!keep(target)) {
             return;
         }
         client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
@@ -403,7 +443,8 @@ export class Egress {
     }
 
     // HTTP: CONNECT host:port, or one request with an absolute http URL.
-    private async http(client: Client, more: () => Promise<boolean>, handOver: () => Buffer, now: () => Buffer): Promise<void> {
+    private async http(client: Client, more: () => Promise<boolean>, handOver: () => Buffer, now: () => Buffer,
+        keep: (s: Socket) => boolean): Promise<void> {
         let r = httpRequest(now());
         while ('need' in r) {
             if (!await more()) {
@@ -429,6 +470,9 @@ export class Egress {
         const s = await this.open(to.host, to.port);
         if (typeof s === 'string') {
             refuse(s);
+            return;
+        }
+        if (!keep(s)) {
             return;
         }
         if ('connect' in r) {

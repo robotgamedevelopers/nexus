@@ -38,6 +38,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, type Account } from './account.js';
+import { decide, type Resolve } from './egress.js';
 import { kSandboxBinVariable } from './tools.js';
 
 /**
@@ -780,10 +781,10 @@ export function toolRefusal(tool: string, input: Record<string, unknown>, wall: 
 
 /** The PreToolUse hook: every tool, every call, refused with the reason when toolRefusal says so. */
 export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = realFs,
-    limit?: Pick<Limit, 'roots' | 'reads'>): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+    limit?: Pick<Limit, 'roots' | 'reads'>, resolveHost?: Resolve): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     return {
         PreToolUse: [{
-            hooks: [(input) => {
+            hooks: [async (input) => {
                 if (input.hook_event_name !== 'PreToolUse') {
                     return Promise.resolve({});
                 }
@@ -796,13 +797,31 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
                     // A call the hook cannot judge is refused, never let through.
                     why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
                 }
-                if (why === undefined) {
-                    return Promise.resolve({});
+                // A fetch tool runs in Claude's own process, outside the sandbox and its proxy: the host it would reach
+                // is judged as the proxy judges a command's (egress.ts decide), so it never reaches this machine or a
+                // cloud machine's metadata service.
+                const url = toolInput['url'];
+                if (why === undefined && /fetch/i.test(input.tool_name) && typeof url === 'string') {
+                    let host: string | undefined;
+                    try {
+                        host = new URL(url).hostname;
+                    } catch {
+                        why = `${input.tool_name} could not read the URL ${url}`;
+                    }
+                    if (host !== undefined) {
+                        const d = await decide(host, resolveHost);
+                        if ('refused' in d) {
+                            why = `${input.tool_name}: ${d.refused}`;
+                        }
+                    }
                 }
-                return Promise.resolve({
+                if (why === undefined) {
+                    return {};
+                }
+                return {
                     hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const,
                         permissionDecisionReason: why },
-                });
+                };
             }],
         }],
     };
