@@ -277,8 +277,10 @@ class Turn:
         self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
 
     def renew(self, prompt, number, wake):
-        """The next Nexus turn on the host this one kept."""
+        """The next Nexus turn on the host this one kept, at the effort the server last set: Codex and Muse take it with
+        each turn."""
         self.prompt, self.number, self.wake = prompt, number, wake
+        self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
         self.steers = []
         self.target = None

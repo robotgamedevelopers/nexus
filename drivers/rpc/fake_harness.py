@@ -246,6 +246,9 @@ for line in sys.stdin:
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
+        if mode in {"codex", "muse"} and m == "turn/start":
+            with open(home / "turn-efforts.jsonl", "a") as f:
+                f.write(json.dumps(p.get("effort", p.get("reasoningEffort"))) + "\n")
         if mode == "antigravity":
             record({"prompt": model, "effort": effort})
         scenario = home / "prompt-errors.json"
