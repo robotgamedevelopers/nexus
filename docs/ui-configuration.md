@@ -177,7 +177,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
-| `scanner_decay_seconds` | `0.7` |
+| `scanner_decay_seconds` | `0.35` |
 | `account_chevron_scale` | `0.7` |
 | `account_anchor_extra_height` | `4` |
 | `dialog_margin` | `60` |
