@@ -426,6 +426,9 @@ class Turn:
         if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
             raise Failure("The harness returned an invalid session ID.")
         self.args.resume = sid
+        if getattr(self, "room", None):
+            from .project_tools import keep_room
+            keep_room(self.room, sid)
         emit("session", id=sid)
         return sid
 
@@ -547,7 +550,8 @@ class Turn:
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
-                    git_grant=grant if project else None, broker=broker))
+                    git_grant=grant if project else None, broker=broker, resume=self.args.resume))
+                self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket

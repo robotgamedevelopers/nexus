@@ -1,6 +1,7 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
 import asyncio
 from contextlib import asynccontextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -440,8 +441,37 @@ def progress_to(writer, params):
     return progress
 
 
+def _room_link(base, sid):
+    return base / ("session-" + hashlib.sha256(sid.encode()).hexdigest()[:32])
+
+
+def resumed_room(base, resume):
+    """The room the conversation `resume` began in (keep_room), when it is still there."""
+    if not resume:
+        return None
+    try:
+        room = _room_link(base, resume).resolve(strict=True)
+    except OSError:
+        return None
+    return room if room.parent == base.resolve() and room.is_dir() else None
+
+
+def keep_room(room, sid):
+    """Names `room` for its conversation `sid`, so that every later turn of it, in this driver or a later one, runs in
+    the same room: Antigravity resumes a conversation in the room it began in, and finds its agents (the sub-agent
+    type among them) only there."""
+    link = _room_link(room.parent, sid)
+    try:
+        if os.readlink(link) == room.name:
+            return
+        os.unlink(link)
+    except FileNotFoundError:
+        pass
+    os.symlink(room.name, link)
+
+
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None):
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
@@ -458,16 +488,17 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="nxm-") as ipc, tempfile.TemporaryDirectory(
-        dir=room_base, prefix="project-") as room_name, tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
+    # A conversation's room is kept for its life, and its configuration written again at each turn's start.
+    room = resumed_room(room_base, resume) or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="nxm-") as ipc, \
+            tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
         # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
         if setup and not admin:
             view = Path(view).resolve()
             if await asyncio.to_thread(ssh_view, view) is not None:
                 setup = {**setup, "path": f"{view}/bin:{setup['path']}", "reads": [*setup["reads"], view]}
-        room = Path(room_name)
-        socket = Path(ipc).resolve() / "mcp"
+        socket =Path(ipc).resolve() / "mcp"
         clients = set()
 
         async def serve(reader, writer):
@@ -544,11 +575,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
 
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:
-            config = room / ".agents"
-            config.mkdir(mode=0o700)
-            write_project_agents(config)
             spec = {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
-            (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"nexus_project": spec}}))
+            write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}))
             try:
                 yield room, socket
             finally:
