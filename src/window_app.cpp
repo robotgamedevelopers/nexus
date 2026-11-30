@@ -4,7 +4,10 @@
 #include <cmath>
 #include <charconv>
 #include <cstdio>
+#include <chrono>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string_view>
 
@@ -882,6 +885,46 @@ bool uiChord(std::string_view name, PrAppKey& key, PrAppModifierFlags& modifiers
     return !name.empty() && chord(name, key, modifiers);
 }
 
+namespace {
+
+struct StockClient {
+    std::once_flag started;
+    std::future<std::unique_ptr<policy::Host>> making;
+    std::unique_ptr<policy::Host> host;
+};
+
+// Never destroyed: a policy host closed during the process's exit panics in Rust's cleanup and aborts the process.
+StockClient& stockState() {
+    static StockClient* stock = new StockClient;
+    return *stock;
+}
+
+} // namespace
+
+void prepareStockClient() {
+    auto& stock = stockState();
+    std::call_once(stock.started, [&stock] {
+        stock.making = std::async(std::launch::async, [] {
+            auto host = std::make_unique<policy::Host>("client");
+            // A host compiles its rules on its first decision (policy/native load): made here, off the frame. The answer
+            // to an empty context is not wanted.
+            std::string why;
+            (void)host->decide({}, "app.window", "{}", why);
+            return host;
+        });
+    });
+}
+
+policy::Host* stockClient() {
+    auto& stock = stockState();
+    prepareStockClient();
+    if (!stock.host) {
+        if (stock.making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
+        stock.host = stock.making.get();
+    }
+    return stock.host.get();
+}
+
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
     bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui) {
     std::string escapedGroup;
@@ -895,6 +938,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"}";
     context.pop_back();
     context += ",\"ui\":" + ui + "}";
+    prepareStockClient();   // the fallback below, made off the frame from the first update on
     const bool sameContext = context == lastContext_ && account == signInAccount && offer == limitOffer;
     const auto generation = host.refresh();
     if (sameContext && generation == generation_) return;
@@ -982,8 +1026,14 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         layout.clear();
         mayClose.reset();
         caption.clear();
-        policy::Host stock("client");
-        const auto fallback = stock.decide({}, "app.window", context, why);
+        // The packaged rules, made once off the frame (stockClient). Still being made (the first moments of a launch):
+        // what shows stays, and the next update asks again.
+        policy::Host* stock = stockClient();
+        if (stock == nullptr) {
+            lastContext_.clear();
+            return;
+        }
+        const auto fallback = stock->decide({}, "app.window", context, why);
         if (!readWindow(fallback, tab, promptOpen, card, transcript, keys, parts, registrations, layout, mayClose, caption, autoLabel, heading, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why)) {
             keys.clear();
             parts.clear();
