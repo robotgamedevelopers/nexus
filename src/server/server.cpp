@@ -822,9 +822,13 @@ void Server::swapNow() {
 }
 
 int Server::refuseSwap(const std::string& why) {
-    // What this image made close-on-exec of the record goes back as the image before handed it.
-    std::string ignored;
-    if (adopting_) closeOnExec(adopting_->descriptors(), false, &ignored);
+    // What this image made close-on-exec of the record goes back as the image before handed it. A descriptor that will
+    // not is said: the build gone back to refuses the record for it, and ends.
+    std::string clearWhy;
+    if (adopting_ && !closeOnExec(adopting_->descriptors(), false, &clearWhy)) {
+        std::fprintf(stderr, "nexus-server: the swap record's descriptors could not all be handed back: %s\n",
+            clearWhy.c_str());
+    }
     return goBackFromSwap(paths_, why);
 }
 
@@ -2072,6 +2076,9 @@ int Server::run() {
             adopting_->from.empty() ? "no placed build" : adopting_->from.c_str(), drivers, drivers == 1 ? "" : "s",
             adopting_->services.size(), adopting_->services.size() == 1 ? "" : "s");
         ::close(paths_.swap);
+        // The store holds the lock on a copy of the descriptor handed across the exec (Fs::adopt_lock); the one handed,
+        // kept until now so a refusal could hand the lock back, goes.
+        ::close(adopting_->storeLock);
         adopting_.reset();
         adoptingText_.clear();
         if (paths_.swapBack) {

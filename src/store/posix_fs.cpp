@@ -408,7 +408,13 @@ public:
         if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
             return os_error("fcntl F_SETFD", dir);
         }
-        out = std::make_unique<PosixLock>(fd, roots_, dir);
+        // The hold is a copy: the descriptor handed across the exec stays the caller's, open and locking, so a store
+        // that fails after this (its journal, its replay) closes only the copy, and the lock can still be handed back.
+        const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) {
+            return os_error("fcntl F_DUPFD_CLOEXEC", dir);
+        }
+        out = std::make_unique<PosixLock>(copy, roots_, dir);
         return Status::ok();
     }
 

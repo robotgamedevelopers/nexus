@@ -94,7 +94,9 @@ public:
     // The swap (docs/builds.md, "The swap"): the exclusive lock on `dir` taken back from `fd`, a descriptor of `dir`
     // this process was handed across an exec with the lock held on it. Never waits and makes nothing: Failed, saying
     // why, when `fd` is not open, not a directory, not `dir`, or holds no lock that is this process's alone (another
-    // holds `dir`). Taken, `fd` is close-on-exec again, and is the hold's.
+    // holds `dir`). Taken, the hold is on a close-on-exec copy of `fd` (the same open file description, so the same
+    // lock); `fd` itself stays its owner's, open and holding the lock whatever becomes of the hold, so a process that
+    // cannot go on with the store (an image swapped to that cannot replay it) can still hand the lock back.
     virtual Status adopt_lock(const std::string& dir, int fd, std::unique_ptr<FileLock>& out) {
         (void)fd;
         out.reset();
