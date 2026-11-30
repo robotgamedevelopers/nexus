@@ -588,6 +588,13 @@ When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
 
+An empty Enter (the prompt empty or whitespace, nothing held to release) while the AI works with prompts queued stops
+what it is doing and reads the queue. The stock prompt handler returns the client-only operation `take_queue` when its
+`prompt_key` state has `busy`, `queued` above zero and `held` false; the window sends the server a `TakeQueue` action
+naming the session. The server asks its own policy (`take_queue`, in the events table above), stops the open turn as
+Command-Escape does, and when that turn ends sends every queued prompt, in order, as the next turn's one prompt, joined
+by a blank line. Idle, or with nothing queued, the empty Enter releases held messages as before.
+
 `/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
 `draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the
 client-only operation `close_session`, and the window sends the server a `Close` action naming the session, then an

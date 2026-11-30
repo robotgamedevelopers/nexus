@@ -3139,8 +3139,9 @@ struct Builder {
         policy::MessagePlan plan;
         std::string why;
         const std::string aiName(tab.displayName());
-        const policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
+        policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
             view.cursor && (view.cursor(tab.id) == CursorState::Busy || view.cursor(tab.id) == CursorState::Working), {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
+        state.held = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {
             view.problem = uiFormat(look.words.prompt_failure, {{"reason", why.empty() ? look.words.prompt_limit : why}});
@@ -3206,6 +3207,17 @@ struct Builder {
                 view.stop();
             } else {
                 view.problem = "Select an AI conversation to stop its current turn.";
+            }
+            return;
+        }
+        if (plan.delivery == policy::Delivery::TakeQueue) {
+            // An empty Enter while the AI works with prompts queued: the server stops the turn and opens the next with
+            // every queued prompt (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue
+            // is gone by then.
+            if (model.tab(active).kind == TabKind::AI && view.takeQueue) {
+                model.set_draft(active, {});
+                view.takeQueue();
+                view.problem.clear();
             }
             return;
         }

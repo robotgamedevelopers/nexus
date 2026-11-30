@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <string>
 
+#include "policy/application.h"
+
 namespace {
 int failures = 0;
 
@@ -31,10 +33,31 @@ int main() {
     CHECK(why.empty() && join.empty());
     CHECK(!nexus::policy::takeQueue(server, {}, false, 0, join, why));
     CHECK(why.empty());
+    // The client's prompt_key (policy/rules/client/window.star): an empty Enter, working, with prompts queued and
+    // nothing held, is the take; otherwise it is what it was (release, hold).
+    nexus::policy::Host client("client");
+    const auto plan = [&](const char* key, const std::string& text, std::size_t queued, bool busy, bool held) {
+        const std::string ai = "rowan", model = "m";
+        nexus::policy::MessageState state{text, ai, model, queued, busy};
+        state.held = held;
+        nexus::policy::MessagePlan out;
+        std::string failed;
+        CHECK(nexus::policy::messagePlan(client, {}, true, key, state, out, failed));
+        CHECK(failed.empty());
+        return out.delivery;
+    };
+    using nexus::policy::Delivery;
+    CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue);
+    CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue);
+    CHECK(plan("Enter", "", 0, true, false) == Delivery::Release);
+    CHECK(plan("Enter", "", 2, false, false) == Delivery::Release);
+    CHECK(plan("Enter", "", 2, true, true) == Delivery::Release);
+    CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold);
+    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("take queue: the shipped server policy takes the queue only with a turn open and prompts queued\n");
+    std::printf("take queue: the shipped policies take the queue only on an empty Enter with a turn open and prompts queued\n");
     return 0;
 }
