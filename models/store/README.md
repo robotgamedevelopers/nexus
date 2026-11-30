@@ -64,7 +64,7 @@ Each config in `witnesses/` sets `Bug` to one broken variant on a small instance
 | `JCompactNoSync` | compaction starts with records not yet synced | `NotBroken` | two appends, snapshot of both, crash loses the log's records, recover finds the log behind the snapshot |
 | `JNoSkip` | records the snapshot stands for are replayed again | `RecoveredWritten` | append, sync, a snapshot of record 1, rename, crash, recover returns record 1 twice (from the snapshot and from the log) |
 | `JTruncOffByOne` | the cut leaves one unit of the torn tail | `CutExact` | crash tears a record, recover, truncate one past the cut |
-| `JSnapTooLong` | a snapshot whose payload its length cannot hold is written with the length cut short (`SnapCap`, 2^32 - 1 in the code) | `NotBroken` | append, sync, a snapshot of two payload units under a length that holds one, synced, renamed, the log replaced; crash, recover finds the snapshot damaged |
+| `JSnapTooLong` | a snapshot whose payload its length cannot hold is written with the length cut short (`SnapCap`, 2^32 - 1 in the code) | `NotBroken` | a snapshot of two payload units under a length that holds one, synced, renamed; crash keeps the rename, recover finds the snapshot damaged (on main, a 4 GiB + 16 byte snapshot on a real disk: compact Ok, the next open "the snapshot is damaged") |
 
 ## The binding: code traces checked against the spec
 
