@@ -40,6 +40,39 @@ bool has(const std::vector<std::string>& names, const char* name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
+// The whole records in the log from byte `from` on whose number is past `last` (and within the log's length of it, so
+// that random bytes are not checksummed at every offset): how many, and the highest number. Every offset is tried, as
+// the damage may have hit a header.
+void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::uint64_t& whole, std::uint64_t& upto) {
+    whole = upto = 0;
+    for (std::uint64_t at = from; log.size() - at >= Journal::kRecordHeader; ++at) {
+        const std::uint8_t* p = log.data() + at;
+        const std::uint32_t n = get_u32(p);
+        if (n == 0 || n > log.size() - at - Journal::kRecordHeader)
+            continue;
+        const std::uint64_t seq = get_u64(p + 8);
+        if (seq <= last || seq - last > log.size())
+            continue;
+        std::uint32_t crc = crc32c(std::span<const std::uint8_t>(p, 4));
+        crc = crc32c(std::span<const std::uint8_t>(p + 8, 8 + std::size_t(n)), crc);
+        if (crc != get_u32(p + 4))
+            continue;
+        ++whole;
+        upto = std::max(upto, seq);
+        at += Journal::kRecordHeader + n - 1;
+    }
+}
+
+// A side file's name no file in the directory has: log.cut.<last>, then .1, .2, ... (one a crash left half written
+// keeps its name, and is not written over).
+std::string aside_name(const std::vector<std::string>& names, std::uint64_t last) {
+    const std::string base = "log.cut." + std::to_string(last);
+    std::string name = base;
+    for (int i = 1; std::find(names.begin(), names.end(), name) != names.end(); ++i)
+        name = base + "." + std::to_string(i);
+    return name;
+}
+
 } // namespace
 
 Journal::Journal(Fs& fs, std::string dir, Fault fault, Observer* observer)
@@ -174,6 +207,29 @@ Status Journal::open(Recovery& out) {
     last_ = last;
     durable_ = last_;
     out.cut_bytes = log.size() - cut;
+
+    // KeepAside: a whole record past the cut means the cut is not only a torn tail. It is damage inside what was
+    // written (a bad sector or a badly restored log under synced records, or a crash that tore a batch in its middle),
+    // and the checksum cannot tell which. The cut bytes are kept in a side file, synced and durably named, before the
+    // log is cut, and the open says so (Recovery::aside).
+    if (cut < log.size() && fault_ != Fault::NoTruncate) {
+        std::uint64_t whole = 0, upto = 0;
+        whole_after(log, cut, last, whole, upto);
+        if (whole > 0 && fault_ != Fault::NoKeepAside) {
+            const std::string name = aside_name(names, last);
+            const std::string at = dir_ + "/" + name;
+            if (!(s = fs_.write_new(at, std::span<const std::uint8_t>(log.data() + cut, log.size() - cut))).is_ok() ||
+                !(s = fs_.sync_dir(dir_)).is_ok())
+                return fail(Status::failed(
+                    "journal " + dir_ + ": the log is damaged at byte " + std::to_string(cut) + ", with " +
+                    std::to_string(whole) + " whole record" + (whole == 1 ? "" : "s") + " after it (to record " +
+                    std::to_string(upto) + "); they could not be kept aside in " + at + " (" + s.message() +
+                    "), so the log was left as it is; free the disk, then start the server again"));
+            out.aside = name;
+            out.aside_records = whole;
+            out.aside_last = upto;
+        }
+    }
 
     // Truncate, then sync it: the next record starts at a clean end. Synced with no cut too: what was read may be bytes
     // a process wrote and never synced (it ended first), which are trusted only once they are durable.

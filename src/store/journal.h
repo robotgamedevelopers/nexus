@@ -30,6 +30,9 @@ namespace nexus::store {
 // the next record starts at a clean end and nothing it read is trusted before it is durable (a process that ended
 // between a write and its flush leaves bytes readable that no sync has made durable). Records the snapshot covers are
 // skipped; the first record after the snapshot must be seq + 1 (a gap is a disk fault: Failed).
+// When a whole record lies past the cut, the cut is not only a torn tail but damage inside the log (or a batch torn in
+// its middle), which the checksum cannot tell apart: before it cuts, open keeps the cut bytes in a side file,
+// log.cut.<last record kept>, synced and durably named, and says so (Recovery::aside). Nothing whole is cut unkept.
 //
 // Durability: append() keeps the record in memory and writes nothing; sync() writes every record appended since the
 // last sync to the log in one write, then syncs it, so that a batch of records costs one write and one flush. A
@@ -68,7 +71,8 @@ public:
     //               never synced are taken as durable
     //   NoFailCut   a failed write or flush leaves the batch in the log (main before the cut): a process started
     //               next reads it from the page cache as records, though it never reached the disk
-    enum class Fault { None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut };
+    //   NoKeepAside open cuts whole records past a damaged one without keeping them aside (as it did before)
+    enum class Fault { None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside };
 
     // Told what open() found, before it truncates: the last record number (k), the snapshot's (s) and the bytes of
     // the log kept (cut). For the trace walk.
@@ -83,6 +87,12 @@ public:
         Bytes snapshot;                 // empty when there is none
         std::vector<Bytes> records;     // the records after the snapshot, seq snapshot_seq + 1 onward
         std::uint64_t cut_bytes = 0;    // the torn tail removed from the log
+        // Whole records past the cut (damage inside the log, not only a torn tail): the side file in the journal's
+        // directory the cut bytes were kept in before the cut, how many whole records it holds, and the highest
+        // number. Empty and 0 when the cut held none.
+        std::string aside;
+        std::uint64_t aside_records = 0;
+        std::uint64_t aside_last = 0;
     };
 
     Journal(Fs& fs, std::string dir, Fault fault = Fault::None, Observer* observer = nullptr);

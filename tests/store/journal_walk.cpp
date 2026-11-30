@@ -3,7 +3,7 @@
 // models/store/Journal.tla.
 //
 //   journal_walk <seed> <steps> [--fault accept-torn | cut-too-far | no-truncate | no-sync | no-open-sync |
-//                                no-fail-cut] <out.tla>
+//                                no-fail-cut | no-keep-aside] <out.tla>
 //
 // The walk is a pure function of its arguments: its random numbers come from the seed (splitmix64), never from the
 // clock or the OS. Each step appends a record (1 to 8 bytes of payload), syncs and acknowledges what is durable,
@@ -43,6 +43,10 @@ using nexus::store::Rng;
 using nexus::store::Status;
 
 const char* kDir = "j";
+
+bool journal_name(const std::string& n) {
+    return n == "log" || n == "snapshot" || n == "snapshot.tmp" || n == "log.new";
+}
 const std::uint64_t kTooBig = 1000000000;
 
 struct Step {
@@ -64,8 +68,12 @@ struct Walk {
     std::set<std::uint64_t> rec_lens;
     std::set<std::uint64_t> snap_lens;
 
+    // The journal's own files: a side file (log.cut.*) is outside the spec's names, and its size is not matched.
     void push(Step st) {
-        st.sizes = mem.sizes(kDir);
+        for (const auto& [name, size] : mem.sizes(kDir)) {
+            if (journal_name(name))
+                st.sizes[name] = size;
+        }
         st.acked = acked;
         steps.push_back(std::move(st));
     }
@@ -134,8 +142,11 @@ public:
     Status sync_dir(const std::string& d) override { return note(w_.mem.sync_dir(d), "syncdir", d + "/.", 0); }
     Status rename(const std::string& f, const std::string& t) override { return note(w_.mem.rename(f, t), "rename", f, 0); }
     Status remove(const std::string& p) override { return note(w_.mem.remove(p), "remove", p, 0); }
-    // Not the journal's: the store never writes a file this way.
-    Status write_new(const std::string& p, std::span<const std::uint8_t> d) override { return w_.mem.write_new(p, d); }
+    // The side file open keeps the cut bytes in before it cuts (KeepAside): one step, as Fs::write_new makes it whole
+    // (create, write, sync) under a name outside the spec's.
+    Status write_new(const std::string& p, std::span<const std::uint8_t> d) override {
+        return note(w_.mem.write_new(p, d), "aside", p, d.size());
+    }
     Status private_dir(const std::string& d) override { return w_.mem.private_dir(d); }
 
 private:
@@ -219,10 +230,16 @@ void crash(Walk& w, Rng& rng) {
     MemFs::CrashPlan plan = w.mem.plan(rng);
     Step st;
     st.op = "crash";
-    st.keep = plan.dir_keep[kDir];
+    // The pending directory changes the spec has: those on its own names (a side file's create is not one).
+    const std::vector<MemFs::DirOp>& ops = w.mem.pending(kDir);
+    const std::vector<bool>& keep = plan.dir_keep[kDir];
+    for (std::size_t i = 0; i < keep.size() && i < ops.size(); ++i) {
+        if (journal_name(ops[i].from) || journal_name(ops[i].to))
+            st.keep.push_back(keep[i]);
+    }
     std::string prefix = std::string(kDir) + "/";
     for (const auto& [path, fate] : plan.files) {
-        if (path.compare(0, prefix.size(), prefix) == 0)
+        if (path.compare(0, prefix.size(), prefix) == 0 && journal_name(path.substr(prefix.size())))
             st.fates[path.substr(prefix.size())] = fate;
     }
     w.mem.crash(plan);
@@ -321,7 +338,7 @@ std::string fmt_step(const Step& st) {
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 6) {
         std::fprintf(stderr, "usage: journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync|"
-                             "no-open-sync|no-fail-cut] "
+                             "no-open-sync|no-fail-cut|no-keep-aside] "
                              "<out.tla>\n");
         return 2;
     }
@@ -346,6 +363,8 @@ int main(int argc, char** argv) {
             fault = Journal::Fault::NoOpenSync;
         else if (f == "no-fail-cut")
             fault = Journal::Fault::NoFailCut;
+        else if (f == "no-keep-aside")
+            fault = Journal::Fault::NoKeepAside;
         else {
             std::fprintf(stderr, "journal_walk: unknown fault %s\n", f.c_str());
             return 2;
@@ -372,7 +391,7 @@ int main(int argc, char** argv) {
     // A faulty journal can leave a disk its own open refuses (a gap, a log behind its snapshot): the walk stops there
     // and the trace so far, which holds the faulty step, goes to TLC.
     bool stopped = false;
-    std::uint64_t crashes = 0, exits = 0, syncfails = 0, compactions = 0, torn = 0, longest = 0;
+    std::uint64_t crashes = 0, exits = 0, syncfails = 0, asides = 0, compactions = 0, torn = 0, longest = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
         std::uint64_t r = rng.below(100);
         bool armed = false;
@@ -448,6 +467,8 @@ int main(int argc, char** argv) {
             ++torn;
         if (st.op == "syncfail")
             ++syncfails;
+        if (st.op == "aside")
+            ++asides;
     }
 
     std::ofstream out(out_path);
@@ -467,10 +488,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("journal_walk: %zu trace steps, %llu crashes, %llu exits, %llu failed syncs, %llu torn tails cut, "
-                "%llu compactions, last record %llu, "
+                "%llu kept aside, %llu compactions, last record %llu, "
                 "longest log %llu bytes%s\n",
                 w.steps.size(), (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
-                (unsigned long long)torn,
+                (unsigned long long)torn, (unsigned long long)asides,
                 (unsigned long long)compactions, (unsigned long long)j.last_seq(), (unsigned long long)longest,
                 stopped ? "; stopped where the faulty journal refused its own disk" : "");
     return 0;

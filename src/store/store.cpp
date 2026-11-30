@@ -353,6 +353,9 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
         report->fresh = s->journal_.last_seq() == 0;
         report->records = rec.records.size();
         report->cut_bytes = rec.cut_bytes;
+        report->aside = rec.aside;
+        report->aside_records = rec.aside_records;
+        report->aside_last = rec.aside_last;
         report->migrated = s->migrated_;
         report->skipped = s->skipped_;
     }
