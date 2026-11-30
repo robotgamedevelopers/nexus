@@ -285,7 +285,8 @@ Send(n) ==
 
 \* A send with the harness's own turn held (woke): that turn runs as this one's. The server's send names the wake
 \* (w) when it opened for it: the held turn is all of it; otherwise the send crossed the wake, and its prompt goes in
-\* once the held turn ends (OwnEnd). Its settings wait as any turn's, for its prompt or its done.
+\* once the held turn ends (OwnEnd), with the settings received before it. A wake's turn applies none: they wait,
+\* as they were, for the next send.
 SendOwn(n, w) ==
     /\ phase # "ended"
     /\ open = 0
@@ -296,8 +297,8 @@ SendOwn(n, w) ==
     /\ stage' = "taken"
     /\ own' = IF w THEN "none" ELSE "first"
     /\ woke' = FALSE
-    /\ carry' = pending
-    /\ pending' = NoChanges
+    /\ carry' = IF w THEN NoChanges ELSE pending
+    /\ pending' = IF w THEN pending ELSE NoChanges
     /\ sent' = sent \cup {n}
     /\ turnWant' = want
     /\ wrote' = <<>>
