@@ -265,6 +265,14 @@ struct Wake {
     bool operator==(const Wake&) const = default;
 };
 
+// The harness does work of its own with no turn open, or will wake the AI (docs/driver-protocol.md, "Busy"): its
+// own turn, a host kept for results it will give, programs or agents it runs. False once it runs nothing and has
+// nothing to give: then, with no turn open and no child agents, the AI is stopped and waits for input.
+struct Busy {
+    bool busy = false;
+    bool operator==(const Busy&) const = default;
+};
+
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce, to, subject, body, replyTo;
@@ -272,7 +280,7 @@ struct BusSend {
 };
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, Wake, Unknown>;
+    Queue, Settled, BusSend, BusQuery, Wake, Busy, Unknown>;
 
 // ---- Encoding and decoding ----
 

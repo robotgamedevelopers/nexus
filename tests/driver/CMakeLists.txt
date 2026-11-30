@@ -218,12 +218,13 @@ tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PR
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
 # the result of an agent that ended inside the turn (runningonly), a server that opens a turn for every wake
-# (intoturn), and one that skips them (nevertaken); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
+# (intoturn), one that skips them (nevertaken), and the driver before the busy line, which showed a kept host grey
+# (grey); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
 # over Codex's app server, with each fault shown rejected.
 tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
-                NeverTaken:liveness:)
+                NeverTaken:liveness: Grey:invariant:GreyMeansStopped)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -238,7 +239,7 @@ endforeach()
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_wake_trace_seed_${seed} RpcWakeTrace RpcWakeTrace.cfg pass PYWALK SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault running-only reap)
+foreach(fault running-only reap no-busy)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()

@@ -284,10 +284,16 @@ finish their results reach the AI as a new turn of their own.
 - **The wake's turn.** A harness that begins a turn of its own to give its AI the results (Muse) has that turn taken
   as the wake's: its replies are the Nexus turn's, and no prompt goes to the harness. A harness that does not is
   given the wake's prompt as the turn's prompt.
-- **Stop.** A person's `stop` naming the last turn, with no turn open while the driver reports sub-agents, ends them:
+- **Stop.** A person's `stop` naming the last turn, with no turn open while the driver reports sub-agents or busy, ends them:
   the driver ends the host and every process it ran, and writes `child-agents` zero. The server writes it only then;
   a driver that keeps no host skips it (rule 7).
-- **Restart.** A driver that exits ends its host; the server resets the count (above).
+- **Busy.** A host kept between turns is never stopped: its sub-agents run, it holds results, or its harness is about
+  to begin a turn of its own with them (Muse's sub-agent reaches `resultReady` before Muse's own turn starts; a Codex
+  agent's result waits for a wake). The rpc driver writes `{"kind":"busy","busy":true}` for as long as it keeps one,
+  before the `done` of the turn that keeps it, and `{"kind":"busy","busy":false}` as the host ends, before any `done`
+  that ends it. The server shows the AI busy meanwhile, never grey: grey means the AI is stopped and waits for input
+  (models/RpcWake.tla GreyMeansStopped).
+- **Restart.** A driver that exits ends its host; the server resets the count and busy (above).
 
 A host is kept, too, after a turn in which an agent ended with a result the AI has not had: Codex shows its model a
 result only through wait_agent, so the driver gathers it from the agent's thread and holds it for a wake, unless the AI

@@ -3,7 +3,7 @@ codex, codex_prompt, codex_idle, codex_gather, CodexAgents) with a seeded random
 module (RpcWakeTraceData.tla) for models/RpcWakeTrace.tla, under which TLC checks that the trace is a behaviour of
 models/RpcWake.tla.
 
-    python3 wake_walk.py <seed> <steps> <out.tla> [--faulty-running-only | --faulty-reap]
+    python3 wake_walk.py <seed> <steps> <out.tla> [--faulty-running-only | --faulty-reap | --faulty-no-busy]
 
 The walk plays Codex's app server in this process, as recorded (fixtures/codex-0.167.2-subagent-*.json): the AI's
 turns, sub-agents spawned in them (subAgentActivity started), each one's own thread completing with its result or its
@@ -13,14 +13,16 @@ plays the server too, by nexus-server's rules for a wake (Supervisor::receive) a
 the driver's lines one at a time; and the person, who types and stops. The driver's crash is its stdin closing
 (serve's end, as when the server ends it), and the server then starts a new one. Each step is one record: the step,
 its agent, and the driver's state after it (no host, a turn, a host kept and read, a host kept after a wake), the
-agents it counts as running, the results it holds, the count it last wrote, and its lines not yet read. A wake the
+agents it counts as running, the results it holds, the count it last wrote, its last busy line (Turn.busy), and its
+lines not yet read. A wake the
 driver writes on its own is a record of its own after the step that led to it.
 
 It is a pure function of its arguments: its random numbers come from the seed, its clock is the event loop's, which
 only the walk moves (to pass Turn.idle's grace), and nothing leaves the process: no harness, no socket, no network.
 
 --faulty-running-only walks the driver of #217, which gathered no result of an agent that ended inside a turn (so it
-kept the host only while one ran); --faulty-reap the driver before #214, which reaped the host at every turn's end.
+kept the host only while one ran); --faulty-reap the driver before #214, which reaped the host at every turn's end;
+--faulty-no-busy the driver before the busy line, which left a kept host unsaid (Turn.say_busy).
 TLC must reject each one's trace with TraceMatches violated: the binding can fail.
 """
 
@@ -188,6 +190,7 @@ class Walk:
         self.sq = []
         self.s_open = False
         self.s_count = 0
+        self.s_busy = False
         self.prompts = 0
         self.waiting = 0
         self.stops = 0
@@ -218,9 +221,13 @@ class Walk:
     def children(self):
         return self.turn.children if self.up and self.turn is not None else 0
 
+    def busy(self):
+        return self.turn.busy if self.up and self.turn is not None else False
+
     def record(self, op, a="", d=None):
         self.records.append({"op": op, "a": a, "d": d or self.d(), "run": sorted(self.run()),
-                             "pend": sorted(self.pend()), "children": self.children(), "dq": list(self.lines)})
+                             "pend": sorted(self.pend()), "children": self.children(), "busy": self.busy(),
+                             "dq": list(self.lines)})
 
     # ---- The driver's process ----
 
@@ -232,6 +239,8 @@ class Walk:
             self.lines.append(("done", 0))
         elif kind == "wake":
             self.lines.append(("wake", 0))
+        elif kind == "busy":
+            self.lines.append(("busy", 1 if fields["busy"] else 0))
 
     async def settle(self):
         """Runs the loop until the driver and the app server are quiet: nothing ready for 64 rounds."""
@@ -307,6 +316,8 @@ class Walk:
         nexus_rpc.project_tools.project_tools = no_tools
         if self.faulty == "reap":
             driver.IDLE.pop("codex")
+        if self.faulty == "no-busy":
+            driver.Turn.say_busy = lambda turn, busy: None
 
     # ---- The steps ----
 
@@ -332,7 +343,7 @@ class Walk:
             c += [(("crash", ""), 1)] if self.rng.random() < 0.1 else []
             if not self.s_open and self.waiting:
                 c += [(("write", ""), 4)]
-            if self.stops < MAX_STOP and (self.s_open or self.s_count):
+            if self.stops < MAX_STOP and (self.s_open or self.s_count or self.s_busy):
                 c += [(("stop", ""), 1)]
         elif not self.lines:
             c += [(("restart", ""), 4)]
@@ -376,7 +387,7 @@ class Walk:
             self.reader.feed_eof()
             self.sq = []
         elif op == "restart":
-            self.up, self.s_open, self.s_count, self.sq = True, False, 0, []
+            self.up, self.s_open, self.s_count, self.s_busy, self.sq = True, False, 0, False, []
             self.start_driver()
         elif op == "type":
             self.prompts += 1
@@ -391,6 +402,8 @@ class Walk:
             kind, n = self.lines.pop(0)
             if kind == "count":
                 self.s_count = n
+            elif kind == "busy":
+                self.s_busy = n == 1
             elif kind == "done":
                 self.s_open = False
             elif self.up and not self.s_open and not self.waiting:
@@ -446,6 +459,7 @@ def write(records, out):
         dq = ", ".join(f'[k |-> "{k}", n |-> {n}]' for k, n in r["dq"])
         rows.append(f'[op |-> {tla(r["op"])}, a |-> {tla(r["a"])}, d |-> {tla(r["d"])}, '
                     f'run |-> {tla(set(r["run"]))}, pend |-> {tla(set(r["pend"]))}, children |-> {r["children"]}, '
+                    f'busy |-> {tla(r["busy"])}, '
                     f'dq |-> <<{dq}>>]')
     Path(out).write_text(
         "-------------------------- MODULE RpcWakeTraceData --------------------------\n"
@@ -460,7 +474,7 @@ def main():
     seed, steps, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
     faulty = None
     for arg in sys.argv[4:]:
-        if arg in ("--faulty-running-only", "--faulty-reap"):
+        if arg in ("--faulty-running-only", "--faulty-reap", "--faulty-no-busy"):
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"wake_walk.py: unknown argument {arg}")

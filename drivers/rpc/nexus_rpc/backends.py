@@ -326,14 +326,15 @@ class MuseAgents:
     and item/completed each carrying the whole item (its MSP schema, muse schema generate-json-schema). An item
     counts while its status is "inProgress"; any other status, or its item/completed, ends it. A sub-agent's item
     also ends at its controlStatus: Muse 1.4.25 keeps the item inProgress once the child's result is ready
-    (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running or closing. An end
+    (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running, closing or
+    recoveryPending (Muse 1.4.25's SubagentControlStatus: a child it will resume has no result yet). An end
     Muse never reports leaves it counted until the turn ends, when the driver reaps the host and every agent with it
     (Turn.run then reports zero). A Muse AI with the served tools starts sub-agents with Muse's subagent_spawn
     (muse_account.chat_command); the reminder roster is empty, so it starts no reminder agent."""
 
     KINDS = {"subagent", "reminderChild"}
     METHODS = {"item/started", "item/updated", "item/completed"}
-    RUNNING = {"accepted", "starting", "running", "closing"}
+    RUNNING = {"accepted", "starting", "running", "closing", "recoveryPending"}
 
     def __init__(self):
         self.running = set()

@@ -591,6 +591,33 @@ void testWake() {
     CHECK(sends(o, 3, "next"));     // the person's own prompt is no wake
 }
 
+// ---- busy: the harness's own work with no turn open (docs/driver-protocol.md; models/RpcWake.tla GreyMeansStopped) ----
+
+// A turn that ends with the harness still at work of its own, its count at zero (a host kept for results it will wake
+// the AI with, or its own turn about to begin): never Idle, since grey says the AI is stopped and waits for input. Busy
+// until the driver says it is not, or exits; meanwhile the work is held, and a stop of the last turn goes to the driver.
+void testBusy() {
+    using sync::Activity;
+    Supervisor s = working();
+    s.message(ChildAgents{1}, kStart + 2);
+    s.message(Busy{true}, kStart + 3);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+    CHECK(s.activity() == Activity::Working);
+    s.message(ChildAgents{0}, kStart + 5);     // the last agent's result is ready; the harness has yet to wake the AI
+    CHECK(s.state().openTurn == 0 && s.activity() == Activity::Busy && s.holdsWork());
+    Output o = s.stop(kStart + 6);
+    CHECK(written(o).size() == 1 && written(o)[0] == ServerMessage(Stop{1}));
+    s.message(Busy{false}, kStart + 7);
+    CHECK(s.activity() == Activity::Idle && !s.holdsWork());
+    o = s.stop(kStart + 8);
+    CHECK(written(o).empty());
+    // The driver exits while busy: its harness ends with it, and so does the busy it said.
+    s.message(Busy{true}, kStart + 9);
+    CHECK(s.activity() == Activity::Busy);
+    s.exited("exited with status 0", kStart + 10);
+    CHECK(s.activity() != Activity::Busy && !s.holdsWork());
+}
+
 // ---- activity: the window's state cursor ----
 
 // Busy from the prompt until the turn's done (the start, the turn, the stop); Idle with nothing running, waiting or to
@@ -2177,6 +2204,7 @@ const Group kGroups[] = {
     {"activity", testActivity},
     {"holds_work", testHoldsWork},
     {"wake", testWake},
+    {"busy", testBusy},
     {"signin", testSignIn},
     {"steering", testSteering},
 };

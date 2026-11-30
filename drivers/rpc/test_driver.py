@@ -342,6 +342,9 @@ class Protocol(unittest.TestCase):
             events = self.reply(p, 1)
             self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
             self.assertEqual(events[-1]["outcome"], "ok", events)
+            # The kept host is said busy before the turn's done, so the server never shows the AI stopped while it
+            # runs (models/RpcWake.tla GreyMeansStopped).
+            self.assertEqual(events[-2], {"kind": "busy", "busy": True})
             after = [self.read(p), self.read(p)]
             self.assertEqual(after[0], {"kind": "child-agents", "count": 0})
             self.assertEqual(after[1]["kind"], "wake")
@@ -351,6 +354,8 @@ class Protocol(unittest.TestCase):
             while not events or events[-1]["kind"] != "done":
                 events.append(self.read(p))
             self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            # The wake's turn ends with nothing on the host: it is reaped, and said not busy before the done.
+            self.assertEqual(events[-2], {"kind": "busy", "busy": False})
             wake_reply = [i["text"] for m, i in ((m, pr.get("item", {})) for m, pr in messages[ends[0]:ends[1]])
                           if m == "item/completed" and i.get("kind") == "agentMessage"]
             self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], wake_reply)
@@ -485,6 +490,9 @@ class Protocol(unittest.TestCase):
             events = self.reply(p, 1)
             self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
             self.assertEqual(events[-1]["outcome"], "ok", events)
+            # No agent runs, but the host holds a result it will wake the AI with: busy, said before the done, so
+            # the AI never shows stopped and waiting for input meanwhile (models/RpcWake.tla GreyMeansStopped).
+            self.assertEqual(events[-2], {"kind": "busy", "busy": True})
             # The person's next prompt, sent at once: the driver's wake comes before it, or the prompt crosses it, and
             # either way that turn gives the AI the result ahead of the prompt, on the same app server.
             events = self.reply(p, 2)
@@ -1005,6 +1013,19 @@ class MuseAgentCount(unittest.TestCase):
             control("item/updated", "b", "closing"), control("item/updated", "b", "closed"),
             control("item/updated", "a", "running"),
         ]), [1, 1, 2, 1, 1, 0, 1])
+
+    def test_a_sub_agent_awaiting_recovery_still_counts(self):
+        # Muse 1.4.25's SubagentControlStatus (muse schema generate-json-schema --experimental): recoveryPending is a
+        # child Muse will resume, with no result yet, so it runs on; manualReconciliation needs a person and runs
+        # nothing. Uncounted, a recovering child left a kept host at zero, released after IDLE_GRACE with it.
+        def control(method, key, state):
+            method, params = self.item(method, key)
+            params["item"]["controlStatus"] = state
+            return method, params
+        self.assertEqual(self.counts([
+            control("item/started", "a", "running"), control("item/updated", "a", "recoveryPending"),
+            control("item/updated", "a", "running"), control("item/updated", "a", "manualReconciliation"),
+        ]), [1, 1, 1, 0])
 
 
 class RecordedMuseAgents(unittest.TestCase):

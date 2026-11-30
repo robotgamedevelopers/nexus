@@ -330,7 +330,9 @@ public:
     std::uint32_t activeAgents() const { return childAgents_ + (state_.openTurn != 0); }
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
     // driver starting, or a background agent its driver reports.
-    bool holdsWork() const { return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0; }
+    bool holdsWork() const {
+        return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0 || harnessBusy_;
+    }
 
 private:
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
@@ -374,6 +376,9 @@ private:
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     std::uint32_t childAgents_ = 0;
+    // The driver's last busy line (driver::Busy): its harness does work of its own with no turn open, or will wake the
+    // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
+    bool harnessBusy_ = false;
     bool wakeNext_ = false;             // the oldest waiting prompt is the driver's wake: its send says so
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
