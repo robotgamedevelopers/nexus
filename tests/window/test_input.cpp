@@ -1623,6 +1623,19 @@ int edgesShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// `nexus_input_tests --prompt-shot FILE`: the prompt of an AI's tab at 2x as the window draws it (offscreen.h), to look
+// at: no plus before the text.
+int promptShot(const char* path) {
+    Harness h;
+    h.extent = h.view.extent = {900, 360};
+    h.type("Hello");
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 void checkMarkdownQuote(Harness& h, bool marks) {
     const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
                               "The following line stays inside the same bubble.";
@@ -5259,6 +5272,7 @@ void headerSeparatorIsOneUniformLine(const char* png) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
