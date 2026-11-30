@@ -23,8 +23,11 @@
 (* The design law the code holds (formats.cpp's static_assert on schema's *)
 (* build version, kStateFormat's comment): a release that adds a kind the  *)
 (* server must carry out raises the format, and its window's floor is the *)
-(* first format that carries out all it sends. The instances assume it;  *)
-(* the witnesses break it.                                                *)
+(* first format that carries out all it sends (kActsFormat). A release may *)
+(* also raise the format for what reads through (format 7: a queue over    *)
+(* several frames); its floor then stays where it was, below its own       *)
+(* format, and it links with the release before it at that release's      *)
+(* format. The instances assume it; the witnesses break it.               *)
 (*                                                                         *)
 (* State:                                                                  *)
 (*   w, s     the releases the window and the server run                  *)
@@ -42,6 +45,8 @@
 (*   NeededOnly    a refusal only where a link would drop a kind          *)
 (*                 (compatible but different releases link)               *)
 (*   OlderFormat   a link speaks the older of the two formats             *)
+(*   LinkWithinBounds  a link's format is within both ends': no higher    *)
+(*                 than either's own, no lower than either's floor       *)
 (*   Decides       every ask is answered                                  *)
 (***************************************************************************)
 EXTENDS Naturals
@@ -128,12 +133,25 @@ NeededOnly == outcome = "refused" => ~(Sends(w) \subseteq Knows(s))
 
 OlderFormat == outcome = "linked" => format = Min(Proto[w], Proto[s])
 
+\* A link never speaks above either end's format (one it cannot read) nor below either end's floor (one that drops a
+\* kind the window sends, or a state the server must write in full).
+LinkWithinBounds ==
+    outcome = "linked" =>
+        /\ format <= Proto[w] /\ format <= Proto[s]
+        /\ format >= WFloor[w] /\ format >= SFloor[s]
+
 Decides == []<>(outcome # "none")
 
-\* The design law, which the instances assume: a release raises the format exactly when it adds a kind, the window's
-\* floor is its own format (the first that carries out all it sends), and each server serves every older window.
+\* The format of the newest release up to r that added a kind: the first format that carries out all r's window sends.
+Acts(r) == LET q == CHOOSE q \in {j \in Releases : j <= r /\ Adds[j] # {}} :
+                        \A j \in Releases : j <= r /\ Adds[j] # {} => j <= q
+           IN Proto[q]
+
+\* The design law, which the instances assume: the format never goes down, a release that adds a kind raises it, the
+\* window's floor is the first format that carries out all it sends (its own, or below it when the format rose for
+\* what reads through), and each server serves every older window.
 Law ==
-    /\ \A r \in Releases : WFloor[r] = Proto[r] /\ SFloor[r] = 1
+    /\ \A r \in Releases : WFloor[r] = Acts(r) /\ WFloor[r] <= Proto[r] /\ SFloor[r] = 1
     /\ \A r \in Releases : \A q \in Releases :
-        q = r + 1 => (Proto[q] > Proto[r] <=> Adds[q] # {}) /\ Proto[q] >= Proto[r]
+        q = r + 1 => (Adds[q] # {} => Proto[q] > Proto[r]) /\ Proto[q] >= Proto[r]
 =============================================================================

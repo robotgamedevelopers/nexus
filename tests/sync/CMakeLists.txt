@@ -173,11 +173,15 @@ tlc_test(tlc_disconnected_trace_faulty_terminal_rejected DisconnectedTrace Disco
 
 # Hello.tla (models/Hello.tla): the wire version, each end's decision on the other's Hello, on four releases with every
 # property, its reversed witnesses (a window whose floor is the server's, kinds added within one format, a refusal
-# naming the wrong end), and the code's walks (hello_walk) checked against it, with two faulty walks rejected.
+# naming the wrong end, a link above the older end's format, a link below the window's floor), and the code's walks
+# (hello_walk) checked against it, with two faulty walks rejected.
 tlc_test(tlc_hello_spec MCHello MCHello.cfg pass)
 tlc_test(tlc_hello_witness_no_floor   WHelloNoFloor   witnesses/WHelloNoFloor.cfg   invariant PROPERTY NoSilentDrop)
 tlc_test(tlc_hello_witness_no_raise   WHelloNoRaise   witnesses/WHelloNoRaise.cfg   invariant PROPERTY NoSilentDrop)
 tlc_test(tlc_hello_witness_wrong_side WHelloWrongSide witnesses/WHelloWrongSide.cfg invariant PROPERTY NamesOlder)
+tlc_test(tlc_hello_witness_link_above WHelloLinkAbove witnesses/WHelloLinkAbove.cfg invariant PROPERTY LinkWithinBounds)
+tlc_test(tlc_hello_witness_below_floor WHelloBelowFloor witnesses/WHelloBelowFloor.cfg invariant
+         PROPERTY LinkWithinBounds)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_hello_trace_seed_${seed} HelloTrace HelloTrace.cfg pass
              SIMPLEWALK hello_walk DATA HelloTraceData SEED ${seed} STEPS 400)
