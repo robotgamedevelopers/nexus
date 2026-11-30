@@ -344,19 +344,20 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
 bool parseSshCall(const Command& c, SshCall* out, std::string* why) {
     const auto& a = c.arguments;
     SshCall call;
-    if (a.size() == 2 && a[0] == "-G") {
+    // The link's own two shapes (bootstrap.h): ssh -G -- HOST, and ssh OPTIONS -- HOST LINE.
+    if (a.size() == 3 && a[0] == "-G" && a[1] == "--" && !a[2].empty() && a[2][0] != '-') {
         call.kind = SshCall::Kind::Resolve;
-        call.host = a[1];
+        call.host = a[2];
     } else {
         std::size_t dashes = 0;
         while (dashes < a.size() && a[dashes] != "--") ++dashes;
-        if (dashes == 0 || dashes + 2 != a.size() || a[dashes - 1].empty() || a[dashes - 1][0] == '-') {
+        if (dashes == 0 || dashes + 3 != a.size() || a[dashes + 1].empty() || a[dashes + 1][0] == '-' || a[0] == "-G") {
             *why = "the in-app ssh runs only the link's own commands, not `" + c.shown + "`";
             return false;
         }
         call.kind = SshCall::Kind::Run;
-        call.host = a[dashes - 1];
-        call.line = a[dashes + 1];
+        call.host = a[dashes + 1];
+        call.line = a[dashes + 2];
     }
     const auto at = call.host.rfind('@');
     if (at != std::string::npos) {

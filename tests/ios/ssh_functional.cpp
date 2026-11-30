@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     CHECK(page.err.find("fixture nexus-server: history-page 1 2 3") != std::string::npos);
 
     // The gate refuses what is not the link's, with its own status.
-    const CommandResult refused = run(Command{"/usr/bin/ssh", {"-T", b.host, "--", "exec \"$SHELL\" -l -c 'id'"},
+    const CommandResult refused = run(Command{"/usr/bin/ssh", {"-T", "--", b.host, "exec \"$SHELL\" -l -c 'id'"},
         "ssh id"}, 20);
     CHECK(refused.end == CommandResult::End::Exited && refused.code == 126);
     CHECK(refused.err.find("nexus-ios-gate:") != std::string::npos);

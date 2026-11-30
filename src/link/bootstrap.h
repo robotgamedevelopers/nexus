@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "command.h"
@@ -72,6 +73,12 @@ inline const char* const kAskRunningVariable = "NEXUS_ASK_RUNNING";
 
 // The Hello the bootstrap states, if it states one.
 bool statesHello(const Bootstrap& b, sync::Hello* out);
+
+// True for a host ssh can take as its destination: one word, with no spaces or control characters, not starting
+// with - (which ssh would read as one of its own options). False with why. Every ssh call the link makes also puts
+// the host after "--", so nothing that follows it is read as an option. bootstrap and resolveHost refuse a host this
+// refuses before they run anything, as the window's --server and its config's server do.
+bool sshHostUsable(std::string_view host, std::string* why);
 
 // The ssh command that runs it (with local, /bin/sh -c and the same line): no terminal, never a password prompt (BatchMode: the window has no terminal to ask in).
 // The command runs under `env NEXUS_STATE_FORMAT=<n>` when the bootstrap states a format, `NEXUS_HELLO=<hello>` when
