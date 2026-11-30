@@ -327,6 +327,10 @@ private:
     std::vector<SendMail> mail_;
 };
 
+// A session number as the control socket's requests write it: decimal digits alone, at most 20, that fit in 64 bits.
+// False for anything else, a number too big for 64 bits among them; it never throws.
+bool parseSessionNumber(const std::string& digits, sync::SessionId* id);
+
 // The session `nexus-server stop-turn <target>` names: a session number the store holds, or the name of an AI with
 // exactly one session (the primary conversation is never named so). False, with why, otherwise.
 bool stopTurnTarget(const sync::SessionStore& store, const std::string& target, sync::SessionId* id, std::string* why);

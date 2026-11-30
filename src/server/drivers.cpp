@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <charconv>
 #include <climits>
 #include <cstdio>
 #include <cstring>
@@ -1757,11 +1758,24 @@ bool Drivers::serve(Millis now, bool* changed) {
     return hub_ == nullptr || !hub_->failed();
 }
 
+bool parseSessionNumber(const std::string& digits, sync::SessionId* id) {
+    if (digits.empty() || digits.size() > 20 || digits.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
+    }
+    std::uint64_t n = 0;
+    const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n);
+    if (ec != std::errc() || end != digits.data() + digits.size()) {
+        return false;
+    }
+    *id = n;
+    return true;
+}
+
 bool stopTurnTarget(const sync::SessionStore& store, const std::string& target, sync::SessionId* id, std::string* why) {
     std::vector<sync::SessionId> found;
-    if (!target.empty() && target.size() <= 20 && target.find_first_not_of("0123456789") == std::string::npos) {
-        const sync::SessionId n = std::stoull(target);
-        if (store.find(n)) found.push_back(n);
+    if (!target.empty() && target.find_first_not_of("0123456789") == std::string::npos) {
+        sync::SessionId n = 0;
+        if (parseSessionNumber(target, &n) && store.find(n)) found.push_back(n);
     } else {
         for (const auto n : store.ids()) {
             const auto* row = store.find(n);
