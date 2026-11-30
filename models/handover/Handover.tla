@@ -108,7 +108,7 @@ ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev"
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
-                "interrupt_swaps", "swap_present_first"}
+                "interrupt_swaps", "swap_present_first", "swap_refused_ends"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -667,7 +667,10 @@ Withdraw ==
 \*     with no server holding them, and it starts new ones for their sessions.
 \*   - the swap is refused: no swap point came, the exec failed, or the target refused the record and exec'd back. The
 \*     old build serves on with its work and drains instead, as a server that cannot swap would: it exits at a quiet
-\*     point, or withdraws and the handover is deferred (DrainWait).
+\*     point, or withdraws and the handover is deferred (DrainWait). The store's lock goes back with the rest: the
+\*     target never closes the descriptor it was handed, even when it cannot replay the store (Fs::adopt_lock).
+\*     `swap_refused_ends` puts back a target that closed it: the build gone back to cannot take the record, and
+\*     ends with every driver.
 \*   - the target crashes once exec'd (`to \in Broken`): the process ends and its drivers with it, as in a crash.
 SrvSwap ==
     /\ srv.b # 0 /\ srv.to # 0
@@ -684,7 +687,8 @@ SrvSwap ==
              /\ srv' = UpSrv(t)
              /\ orphan' = TRUE
              /\ UNCHANGED asPerson
-          \/ /\ srv' = [srv EXCEPT !.to = 0, !.draining = TRUE, !.late = FALSE]
+          \/ /\ srv' = IF Bug = "swap_refused_ends" THEN DownSrv
+                       ELSE [srv EXCEPT !.to = 0, !.draining = TRUE, !.late = FALSE]
              /\ UNCHANGED <<asPerson, orphan>>
           \/ /\ t \in Broken
              /\ srv' = DownSrv

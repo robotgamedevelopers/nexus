@@ -455,7 +455,8 @@ void adopt_lock() {
     take.inherited_lock = handed;
     std::unique_ptr<Store> c;
     CHECK_OK(Store::open(*fs2, "adopted", take, c));
-    CHECK(c != nullptr && c->sessions().size() == 1 && c->lock_descriptor() == handed);
+    // The hold is a copy of the descriptor handed on (the same lock); the one handed stays the caller's.
+    CHECK(c != nullptr && c->sessions().size() == 1 && c->lock_descriptor() >= 0 && c->lock_descriptor() != handed);
     CHECK((::fcntl(handed, F_GETFD) & FD_CLOEXEC) != 0);
     if (c) CHECK_OK(c->commit(1, prompt("after")));
     const std::size_t entries = c && c->session(1) ? c->session(1)->transcript.size() : 0;
@@ -483,11 +484,41 @@ void adopt_lock() {
     Status closed = Store::open(*fs3, "adopted", take, d);
     CHECK(!closed.is_ok() && closed.message().find("is not open") != std::string::npos);
     ::close(other);
-    // The store taken back let go: the lock goes with it, and a store opens as always, with every step.
+    // The store taken back let go: the descriptor handed on still holds the lock; closed, the lock goes, and a store
+    // opens as always, with every step.
     c.reset();
+    CHECK(Store::open(*fs3, "adopted", {}, d).code() == Status::Code::Busy && d == nullptr);
+    ::close(handed);
     CHECK_OK(Store::open(*fs3, "adopted", {}, d));
     CHECK(d != nullptr && d->sessions().size() == 1 && d->session(1)->transcript.size() == entries);
     ::close(unlocked);
+    // An image swapped to that cannot replay the store (here a reader older than its records) lets go of nothing it
+    // was handed: the descriptor stays open and holding the lock, so the server hands it back to the build it came
+    // from, which takes it again; no other writer gets in between.
+    d.reset();
+    std::unique_ptr<Fs> fs4 = make_posix_fs();
+    std::unique_ptr<Store> e;
+    CHECK_OK(Store::open(*fs4, "adopted", {}, e));
+    const int back = e ? ::dup(e->lock_descriptor()) : -1;
+    CHECK(back >= 0);
+    e.reset();
+    std::unique_ptr<Fs> fs5 = make_posix_fs();
+    StoreOptions older;
+    older.inherited_lock = back;
+    older.max_record_reader = 0;
+    std::unique_ptr<Store> f;
+    const Status refused = Store::open(*fs5, "adopted", older, f);
+    CHECK(!refused.is_ok() && f == nullptr);
+    CHECK(::fcntl(back, F_GETFD) >= 0);
+    std::unique_ptr<Fs> fs6 = make_posix_fs();
+    std::unique_ptr<Store> h;
+    CHECK(Store::open(*fs6, "adopted", {}, h).code() == Status::Code::Busy && h == nullptr);
+    StoreOptions handedBack;
+    handedBack.inherited_lock = back;
+    CHECK_OK(Store::open(*fs6, "adopted", handedBack, h));
+    CHECK(h != nullptr && h->sessions().size() == 1);
+    h.reset();
+    ::close(back);
 }
 
 int main(int argc, char** argv) {

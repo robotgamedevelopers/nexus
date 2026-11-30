@@ -780,6 +780,8 @@ if(NOT WIN32)
                       PROPERTY InterruptNeverSwaps)
     handover_tlc_test(tlc_handover_witness_swap_present_first witnesses/HSwapPresentFirst.cfg Handover invariant
                       PROPERTY NoOrphanDriver)
+    handover_tlc_test(tlc_handover_witness_swap_refused_ends witnesses/HSwapRefusedEnds.cfg Handover action
+                      PROPERTY NeverCutsWork)
     handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
                       PROPERTY StartServes)
 

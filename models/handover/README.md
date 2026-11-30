@@ -132,6 +132,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HSwapToOlder` | a swap to a build without `server-swap`: its fresh image leaves the drivers it was handed running unowned beside new ones | `NoOrphanDriver` | 131 |
 | `HInterruptSwaps` | the code before 2026-11-30: `handover <build> --interrupt` asks the running server to swap, so the override rests on the running build reading the target | `InterruptNeverSwaps` | 134 |
 | `HSwapPresentFirst` | the image swapped to tells a session present before it adopts (the primary conversation, at its start): with a prompt queued, a supervisor made then cuts the open turn and starts a second driver, which the adoption leaves running | `NoOrphanDriver` | 138 |
+| `HSwapRefusedEnds` | an image swapped to that cannot replay the store closes the lock descriptor it was handed; the build gone back to cannot take the record and ends with every driver and the turn they hold | `NeverCutsWork` | 141 |
 | `HHoldLockStartSwap` | the 2026-11-28 deadlock on the swap's failure path: the swap to broken 2 crashes, and the start of 2 through the launch agent is awaited holding the lock | `StartServes` | 67 |
 
 ## The code bound to the model

@@ -146,7 +146,8 @@ struct StoreOptions {
     std::uint8_t max_record_reader = kRecordFormat;
     std::uint8_t max_snapshot_reader = kSnapshotFormat;
     // The swap (docs/builds.md, "The swap"): the store's lock is not taken but taken back from this descriptor, handed
-    // across an exec with the lock held on it (Fs::adopt_lock). -1: taken as always.
+    // across an exec with the lock held on it (Fs::adopt_lock), which stays the caller's: the store holds a copy. -1:
+    // taken as always.
     int inherited_lock = -1;
 };
 
