@@ -355,6 +355,18 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
                         writer.close()
                         await writer.wait_closed()
 
+    def test_the_native_schema_takes_nexus_and_outside_recipients(self):
+        import re
+        from nexus_rpc import bus_tool
+        pattern = bus_tool.NATIVE_SCHEMA["properties"]["to"]["pattern"]
+        for ok in ("rowan", "nexus/rowan", "a" * 128, "nexus/" + "a" * 128):
+            self.assertIsNotNone(re.fullmatch(pattern, ok), ok)
+        for bad in ("a/b", "nexus/", "nexus/a/b", "/rowan", "rowan/", "a" * 129, "-rowan", ""):
+            self.assertIsNone(re.fullmatch(pattern, bad), bad)
+        self.assertIn("an AI outside Nexus in your message bus roster", bus_tool.NATIVE_TOOL["description"])
+        # The tool that sends as a granted bus name keeps the plain names.
+        self.assertIsNone(re.fullmatch(bus_tool.SCHEMA["properties"]["to"]["pattern"], "nexus/rowan"))
+
     def test_the_native_schema_accepts_both_id_forms(self):
         import re
         from nexus_rpc import bus_tool

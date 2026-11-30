@@ -584,6 +584,8 @@ bool Server::restoreAll(std::string* why) {
     // The nova-tools commands as MCP tools (tools/nova, docs/nova-tools.md).
     if (!paths_.bin.empty()) driverOptions.nova = paths_.bin + "/nexus-nova";
     driverOptions.buildHold = paths_.buildHold;
+    // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
+    driverOptions.busRun = runCommandWithInput;
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
@@ -767,6 +769,7 @@ void Server::makeBus() {
     const std::string host = hostName();
     bus_ = std::make_unique<BusInbox>(paths_.home, paths_.self, serverMachine(settings_.machine, host), host, dirFd_);
     bus_->listeners.setLauncher(settings_.busLauncher);
+    bus_->listeners.setPrefixedNames(settings_.prefixedBusNames);
     nextBusRefresh_ = 0;
 }
 
@@ -1198,9 +1201,12 @@ void Server::control(int fd) {
         // Its third line, which no reader of the first two reads, is its process: the same across a swap, so a
         // handover tells an image exec'ing (the socket gone a moment, the process alive) from one that ended.
         // While a swap it accepted waits for its swap point, the line says to which build (`swapping <hash>`).
+        // Its fourth, which only `nexus-server status` reads, is the names its AIs go by on the message bus, and what
+        // keeps their inboxes from being hooked, if anything (BusListeners::namesStatus).
         writeAll(fd, std::string(stopping_ ? "STOPPING" : kServingReply) + "\n" +
                          statusBuildLine(paths_.build, drain_.draining() && swapTarget_.empty()) + "\n" +
-                         statusPidLine(getpid(), swapTarget_) + "\n");
+                         statusPidLine(getpid(), swapTarget_) + "\n" +
+                         (bus_ ? bus_->listeners.namesStatus() + "\n" : std::string()));
         return;
     }
     // `nexus-server install`'s question (server/install.h): this process, its session (the login session, whose keychain
@@ -1743,6 +1749,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now);
+        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes());
         nextBusRefresh_ = now + kResolveMs;
     }
     pass_.fds = {pollfd{listen_, POLLIN, 0}};
@@ -3130,6 +3137,11 @@ int status(const Paths& p) {
     if (ok && first == kServingReply && second.rfind("build unknown", 0) != 0) {
         readLine(fd, &third, kStatusReplyMs);
     }
+    // And one from 2026-11-30 on, the names its AIs go by on the message bus.
+    std::string fourth;
+    if (!third.empty()) {
+        readLine(fd, &fourth, kStatusReplyMs);
+    }
     close(fd);
     if (!ok) {
         std::fprintf(stderr, "nexus-server: the server on %s did not answer `status`; see %s\n", p.socket.c_str(),
@@ -3142,6 +3154,9 @@ int status(const Paths& p) {
     }
     if (!third.empty()) {
         std::printf("%s\n", third.c_str());
+    }
+    if (!fourth.empty()) {
+        std::printf("%s\n", fourth.c_str());
     }
     if (const auto stale = policy::staleBundle("server", p.dir + "/policy.bundle.json"); !stale.empty()) {
         std::fprintf(stderr, "nexus-server: %s\n", stale.c_str());

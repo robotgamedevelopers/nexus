@@ -29,6 +29,13 @@ public:
 
     // Set at server startup, before the first hook. Empty uses the installed nova-secrets and nova-bus.
     void setLauncher(const std::string& path) { launcher_ = path; }
+    // Set at server startup, before the first hook: the server's bus-names (server/home.h). Prefixed, each inbox is
+    // hooked as nexus/<name> with --nexus-server (sync/bus_peer.h outsideBusAs), and only while the server's mark is in
+    // place (busNamesMarkProblem); a hook whose nova-bus does not take --nexus-server, or refuses it, is reported once
+    // and not started again until that nova-bus, or the mark, changes: never a silent retry.
+    void setPrefixedNames(bool prefixed) { prefixed_ = prefixed; }
+    // One plain line for the server's status: the names the inboxes are hooked by, and what stops them, if anything.
+    std::string namesStatus() const;
     // The registry grants each enabled inbox access to one loopback Redis address.
     void configure(const std::map<std::string, std::string>& inboxAddresses);
     std::vector<pollfd> fds() const;
@@ -52,13 +59,23 @@ public:
 private:
     struct Hook;
     std::string home_, self_, launcher_;
+    bool prefixed_ = false;
+    std::string markReported_;   // the mark's problem last reported, so that it is said once
     std::function<void(const std::string&)> report_;
     std::map<std::string, std::unique_ptr<Hook>> hooks_;
     std::vector<std::unique_ptr<Hook>> stopping_;
     std::chrono::steady_clock::duration releaseWait_;
     std::function<bool(pid_t, bool)> runningCheck_;
     void reapStopped();
+    void park(Hook& hook, const std::string& name);
 };
+
+// Where the Nexus server's mark is: ~/.config/nova-bus/nexus-server under home. nova-bus takes --nexus-server, and so
+// acts as nexus/<name>, only for a process that reads it: a regular file of this login's, mode 0600, in a folder only
+// this login writes. The deploy creates it; the server never does (it touches only its own folders and temporary ones).
+std::string busNamesMarkPath(const std::string& home);
+// Empty when the mark is in place; else what is wrong with it, in plain words that name it and say who creates it.
+std::string busNamesMarkProblem(const std::string& home);
 
 // The end of a server's bus, in its order (models/BusRelease.tla): every hook released and waited for (release), and
 // only then stopServices, which ends the server's services. The bus's Redis may be one of them (on the studio it is):

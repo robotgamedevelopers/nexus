@@ -715,6 +715,87 @@ void test_native_bus() {
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
 }
 
+// A native send to a name that is not an AI of this Nexus (docs/accounts.md "AIs outside Nexus"): one in the sending
+// AI's bus roster is handed to the server to send on the message bus (*relay), with its words unchanged; one in neither
+// list is refused, saying why and what to do; nexus/<name> is the Nexus AI <name>; no other name holds '/'. A relay's
+// note in the store, written before the send, outlives the server.
+void test_native_bus_outside() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    std::string why;
+    const std::string nonce(32, 'c');
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        // ada's roster names outside, an AI of the fleet that is not an AI of this Nexus; bo's names nobody.
+        hub.setBusSenders({{"ada", {"outside", "bo"}}});
+
+        BusRelayAsk relay;
+        CHECK(hub.sendBus(1, nonce, "outside", "Review", "Please check.\nTwo lines.", {}, why, &relay).empty());
+        CHECK(why.empty());
+        CHECK(relay.ai == "ada" && relay.to == "outside" && relay.subject == "Review" &&
+              relay.body == "Please check.\nTwo lines." && relay.replyTo.empty());
+        CHECK(ds.find(2) == nullptr);   // nothing delivered here, no session made
+        relay = {};
+        CHECK(hub.sendBus(1, nonce, "outside", "Re", "Yes.", "1730800000000-0", why, &relay).empty() && why.empty());
+        CHECK(relay.to == "outside" && relay.replyTo == "1730800000000-0");
+        relay = {};
+        CHECK(hub.sendBus(1, nonce, "outside", "Re", "Yes.", "nx-2-" + std::string(32, 'a'), why, &relay).empty());
+        CHECK(has(why, "Reply to an AI outside Nexus with the message bus id") && relay.to.empty());
+        // In neither list: refused, with why and what to do.
+        CHECK(hub.sendBus(1, nonce, "stranger", "Hello", "Hi.", {}, why, &relay).empty());
+        CHECK(has(why, "stranger is not an AI of this Nexus and not in your message bus roster") &&
+              has(why, "nexus_bus_status who") && relay.to.empty());
+        // nexus/<name> is the Nexus AI <name>, delivered here; nexus/ before a name that is not one is refused.
+        const auto receipt = hub.sendBus(1, nonce, "nexus/bo", "Hello", "Hi bo.", {}, why, &relay);
+        CHECK(receipt == "nx-1-" + nonce && why.empty() && relay.to.empty());
+        CHECK(ds.find(2) && ds.find(2)->info.aiName == "bo" && ds.find(2)->busPrompts.size() == 1);
+        CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/outside", "Hello", "Hi.", {}, why, &relay).empty());
+        CHECK(has(why, "No Nexus AI here is named outside") && relay.to.empty());
+        CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/ada", "Hello", "Hi.", {}, why, &relay).empty());
+        CHECK(has(why, "Choose another AI"));
+        for (const auto* slashed : {"a/b", "nexus/", "nexus/a/b", "/bo", "outside/"}) {
+            CHECK(hub.sendBus(1, std::string(32, 'd'), slashed, "Hello", "Hi.", {}, why, &relay).empty());
+            CHECK(has(why, "never holds '/'") && relay.to.empty());
+        }
+        // bo's roster is empty: outside is not reachable from bo.
+        CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+        CHECK(hub.sendBus(2, std::string(32, 'e'), "outside", "Hello", "Hi.", {}, why, &relay).empty());
+        CHECK(has(why, "not in your message bus roster") && relay.to.empty());
+        // A server that cannot send on the bus says so.
+        CHECK(hub.sendBus(1, std::string(32, 'f'), "outside", "Hello", "Hi.", {}, why, nullptr).empty());
+        CHECK(has(why, "cannot send on the message bus"));
+        // who names the AIs outside Nexus that ada can reach.
+        CHECK(has(hub.busStatus(1, "who"), "outside\toutside Nexus"));
+        // The relay's note: none, then written, then read.
+        CHECK(!hub.busRelayNoted(1, nonce));
+        CHECK(hub.noteBusRelay(1, nonce, &why));
+        CHECK(hub.busRelayNoted(1, nonce) && !hub.busRelayNoted(1, std::string(32, 'e')) &&
+              !hub.busRelayNoted(2, nonce));
+    }
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.busRelayNoted(1, nonce));   // a later server never sends it again
+}
+
 struct Group {
     const char* name;
     void (*run)();
@@ -836,6 +917,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus},
+                         {"native_bus_outside", test_native_bus_outside},
                          {"close", test_close}, {"close_batch", test_close_batch}};
 
 } // namespace

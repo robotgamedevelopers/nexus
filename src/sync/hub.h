@@ -278,6 +278,12 @@ std::string accountRosterProblem(const accounts::Registry& registry);
 // at a character's start): 256 AIs at both caps add 512 KiB, inside the quarter of a snapshot the roster may use.
 inline constexpr std::size_t kHealthTextBytes = 1024;
 
+// A Nexus AI's native send to an AI outside Nexus (Hub::sendBus), for the server to send on the message bus as that
+// AI (server/bus_relay.h, docs/accounts.md "AIs outside Nexus"). replyTo is a message bus id, or empty.
+struct BusRelayAsk {
+    std::string ai, to, subject, body, replyTo;
+};
+
 // An AI as a window's AddAI adds it (Hub::placeNewAIs): limited, no accounts yet, and one instance on `machine` in
 // `home`/NexusWorkspaces/<name>; no instance when either is not given or not valid.
 accounts::AI addedAI(const std::string& name, const std::string& machine, const std::string& home);
@@ -318,14 +324,23 @@ public:
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
     std::string busStatus(SessionId from, const std::string& action) const;
+    // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
+    // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
+    // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
+    // on the message bus as that AI, with an empty receipt and an empty why; to a name in neither, refused in why.
     std::string sendBus(SessionId from, const std::string& nonce, const std::string& to,
                         const std::string& subject, const std::string& body, const std::string& replyTo,
-                        std::string& why);
+                        std::string& why, BusRelayAsk* relay = nullptr);
     // A filtered (non-AI) delivery handled by a server from before 2026-11-30, which wrote its receipt to the store; a
     // filtered delivery's receipt is now its retained envelope (server/bus_attachment.h), and nothing writes this.
     bool hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const;
     // Includes receipts admitted in the current batch. The bus acknowledgement still waits for its flush.
     bool hasBusReceipt(const std::string& recipient, const std::string& id) const;
+    // A send to an AI outside Nexus (BusRelayAsk), by its session and nonce: noted in the store before it is sent on
+    // the message bus, so that the nonce is never sent again, by this server or one after it (server/bus_relay.h;
+    // models/BusRelay.tla NeverTwice). noteBusRelay is false, with why, when the store did not take it.
+    bool busRelayNoted(SessionId from, const std::string& nonce) const;
+    bool noteBusRelay(SessionId from, const std::string& nonce, std::string* why);
 
     // Changes that come from the server rather than a client (an AI's reply), in one step of the store, to a session
     // it holds. False, with why, when the store did not take it.

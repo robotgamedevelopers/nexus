@@ -123,7 +123,7 @@ struct Frame {
                 if (++field == fields.size()) return false;
                 break;
             case '\n':
-                if (field + 1 != fields.size() || !streamId(msg.id) || !busName(msg.from) ||
+                if (field + 1 != fields.size() || !streamId(msg.id) || !sync::busEnvelopeSender(msg.from) ||
                     (msg.replyTo != "-" && !streamId(msg.replyTo))) return false;
                 if (msg.replyTo == "-") msg.replyTo.clear();
                 ended = true;
@@ -168,6 +168,15 @@ ssize_t writeSocket(int fd, const char* bytes, std::size_t size) {
 #endif
 }
 
+// What changes when a file is replaced or made: its device, inode, size and modification time; empty when it is not
+// there.
+std::string fileSignature(const std::string& path) {
+    struct stat s{};
+    if (path.empty() || ::stat(path.c_str(), &s) != 0) return {};
+    return std::to_string(s.st_dev) + ":" + std::to_string(s.st_ino) + ":" + std::to_string(s.st_size) + ":" +
+           std::to_string(static_cast<long long>(s.st_mtime));
+}
+
 std::string quote(std::string_view s) {
     std::string result{"'"};
     for (char c : s) {
@@ -188,6 +197,10 @@ struct BusListeners::Hook {
     // refused: this hook's current helper was told Retry, so its exit is expected. refusals: in a row, for the backoff.
     bool refused = false;
     int refusals = 0;
+    // With the prefixed names: the hook said its nova-bus does not know --nexus-server (tooOld), or refused it for want
+    // of the server's mark (markRefused). parked: not started again until the file watched changes (park).
+    bool tooOld = false, markRefused = false, parked = false;
+    std::string watched, watchedSignature, parkedWhy;
     Clock::time_point retryAt{}, deadline{};
     std::string lastFailure, statusPrefix;
 
@@ -256,7 +269,7 @@ struct BusListeners::Hook {
             if (n <= 0) return;
             for (char c : std::string_view(bytes, static_cast<std::size_t>(n))) {
                 if (c != '\n') {
-                    if (statusPrefix.size() < 32) statusPrefix += c;
+                    if (statusPrefix.size() < 64) statusPrefix += c;
                     continue;
                 }
                 if (statusPrefix.starts_with("HOOK WAIT name=")) {
@@ -266,6 +279,10 @@ struct BusListeners::Hook {
                     reportOnce(name, "the bus is unavailable; check its Redis endpoint and credentials", report);
                 } else if (statusPrefix.starts_with("HOOK OK name=") || statusPrefix.starts_with("HOOK RECONNECTED name=")) {
                     lastFailure.clear();
+                } else if (sync::novaBusTooOld(statusPrefix)) {
+                    tooOld = true;
+                } else if (statusPrefix.starts_with("nova-bus hook: --nexus-server refused")) {
+                    markRefused = true;
                 }
                 statusPrefix.clear();
             }
@@ -273,7 +290,8 @@ struct BusListeners::Hook {
     }
 
     std::string start(const std::string& home, const std::string& self, const std::string& name,
-                      const std::string& launcher) {
+                      const std::string& launcher, bool prefixed) {
+        tooOld = markRefused = false;
         if (!home.starts_with('/') || !self.starts_with('/')) return "the home and server executable must be absolute paths";
         char temp[] = "/tmp/nexus-bus-XXXXXX";
         if (!::mkdtemp(temp)) return "cannot create a private directory for delivery";
@@ -303,8 +321,11 @@ struct BusListeners::Hook {
         } else {
             args = {launcher};
         }
-        args.insert(args.end(), {"hook", "--as", name, "--exec", "exec " + quote(self) + " " + std::string(kServerModeWord) +
-                                                   " bus-deliver " + quote(path)});
+        args.push_back("hook");
+        const auto as = sync::outsideBusAs(name, prefixed);
+        args.insert(args.end(), as.begin(), as.end());
+        args.insert(args.end(), {"--exec", "exec " + quote(self) + " " + std::string(kServerModeWord) + " bus-deliver " +
+                                               quote(path)});
         std::array<std::string, 4> env{"HOME=" + home, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
                                        "NOVA_BUS_REDIS=" + address, "NOVA_BUS_USER=bus"};
         std::vector<char*> argv, envp;
@@ -428,7 +449,17 @@ void BusListeners::reapStopped() {
 void BusListeners::configure(const std::map<std::string, std::string>& addresses) {
     for (auto it = hooks_.begin(); it != hooks_.end();) {
         const auto wanted = addresses.find(it->first);
-        if (wanted != addresses.end() && wanted->second == it->second->address) { ++it; continue; }
+        if (wanted != addresses.end() && wanted->second == it->second->address) {
+            // A parked hook is started again once the file it waits for has changed: nova-bus replaced, the mark made.
+            Hook& hook = *it->second;
+            if (hook.parked && fileSignature(hook.watched) != hook.watchedSignature) {
+                hook.parked = false;
+                hook.retryAt = Clock::now();
+                if (report_) report_("message bus for " + it->first + ": " + hook.watched + " changed; hooking it again");
+            }
+            ++it;
+            continue;
+        }
         it->second->retire(releaseWait_);
         stopping_.push_back(std::move(it->second));
         it = hooks_.erase(it);
@@ -441,6 +472,51 @@ void BusListeners::configure(const std::map<std::string, std::string>& addresses
         }
         hooks_.emplace(name, std::make_unique<Hook>(name, address));
     }
+}
+
+void BusListeners::park(Hook& hook, const std::string& name) {
+    hook.stop();
+    hook.parked = true;
+    if (hook.tooOld) {
+        hook.watched = launcher_.empty() ? home_ + "/.local/bin/nova-bus" : launcher_;
+        hook.parkedWhy = "nova-bus here does not take " + std::string(sync::kNexusServerFlag) + ", which the prefixed bus "
+                         "names need (" + std::string(sync::kPrefixedNamesNeed) + "); the inbox is hooked again when " +
+                         hook.watched + " changes";
+    } else {
+        hook.watched = busNamesMarkPath(home_);
+        hook.parkedWhy = "nova-bus refused " + std::string(sync::kNexusServerFlag) + ": it could not read the server's "
+                         "mark " + hook.watched + " (a regular file of this login's, mode 0600, in a folder only this "
+                         "login writes; the deploy creates it); the inbox is hooked again when it changes";
+    }
+    hook.watchedSignature = fileSignature(hook.watched);
+    if (report_) report_("message bus for " + name + ": " + hook.parkedWhy);
+}
+
+std::string BusListeners::namesStatus() const {
+    if (!prefixed_) return "message bus names: bare, each AI by its own name";
+    std::string line = "message bus names: prefixed, nexus/<name>";
+    if (const auto problem = busNamesMarkProblem(home_); !problem.empty()) return line + "; " + problem;
+    for (const auto& [name, hook] : hooks_)
+        if (hook->parked) return line + "; " + name + ": " + hook->parkedWhy;
+    return line;
+}
+
+std::string busNamesMarkPath(const std::string& home) { return home + "/.config/nova-bus/nexus-server"; }
+
+std::string busNamesMarkProblem(const std::string& home) {
+    const std::string mark = busNamesMarkPath(home);
+    const std::string folder = mark.substr(0, mark.rfind('/'));
+    const std::string creates = "; the deploy creates it (the server never does), and nova-bus acts as nexus/<name> "
+                                "only where it is";
+    struct stat dir{}, file{};
+    if (::lstat(folder.c_str(), &dir) != 0 || ::lstat(mark.c_str(), &file) != 0)
+        return "the bus-names setting is prefixed, but " + mark + " is missing" + creates;
+    if (!S_ISDIR(dir.st_mode) || dir.st_uid != ::getuid() || (dir.st_mode & 022) != 0)
+        return "the bus-names setting is prefixed, but " + folder + " is not a folder only this login writes" + creates;
+    if (!S_ISREG(file.st_mode) || file.st_uid != ::getuid() || (file.st_mode & 077) != 0)
+        return "the bus-names setting is prefixed, but " + mark + " is not a regular file of this login's with mode "
+               "0600" + creates;
+    return {};
 }
 
 std::vector<pollfd> BusListeners::fds() const {
@@ -459,6 +535,7 @@ int BusListeners::waitMs() const {
     const auto now = Clock::now();
     for (const auto& [name, hook] : hooks_) {
         (void)name;
+        if (hook->parked) continue;   // started again only by configure, when what it waits for changes
         if (hook->pid > 0) {
             // A child exit or new hook traffic wakes poll. Recheck deadlines even if a pipe stays held.
             wait = std::min(wait, hook->complete ? 25 : 1000);
@@ -483,15 +560,34 @@ bool BusListeners::serve(const Accept& accept) {
             // ("hook exited") and restarted on the failure's 2 s, not the refusal's backoff (CI, 2026-11-30: three
             // runs of bus_listener_functional, macOS and Linux).
             const bool running = runningCheck_ ? runningCheck_(hook->pid, hook->started()) : hook->started();
+            // Gone: what it said before it exited is all in its pipe now, which the drain before the look may have
+            // missed (an older nova-bus's refusal of --nexus-server is said, then it exits at once).
+            if (!running) hook->drainStatus(name, report_);
             if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;
                 hook->retryAt = Clock::now() + refusedRetry(++hook->refusals);
                 continue;
             }
+            if (!running && (hook->tooOld || hook->markRefused)) {
+                park(*hook, name);
+                continue;
+            }
             if (!running) failure = "hook exited; check the Redis endpoint, bus credentials and inbox ownership";
+        } else if (hook->parked) {
+            continue;
         } else if (Clock::now() >= hook->retryAt) {
-            failure = hook->start(home_, self_, name, launcher_);
+            // The prefixed names need the server's mark: without it nova-bus refuses every hook, so none is started,
+            // and what is missing is said once (and in the status) until it is there.
+            if (const auto problem = prefixed_ ? busNamesMarkProblem(home_) : std::string(); !problem.empty()) {
+                if (report_ && problem != markReported_) report_(problem + "; no inbox is hooked until it is");
+                markReported_ = problem;
+                hook->retryAt = Clock::now() + kRetry;
+                continue;
+            }
+            if (!markReported_.empty() && report_) report_("the server's mark is in place; the inboxes are hooked as nexus/<name>");
+            markReported_.clear();
+            failure = hook->start(home_, self_, name, launcher_, prefixed_);
         }
         if (!failure.empty()) {
             if (report_ && failure != hook->lastFailure) report_("message bus for " + name + ": " + failure + "; retrying");

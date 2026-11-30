@@ -11,11 +11,13 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -58,16 +60,36 @@ exec "$@"
 set -eu
 [ "$1" = hook ] && [ "$NOVA_BUS_USER" = bus ] && [ "$NOVA_BUS_PASSWORD" = fixture-only ] &&
     [ "$NOVA_BUS_REDIS" = 127.0.0.1:6379 ] || exit 72
+words="$*"
 shift
+nexus=
 while [ $# -gt 0 ]; do
     case "$1" in
         --as) inbox=$2 ;;
         --exec) receiver=$2 ;;
         --harness) [ "$2" = claude ] || exit 73 ;;
+        --nexus-server) nexus=1; shift; continue ;;
         *) exit 74 ;;
     esac
     shift 2
 done
+# Its words, as it was run, in a file named for its inbox ('/' as '_').
+key=$(printf '%s' "$inbox" | tr / _)
+printf '%s\n' "$words" > "$HOME/$key.args"
+if [ -n "$nexus" ]; then
+    printf '%s\n' "$$" >> "$HOME/$key.launches"
+    if [ "$inbox" = nexus/old ]; then
+        # A nova-bus from before the prefixed names, which does not know --nexus-server.
+        echo 'nova-bus hook: unknown flag --nexus-server; run: nova-bus hook -h' >&2
+        exit 2
+    fi
+    trap 'exit 0' TERM
+    printf 'HOOK OK name=%s\n' "$inbox" >&2
+    mkfifo "$HOME/$key.wait"
+    exec 3<> "$HOME/$key.wait"
+    : > "$HOME/$key.blocked"
+    while :; do IFS= read -r unused <&3 || :; done
+fi
 trap ': > "$HOME/$inbox.term"; exit 0' TERM
 printf '%s\n' "$$" > "$HOME/$inbox.pid"
 printf '%s\n' "$$" >> "$HOME/$inbox.launches"
@@ -113,6 +135,20 @@ exit 1
     }
 };
 
+std::string firstLine(const fs::path& path) {
+    std::ifstream file(path);
+    std::string line;
+    std::getline(file, line);
+    return line;
+}
+
+int lineCount(const fs::path& path) {
+    std::ifstream file(path);
+    int n = 0;
+    for (std::string line; std::getline(file, line);) ++n;
+    return n;
+}
+
 template<class Predicate, class Accept>
 void until(BusListeners& listeners, Predicate done, Accept accept, const char* timeout) {
     const auto deadline = std::chrono::steady_clock::now() + 8s;
@@ -124,6 +160,63 @@ void until(BusListeners& listeners, Predicate done, Accept accept, const char* t
         require(result >= 0 || errno == EINTR, "poll failed");
         listeners.serve(accept);
     }
+}
+
+bool anyHas(const std::vector<std::string>& reports, const std::string& part) {
+    return std::any_of(reports.begin(), reports.end(), [&](const std::string& r) { return r.find(part) != std::string::npos; });
+}
+
+// The prefixed names (the server's bus-names prefixed): each inbox hooked as nexus/<name> with --nexus-server, only
+// while the server's mark is in place; an older nova-bus said once with the version needed, and not started again until
+// it changes.
+void prefixedNames(const fs::path& home, const fs::path& self) {
+    std::vector<std::string> reports;
+    BusListeners listeners(home.string(), self.string(), [&](const std::string& message) { reports.push_back(message); });
+    listeners.setPrefixedNames(true);
+    const auto wait = [](const std::string&, const BusMessage&) { return BusAccept::Wait; };
+    const auto mark = home / ".config/nova-bus/nexus-server";
+
+    // Without the mark no inbox is hooked: said once, naming the file and who makes it, and in the status.
+    listeners.configure({{"named", "127.0.0.1:6379"}});
+    until(listeners, [&] { return !reports.empty(); }, wait, "a missing mark was not said");
+    require(reports[0].find(mark.string() + " is missing") != std::string::npos &&
+            reports[0].find("the deploy creates it") != std::string::npos, "the missing mark's report is not plain");
+    require(listeners.namesStatus().find(mark.string() + " is missing") != std::string::npos,
+            "the status does not say the mark is missing");
+    for (int pass = 0; pass < 50; ++pass) listeners.serve(wait);
+    require(reports.size() == 1 && !fs::exists(home / "nexus_named.args"), "a hook started without the mark, or it was said twice");
+
+    // With the mark: hooked as nexus/named, with --nexus-server.
+    fs::create_directories(mark.parent_path());
+    fs::permissions(mark.parent_path(), fs::perms::owner_all);
+    writeFile(mark, "");
+    fs::permissions(mark, fs::perms::owner_read | fs::perms::owner_write);
+    until(listeners, [&] { return fs::exists(home / "nexus_named.blocked"); }, wait, "the prefixed hook did not start");
+    require(firstLine(home / "nexus_named.args").starts_with("hook --as nexus/named --nexus-server --exec "),
+            "the prefixed hook's words are wrong");
+    require(listeners.namesStatus() == "message bus names: prefixed, nexus/<name>", "the status names a problem with the mark in place");
+
+    // An older nova-bus: said once, with the versions needed, and not started again: no retry is due.
+    listeners.configure({{"old", "127.0.0.1:6379"}});
+    until(listeners, [&] { return anyHas(reports, "message bus for old: nova-bus here does not take --nexus-server"); },
+          wait, "an older nova-bus was not said");
+    require(anyHas(reports, "(nova-tools after v2.0.93 and nova-sprint after v2.0.64)"), "the versions needed were not named");
+    require(!anyHas(reports, "hook exited"), "an older nova-bus was reported as a hook that exited");
+    until(listeners, [&] { return listeners.waitMs() == INT_MAX; }, wait, "a retry is still due for an older nova-bus");
+    for (int pass = 0; pass < 50; ++pass) listeners.serve(wait);
+    require(lineCount(home / "nexus_old.launches") == 1, "an older nova-bus was started again");
+    require(listeners.namesStatus().find("old: nova-bus here does not take --nexus-server") != std::string::npos,
+            "the status does not say nova-bus is too old");
+
+    // nova-bus replaced: the inbox is hooked again.
+    std::ifstream script(home / ".local/bin/nova-bus");
+    std::stringstream text;
+    text << script.rdbuf() << "# replaced\n";
+    writeFile(home / ".local/bin/nova-bus", text.str(), true);
+    listeners.configure({{"old", "127.0.0.1:6379"}});
+    until(listeners, [&] { return lineCount(home / "nexus_old.launches") == 2; }, wait, "a replaced nova-bus was not tried again");
+    require(anyHas(reports, "nova-bus changed; hooking it again"), "the retry after nova-bus changed was not said");
+    listeners.release();
 }
 
 void exercise(const fs::path& executable) {
@@ -164,6 +257,8 @@ void exercise(const fs::path& executable) {
         return BusAccept::Admit;
     };
     until(listeners, [&] { return fs::exists(home.root / "reader.refused"); }, accept, "refused delivery was acknowledged or hung");
+    // With the bare names (the default), the hook holds the AI's own name.
+    require(firstLine(home.root / "reader.args").starts_with("hook --as reader --exec "), "the bare hook's words changed");
     until(listeners, [&] { return offers >= 4; }, accept, "listener failed to restart or hold a deferred message");
     std::ifstream launches(home.root / "reader.launches");
     int first = 0, second = 0, third = 0, extra = 0;
@@ -228,6 +323,25 @@ void exercise(const fs::path& executable) {
     until(listeners, [&] { return ::kill(pid, 0) < 0 && errno == ESRCH; }, replacement, "removed recipient still holds a bus hook");
     require(!fs::exists(home.root / "replacement.acked"), "revoked recipient acknowledged an unflushed message");
 
+    // A sender whose name holds '/', which no AI outside Nexus may have (owner, 2026-11-30): read whole and offered,
+    // so that the inbox refuses and acknowledges it (BusInbox::receive), not taken as a broken envelope that blocks
+    // every message behind it.
+    writeFile(home.root / "slash.wire", "1730800000002-1\tnexus/rowan\t-\tsubject\tbody\n");
+    listeners.configure({{"slash", "127.0.0.1:6379"}});
+    std::string slashFrom;
+    const auto slash = [&](const std::string& inbox, const BusMessage& message) {
+        require(inbox == "slash", "the slashed sender's message arrived at the wrong inbox");
+        slashFrom = message.from;
+        return BusAccept::Admit;
+    };
+    until(listeners, [&] { return !slashFrom.empty(); }, slash, "a sender whose name holds '/' was not offered");
+    require(slashFrom == "nexus/rowan", "the slashed sender's name changed");
+    listeners.flushed();
+    until(listeners, [&] { return fs::exists(home.root / "slash.acked"); }, slash, "the slashed sender's message was not acknowledged");
+    std::ifstream(home.root / "slash.pid") >> pid;
+    listeners.configure({});
+    until(listeners, [&] { return ::kill(pid, 0) < 0 && errno == ESRCH; }, slash, "the slash hook did not exit");
+
     // The real hook stays alive and retries an unavailable Redis. Its free-form stderr can carry sensitive data.
     const auto beforeOutage = reports.size();
     listeners.configure({{"offline", "127.0.0.1:6379"}});
@@ -266,6 +380,7 @@ void exercise(const fs::path& executable) {
     require(reports.size() == beforeHung + 1 &&
             reports.back().starts_with("message bus for hung: the hook did not exit within 300 ms"),
             "a hook killed for not releasing its inbox was not reported");
+    prefixedNames(home.root, self);
 }
 } // namespace
 

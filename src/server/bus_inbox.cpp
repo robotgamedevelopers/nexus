@@ -53,6 +53,7 @@ void BusInbox::refresh(const std::string& driversFile, const accounts::Registry*
         addresses[inbox] = address;
     }
     listeners.configure(addresses);
+    inboxes_ = addresses;
     std::erase_if(errors_, [&](const auto& error) { return !addresses.contains(error.first); });
     // A revoked or moved inbox cannot use a file prepared for its previous grant.
     std::erase_if(writing_, [&](const auto& w) {
@@ -83,7 +84,10 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     // busy inbox was 423 of 598 store records, one write a second. A replay of one retained stays filtered, whatever
     // its sender is now, and is retained again (the same bytes, synced again) before it is acknowledged.
     const bool retained = filteredBusRetained(serverDirFd_, address, recipient, message.id);
-    const auto peer = retained ? BusPeer::Other : grants_.sender(recipient, message.id, message.from);
+    // A sender whose name holds '/': no AI outside Nexus may have one (owner, 2026-11-30), so its mail is refused,
+    // never delivered. It is retained and acknowledged as filtered mail is, so nothing behind it waits on it.
+    const bool slashed = message.from.find('/') != std::string::npos;
+    const auto peer = retained || slashed ? BusPeer::Other : grants_.sender(recipient, message.id, message.from);
     if (peer == BusPeer::Pending) return BusAccept::Wait;
     const bool filtered = peer == BusPeer::Other;
     if (!filtered && hub.hasBusReceipt(recipient, message.id)) return BusAccept::Admit;
@@ -120,6 +124,9 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
         if (!prepared.problem.empty()) return refuse(recipient, prepared.problem);
         if (filtered) {
             // Retained and synced: the envelope is the receipt, and the store is not touched.
+            if (slashed)
+                reportBus(recipient + ": refused message " + message.id + " from " + message.from +
+                          ": a name outside Nexus never holds '/'");
             errors_.erase(recipient);
             return BusAccept::Admit;
         }

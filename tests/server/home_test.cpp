@@ -56,6 +56,14 @@ void serverConfig() {
         CHECK(!readServerConfig("bus-launcher " + std::string(invalid) + "\n", "/s/config", &s, &warnings, &why));
         CHECK(s.busLauncher.empty() && has(why, "absolute executable path"));
     }
+    // bus-names: the repo's default (bare, until the fleet has the nova-bus that takes nexus/<name>), or as set.
+    CHECK(readServerConfig("# nothing yet\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
+    CHECK(!kPrefixedBusNamesDefault);
+    CHECK(readServerConfig("bus-names prefixed\n", "/s/config", &s, &warnings, &why) && s.prefixedBusNames);
+    CHECK(warnings.empty());
+    CHECK(readServerConfig("bus-names bare\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
+    CHECK(!readServerConfig("bus-names nexus\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
+    CHECK(has(why, "bus-names nexus is neither bare") && has(why, "prefixed (nexus/<name>)"));
     CHECK(readServerConfig("port 9\n", "/s/config", &s, &warnings, &why));
     CHECK(warnings.size() == 1 && has(warnings[0], "/s/config line 1:"));
     CHECK(!readServerConfig("\nport\n", "/s/config", &s, &warnings, &why));   // malformed, whatever the key: an error
