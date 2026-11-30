@@ -164,12 +164,12 @@ endforeach()
 # one of the failures of 2026-11-29 planted for TLC to reject: a stop that never reaches the server (keylost), a tool
 # command in a group of its own outliving the stopped turn (toolsurvives), the driver then waiting without bound for
 # the harness's output the tool holds (pipeheld), and a stop that discards the queued prompts, which only /clear may;
-# and of 2026-11-30: a turn that ends before the harness answers a message written into it (flightlost), and a refused
-# message delivered by an interrupt that ends the harness's sub-agents (interruptkills).
+# and of 2026-11-30: a turn that ends before the harness answers a message written into it (endsunanswered), and a
+# refused message delivered by an interrupt that ends the harness's sub-agents (interruptkills).
 tlc_test(tlc_turn_stop TurnStop TurnStop.cfg pass)
 foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsTools PipeHeld:invariant:StopIsClean
                 StopDropsQueue:action:StopKeepsQueue HeldToEnd:invariant:NotHeldAtBoundary
-                LosesOnStop:invariant:DeliveredOnce FlightLost:invariant:DeliveredOnce
+                LosesOnStop:invariant:DeliveredOnce EndsUnanswered:invariant:DeliveredOnce
                 InterruptKills:invariant:KeepsAgents)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)

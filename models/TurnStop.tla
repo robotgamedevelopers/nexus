@@ -13,8 +13,9 @@
 \*   "heldtoend"      a message written into the running turn waits past a tool boundary for the turn's end
 \*                    (2026-11-29: Glenn could not talk with Emma while she worked)
 \*   "losesonstop"    a message written into the turn that the harness did not take in is dropped when the turn ends
-\*   "flightlost"     the turn ends without waiting for the harness's answer to a message written into it, and the
-\*                    message the answer would have settled is lost (neither taken in nor given back)
+\*   "endsunanswered" the turn ends without waiting for the harness's answer to a message written into it: it is
+\*                    given back for the next turn, and the harness takes it in as well (Grok runs a late interject
+\*                    as a turn of its own), so the AI reads it twice
 \*   "interruptkills" a message the harness refused is delivered by interrupting the turn, and the interrupt ends the
 \*                    harness and its sub-agents (2026-11-30: an empty Enter ended Rowan's child agents)
 \*
@@ -30,8 +31,8 @@ EXTENDS Naturals
 
 CONSTANTS MaxQueue, Fault
 
-Faults == {"none", "keylost", "toolsurvives", "pipeheld", "stopdropsqueue", "heldtoend", "losesonstop", "flightlost",
-           "interruptkills"}
+Faults == {"none", "keylost", "toolsurvives", "pipeheld", "stopdropsqueue", "heldtoend", "losesonstop",
+           "endsunanswered", "interruptkills"}
 ASSUME Fault \in Faults /\ MaxQueue \in Nat
 
 VARIABLES
@@ -158,17 +159,18 @@ Interrupt ==
 
 \* At a turn's end, what the harness did not take in (waiting in the driver, written but unanswered, or refused) is the
 \* next turn's prompt, first (the server's giveBack at the done), and that turn starts at once.
-Back == inbox + refused + (IF Fault = "flightlost" THEN 0 ELSE flight)
+Back == inbox + refused + flight
 Requeue == /\ queue' = queue + (IF Fault = "losesonstop" THEN 0 ELSE Back)
            /\ requeued' = requeued + (IF Fault = "losesonstop" THEN 0 ELSE Back)
            /\ inbox' = 0 /\ flight' = 0 /\ refused' = 0
-           /\ UNCHANGED <<written, delivered, discarded, missed>>
+           /\ delivered' = delivered + (IF Fault = "endsunanswered" THEN flight ELSE 0)
+           /\ UNCHANGED <<written, discarded, missed>>
 
 \* The turn ends by itself: the harness completed it, and the driver has every answer to what it wrote into it
-\* (Turn.steered_end; "flightlost" does not wait). Its sub-agents run on.
+\* (Turn.steered_end; "endsunanswered" does not wait). Its sub-agents run on.
 Finish ==
     /\ turn = "running" /\ driver = "working" /\ tool = "none"
-    /\ flight = 0 \/ Fault = "flightlost"
+    /\ flight = 0 \/ Fault = "endsunanswered"
     /\ turn' = "idle" /\ driver' = "idle" /\ harness' = "none"
     /\ Requeue
     /\ UNCHANGED <<asked, tool, cut, agents, lost>>
