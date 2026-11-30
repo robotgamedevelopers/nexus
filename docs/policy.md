@@ -283,6 +283,16 @@ The server computes the wall each time it starts a driver and puts it in the dri
   `NEXUS_WALL_WRITE`, as given and as the file system resolves it (a link out is refused). A grant outside is
   refused before nova-sandbox runs, with exit 2 and the allowed list. Without the variables no grant is made.
 
+- Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
+  `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
+  (the whole disk). A limited AI keeps `:minimal` and its own directory.
+- Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
+  get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory.
+- Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
+  shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
+  in `/`, not the home directory.
+- `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person.
+
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 

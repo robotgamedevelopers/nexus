@@ -181,6 +181,27 @@ export function limitRefusal(cwd: string, home: string, realpath: (p: string) =>
     return undefined;
 }
 
+/**
+ * The process wall the server named for this driver (NEXUS_WALL_READ and NEXUS_WALL_WRITE, colon-joined; the server
+ * policy's process_wall): its directories that exist and are not the root, HOME or above it, each by its real path,
+ * those under no system root only (a system root is read already). Undefined when the server named none. Glenn,
+ * 2026-11-30: "by default it accesses the one work directory where the AIs are under, and tmp dirs and that's it".
+ */
+export function processWallDirs(env: Readonly<Record<string, string | undefined>>, home: string, cwd: string,
+    realpath: (p: string) => string = realpathSync, isDir: (p: string) => boolean = (p) => {
+        try { return statSync(p).isDirectory(); } catch { return false; }
+    }): {read: string[], write: string[]} | undefined {
+    const read = env['NEXUS_WALL_READ'], write = env['NEXUS_WALL_WRITE'];
+    if (read === undefined || write === undefined) return undefined;
+    const h = (() => { try { return realpath(home); } catch { return home; } })();
+    const system = ['/usr', '/bin', '/sbin', '/System', '/Library', '/Applications', '/opt', '/private/etc', '/etc'];
+    const dirs = (list: string): string[] => [...new Set(list.split(':').filter((p) => isAbsolute(p) && isDir(p))
+        .map((p) => realpath(p)))].filter((p) => p !== '/' && !within(h, p) && !system.some((s) => within(p, s)) &&
+        p !== cwd);
+    const w = dirs(write);
+    return {write: w, read: dirs(read).filter((p) => !w.includes(p))};
+}
+
 /** The descriptor Claude reads the token from. */
 export const kTokenDescriptor = 3;
 
@@ -761,9 +782,26 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     const programs = programsOf(home, process.execPath, kDriverDir, env);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'])];
-    const limit = limited ? limitOf(home, cwd, account.configDir, programs, process.platform, env, process.execPath,
+    // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
+    // process wall"): the limit's reads and writes, widened to the wall's directories.
+    const wide = limited ? undefined : processWallDirs(env, home, cwd);
+    const limit = limited || wide ? limitOf(home, cwd, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;
+    if (limit && wide) {
+        const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
+        const clear = (dir: string): boolean => !protectedPaths.some(p => within(dir, p) || within(p, dir));
+        for (const dir of wide.write.filter(clear)) {
+            limit.allowRead.push(dir);
+            limit.allowWrite.push(dir);
+            limit.roots.push(dir);
+        }
+        for (const dir of wide.read.filter(clear)) {
+            limit.allowRead.push(dir);
+            limit.reads.push(dir);
+        }
+    }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
+    const wideWrites = limit && wide ? limit.roots.filter((r) => r !== cwd) : [];
     for (const dir of new Set([...directories, ...readDirs.map(d => realpathSync(d))])) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         if (!limit || !statSync(dir).isDirectory() || limitRefusal(dir, home) ||
@@ -783,7 +821,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     };
     return {
         spawnClaudeCodeProcess: spawnWithToken(account.token, stderr),
-        ...(directories.length ? {additionalDirectories: directories} : {}),
+        ...(directories.length || wideWrites.length ? {additionalDirectories: [...new Set([...directories, ...wideWrites])]} : {}),
         sandbox: wallSandbox(wall, writable, egressPort, limit),
         settings: { permissions: { deny: wallDenyRules(wall, limit), ...permissions }, ...kNoSettingsHooks },
         hooks: layers.hook ? wallHooks(wall, cwd, home, realFs, limit) : {},

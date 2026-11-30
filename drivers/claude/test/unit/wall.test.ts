@@ -12,7 +12,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox,
+    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { LeakScan } from '../leak-scan.js';
@@ -642,4 +642,21 @@ void test('the hook refuses a limited AI\'s file tools every path outside its di
         assert.equal(toolRefusal(name, args, wall, '/w', '/h', d), undefined, name);
         assert.equal(refuseL(name, args), undefined, `limited ${name}`);
     }
+});
+
+// 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to nexus-server.
+// An AI that is not limited is held to the process wall the server names (docs/policy.md "The process wall").
+void test('an AI not limited gets the process wall\'s directories, never HOME, the root or a system root', () => {
+    const id = (p: string): string => p.replace(/^\/var\//, '/private/var/');
+    const dir = (p: string): boolean => p !== '/Users/me/gone';
+    const env = {
+        NEXUS_WALL_READ: '/usr:/opt/homebrew:/Users/me/.nexus/server/builds/b:/Users/me/NexusWorkspaces:/Users/me/w:/var/t:/tmp:/Users/me:/Users:/:/Users/me/gone:rel',
+        NEXUS_WALL_WRITE: '/Users/me/NexusWorkspaces:/Users/me/w:/var/t:/tmp:/Users/me',
+    };
+    const wall = processWallDirs(env, '/Users/me', '/Users/me/w', id, dir);
+    assert.deepEqual(wall, {write: ['/Users/me/NexusWorkspaces', '/private/var/t', '/tmp'],
+        read: ['/Users/me/.nexus/server/builds/b']});
+    // No wall named: undefined, and the driver keeps what it had.
+    assert.equal(processWallDirs({NEXUS_WALL_READ: '/usr'}, '/Users/me', '/Users/me/w', id, dir), undefined);
+    assert.equal(processWallDirs({}, '/Users/me', '/Users/me/w', id, dir), undefined);
 });

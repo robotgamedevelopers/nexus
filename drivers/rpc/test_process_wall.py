@@ -1,0 +1,96 @@
+"""The process wall end to end on macOS (docs/policy.md "The process wall"): a command launched the way Nexus launches
+an AI's commands (nexus_sandbox through nexus-nova, and project_shell through nexus-sandbox) reads and writes the
+work directory and its TMPDIR, and is refused the home directory, Music and Documents. A functional test: it builds
+nexus-sandbox and nexus-nova with Go and runs them under Seatbelt. Its home is a stand-in made inside the working
+directory, so it never opens the person's own Music or Documents (that would put up macOS's prompt). The incident,
+2026-11-30: an AI's nexus_sandbox call granted --read /Users/glenn, and its find put up Music, Photos and Desktop
+prompts on Glenn's screen."""
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def go():
+    found = shutil.which("go") or str(Path.home() / "sdk/bin/go")
+    if not os.access(found, os.X_OK):
+        raise AssertionError("the process wall's functional test needs Go (on the PATH or ~/sdk/bin/go)")
+    return found
+
+
+class ProcessWall(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Everything inside the working directory: the stand-in home is not under TMPDIR, which the wall writes.
+        cls.root = Path(tempfile.mkdtemp(prefix=".process-wall-", dir=os.getcwd())).resolve()
+        cls.bin = cls.root / "bin"
+        env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-buildvcs=false"}
+        for tool, name in (("sandbox", "nexus-sandbox"), ("nova", "nexus-nova")):
+            subprocess.run([go(), "build", "-trimpath", "-o", str(cls.bin / name), "."], cwd=REPO / "tools" / tool,
+                           env=env, check=True, timeout=300)
+        cls.home, cls.work, cls.tmp = cls.root / "home", cls.root / "home/NexusWorkspaces/ai", cls.root / "tmp"
+        for folder in (cls.work, cls.tmp, cls.home / "Music", cls.home / "Documents"):
+            folder.mkdir(parents=True)
+        (cls.home / "Music/song.m4a").write_text("music\n")
+        (cls.home / "Documents/letter.txt").write_text("letter\n")
+        (cls.work / "notes.txt").write_text("work\n")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def probe(self):
+        """A shell line that tries each place and prints what it could do."""
+        h, w, t = self.home, self.work, self.tmp
+        return (f"cat {h}/Music/song.m4a >/dev/null 2>&1 && echo MUSIC-READ; "
+                f"cat {h}/Documents/letter.txt >/dev/null 2>&1 && echo DOCUMENTS-READ; "
+                f"ls {h} >/dev/null 2>&1 && echo HOME-LISTED; "
+                f"echo x > {h}/Music/new 2>/dev/null && echo MUSIC-WRITTEN; "
+                f"cat {w}/notes.txt >/dev/null && echo WORK-READ; "
+                f"echo x > {w}/made && echo WORK-WRITTEN; "
+                f"echo x > {t}/made && cat {t}/made >/dev/null && echo TMP-WRITTEN; "
+                f"echo x > \"$TMPDIR/viaenv\" && echo TMPDIR-WRITTEN; true")
+
+    def assert_walled(self, output):
+        for done in ("WORK-READ", "WORK-WRITTEN", "TMP-WRITTEN", "TMPDIR-WRITTEN"):
+            self.assertIn(done, output)
+        for refused in ("MUSIC-READ", "DOCUMENTS-READ", "HOME-LISTED", "MUSIC-WRITTEN"):
+            self.assertNotIn(refused, output)
+
+    def nova(self, arguments):
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "TMPDIR": str(self.tmp),
+               "NEXUS_WALL_READ": f"/usr:{self.work.parent}:{self.tmp}",
+               "NEXUS_WALL_WRITE": f"{self.work.parent}:{self.tmp}"}
+        return subprocess.run([str(self.bin / "nexus-nova"), "mcp-call", "sandbox", str(self.bin / "nexus-sandbox")],
+                              input=json.dumps(arguments), cwd=self.work, env=env, capture_output=True, text=True,
+                              timeout=60)
+
+    def test_nexus_sandbox_refuses_a_grant_outside_the_wall(self):
+        for read in ([str(self.home)], [str(self.home / "Music")], [str(self.home / "Documents")], ["/"]):
+            with self.subTest(read=read):
+                res = self.nova({"action": "run", "read": read, "argv": ["/bin/ls", read[0]]})
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("outside the process wall", res.stdout)
+
+    def test_nexus_sandbox_inside_the_wall_reads_and_writes_work_and_tmp_only(self):
+        res = self.nova({"action": "run", "read": [str(self.work)], "write": [str(self.work), str(self.tmp)],
+                         "env": ["TMPDIR"], "argv": ["/bin/sh", "-c", self.probe()]})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assert_walled(res.stdout)
+
+    async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
+        from nexus_rpc.project_tools import shell
+        result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        text = result["content"][0]["text"]
+        self.assertFalse(result["isError"], text)
+        self.assert_walled(text)
+
+
+if __name__ == "__main__":
+    unittest.main()
