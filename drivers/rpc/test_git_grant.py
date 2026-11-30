@@ -416,8 +416,38 @@ class Broker(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertTrue(refused["isError"])
         lines = "".join(c.args[0] for c in stderr.write.call_args_list)
-        self.assertIn("nexus broker: ai=stella tool=nexus_github target=github.com command=pr list --repo o/r result=exit 0", lines)
+        self.assertIn("nexus broker: ai=stella tool=nexus_github target=github.com command=pr list result=exit 0", lines)
         self.assertIn("ai=stella tool=nexus_github target=- command=- result=refused", lines)
+
+    def test_the_log_names_the_operation_never_its_arguments(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+
+        async def runner(argv, cwd):
+            return 0, b"ok", False
+
+        async def ssh(arguments, home, cwd, registry):
+            return fleet_ssh_argv(arguments, home, cwd)
+
+        calls = [("nexus_github", {"args": ["api", "repos/o/r/issues/1/comments?per_page=SECRET4", "-f",
+                                            "body=SECRET1"]}),
+                 ("nexus_github", {"args": ["pr", "create", "--repo", "o/r", "--title", "SECRET2", "--body", "x"]}),
+                 ("nexus_github", {"args": ["status", "--org", "SECRET5"]}),
+                 ("nexus_github", {"args": ["api", "repos/o/r/keys", "-H", "X: SECRET3"]}),
+                 ("nexus_ssh", {"action": "run", "host": "hetzner2", "command": "echo SECRET6"}),
+                 ("nexus_ssh", {"action": "run", "host": "SECRET7", "command": "echo x"})]
+        with mock.patch("sys.stderr") as stderr:
+            for name, arguments in calls:
+                asyncio.run(broker_tools.call(name, arguments, ai="stella", home=str(home), runner=runner, ssh=ssh))
+        lines = "".join(c.args[0] for c in stderr.write.call_args_list)
+        self.assertNotIn("SECRET", lines)
+        for line in ("tool=nexus_github target=github.com command=api POST repos/o/r/issues/1/comments result=exit 0",
+                     "tool=nexus_github target=github.com command=pr create result=exit 0",
+                     "tool=nexus_github target=github.com command=status result=exit 0",
+                     "tool=nexus_github target=- command=- result=refused",
+                     "tool=nexus_ssh target=hetzner2 command=run result=exit 0",
+                     "tool=nexus_ssh target=- command=- result=refused"):
+            self.assertIn(line, lines)
 
 
 class GrantFunctional(unittest.TestCase):
