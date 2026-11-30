@@ -393,6 +393,7 @@ private:
             return true;
         };
         opts.quiet = true;
+        opts.maxRecoveries = 0;     // recovery of a broken session is Supervisor.tla's, not this walk's model
         drivers_ = std::make_unique<Drivers>(store_, std::move(opts));
         hub_ = std::make_unique<sync::Hub>(store_, limits_, drivers_.get());
         drivers_->attach(*hub_);
@@ -671,6 +672,7 @@ private:
             return true;
         };
         opts.quiet = true;
+        opts.maxRecoveries = 0;     // recovery of a broken session is Supervisor.tla's, not this walk's model
         drivers_ = std::make_unique<Drivers>(store_, std::move(opts));
         hub_ = std::make_unique<sync::Hub>(store_, limits_, drivers_.get());
         drivers_->attach(*hub_);
