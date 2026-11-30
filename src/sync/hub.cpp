@@ -7,7 +7,6 @@
 #include <chrono>
 #include <deque>
 #include <memory>
-#include <numeric>
 
 #include "sync/client.h"
 #include "sync/codec.h"
@@ -814,15 +813,6 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         } else if (text->size() > limits_.text) {
             refused = "A prompt of " + std::to_string(text->size()) + " bytes was not " + verb(kind) +
                 ": the limit is " + kib(limits_.text) + ".";
-        } else if (kind == ActionKind::Queue) {
-            const std::size_t bytes = std::accumulate(session.queue.begin(), session.queue.end(), std::size_t(0),
-                [](std::size_t n, const std::string& q) { return n + q.size(); });
-            if (session.queue.size() >= limits_.queue) {
-                refused = "A prompt was not queued: the queue holds " + std::to_string(limits_.queue) +
-                    " prompts, its limit.";
-            } else if (bytes + text->size() > limits_.queueBytes) {
-                refused = "A prompt was not queued: the queue would hold more than " + kib(limits_.queueBytes) + ".";
-            }
         }
     }
     if (refused.empty() && (kind == ActionKind::Send || kind == ActionKind::Queue) && accounts_) {

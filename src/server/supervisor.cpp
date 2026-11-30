@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
-#include <numeric>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -396,38 +395,10 @@ std::optional<Millis> Supervisor::forgetDue() const {
     return forgetAt_;
 }
 
-// Models: models/Steering.tla Held, Fits.
-std::string Supervisor::fits(const std::string& text) const {
-    std::size_t count = state_.waiting.size();
-    std::size_t bytes = std::accumulate(state_.waiting.begin(), state_.waiting.end(), std::size_t(0),
-        [](std::size_t n, const std::string& w) { return n + w.size(); });
-    std::size_t intoTurn = 0;
-    for (const Written& w : written_) {
-        if (!taken(w.id)) {
-            ++count;
-            ++intoTurn;
-            bytes += w.text.size();
-        }
-    }
-    const std::string held = intoTurn == 0 ? std::string() : " (counting " + plural(intoTurn, "message", "messages") +
-        " written into the turn that runs, which wait again if it ends before taking them in)";
-    if (count >= config_.maxWaiting) {
-        return std::to_string(count) + (intoTurn == 0 ? " prompts" : " messages") + " already wait for " +
-            config_.name + held + ", the limit";
-    }
-    if (bytes + text.size() > config_.maxWaitingBytes) {
-        return std::string(intoTurn == 0 ? "the prompts" : "the messages") + " waiting for " + config_.name + held +
-            " would hold more than " + std::to_string(config_.maxWaitingBytes / 1024) + " KiB";
-    }
-    return {};
-}
-
 Output Supervisor::prompt(const std::string& text, Millis now) {
     const Encoded line = encode(sendOf(state_.nextTurn, text));
     const std::string notSent = "A prompt to " + config_.name + " was not sent: ";
-    if (const std::string full = fits(text); !full.empty()) {
-        effect(Effect::What::Notice, notSent + full + ". Send it again once " + config_.name + " has answered.");
-    } else if (!line.error.empty()) {
+    if (!line.error.empty()) {
         effect(Effect::What::Notice, notSent + sentence(line.error));
     } else {
         effect(Effect::What::Prompt, text);
@@ -673,7 +644,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // models/RpcWake.tla, SReadWith("idle"): OneTurn and Woken; nothing waits on anyone remembering to check back
         // (docs/policy.md, "Nothing depends on remembering").
         if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
-            !held_ && !down_ && config_.here && config_.present && fits(w->prompt).empty() &&
+            !held_ && !down_ && config_.here && config_.present &&
             encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
             // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's turn.
             state_.waiting.insert(state_.waiting.begin(), w->prompt);
@@ -841,12 +812,12 @@ Output Supervisor::followUp(const std::string& text, Millis now) {
     return into(text, true, now);
 }
 
-// Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and it fits
-// the waiting limits, since it waits again if the turn ends before taking it in (models/Steering.tla Steer, CanSteer,
-// Fits); otherwise a prompt for the next turn, which refuses it with a notice when it does not fit.
+// Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and fewer than
+// kMaxQueued were written into it (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt for the next turn,
+// which waits however many wait already. A message the person writes is never refused for count or size.
 Output Supervisor::into(const std::string& text, bool followUp, Millis now) {
     const bool takes = followUp ? driverFollowsUp_ : driverSteers_;
-    if (phase_ == Phase::Working && takes && !settled_ && written_.size() < kMaxQueued && fits(text).empty()) {
+    if (phase_ == Phase::Working && takes && !settled_ && written_.size() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
         const Encoded line = followUp ? encode(FollowUp{state_.openTurn, id, text})
                                       : encode(driver::Steer{state_.openTurn, id, text});
@@ -1228,9 +1199,9 @@ void Supervisor::writeNext() {
 // not UTF-8) leaves the queue with a notice, and the next is taken in its place.
 //
 // After takeQueue, the take is joined: the queued prompts, oldest first, leave the queue together as one prompt, joined
-// by the join text, while the joined text stays within the hub's text limit (Config::maxEntryBytes; the queue's own
-// byte limit keeps a whole queue within it but for its joins). What does not fit is taken the same way next, so each
-// queued prompt still goes once and in order. One that cannot be written leaves with its notice, as above.
+// by the join text, while the joined text stays within the hub's text limit (Config::maxEntryBytes; the queue holds any
+// number of prompts, each within it). What does not fit is taken the same way next, so each queued prompt still goes
+// once and in order. One that cannot be written leaves with its notice, as above.
 void Supervisor::take() {
     while (joinNext_ && !config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
            !down_ && config_.here && config_.present && !queue_.empty()) {

@@ -50,8 +50,6 @@ Config config() {
     c.configured = "the walk";
     c.timing = Timing{100, 200, 50, 60};
     c.maxFailedStarts = 3;
-    c.maxWaiting = 2;
-    c.maxWaitingBytes = 64;
     c.maxEntryBytes = 64;
     c.limited = false;
     c.account = "first";        // a payer, so a model limit saves the interrupted work (Supervisor::message)

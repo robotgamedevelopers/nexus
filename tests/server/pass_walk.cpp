@@ -303,8 +303,6 @@ class LoopWalk : private PassSteps {
 public:
     LoopWalk(std::uint64_t seed, PassOrder::Fault fault) : rng_{seed ? seed : 1}, fault_(fault), pass_(fault) {
         storeOpts_.compact_bytes = 320;
-        limits_.queue = 10000;
-        limits_.queueBytes = 1u << 20;
         limits_.tail.entries = 10000;
         limits_.tail.bytes = 1u << 20;
 

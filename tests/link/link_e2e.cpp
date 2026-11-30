@@ -604,7 +604,7 @@ int soak(const std::string& binary, const std::string& dir, int clients, int pro
         const std::size_t c = rng.below(static_cast<std::size_t>(clients));
         const std::string tab = kAIs[rng.below(kAIs.size())].name;
         const std::string text = "c" + std::to_string(c) + "-" + std::to_string(next[c]++);
-        // A few queued prompts, within the queue's limit of eight per tab.
+        // A few queued prompts.
         if (rng.chance(20) && queues[tab] < 8) {
             windows[c]->session->add(act(sync::ActionKind::Queue, sid(tab), text));
             ++queues[tab];

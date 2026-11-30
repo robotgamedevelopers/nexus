@@ -453,8 +453,6 @@ public:
 private:
     static Limits limits(Fault fault) {
         Limits l;
-        l.queue = 1000;
-        l.queueBytes = 1 << 20;
         l.sessions = kMaxSessions;
         l.tail.entries = fault == Fault::Tail ? kW + 1 : kW;
         l.tail.bytes = 1 << 20;
