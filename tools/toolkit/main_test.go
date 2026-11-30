@@ -23,17 +23,26 @@ func TestToolkitDiscovery(t *testing.T) {
 	}
 }
 
+// Each refusal for its own reason: a request that fails for another (an unknown field, say) would pass a test that
+// accepted any error, whatever the operation did.
 func TestKitRefusesUnsupportedOperations(t *testing.T) {
-	for _, c := range []map[string]string{
-		{"action": "show", "tool": "fleet", "name": "../schema.sql"},
-		{"action": "up", "tool": "fleet"},
-		{"action": "grant", "tool": "secrets"},
-		{"action": "check", "tool": "sandbox", "name": "/bin/sh"},
-		{"action": "probe", "tool": "sandbox", "path": "/bin/sh"},
+	for _, c := range []struct {
+		request map[string]string
+		want    string
+	}{
+		{map[string]string{"action": "show", "tool": "fleet", "name": "../schema.sql"}, "unknown bundled fleet play or file"},
+		{map[string]string{"action": "up", "tool": "fleet"}, "unsupported toolkit operation"},
+		{map[string]string{"action": "grant", "tool": "secrets"}, "unsupported toolkit operation"},
+		{map[string]string{"action": "check", "tool": "sandbox", "name": "/bin/sh"}, "unsupported toolkit operation"},
+		{map[string]string{"action": "probe", "tool": "sandbox", "name": "/bin/sh"}, "unsupported toolkit operation"},
+		{map[string]string{"action": "probe", "tool": "sandbox", "path": "/bin/sh"}, "invalid toolkit request"},
 	} {
-		raw, _ := json.Marshal(c)
-		if _, err := call(raw); err == nil {
-			t.Errorf("accepted %v", c)
+		raw, _ := json.Marshal(c.request)
+		out, err := call(raw)
+		if err == nil {
+			t.Errorf("accepted %v: %q", c.request, out)
+		} else if err.Error() != c.want {
+			t.Errorf("%v: refused with %q, not %q", c.request, err, c.want)
 		}
 	}
 }

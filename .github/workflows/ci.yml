@@ -191,6 +191,30 @@ jobs:
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
+  # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall) and
+  # the toolkit's unit tests, through .github/go-tests.sh, which fails a skipped test and a run of none as ctest.sh does.
+  # Go and the tools the tests start (sops, age-keygen, git, bubblewrap) come from the runner's machine.
+  go-functional:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The Go runner fails a skip and an empty run, as planted
+        run: bash .github/go-tests.sh --selftest
+      - name: The toolkit's unit tests
+        run: bash .github/go-tests.sh tools/toolkit ./...
+      - name: The nova-tools runner's functional tests
+        if: ${{ !cancelled() }}
+        run: bash .github/go-tests.sh tools/nova -tags functional ./...
+      - name: nexus_secrets on a real store
+        if: ${{ !cancelled() }}
+        run: bash .github/go-tests.sh tools/secrets -tags functional .
+      - name: The sandbox's functional tests
+        if: ${{ !cancelled() }}
+        run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
+
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run
   # against it as a process (ctest -L claude_driver) in the nightly, on Linux and macOS, as do its token walls. Node
