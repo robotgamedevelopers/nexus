@@ -504,11 +504,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person) {
     return finish();
 }
 
-// A queued prompt is the person's for later, never the check while the credits are held: it lifts no hold then, and
-// take() leaves it queued until the reset time or the person's next prompt.
 Output Supervisor::queued(const std::string& text, Millis now) {
     queue_.push_back(text);
-    if (held_ && !creditsHeld()) {
+    if (held_) {
         held_ = false;
         failed_ = 0;
     }
@@ -1352,7 +1350,7 @@ void Supervisor::writeNext() {
 // once and in order. One that cannot be written leaves with its notice, as above.
 void Supervisor::take() {
     while (joinNext_ && !config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
-           !down_ && !creditsHeld() && config_.here && config_.present && !queue_.empty()) {
+           !down_ && config_.here && config_.present && !queue_.empty()) {
         std::string joined;
         std::size_t parts = 0;
         while (!queue_.empty()) {
@@ -1389,7 +1387,7 @@ void Supervisor::take() {
         joinNext_.reset();
     }
     while (!config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ && !down_ &&
-           config_.here && config_.present && !queue_.empty() && !creditsHeld()) {
+           config_.here && config_.present && !queue_.empty()) {
         std::string text = std::move(queue_.front());
         queue_.erase(queue_.begin());
         ++out_.taken;

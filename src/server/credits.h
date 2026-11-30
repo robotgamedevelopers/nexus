@@ -14,8 +14,8 @@
 //
 // Held (the owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits
 // or try to put any additional load onto anthropic's services."): out, with a reset time the harness gave that has not
-// come, nothing but the person's own prompt is sent to the account (holds()): a wake, a bus message, a goal reminder, a
-// queued prompt and a recovery wait for the reset time. With no reset time, a prompt or a wake is the check, as above.
+// come, nothing but the person's own prompts (sent or queued) go to the account (holds()): a wake, a bus message,
+// a goal reminder and a recovery wait for the reset time. With no reset time, a prompt or a wake is the check, as above.
 //
 // No OS, no time: the time now is an argument.
 

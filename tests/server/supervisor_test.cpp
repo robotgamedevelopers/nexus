@@ -2337,9 +2337,6 @@ void testCreditsHeld() {
     // A prompt of the server's: not taken, nothing changes.
     o = s.prompt("from the bus", kStart + 4, false);
     CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());
-    // A queued prompt: stays queued.
-    o = s.queued("later", kStart + 5);
-    CHECK(o.commands.empty() && o.taken == 0 && s.queue().size() == 1);
     // The recovery owed waits, long past its backoff.
     CHECK(!s.recoveryDue());
     o = s.tick(kStart + 100'000);

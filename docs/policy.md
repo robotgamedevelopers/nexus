@@ -771,8 +771,9 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   to circumvent any limits or try to put any additional load onto anthropic's services." While out with a reset time
   the harness gave that has not come, only the person's own prompt runs a turn on the account (it is the check). A
   wake is dropped (the driver gives its next turn what it held), a bus message is refused and stays in its inbox to
-  be delivered again, a goal reminder is skipped, a queued prompt stays queued, and a recovery waits; at the reset time
-  they go on. With no reset time, a prompt or a wake is the check, as above (`Supervisor::creditsHeld`).
+  be delivered again, a goal reminder is skipped, and a recovery waits; at the reset time
+  they go on. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
+  the check, as above (`Supervisor::creditsHeld`).
 - **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
 
 It is held in memory, like the activity: a server that starts again shows no bubble until a turn reaches the limit
