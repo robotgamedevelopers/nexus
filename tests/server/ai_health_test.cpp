@@ -200,6 +200,29 @@ void subjects() {
     CHECK(has(adminArgs, "--no-sandbox --check") && !has(adminArgs, "--limit"));
     CHECK(health::fingerprint(sa[1]) != health::fingerprint(s[1]));
     CHECK(std::string(health::kAdminNote) == "admin: no sandbox");
+
+    // Judged by the account its session runs on, not its row's default: rowan's row says claude-main, signed out, and
+    // its session moved to claude-next, signed in; it is ready, and its check starts on claude-next.
+    accounts::Registry rn = r;
+    rn.accounts.push_back(accounts::Account{"claude-next", "claude"});
+    for (accounts::AI& ai : rn.ais)
+        if (ai.name == "rowan") ai.accounts.push_back("claude-next");
+    health::World wn = world(rn, kDrivers);
+    wn.signedIn = {"grok-main", "claude-next"};
+    const auto none = health::subjects(wn);                 // no session yet: its row, as before
+    CHECK(none[1].account == "claude-main" && !none[1].accountSignedIn);
+    wn.sessions = {{"rowan", "claude-main"}, {"rowan", "claude-next"}, {"juno", "grok-main"}};
+    const auto sn = health::subjects(wn);
+    CHECK(sn[1].account == "claude-next" && sn[1].accountSignedIn);
+    CHECK(sn[0].account == "grok-main" && sn[0].accountSignedIn);
+    std::string nextArgs;
+    for (const auto& a : health::probeArgv(sn[1])) nextArgs += a + " ";
+    CHECK(has(nextArgs, "--account claude-next"));
+    // A signed-in session's account counts over a newer session's signed-out one; none signed in: the newest session's.
+    wn.sessions = {{"rowan", "claude-next"}, {"rowan", "claude-main"}};
+    CHECK(health::subjects(wn)[1].account == "claude-next");
+    wn.signedIn = {"grok-main"};
+    CHECK(health::subjects(wn)[1].account == "claude-main" && !health::subjects(wn)[1].accountSignedIn);
 }
 
 void before() {
