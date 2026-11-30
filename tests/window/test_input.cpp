@@ -4150,8 +4150,19 @@ float linePitch(const Harness& h, PrLayoutNode text, PrLayoutCoordinates coords 
     return second > 0 ? second - first : 0.f;
 }
 
-// A quote's wrapped lines are spaced as the body text's are, in the prompt, in the person's bubble and in the AI's
-// reply (Glenn, 2026-11-30: "Less vertical spacing between quote text"): one line height, from the shared quote look.
+// The size of the font a text node draws in.
+float fontSizeOf(const Harness& h, PrLayoutNode text) {
+    for (auto n = prLayoutNodeParent(h.tree, text); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        if (PrTextFont* font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font)
+            return prTextFontStyle(font).size;
+    }
+    return 0.f;
+}
+
+// A quote's wrapped lines are closer than the body text's: ui_style quote_line_pitch times the quote's font size, in the
+// prompt, in the person's bubble and in the AI's reply, while the body keeps its own pitch (Glenn, 2026-11-30: "Less
+// vertical spacing between quote text").
 void quoteLinesAreSpacedAsBodyText() {
     std::string words = "Words that run on and on until they have to wrap onto a second line of the bubble and then "
         "a third one, so that the pitch between lines can be measured.";
@@ -4177,19 +4188,21 @@ void quoteLinesAreSpacedAsBodyText() {
         const auto t = prLayoutNodeText(h.tree, leaf);
         if (std::string_view(t.data, t.size) != words) continue;
         ++seen;
-        const auto pitch = linePitch(h, leaf);
-        if (!near(pitch, body)) std::fprintf(stderr, "  a quote's line pitch is %g, the body text's %g\n", double(pitch), double(body));
-        CHECK(near(pitch, body));
+        const auto pitch = linePitch(h, leaf), want = fontSizeOf(h, leaf) * h.look.ui.quote_line_pitch;
+        if (!near(pitch, want)) std::fprintf(stderr, "  a quote's line pitch is %g, quote_line_pitch makes it %g\n", double(pitch), double(want));
+        CHECK(near(pitch, want) && pitch < body);
     }
     CHECK(seen == 2);
     // In the prompt.
-    q.doubleClick("And the AI's reply.");
+    h.model.set_draft(0, "> " + words + "\n\n");
+    h.frame(); h.frame();
     std::vector<PrLayoutNode> leaves;
     leavesUnder(h, h.view.prompt, leaves);
     CHECK(!leaves.empty());
     if (leaves.empty()) return;
-    const auto inPrompt = linePitch(h, leaves[0]);
-    CHECK(near(inPrompt, body) || inPrompt == 0);
+    const auto inPrompt = linePitch(h, leaves[0]), want = fontSizeOf(h, leaves[0]) * h.look.ui.quote_line_pitch;
+    if (!near(inPrompt, want)) std::fprintf(stderr, "  the prompt's quote line pitch is %g, quote_line_pitch makes it %g\n", double(inPrompt), double(want));
+    CHECK(near(inPrompt, want) && inPrompt < body);
 }
 
 // A sent message with a quote and the reply typed under it, and an AI's reply holding a quote, drawn offscreen at 2x
