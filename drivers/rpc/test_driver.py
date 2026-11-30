@@ -320,6 +320,25 @@ class Protocol(unittest.TestCase):
                 kinds = [e["kind"] for e in events]
                 self.assertLess(len(kinds) - 1 - kinds[::-1].index("child-agents"), kinds.index("done"))
 
+    def test_antigravity_reports_its_sub_agents(self):
+        # Antigravity 1.5.16's own notifications during the prompt (fixtures/antigravity-1.5.16-subagent-*.json), on
+        # the fake's session: a nexus-worker it started, counted until the prompt ends (agy keeps the prompt open
+        # while a sub-agent runs and reports no end of its own), then zero before the turn's done; a refused type
+        # counts nothing.
+        for name, counts in (("spawn", [1, 0]), ("refused", [])):
+            recorded = json.loads((HERE / "fixtures" / f"antigravity-1.5.16-subagent-{name}.json").read_text())
+            script = json.loads(json.dumps(
+                [{"method": method, "params": params} for method, params, *rest in recorded["messages"]
+                 if method == "session/update"]).replace(recorded["session"], "provider-session"))
+            with self.subTest(name=name), self.driver("antigravity") as (p, home):
+                (home / "acp-events.json").write_text(json.dumps(script))
+                events = self.reply(p, 1)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], counts)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                if counts:
+                    kinds = [e["kind"] for e in events]
+                    self.assertLess(len(kinds) - 1 - kinds[::-1].index("child-agents"), kinds.index("done"))
+
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
             (home / "temporary-auth-error").touch()
@@ -853,6 +872,71 @@ class RecordedGrokAgents(unittest.TestCase):
 
     def test_a_worker_left_running_as_the_prompt_ends(self):
         self.assertEqual(self.changes("leave"), [1])
+
+
+class AntigravityAgentCount(unittest.TestCase):
+    """backends.AntigravityAgents over Antigravity's ACP updates for its invoke_subagent and manage_subagents tools."""
+
+    ROOT = "root-session"
+
+    @staticmethod
+    def call(name, key, status, kind="tool_call_update", session=ROOT, **args):
+        return "session/update", {"sessionId": session, "update": {
+            "sessionUpdate": kind, "toolCallId": key, "name": name, "status": status, "rawInput": args}}
+
+    def counts(self, notifications):
+        agents = backends.AntigravityAgents(self.ROOT)
+        return [agents.update(method, params) for method, params in notifications]
+
+    def test_an_invoked_sub_agent_counts_once_created(self):
+        self.assertEqual(self.counts([
+            self.call("invoke_subagent", "a", "in_progress", kind="tool_call"),
+            self.call("invoke_subagent", "a", "completed"), self.call("invoke_subagent", "a", "completed"),
+            self.call("invoke_subagent", "b", "failed"), self.call("invoke_subagent", "c", "completed"),
+        ]), [0, 1, 1, 1, 2])
+
+    def test_kill_all_ends_them(self):
+        self.assertEqual(self.counts([
+            self.call("invoke_subagent", "a", "completed"), self.call("invoke_subagent", "b", "completed"),
+            self.call("manage_subagents", "k", "completed", Action="list"),
+            self.call("manage_subagents", "k1", "failed", Action="kill_all"),
+            self.call("manage_subagents", "k2", "completed", Action="kill_all"),
+        ]), [1, 2, 2, 2, 0])
+
+    def test_other_sessions_tools_and_malformed_updates_change_nothing(self):
+        self.assertEqual(self.counts([
+            self.call("invoke_subagent", "a", "completed"),
+            self.call("invoke_subagent", "z", "completed", session="stranger"),
+            self.call("call_mcp_tool", "m", "completed"),
+            ("session/update", {"sessionId": self.ROOT, "update": "text"}),
+            ("session/update", {"sessionId": self.ROOT, "update": {"sessionUpdate": "tool_call_update",
+                                                                   "name": "invoke_subagent", "status": "completed",
+                                                                   "toolCallId": ["x"]}}),
+            ("_x.ai/session_notification", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "y", "name": "invoke_subagent",
+                "status": "completed"}}),
+        ]), [1, 1, 1, 1, 1, 1])
+
+
+class RecordedAntigravityAgents(unittest.TestCase):
+    """backends.AntigravityAgents over Antigravity 1.5.16's own messages (fixtures/antigravity-1.5.16-subagent-*.json),
+    recorded from agy acp with the nexus-project profile and a nexus-worker agent against a scripted Gemini gateway."""
+
+    def changes(self, name):
+        recorded = json.loads((HERE / "fixtures" / f"antigravity-1.5.16-subagent-{name}.json").read_text())
+        agents = backends.AntigravityAgents(recorded["session"])
+        seen = [0]
+        for method, params, *_ in recorded["messages"]:
+            n = agents.update(method, params)
+            if n != seen[-1]:
+                seen.append(n)
+        return seen[1:]
+
+    def test_a_worker_counts_until_the_prompt_ends(self):
+        self.assertEqual(self.changes("spawn"), [1])
+
+    def test_a_refused_type_counts_nothing(self):
+        self.assertEqual(self.changes("refused"), [])
 
 
 class AccountFiles(unittest.TestCase):

@@ -1,0 +1,122 @@
+{
+  "source": "antigravity 1.5.16 agy acp --agent nexus-project, its profile with invoke_subagent and manage_subagents and inheritCustomizations true, a nexus-worker agent beside it, a fake nexus_project MCP server, against a scripted Gemini gateway (AGY_LLM_GATEWAY_URL, no Google login): the parent invokes the built-in self type, which agy refuses; every message agy sent with a method, in order",
+  "session": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+  "messages": [
+    [
+      "session/update",
+      {
+        "sessionId": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+        "update": {
+          "sessionUpdate": "available_commands_update",
+          "availableCommands": [
+            {
+              "name": "plan",
+              "description": "Plan carefully before executing a task."
+            },
+            {
+              "name": "grill-me",
+              "description": "Interview me to align on a plan."
+            },
+            {
+              "name": "learn",
+              "description": "Reflect on recent successes or corrections to capture reusable skills or rules."
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 0,
+          "size": 1000000
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 15,
+          "size": 1000000
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "db6ee24e-ac95-4239-aac4-378c69ade2fb",
+          "name": "invoke_subagent",
+          "args": {
+            "Prompt": "Run hostname and report it.",
+            "Role": "Hostname Runner",
+            "TypeName": "self"
+          },
+          "status": "in_progress",
+          "kind": "other",
+          "title": "Run invoke_subagent",
+          "rawInput": {
+            "Prompt": "Run hostname and report it.",
+            "Role": "Hostname Runner",
+            "TypeName": "self"
+          }
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "db6ee24e-ac95-4239-aac4-378c69ade2fb",
+          "name": "invoke_subagent",
+          "args": {
+            "Prompt": "Run hostname and report it.",
+            "Role": "Hostname Runner",
+            "TypeName": "self"
+          },
+          "status": "failed",
+          "kind": "other",
+          "title": "Run invoke_subagent",
+          "rawInput": {
+            "Prompt": "Run hostname and report it.",
+            "Role": "Hostname Runner",
+            "TypeName": "self"
+          },
+          "rawOutput": "subagent \"self\" not found or not allowed to be invoked",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "subagent \"self\" not found or not allowed to be invoked"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "session/update",
+      {
+        "sessionId": "af147ce1-d1d4-4e4e-a200-fccac00714e6",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "done 4"
+          }
+        }
+      }
+    ]
+  ]
+}

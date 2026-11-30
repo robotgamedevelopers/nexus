@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nexus_rpc import grok_account, muse_account
+from nexus_rpc import antigravity_account, grok_account, muse_account
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.driver import DECIDE, Rpc, project_enabled
 from nexus_rpc.project_tools import COMMAND, muse_choice, permission
@@ -277,6 +277,36 @@ class LaunchSettings(unittest.TestCase):
         self.assertEqual(params["subagentOrigin"]["subagentId"], "subagent-1")
         self.assertEqual(muse_choice(params, recorded["session"], {COMMAND}), "allow_once")
         self.assertEqual(muse_choice(params, params["subagentOrigin"]["childSessionId"], {COMMAND}), "abort")
+
+    def test_antigravity_may_start_worker_sub_agents_with_its_own_tools_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".agents"
+            config.mkdir(mode=0o700)
+            antigravity_account.write_project_agents(config)
+            agent = (config / "agents/nexus-project/agent.md").read_text()
+            front = agent.split("---\n")[1]
+            self.assertIn("inheritMcp: true\n", front)
+            # inheritCustomizations lets the profile see the room's agents; without it no sub-agent is listed.
+            self.assertIn("inheritCustomizations: true\n", front)
+            self.assertEqual(front.split("tools:\n")[1].split(),
+                             ["-", "send_message", "-", "invoke_subagent", "-", "manage_subagents"])
+            # define_subagent would make a type with Antigravity's read tools: never offered.
+            self.assertNotIn("define_subagent", agent)
+            worker = (config / "agents" / antigravity_account.WORKER / "agent.md").read_text()
+            front = worker.split("---\n")[1]
+            for line in (f"name: {antigravity_account.WORKER}", "mainAgent: false", "subagent: true",
+                         'commandExecutionPolicy: "off"', "inheritMcp: true", "inheritCustomizations: false"):
+                self.assertIn(line + "\n", front)
+            self.assertEqual(front.split("tools:\n")[1].split(), ["-", "send_message"])
+
+    def test_an_antigravity_sub_agents_served_tool_call_is_allowed_on_the_parents_session(self):
+        # Antigravity 1.5.16 asks for a nexus-worker's MCP call on the parent's session, the child's conversation
+        # in the toolCallId (fixtures/antigravity-1.5.16-subagent-spawn.json).
+        recorded = json.loads((Path(__file__).parent / "fixtures/antigravity-1.5.16-subagent-spawn.json").read_text())
+        (params,) = [params for method, params, *_ in recorded["messages"] if method == "session/request_permission"]
+        self.assertEqual(permission(params, recorded["session"], {COMMAND}), {"outcome": "selected", "optionId": "allow"})
+        self.assertEqual(permission(params, "other", {COMMAND}), {"outcome": "selected", "optionId": "deny"})
+        self.assertEqual(permission(params, recorded["session"], set()), {"outcome": "selected", "optionId": "deny"})
 
 
 if __name__ == "__main__":
