@@ -289,7 +289,8 @@ bool applied_once(TablesOptions::Fault fault) {
 void test_faults() {
     CHECK(applied_once(TablesOptions::Fault::None));
     CHECK(!applied_once(TablesOptions::Fault::ApplyTwice));
-    for (TablesOptions::Fault f : {TablesOptions::Fault::SnapshotFirst, TablesOptions::Fault::KeepOverlap}) {
+    for (TablesOptions::Fault f : {TablesOptions::Fault::SnapshotFirst, TablesOptions::Fault::KeepOverlap,
+                                   TablesOptions::Fault::NamedFirst}) {
         bool caught = false;
         for (std::uint64_t k = 1; k <= 400 && !caught; ++k)
             for (bool all : {false, true})

@@ -266,6 +266,10 @@ Status Tables::write_log_segment() {
 }
 
 Status Tables::write_whole(const std::string& name, std::span<const std::uint8_t> bytes) {
+    if (options_.fault == TablesOptions::Fault::NamedFirst) {
+        Status s = fs_.write_new(dir_ + "/" + name, bytes);
+        return s.is_ok() ? fs_.sync_dir(dir_) : s;
+    }
     const std::string tmp = dir_ + "/tables-tmp." + name;
     Status s = fs_.write_new(tmp, bytes);
     if (s.is_ok()) s = fs_.rename(tmp, dir_ + "/" + name);

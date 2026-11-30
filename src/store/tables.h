@@ -82,7 +82,8 @@ struct TablesOptions {
     //   ApplyTwice      commit does not refuse an operation already applied
     //   SnapshotFirst   compaction writes the snapshot before the log segment (entries lost to a crash between)
     //   KeepOverlap     open keeps record entries a segment already holds (an entry read twice)
-    enum class Fault { None, ApplyTwice, SnapshotFirst, KeepOverlap };
+    //   NamedFirst      a segment is written under its own name, so a crash can leave the name with part of it
+    enum class Fault { None, ApplyTwice, SnapshotFirst, KeepOverlap, NamedFirst };
     Fault fault = Fault::None;
 };
 
