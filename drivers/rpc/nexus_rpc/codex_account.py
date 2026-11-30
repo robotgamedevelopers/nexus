@@ -14,6 +14,11 @@ from .account_runtime import EnrollmentRefused
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
+# Codex runs with approval_policy never, which refuses any MCP tool not approved here ("MCP tool call requires
+# approval"): every tool project_tools.listed_tools can list but project_shell (Codex has its own shell).
+APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
+                  "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
+                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean")
 _AUTH = (
     "-c",
     'forced_login_method="chatgpt"',
@@ -194,16 +199,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if project_socket:
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
-                         'mcp_servers.nexus.tools.nexus_roadmap.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_cairn.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_secrets.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_bus_status.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_config.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_reserve.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_tools.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_github.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_ssh.approval_mode="approve"'])
+                         *(f'mcp_servers.nexus.tools.{name}.approval_mode="approve"' for name in APPROVED_TOOLS)])
     elif bus_sender:
         import sys
         from .bus_tool import validate

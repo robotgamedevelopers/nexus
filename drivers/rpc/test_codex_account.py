@@ -68,6 +68,25 @@ class Accounts(unittest.TestCase):
         self.assertIn('sandbox_mode="danger-full-access"', settings)
         self.assertFalse(any(s.startswith("default_permissions") or s.startswith("permissions.") for s in settings))
 
+    def test_every_listed_nexus_tool_is_approved(self):
+        # approval_policy never refuses an unapproved MCP tool: Stella's nexus_sprint and nexus_registry calls were
+        # refused with "MCP tool call requires approval" on Studio, 2026-11-29.
+        from nexus_rpc.project_tools import TOOL as SHELL, listed_tools
+        listed = {tool["name"] for tool in listed_tools(
+            shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
+            vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
+            native_send=object())} | {tool["name"] for tool in listed_tools(sender="a")}
+        listed.discard(SHELL["name"])
+        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh"):
+            self.assertIn(name, listed)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            command = chat_command("/codex", Path(tmp) / "acct", str(cwd), project_socket=Path(tmp) / "mcp")
+        approved = {m.group(1) for c in command if (m := re.fullmatch(r'mcp_servers\.nexus\.tools\.(\w+)\.approval_mode="approve"', c))}
+        self.assertEqual(listed - approved, set())
+
     def test_personal_workspace_and_email_before_promotion(self):
         server = self.operator / ".nexus/server"
         for directory, name, config in [

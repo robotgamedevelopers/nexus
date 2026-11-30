@@ -378,6 +378,39 @@ async def shell(wall, root, scratch, command, setup=None):
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{text}"}], "isError": proc.returncode != 0}
 
 
+def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
+                 vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
+                 sender=None):
+    """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
+    one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
+    tools = [TOOL] if shell else []
+    if broker:
+        tools += broker_tools.TOOLS
+    if toolkit_path:
+        tools.append(toolkit.TOOL)
+    if reserve:
+        tools.append(reserve_tool.TOOL)
+    if fleet_config:
+        tools.append(config_tool.TOOL)
+    if sprint:
+        tools.append(sprint_tool.TOOL)
+    if vault:
+        tools += [vault_tool.TOOL, registry_tool.TOOL]
+    if cairn:
+        tools.append(cairn_tool.TOOL)
+    if roadmap:
+        tools.append(roadmap_tool.TOOL)
+    if nova:
+        tools += nova_tool.listed(sandbox)
+    if query_bus:
+        tools.append(bus_tool.STATUS_TOOL)
+    if native_send:
+        tools.append(bus_tool.NATIVE_TOOL)
+    elif sender:
+        tools += bus_tool.respond(sender, {"method": "tools/list"})["tools"]
+    return tools
+
+
 def progress_to(writer, params):
     """A tool's output streamed to the harness as it comes: an MCP progress notification per line, when the call
     carried a progressToken, else nothing (the result still carries the output)."""
@@ -444,31 +477,11 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         elif method == "ping":
                             result = {}
                         elif method == "tools/list":
-                            result = {"tools": [TOOL] if root else []}
-                            if broker:
-                                result["tools"] += broker_tools.TOOLS
-                            if toolkit_path:
-                                result["tools"].append(toolkit.TOOL)
-                            if reserve:
-                                result["tools"].append(reserve_tool.TOOL)
-                            if fleet_config:
-                                result["tools"].append(config_tool.TOOL)
-                            if sprint:
-                                result["tools"].append(sprint_tool.TOOL)
-                            if vault:
-                                result["tools"] += [vault_tool.TOOL, registry_tool.TOOL]
-                            if cairn:
-                                result["tools"].append(cairn_tool.TOOL)
-                            if roadmap:
-                                result["tools"].append(roadmap_tool.TOOL)
-                            if nova:
-                                result["tools"] += nova_tool.listed(sandbox)
-                            if query_bus:
-                                result["tools"].append(bus_tool.STATUS_TOOL)
-                            if native_send:
-                                result["tools"].append(bus_tool.NATIVE_TOOL)
-                            elif sender:
-                                result["tools"] += bus_tool.respond(sender, msg)["tools"]
+                            result = {"tools": listed_tools(
+                                shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
+                                fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
+                                nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
+                                sender=sender)}
                         elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
                             # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
                             result = await broker_tools.call(params["name"], params.get("arguments"), **broker)
