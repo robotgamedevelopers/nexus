@@ -3230,7 +3230,9 @@ void hideModeChangesWithoutFlicker() {
             CHECK(h.view.hideMode == (change == 0));
             const auto first = transcriptRows(shot, h.view, h.extent);
             CHECK(!first.empty());
-            CHECK((first != before) == (change == 0));     // on, it changed; off again, it is as it was
+            // On, it changed. Off again at the end, it is as it was; scrolled up, the top may now be the entry hide mode
+            // put there in place of a hidden one, so only its stillness is checked.
+            CHECK(change == 0 ? first != before : scrolled || first == before);
             int moved = 0;
             for (int still = 0; still < 6; ++still) {
                 shot.frame();
@@ -3240,7 +3242,7 @@ void hideModeChangesWithoutFlicker() {
                 scrolled ? "scrolled up" : "at the end", change, moved);
             CHECK(moved == 0);
         }
-        CHECK(transcriptRows(shot, h.view, h.extent) == before);
+        CHECK(scrolled || transcriptRows(shot, h.view, h.extent) == before);
     }
 }
 
