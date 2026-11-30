@@ -65,7 +65,7 @@ const kMaxRun = 1000;
 const kMaxWork = 100000;
 const kMaxLate = 100000;
 
-type Record = {op: string; t: string; b: boolean; known: Map<string, number>; reported: number; wrote: number[]};
+interface Record { op: string; t: string; b: boolean; known: Map<string, number>; reported: number; wrote: number[] }
 
 const [seedArg, stepsArg, ...rest] = process.argv.slice(2);
 const out = rest[rest.length - 1];
@@ -90,7 +90,7 @@ const driver = new Driver(withCredential, {
 });
 
 // The faults, with the driver's own methods replaced.
-type Inner = { take(m: SDKMessage): void; launch(resume: string | undefined): void; children: Map<string, string | undefined> };
+interface Inner { take(m: SDKMessage): void; launch(resume: string | undefined): void; children: Map<string, string | undefined> }
 const inner = driver as unknown as Inner;
 const take = inner.take.bind(driver);
 const launch = inner.launch.bind(driver);
@@ -116,7 +116,7 @@ if (fault === '--faulty-all-tasks') {
 }
 
 // The harness as the model holds it.
-let turn = false;
+let turn = false as boolean;
 const live = new Set<string>();
 const bg = new Set<string>();
 const run = new Map<string, number>(kTasks.map((t) => [t, 0]));
@@ -163,8 +163,8 @@ host.take();
 const starter = (): boolean => turn || kAgents.some((a) => live.has(a));
 for (let i = 0; i < steps; i++) {
     const options: (() => Promise<void>)[] = [];
-    if (!turn) options.push(async () => { turn = true; record('begin', 'none', false, []); });
-    if (turn && [...live].every((t) => bg.has(t))) options.push(async () => { turn = false; record('turn-end', 'none', false, []); });
+    if (!turn) options.push(() => { turn = true; record('begin', 'none', false, []); return Promise.resolve(); });
+    if (turn && [...live].every((t) => bg.has(t))) options.push(() => { turn = false; record('turn-end', 'none', false, []); return Promise.resolve(); });
     if (turn) {
         options.push(async () => {
             const ends = [...live].map((t) => ended(t, run.get(t) ?? 0, 'stopped'));
@@ -237,9 +237,10 @@ for (let i = 0; i < steps; i++) {
         record('relaunch', 'none', false, [...wrote, ...counts()]);
     });
     if (dq.length > 0) {
-        options.push(async () => {
+        options.push(() => {
             dq.shift();
             record('serve', 'none', false, []);
+            return Promise.resolve();
         });
     }
     await rng.pick(options)();

@@ -78,7 +78,7 @@ Begin ==
 \* A task's first run, in the foreground (b FALSE) or the background, read by the driver.
 SpawnWith(t, b, all) ==
     /\ up /\ Starter /\ t \notin live /\ run[t] = 0 /\ work < MaxWork
-    /\ live' = live \cup {t} /\ bg' = IF b THEN bg \cup {t} ELSE bg \ {t} /\ run' = [run EXCEPT ![t] = 1]
+    /\ live' = live \cup {t} /\ bg' = (IF b THEN bg \cup {t} ELSE bg \ {t}) /\ run' = [run EXCEPT ![t] = 1]
     /\ work' = work + 1
     /\ Write(Started(t, 1, all))
     /\ UNCHANGED <<turn, late, sCount, up>>
