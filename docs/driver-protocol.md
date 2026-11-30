@@ -65,7 +65,8 @@ it hooks the AI in as a worker only for a verb whose `nova-sprint help` says a w
 coordinator's verb, and never for the work board's verbs (`work add`, `work done` and the rest), which need no sprint
 hook and take no file. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
-and the driver writes it to the server log, never to the AI.
+and the driver writes it to the server log, never to the AI (`nexus_secrets exec` keeps reporting its own start and exit
+lines to the AI, as that tool documents).
 
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`

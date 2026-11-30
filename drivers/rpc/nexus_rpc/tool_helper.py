@@ -20,7 +20,7 @@ def log_line(helper, arguments, code):
 
 
 # nova-secrets exec's own line (seat, key count, command; never a value). A helper that runs a command through it puts
-# the line on its standard error: it goes to the server's log, never to the AI.
+# the line on its standard error: it goes to the server's log, never to the AI. nexus-sprint does (tools/sprint).
 STARTED = "SECRETS EXEC STARTING "
 
 
@@ -44,6 +44,8 @@ def call(helper, arguments, *context):
     proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
     # The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting descriptor 2).
     print(log_line(helper, arguments, proc.returncode), file=sys.stderr, flush=True)
-    stderr = started_lines(helper, proc.stderr.decode())
+    stderr = proc.stderr.decode()
+    if os.path.basename(str(helper)) == "nexus-sprint":  # nexus_secrets exec reports the line to the AI on purpose
+        stderr = started_lines(helper, stderr)
     result = stderr.strip() if proc.returncode else proc.stdout.decode()
     return {"isError": bool(proc.returncode), "content": [{"type": "text", "text": result}]}

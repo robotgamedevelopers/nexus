@@ -48,7 +48,8 @@ export async function callHelper(helper: string, args: unknown, ...context: stri
                 // The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting 2).
                 const code = error ? (typeof error.code === 'number' ? error.code : error.signal ?? 'error') : 0;
                 process.stderr.write(logLine(helper, args, code) + '\n');
-                const rest = startedLines(helper, stderr, line => process.stderr.write(line + '\n'));
+                // nexus-sprint puts nova-secrets exec's line on stderr; nexus_secrets exec reports it to the AI on purpose.
+                const rest = basename(helper) === 'nexus-sprint' ? startedLines(helper, stderr, line => process.stderr.write(line + '\n')) : stderr;
                 resolve({isError: Boolean(error), content: [
                     {type: 'text', text: error ? rest.trim() || 'Tool helper failed' : stdout}]});
             });
