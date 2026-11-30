@@ -411,6 +411,7 @@
     "sign_in_hint": "Press Enter or click to sign in.",
     "dashboard_title": "Dashboard",
     "dashboard_unavailable": "this build has no dashboard",
+    "dashboard_failed": "Dashboard unavailable",
     "connecting_label": "Connecting to nexus",
     "disconnected_label": "Disconnected",
     "prompt_failure": "Prompt application: {reason}",

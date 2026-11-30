@@ -1770,6 +1770,7 @@ struct Builder {
         view.boardBox = box;
         std::string problem = look.words.dashboard_unavailable;
         if (view.board == nullptr || !view.board->show(box, extent, &problem)) {
+            if (view.board != nullptr && view.board->loadFailed()) problem = look.words.dashboard_failed;
             PrLayoutNode column = element(box, Part::Column);
             PrLayoutNode centered = element(column, Part::Centered);
             if (view.connecting) {

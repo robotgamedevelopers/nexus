@@ -287,6 +287,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `sign_in_hint` | `"Press Enter or click to sign in."` |
 | `dashboard_title` | `"Dashboard"` |
 | `dashboard_unavailable` | `"this build has no dashboard"` |
+| `dashboard_failed` | `"Dashboard unavailable"` (the one short line a dashboard that failed to load shows, centred; the address, cause and retry go to the log, and the load is tried again every 10 s until it works) |
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
@@ -412,8 +413,11 @@ in `ui_style.notification_interval_seconds`. The title is `ui_text.notification_
 own last line (its question, or the error's plain sentence), or `notification_<reason>_body` when it has none; reasons
 are `question`, `finished` and `failed`, and `{ai}` is the AI's name.
 
-A driver's error shows in the transcript as one plain sentence (the server policy's `driver_messages`,
-`docs/policy.md`), with `ui_text.show_details` under it; clicking it shows the technical text, and `hide_details` hides it.
+A driver's failure is not shown in the transcript (Glenn, 2026-11-29: "if the session is broken, just make the cursor
+red. the end."): the server logs it with its cause, and the AI's state cursor is red (`cursor_down_*`) until a turn is
+answered with no error. Only an answer to something the person just asked (an unknown model, effort or setting, a
+conversation that starts fresh) is still one plain sentence (the server policy's `driver_messages`, `docs/policy.md`),
+with `ui_text.show_details` under it; clicking it shows the technical text, and `hide_details` hides it.
 
 
 ## Rolling performance capture

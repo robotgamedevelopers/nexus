@@ -172,6 +172,8 @@ struct FakeBoard final : Board {
     float scale = 1;
     bool ready = true;
     bool prepared() override { return ready; }
+    bool failedLoad = false;                    // the problem is a page that failed to load
+    bool loadFailed() const override { return failedLoad; }
     int homes = 0;                              // times the sprint tab was chosen (Board::home)
 
     bool show(PrLayoutNode, PrVec2 e, std::string* why) override {
@@ -4667,6 +4669,13 @@ void sprintTabSaysWhyThereIsNoPage() {
     h.frame();
     h.frame();
     CHECK(h.hasText(prLayoutTreeRoot(h.tree), h.board.problem));
+    // A load that failed is one short line, never the detail (Glenn, 2026-11-29: "that's a nasty error message there
+    // (long and farty)").
+    h.board.failedLoad = true;
+    h.frame();
+    h.frame();
+    CHECK(h.hasText(prLayoutTreeRoot(h.tree), "Dashboard unavailable") && !h.hasText(prLayoutTreeRoot(h.tree), h.board.problem));
+    h.board.failedLoad = false;
     h.view.board = nullptr;
     h.frame();
     h.frame();

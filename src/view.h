@@ -103,6 +103,10 @@ struct Board {
     // Declares the page under `parent`, `extent` px, if there is one to show, and returns true. Otherwise declares
     // nothing, writes to `problem` one line that says what is happening or what failed and what to do, and returns false.
     virtual bool show(PrLayoutNode parent, PrVec2 extent, std::string* problem) = 0;
+    // True when the last show() gave no page because the page failed to load (as against a wait, or no board): the
+    // window then says it in one short line (ui_text dashboard_failed), whatever `problem` holds; the board's own
+    // detail goes to the log (Glenn, 2026-11-29: "that's a nasty error message there (long and farty)").
+    virtual bool loadFailed() const { return false; }
     virtual void hidden() = 0;                  // the sprint tab does not show this round
     virtual void setScrollStyle(const UiScroll&) {}
     virtual void setBackgroundUpdates(bool) {}
