@@ -271,6 +271,7 @@ public:
     bool held() const { return held_; }                     // no driver is started until the next prompt
     bool noCredential() const { return noCredential_; }     // the driver alive said it has no credential
     bool refusingLimit() const { return !limitRefusal_.empty(); }  // a limit refusal waits for the next line
+    bool turnErrored() const { return turnErrored_; }   // the last turn that opened ended in an error the driver reported
     bool crashed() const { return crashed_; }   // the last driver failed, and none has said hello since
     bool unconfigured() const { return config_.command.empty(); }  // no driver configured
     bool shuttingDown() const { return down_; }
@@ -363,6 +364,7 @@ private:
     int failed_ = 0;
     bool held_ = false;
     bool noCredential_ = false;
+    bool turnErrored_ = false;          // the last turn opened has had an error reported for it; a new turn clears it
     bool crashed_ = false;              // the last driver failed (abandoned), and none has said hello since
     bool down_ = false;
     std::string lastFailure_;           // why the last driver ended, for the notice that holds starts back

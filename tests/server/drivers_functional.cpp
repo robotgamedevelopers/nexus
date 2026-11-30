@@ -717,7 +717,7 @@ void turnError(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "count-starts " + dir + "/starts\n" + kHello + "send\n"
         "on-start 1 emit {\"kind\":\"error\",\"turn\":1,\"cause\":\"the harness failed the turn\",\"fix\":\"retry\",\"code\":\"harness\"}\n"
         "on-start 1 emit {\"kind\":\"done\",\"outcome\":\"error\"}\n"
-        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"fine\"}\nemit {\"kind\":\"text-end\"}\n"
+        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"fine\"}\non-start 2 emit {\"kind\":\"text-end\"}\n"
         "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     s.send("first");
     CHECK(s.serveUntil([&] { return idle(s) && s.sup().finished(); }, 10));

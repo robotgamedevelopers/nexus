@@ -1021,7 +1021,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
 // A failure the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
 // server restarted, the driver went, a message written into it may not have arrived) and every failure of a driver but
 // the ones that answer the person's own ask. Each goes to the server log with its cause, so nothing fails silently; a
-// failure that breaks the session also marks it, and the state cursor shows it red until it works again.
+// failure that breaks the session shows in the state cursor, red until it works again (showOpen).
 bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
     MessageShown how = MessageShown::Shown;
     if (!e.problemCode.empty()) {
@@ -1034,11 +1034,6 @@ bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
     }
     log(id, std::string(how == MessageShown::Broken ? "failure (session broken)" : "turn cut short") + ": " +
         e.text + (e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]"));
-    if (how == MessageShown::Broken && id != 0) {
-        Quiet& q = quiet_[id];
-        q.broken = true;
-        q.failedRun = true;
-    }
     return true;
 }
 
@@ -1072,15 +1067,9 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered());
     sync::Activity shown = t.sup.activity();
-    Quiet& q = quiet_[id];
-    const bool busy = shown == sync::Activity::Busy || shown == sync::Activity::Working;
-    if (busy && !q.wasBusy) {
-        q.failedRun = false;            // a new run: only a failure told from here on counts against it
-    } else if (!busy && q.wasBusy && !q.failedRun) {
-        q.broken = false;               // a run that ended with no failure: the session works again
-    }
-    q.wasBusy = busy;
-    if (shown == sync::Activity::Idle && q.broken) {
+    // A failure is no transcript item, so the cursor says it: red while idle after a turn that ended in an error (the
+    // other failures, a crash, no login, starts held, already show down: Supervisor::activity). The next turn clears it.
+    if (shown == sync::Activity::Idle && t.sup.turnErrored()) {
         shown = sync::Activity::Down;
     }
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
