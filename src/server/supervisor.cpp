@@ -383,7 +383,7 @@ std::optional<Millis> Supervisor::recoveryDue() const {
     return recoverAt_;
 }
 
-// models/Supervisor.tla Forget: the window passes with nothing owed and the AI well.
+// models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
 std::optional<Millis> Supervisor::forgetDue() const {
     if (recoveries_ == 0 || owed_ || crashed_ || turnErrored_) {
         return std::nullopt;

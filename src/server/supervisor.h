@@ -103,7 +103,7 @@ constexpr std::size_t kReportBytes = 1024;
 // to lift. The prompt of a cut turn is never written again (each
 // prompt at most once), so the AI is told to go on, not given it. In memory only: a server's restart starts
 // with none owed (a turn it cut is told to go on by kInterruptedPrompt already). models/Supervisor.tla Recover,
-// Forget, RedOnlyAfterRepeats, Recovers. Judgements, not measured: three tries outlast a passing fault, and the
+// ForgetRecoveries, RedOnlyAfterRepeats, RecoveryRuns. Judgements, not measured: three tries outlast a passing fault, and the
 // backoff gives a harness that is restarting (an update, a reboot of its service) two minutes in all.
 constexpr int kMaxRecoveries = 3;
 constexpr Millis kRecoveryWindow = 10 * 60'000;

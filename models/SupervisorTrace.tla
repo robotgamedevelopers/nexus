@@ -76,7 +76,7 @@ Step(r) ==
       [] r.op = "restart-unknown" -> L!RestartUnknown
       [] r.op = "learn"    -> L!Learn(r.v = "in")
       [] r.op = "recover"  -> L!Recover
-      [] r.op = "later"    -> L!Forget
+      [] r.op = "later"    -> L!ForgetRecoveries
       [] OTHER             -> FALSE
 
 traceVars == <<s, sent, restarts, switches, l>>

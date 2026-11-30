@@ -100,22 +100,23 @@
 (* for an AI that was working, never for a driver's own exit. Its prompt  *)
 (* ids are Resumes, one per restart (the restart's number, negated).     *)
 (*                                                                         *)
-(* A session that breaks while the server runs recovers by itself         *)
+(* A session that breaks while the server runs recovers by itself          *)
 (* (src/server/supervisor.h kMaxRecoveries). A driver that fails (Abandon: *)
 (* it exits, breaks the protocol or misses a deadline) or a turn that ends *)
 (* in an error the driver reported (errored, at Close) is owed a recovery  *)
-(* (owe; owework when the AI was working), unless the server is stopping  *)
+(* (owe; owework when the AI was working), unless the server is stopping   *)
 (* or the window's recoveries are spent (rec, at most MaxRecoveries). A    *)
 (* recovery owed shows busy, never down. Recover is the backoff passing:   *)
 (* with no driver or an idle one, and starting not held back, the failure  *)
 (* shown is cleared; working, the AI is also told to go on (the server's   *)
 (* prompt, first among the waiting prompts, shown as the person's entry)   *)
 (* and an idle driver is ended quietly, so that a fresh one resumes the    *)
-(* harness session. A turn that opens settles what is owed. Forget is the *)
-(* window passing with the AI well: rec goes back to 0. rcs counts the     *)
-(* recoveries of a behaviour (MaxRecovered bounds them, for TLC); their     *)
-(* prompt ids are Recovers. In memory only: a restart starts with none     *)
-(* owed. Recovering is TRUE; the witness WSupBrokenStays replaces it.      *)
+(* harness session. A turn that opens settles what is owed.                *)
+(* ForgetRecoveries is the window passing with the AI well: rec goes back  *)
+(* to 0. rcs counts the recoveries of a behaviour (MaxRecovered bounds     *)
+(* them, for TLC); their prompt ids are Recovers. In memory only: a        *)
+(* restart starts with none owed. Recovering is TRUE; the witness          *)
+(* WSupBrokenStays replaces it.                                            *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -610,7 +611,7 @@ Recover ==
                                             !.crashed = FALSE, !.errored = FALSE], s.owework))
 
 \* The window of the recoveries run passes, with nothing owed and the AI well: they are forgotten.
-Forget ==
+ForgetRecoveries ==
     /\ s.rec > 0 /\ ~s.owe /\ ~s.crashed /\ ~s.errored
     /\ Keep
     /\ s' = [Fresh EXCEPT !.rec = 0]
@@ -637,7 +638,7 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ RestartUnknown
     \/ \E v \in BOOLEAN : Learn(v)
     \/ Recover
-    \/ Forget
+    \/ ForgetRecoveries
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==

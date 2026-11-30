@@ -315,7 +315,7 @@ tlc_test(tlc_supervisor_witness_take_while_absent WSupTakeWhileAbsent WSupTakeWh
 tlc_test(tlc_supervisor_witness_unknown_listed WSupUnknownListed WSupUnknownListed.cfg action PROPERTY NoSendUnknown)
 
 # A session that breaks while the server runs recovers by itself, red only after repeats within a window
-# (Supervisor.tla Recover, Forget; MCSupervisorRecover.cfg), and its reversed witness: a session that stays broken.
+# (Supervisor.tla Recover, ForgetRecoveries; MCSupervisorRecover.cfg), and its reversed witness: a session that stays broken.
 tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecover.cfg pass WORKERS 8)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
