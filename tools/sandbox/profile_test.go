@@ -141,3 +141,25 @@ func TestDarwinNoUnixSocketUnderAnOuterWall(t *testing.T) {
 	assert.Contains(t, lines(profile([]string{"HOME=/nowhere"})), `(allow network-outbound (subpath (param "WRITE0")))`,
 		"without an outer wall a socket inside a --write is reachable")
 }
+
+// TestDarwinDenyWinsOverEveryGrant: a --deny inside a --write is denied last in the profile, so no grant above reaches
+// it, as given and as it resolves; a directory beside it stays granted.
+func TestDarwinDenyWinsOverEveryGrant(t *testing.T) {
+	t.Parallel()
+	job, other := dirs(t)
+	keep := mkdir(t, job, "keep")
+	link := filepath.Join(other, "keep-link")
+	require.NoError(t, os.Symlink(keep, link))
+	w, _, bad := parseAndBuild([]string{"--write", job, "--deny", keep, "--deny", link, "--", "/bin/sh"}, nil)
+	require.Empty(t, bad)
+	text, params, err := darwinProfile(w)
+	require.NoError(t, err)
+	got := lines(text)
+	assert.Equal(t, `(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY1")))`, got[len(got)-1],
+		"the denies come last, so they win")
+	assert.Contains(t, got, `(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY0")))`)
+	assert.Contains(t, params, "DENY0="+keep)
+	assert.Contains(t, params, "DENY1="+link)
+	assert.Contains(t, params, "WRITE0="+job)
+	assert.Len(t, w.denies, 2, "the link and what it resolves to, once each")
+}

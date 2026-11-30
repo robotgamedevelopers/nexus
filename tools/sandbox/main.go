@@ -19,6 +19,11 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         environment names an outer wall (NEXUS_WALL_READ and
                         NEXUS_WALL_WRITE, which every grant must then resolve inside):
                         then no unix socket is, as on Linux.
+  --deny <dir>          never readable, writable or executable, even inside a --read
+                        or --write; a --read or --write inside it is refused. It need
+                        not exist. macOS: denied in the profile. Linux cannot take a
+                        directory out of a grant, so a --deny inside any grant or
+                        system root refuses the start (exit 125). Repeatable.
   --net-deny            the network is closed, or the wall refuses to start. Linux: no
                         socket but netlink-route (no TCP, UDP or raw); DNS works only
                         from /etc/hosts. macOS: no outbound IP and no DNS socket.
@@ -37,7 +42,7 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
   nova-sandbox help [<verb>]
@@ -207,7 +212,7 @@ func beforeDashes(args []string) []string {
 }
 
 // usageReasons are the refusals that mean the invocation itself is malformed.
-var usageReasons = []string{"bad_flag", "bad_value", "no_command", "bad_read", "bad_write", "bad_net", "bad_gpu", "bad_env"}
+var usageReasons = []string{"bad_flag", "bad_value", "no_command", "bad_read", "bad_write", "bad_net", "bad_gpu", "bad_env", "bad_deny"}
 
 // malformedUse reports whether any refusal in bad is one of usageReasons.
 func malformedUse(bad []refusal) bool {
@@ -284,10 +289,10 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			s.gpu = true
 			continue
 		}
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --net-deny --net-allow --gpu --env", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):

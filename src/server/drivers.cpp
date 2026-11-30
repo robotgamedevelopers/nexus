@@ -493,7 +493,8 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     if (!why.empty()) std::fprintf(stderr, "nexus-server: the process wall is empty (nothing is granted): %s\n", why.c_str());
     wall = policy::limitedWall(wall, argv, context.temp);
     return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
-            std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write)};
+            std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
+            std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
 }
 
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {

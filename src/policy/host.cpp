@@ -483,7 +483,7 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     const std::vector<std::string>& temp) {
     bool limited = false;
     std::string cwd;
-    std::vector<std::string> writeDirs, readDirs;
+    std::vector<std::string> writeDirs, readDirs, keepOuts;
     for (std::size_t i = 1; i + 1 < argv.size(); ++i) {
         const std::string& flag = argv[i];
         const std::string& value = argv[i + 1];
@@ -491,6 +491,7 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
         else if (flag == "--cwd") cwd = value;
         else if (flag == "--write-dir") writeDirs.push_back(value);
         else if (flag == "--read-dir") readDirs.push_back(value);
+        else if (flag == "--keep-out") keepOuts.push_back(value);
         else continue;
         ++i;
     }
@@ -513,6 +514,8 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     for (const auto& d : readDirs)
         if (grants(wall.read, d)) add(out.read, d);
     for (const auto& w : out.write) add(out.read, w);
+    for (const auto& k : keepOuts)
+        if (plain(k)) add(out.deny, k);
     return out;
 }
 

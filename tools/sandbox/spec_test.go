@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +97,12 @@ func TestBuildRefusals(t *testing.T) {
 		{"command not executable", "linux", spec{argv: []string{file}}, "not_executable"},
 		{"command outside every grant", "linux", spec{argv: []string{script}}, "bad_read"},
 		{"profile metacharacter", "darwin", spec{reads: []string{mkdir(t, a, `q"uote`)}}, "bad_read"},
+		{"read inside a deny", "darwin", spec{reads: []string{a}, denies: []string{filepath.Dir(a)}}, "bad_read"},
+		{"write inside a deny", "linux", spec{writes: []string{a}, denies: []string{a}}, "bad_write"},
+		{"relative deny", "darwin", spec{denies: []string{"rel"}}, "bad_deny"},
+		{"deny of the root", "darwin", spec{denies: []string{"/"}}, "bad_deny"},
+		{"deny inside a grant on Linux", "linux", spec{writes: []string{a}, denies: []string{filepath.Join(a, "keep")}}, "deny_inside"},
+		{"deny inside a system root on Linux", "linux", spec{denies: []string{"/opt/keep"}}, "deny_inside"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -332,4 +339,18 @@ func TestWallCwdMkdirAndSignalText(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.Empty(t, errs)
 	assert.Contains(t, help, "next: nova-sandbox probe")
+}
+
+// TestDenyBesideAGrant: a --deny that no grant or system root holds starts on Linux too, and a --deny inside a grant
+// starts on macOS, where the profile takes it back out.
+func TestDenyBesideAGrant(t *testing.T) {
+	t.Parallel()
+	a, b := dirs(t)
+	_, bad := build(spec{writes: []string{a}, denies: []string{b}, argv: []string{"/bin/sh"}}, "linux")
+	assert.Empty(t, bad)
+	w, bad := build(spec{writes: []string{a}, denies: []string{filepath.Join(a, "keep")}, argv: []string{"/bin/sh"}}, "darwin")
+	assert.Empty(t, bad)
+	assert.Equal(t, []string{filepath.Join(a, "keep")}, w.denies, "a deny need not exist")
+	assert.Equal(t, 2, report(io.Discard, "", []refusal{refuse("bad_deny", "x")}), "a malformed --deny is a usage error")
+	assert.Equal(t, 125, report(io.Discard, "", []refusal{refuse("deny_inside", "x")}), "a deny Linux cannot hold refuses the start")
 }

@@ -187,7 +187,7 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		}
 		// nova-sandbox gets each grant as it was checked (resolved), and the wall itself, which it checks again on its
 		// own final resolution: a link swapped in after this check is refused there, never granted.
-		cmd.Args = resolvedGrants(cmd.Args)
+		cmd.Args = withDenies(resolvedGrants(cmd.Args), env)
 		cmd.Env = append(cmd.Env, wallEnv(env)...)
 		// The command runs in the first directory it is granted, writable first: the driver's own working directory is the
 		// server's (~/.nexus/server for a service), which no grant may name, so nova-sandbox would refuse every run there.

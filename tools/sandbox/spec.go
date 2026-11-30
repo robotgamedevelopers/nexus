@@ -25,6 +25,7 @@ func refuse(reason, format string, a ...any) refusal {
 // spec is the command line as given.
 type spec struct {
 	reads, writes, netAllow, passEnv []string
+	denies                           []string // --deny: never reachable, even inside a grant
 	netDeny, gpu                     bool
 	argv                             []string
 	outer                            *outerWall // the caller's outer wall (outer.go), or nil
@@ -34,6 +35,7 @@ type spec struct {
 type wall struct {
 	reads, writes []string
 	linkSpellings []string // the caller's spelling where it differs from the resolved path
+	denies        []string // --deny, as given (cleaned) and as it resolves: never reachable, even inside a grant
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
 	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
@@ -67,11 +69,38 @@ func build(s spec, goos string) (*wall, []refusal) {
 			w.netPorts = append(w.netPorts, uint16(n))
 		}
 	}
+	for _, raw := range s.denies {
+		c := filepath.Clean(raw)
+		switch {
+		case !filepath.IsAbs(raw):
+			bad = append(bad, refuse("bad_deny", "--deny %q is not an absolute path", raw))
+			continue
+		case c == "/":
+			bad = append(bad, refuse("bad_deny", "--deny / would deny everything; name the directory to keep out"))
+			continue
+		case badPath("", c) != "":
+			bad = append(bad, refuse("bad_deny", "--deny %s %s", c, badPath("", c)))
+			continue
+		}
+		forms := []string{c}
+		if got, err := filepath.EvalSymlinks(c); err == nil && got != c {
+			forms = append(forms, got)
+		}
+		for _, f := range forms {
+			if !slices.Contains(w.denies, f) {
+				w.denies = append(w.denies, f)
+			}
+		}
+	}
 	resolveAll := func(flag string, raw []string, dst *[]string, outer []string) {
 		for _, r := range raw {
 			got, rf := resolveDir(goos, flag, r)
 			if rf != nil {
 				bad = append(bad, *rf)
+				continue
+			}
+			if underAny(got, w.denies) || underAny(filepath.Clean(r), w.denies) {
+				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s is inside a --deny directory (%s), which is never reachable", flag, r, strings.Join(w.denies, " ")))
 				continue
 			}
 			if s.outer != nil && !s.outer.holds(got, outer) {
@@ -97,6 +126,17 @@ func build(s spec, goos string) (*wall, []refusal) {
 	resolveAll("--write", s.writes, &w.writes, outerWrites)
 	if goos == "darwin" {
 		w.optRoots = developerDir("/var/db/xcode_select_link")
+	} else {
+		// Landlock only grants: it cannot take a directory back out of a grant, so a --deny inside one refuses the
+		// start rather than leave it reachable. Grant the directories beside it instead.
+		for _, d := range w.denies {
+			for _, g := range w.reach(goos) {
+				if d == g || strings.HasPrefix(d, strings.TrimSuffix(g, "/")+"/") {
+					bad = append(bad, refuse("deny_inside", "--deny %s lies inside %s, and Linux cannot keep a directory out of a grant; grant the directories beside it instead", d, g))
+					break
+				}
+			}
+		}
 	}
 	for _, n := range s.passEnv {
 		if !envNameOK(n) {

@@ -29,7 +29,7 @@ const metalGrants = `
 // parameters it names. Caller paths enter as parameters, except the ancestor and
 // link literals, written as is, which is why badPath refuses profile metacharacters.
 func darwinProfile(w *wall) (text string, params []string, err error) {
-	var optRoots, anc, reads, writes, netLines []string
+	var optRoots, anc, reads, writes, netLines, denies []string
 	for _, r := range w.optRoots {
 		optRoots = append(optRoots, fmt.Sprintf("(allow file-read* (subpath \"%s\"))", r))
 	}
@@ -63,10 +63,15 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 	for _, port := range w.netPorts {
 		netLines = append(netLines, fmt.Sprintf(`(allow network-outbound (remote ip "localhost:%d"))`, port))
 	}
+	// Last, so nothing above grants into it: a --deny is never read, written, run or connected to, even inside a grant.
+	for i, p := range w.denies {
+		denies = append(denies, fmt.Sprintf(`(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY%d")))`, i))
+		params = append(params, fmt.Sprintf("DENY%d=%s", i, p))
+	}
 	fill := map[string]string{
 		"@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),
-		"@@NET@@": strings.Join(netLines, "\n"),
+		"@@NET@@": strings.Join(netLines, "\n"), "@@DENIES@@": strings.Join(denies, "\n"),
 	}
 	var out strings.Builder
 	used := 0
