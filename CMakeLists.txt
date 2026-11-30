@@ -572,6 +572,8 @@ if(NEXUS_LINK)
     # (cmake/macos_signing.cmake).
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         nexus_sign_server(nexus-server)
+        # And nexus-server.app, the copy the launchd supervisor runs as, so the grant is the bundle's.
+        nexus_server_bundle(nexus-server)
     endif()
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
