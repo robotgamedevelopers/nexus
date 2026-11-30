@@ -48,7 +48,19 @@ public:
     // having printed why on stderr, if it could not.
     bool pixels(std::vector<uint8_t>& rgba, bool stripes);
 
+    // As pixels, in extended-range half floats (RGBA, premultiplied, encoded extended sRGB: values above 1 are brighter
+    // than SDR white), 8 bytes a pixel. Only a frame drawn with headroom (setHeadroom) has any.
+    bool pixelsHdr(std::vector<uint8_t>& rgbaF16, bool stripes);
+
+    // One frame at `time`, made-up time of the caller's choosing, `delta` after the last (the scanner is a function of
+    // time, so a frame is the same however it is reached). For frame-by-frame renders at any rate.
+    void frameAt(double time, double delta);
+
+    // The display's headroom (app_display.h), as an XDR display gives it: the window draws its scanner brighter with it.
+    void setHeadroom(float headroom) { display_.headroom = display_.potentialHeadroom = headroom; }
+
 private:
+    bool render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFormat format, size_t pixelBytes);
     View& view_;
     PrVec2 extent_;
     float ratio_;
