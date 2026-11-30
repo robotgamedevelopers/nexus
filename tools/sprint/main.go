@@ -17,7 +17,8 @@
 // It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. The
 // one thing it adds is the bus presence of an AI that lives in Nexus: the server keeps the AI's nova-bus hook, and when
 // that hook has been started again nova-sprint refuses with "hook in first"; the helper then runs the hook verb it
-// names for the caller (its role as nova-sprint named it) and the verb once more, and says so in the output.
+// names for the caller (its role as nova-sprint named it) and the verb once more, and says so in the output. It never
+// hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (forWorkers).
 package main
 
 import (
@@ -348,7 +349,7 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 		return first, err
 	}
 	role := hookIn(first.Output, ai)
-	if role == "" {
+	if role == "" || role == "worker" && !forWorkers(ctx, l, r.Verb, run) {
 		return first, nil
 	}
 	hooked, err := run(ctx, l.argv(ai, "hook", []string{"--role", role}), env, l.Dir, nil)
@@ -426,4 +427,21 @@ func main() {
 		os.Exit(r.Code)
 	}
 	os.Stdout.Write(out)
+}
+
+// whoLine is the line of `nova-sprint help <verb>` that says who runs the verb.
+var whoLine = regexp.MustCompile(`(?m)^who: (.*)$`)
+
+// forWorkers is whether nova-sprint's own help says a worker runs verb ("who: worker or coordinator"). nova-sprint
+// names the row's recorded role in "hook in first", so a row once hooked as a worker is told --role worker even for a
+// coordinator's verb (hold, land, stream add); hooking it in then would enrol it in the worker pool. A verb whose help
+// does not say a worker runs it never hooks its caller in as a worker. Asking nova-sprint keeps a verb it adds right
+// with no change here.
+func forWorkers(ctx context.Context, l launcher, verb string, run runner) bool {
+	help, err := run(ctx, append([]string{l.Sprint, "help"}, strings.Fields(verb)...), l.Env, l.Dir, nil)
+	if err != nil || help.Code != 0 {
+		return false
+	}
+	m := whoLine.FindSubmatch(help.Output)
+	return m != nil && slices.Contains(strings.Fields(string(m[1])), "worker")
 }

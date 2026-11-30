@@ -171,16 +171,17 @@ func TestExitAndTextPassThrough(t *testing.T) {
 
 func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 	refused := result{Output: []byte("SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
-	f := &fake{answers: []result{refused, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
+	takeHelp := result{Output: []byte("who: worker or coordinator\n")}
+	f := &fake{answers: []result{refused, takeHelp, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
 	r, err := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
-	if err != nil || r.Code != 0 || len(f.calls) != 3 {
+	if err != nil || r.Code != 0 || len(f.calls) != 4 {
 		t.Fatalf("%v %+v (%d runs)", err, r, len(f.calls))
 	}
-	if tail := f.calls[1].argv[len(f.calls[1].argv)-5:]; !slices.Equal(tail, []string{"hook", "--role", "worker", "--as", "stella"}) {
-		t.Fatalf("hook argv %q", f.calls[1].argv)
+	if tail := f.calls[2].argv[len(f.calls[2].argv)-5:]; !slices.Equal(tail, []string{"hook", "--role", "worker", "--as", "stella"}) {
+		t.Fatalf("hook argv %q", f.calls[2].argv)
 	}
-	if !slices.Equal(f.calls[2].argv, f.calls[0].argv) {
-		t.Fatalf("retry %q", f.calls[2].argv)
+	if !slices.Equal(f.calls[3].argv, f.calls[0].argv) {
+		t.Fatalf("retry %q", f.calls[3].argv)
 	}
 	for _, s := range []string{"bus hook had started again", "HOOKED stella role=worker", "TAKEN c1@1"} {
 		if !strings.Contains(string(r.Output), s) {
@@ -189,9 +190,9 @@ func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 	}
 
 	// A refused hook is returned, with the first refusal, and the verb is not run again.
-	f = &fake{answers: []result{refused, {Output: []byte("SPRINT REFUSED hook: stella is not on the bus\n"), Code: 1}}}
+	f = &fake{answers: []result{refused, takeHelp, {Output: []byte("SPRINT REFUSED hook: stella is not on the bus\n"), Code: 1}}}
 	r, err = callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
-	if err != nil || r.Code != 1 || len(f.calls) != 2 || !strings.Contains(string(r.Output), "not on the bus") {
+	if err != nil || r.Code != 1 || len(f.calls) != 3 || !strings.Contains(string(r.Output), "not on the bus") {
 		t.Fatalf("refused hook: %v %+v (%d runs)", err, r, len(f.calls))
 	}
 
@@ -369,5 +370,51 @@ func TestContextArguments(t *testing.T) {
 		if (err == nil) != c.ok || c.ok && (got != c.want || services != "/s.json") {
 			t.Fatalf("%q: %+v %q %v", c.args, got, services, err)
 		}
+	}
+}
+
+// A coordinator's verb never enrols its caller as a worker. nova-sprint names the row's recorded role in "hook in
+// first", so an AI whose row was once a worker's is told --role worker when it runs hold; the helper asks nova-sprint's
+// own help who the verb is for, and hooks a worker in only for a verb a worker runs.
+func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
+	asWorker := result{Output: []byte("SPRINT REFUSED hold: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
+	coordinatorHelp := result{Output: []byte("nova-sprint hold <row|stream|card>... --reason <why> [--dry-run]\nwho: coordinator\n")}
+	for _, verb := range []string{"hold", "stream add", "land"} {
+		f := &fake{answers: []result{asWorker, coordinatorHelp}}
+		r, err := callWith(t, f, "stella", `{"action":"`+verb+`","args":["x","--reason","y"]}`)
+		if err != nil || r.Code != 1 || string(r.Output) != string(asWorker.Output) {
+			t.Fatalf("%s: %v %+v", verb, err, r)
+		}
+		for _, c := range f.calls {
+			if slices.Contains(c.argv, "hook") {
+				t.Fatalf("%s: a hook was run: %q", verb, c.argv)
+			}
+		}
+		help := f.calls[len(f.calls)-1].argv
+		if want := append([]string{"/h/.local/bin/nova-sprint", "help"}, strings.Fields(verb)...); !slices.Equal(help, want) {
+			t.Fatalf("%s: help argv %q", verb, help)
+		}
+	}
+
+	// A coordinator whose own bus hook started again is hooked in again as the coordinator, as before.
+	asCoordinator := result{Output: []byte("SPRINT REFUSED hold: hook in first: nova-sprint hook --as emma --role coordinator\n"), Code: 1}
+	f := &fake{answers: []result{asCoordinator, {Output: []byte("HOOKED emma role=coordinator\n")}, {Output: []byte("HELD kim\n")}}}
+	r, err := callWith(t, f, "emma", `{"action":"hold","args":["kim","--reason","y"]}`)
+	if err != nil || r.Code != 0 || !strings.Contains(string(r.Output), "HELD kim") || len(f.calls) != 3 {
+		t.Fatalf("coordinator: %v %+v (%d runs)", err, r, len(f.calls))
+	}
+
+	// A worker's verb still hooks the worker in, once nova-sprint's help says a worker runs it.
+	workerHelp := result{Output: []byte("nova-sprint take <card>@<gen> --as <row>\nwho: worker or coordinator\n")}
+	asTaker := result{Output: []byte("SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
+	f = &fake{answers: []result{asTaker, workerHelp, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
+	if r, err := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`); err != nil || r.Code != 0 || !strings.Contains(string(r.Output), "TAKEN c1@1") {
+		t.Fatalf("worker: %v %+v", err, r)
+	}
+
+	// A help that does not say who the verb is for hooks no one in.
+	f = &fake{answers: []result{asWorker, {Output: []byte("SPRINT REFUSED help: no verb hold\n"), Code: 1}}}
+	if r, _ := callWith(t, f, "stella", `{"action":"hold","args":["x"]}`); len(f.calls) != 2 || string(r.Output) != string(asWorker.Output) {
+		t.Fatalf("no who: %d runs, %q", len(f.calls), r.Output)
 	}
 }
