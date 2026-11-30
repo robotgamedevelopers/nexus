@@ -114,6 +114,7 @@ public:
         std::string fleetConfig{};
         std::string fleetStore{};
         std::function<void(const std::string&)> logged{};  // each line the drivers log, as written (the tests read it)
+        std::string nova{};             // nexus-nova (tools/nova), the nova-tools commands as MCP tools
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

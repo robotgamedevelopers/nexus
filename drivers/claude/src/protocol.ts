@@ -45,6 +45,7 @@ export interface ServerInfo {
     reserveContext?: string;
     toolkit?: string;
     sandbox?: string;
+    nova?: string;
     toolPrincipal?: string;
 }
 
@@ -270,7 +271,8 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                     return field('has an invalid Cairn configuration');
             }
             const toolkit = member(value, 'toolkit'), sandbox = member(value, 'sandbox'), toolPrincipal = member(value, 'toolPrincipal');
-            if ([toolkit, sandbox].some(path => path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))))
+            const nova = member(value, 'nova');
+            if ([toolkit, sandbox, nova].some(path => path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))))
                 return field('has an invalid packaged tool path');
             if (toolPrincipal !== undefined && typeof toolPrincipal !== 'string') return field('has an invalid tool principal');
             const reserve = member(value, 'reserve'), reserveContext = member(value, 'reserveContext');
@@ -280,6 +282,7 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
             }
             return { message: { kind: 'server', features,
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
+                ...(typeof nova === 'string' ? {nova} : {}),
                 ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
                 ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore, ...(typeof fleetScope === 'string' ? {fleetScope} : {})} : {}),

@@ -82,6 +82,7 @@ struct ServerInfo {
     std::string fleetConfig{};
     std::string fleetStore{};
     std::string fleetScope{};
+    std::string nova{};         // nexus-nova (tools/nova): nexus_fleet, nexus_go_cache_clean, and with sandbox nexus_sandbox
     bool operator==(const ServerInfo&) const = default;
 };
 

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from . import bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, toolkit
 from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
@@ -368,8 +368,29 @@ async def shell(wall, root, scratch, command, setup=None):
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{text}"}], "isError": proc.returncode != 0}
 
 
+def progress_to(writer, params):
+    """A tool's output streamed to the harness as it comes: an MCP progress notification per line, when the call
+    carried a progressToken, else nothing (the result still carries the output)."""
+    meta = params.get("_meta")
+    token = meta.get("progressToken") if isinstance(meta, dict) else None
+    if not isinstance(token, (str, int)) or isinstance(token, bool):
+        return None
+    count = 0
+
+    async def progress(line):
+        nonlocal count
+        count += 1
+        note = {"jsonrpc": "2.0", "method": "notifications/progress",
+                "params": {"progressToken": token, "progress": count, "message": line}}
+        writer.write(json.dumps(note).encode() + b"\n")
+        await writer.drain()
+    return progress
+
+
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False, nova=None):
+    # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
+    sandbox = wall
     root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
     if admin:
         wall = None
@@ -422,6 +443,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                                 result["tools"].append(cairn_tool.TOOL)
                             if roadmap:
                                 result["tools"].append(roadmap_tool.TOOL)
+                            if nova:
+                                result["tools"] += nova_tool.listed(sandbox)
                             if query_bus:
                                 result["tools"].append(bus_tool.STATUS_TOOL)
                             if native_send:
@@ -442,6 +465,10 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                         elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
                             result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
+                        elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
+                              and (params["name"] != "nexus_sandbox" or sandbox)):
+                            result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
+                                                          progress_to(writer, params))
                         elif method == "tools/call" and root and params.get("name") == COMMAND:
                             result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
                         elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:

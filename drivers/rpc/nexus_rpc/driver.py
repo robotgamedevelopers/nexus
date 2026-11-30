@@ -341,12 +341,13 @@ class Turn:
             cairn = getattr(self, "cairn", None)
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit:
+            nova = getattr(self, "nova", None)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or nova:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
-                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin,
+                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, nova=nova,
                     inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None))
                 self.project_socket = socket
@@ -588,7 +589,7 @@ async def serve(args):
                     args.reserve += (principal, args.cwd)
                 if args.vault and args.cwd:
                     args.vault += (args.cwd,)  # where nexus_secrets exec runs a command (tools/secrets/store_exec.go)
-                for name in ("toolkit", "sandbox"):
+                for name in ("toolkit", "sandbox", "nova"):
                     path = msg.get(name)
                     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):
                         raise ValueError(f"Invalid {name} helper")

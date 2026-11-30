@@ -43,6 +43,7 @@ import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
+import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
 import { roadmapTool } from './roadmap.js';
 import { nativeBusStatus, type BusStatus, busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
@@ -93,6 +94,7 @@ export interface HarnessStart {
     fleetConfig?: () => ReserveContext | undefined;
     reserve?: () => ReserveContext | undefined;
     toolkit?: () => string | undefined;
+    nova?: () => NovaContext | undefined;
     roadmap?: () => string | undefined;
     sendMail?: NativeSend;
     queryBus?: BusStatus;
@@ -410,14 +412,16 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, nova?: () => NovaContext | undefined): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
-        timeout: kSecretToolTimeoutMs,
+        // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
+        timeout: nova ? Math.max(kSecretToolTimeoutMs, kNovaTimeoutMs + 60000) : kSecretToolTimeoutMs,
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
+            ...(nova ? novaTools(nova) : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
             ...(queryBus ? [nativeBusStatus(queryBus)] : []),
@@ -473,6 +477,7 @@ export class Driver {
     private vault: VaultContext | undefined;
     private fleetConfig: ConfigContext | undefined;
     private toolkit: string | undefined;
+    private nova: NovaContext | undefined;
     private roadmap: string | undefined;
     private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
     private sawServer = false;                   // a server line arrived
@@ -681,6 +686,7 @@ export class Driver {
         start.vault = () => this.vault;
         start.fleetConfig = () => this.fleetConfig;
         start.toolkit = () => this.toolkit;
+        start.nova = () => this.nova;
         start.roadmap = () => this.roadmap;
         start.supportsNativeMail = () => this.nativeBus;
         if (this.args.noSandbox) start.noSandbox = true;
@@ -950,6 +956,7 @@ export class Driver {
                     this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext, project: this.args.cwd} : undefined;
                     this.toolkit = m.toolkit;
+                    this.nova = m.nova ? {helper: m.nova, ...(m.sandbox ? {sandbox: m.sandbox} : {})} : undefined;
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');
                     this.busStatus = m.features.includes('bus-status');

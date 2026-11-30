@@ -61,7 +61,8 @@ std::vector<ServerMessage> serverMessages() {
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
         ServerInfo{{}, "", "", "", "", "", "", "", "", "/build/bin/nexus-secrets", "/store/vault/ai/slot", "/build/bin/nexus-config", "/store/fleet-config"},
-        ServerInfo{{}, "", "", "", "/build/bin/nexus-reserve", "/store/reserve/42"}, ServerInfo{{}}, ServerInfo{{"secrets", "a feature from the future"}},
+        ServerInfo{{}, "", "", "", "/build/bin/nexus-reserve", "/store/reserve/42"}, ServerInfo{{}},
+        ServerInfo{{}, "", "", "", "", "", "", "", "", "", "", "", "", "", "/build/bin/nexus-nova"}, ServerInfo{{"secrets", "a feature from the future"}},
         SecretAnswer{1, true, ""}, SecretAnswer{kMaxInteger, false, "busy"}, SecretAnswer{3, false, "no-client"},
         SecretAnswer{5, true, "unconfirmed"}};
     std::uint64_t turn = 1;

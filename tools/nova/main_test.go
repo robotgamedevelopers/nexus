@@ -1,0 +1,196 @@
+package main
+
+// Unit tests: a fake runner stands in for every nova-* command, so no process starts, no clock is read and nothing
+// touches the network. Each case would fail if the mapping it names were planted wrong (an argument dropped, a flag
+// misspelt, an exit code or message swallowed).
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type ran struct {
+	path string
+	args []string
+	env  []string
+}
+
+// fake answers each run with the given output and exit, and records what it was asked to run.
+func fake(output string, code int, got *ran) runner {
+	return func(_ context.Context, path string, args, env []string, out io.Writer) (int, error) {
+		*got = ran{path, args, env}
+		io.WriteString(out, output)
+		return code, nil
+	}
+}
+
+// A directory holding an executable nova-<name> for resolve to find (a file only: nothing runs it).
+func bin(t *testing.T, names ...string) string {
+	dir := t.TempDir()
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func call(t *testing.T, tool string, context []string, raw string, env []string, run runner) (int, string) {
+	var out strings.Builder
+	code := mcpCall(t.Context(), tool, context, []byte(raw), "", env, run, &out)
+	return code, out.String()
+}
+
+func TestFleetArgumentMapping(t *testing.T) {
+	dir := bin(t, "nova-fleet")
+	env := []string{"PATH=" + dir, "HOME=/nonexistent"}
+	for _, c := range []struct {
+		raw  string
+		args []string
+	}{
+		{`{"action":"plays"}`, []string{"plays"}},
+		{`{"action":"show","args":["tailscale-acl"]}`, []string{"show", "tailscale-acl"}},
+		{`{"action":"check","args":["--runners","https://github.com/o"]}`, []string{"check", "--runners", "https://github.com/o"}},
+		{`{"action":"rented","args":["--json"]}`, []string{"rented", "--json"}},
+		{`{"action":"health","args":["--check","--diff","--","-l","hetzner2"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2"}},
+		{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
+		{`{"action":"help","args":["up"]}`, []string{"help", "up"}},
+	} {
+		var got ran
+		code, out := call(t, "fleet", nil, c.raw, env, fake("PLAY RECAP\n", 0, &got))
+		if code != 0 || out != "PLAY RECAP\n" || got.path != filepath.Join(dir, "nova-fleet") || !reflect.DeepEqual(got.args, c.args) {
+			t.Errorf("%s: ran %v %v, exit %d, output %q", c.raw, got.path, got.args, code, out)
+		}
+	}
+}
+
+func TestFleetErrorsPassThrough(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	// The play failed: nova-fleet's own exit and its message, untouched.
+	var got ran
+	code, out := call(t, "fleet", nil, `{"action":"health"}`, env, fake("FAILED ansible-playbook exit 2\n", 1, &got))
+	if code != 1 || out != "FAILED ansible-playbook exit 2\n" {
+		t.Errorf("play failure became exit %d %q", code, out)
+	}
+	code, out = call(t, "fleet", nil, `{"action":"nonesuch"}`, env, fake("nova-fleet: unknown play nonesuch\n", 2, &got))
+	if code != 2 || out != "nova-fleet: unknown play nonesuch\n" {
+		t.Errorf("unknown play became exit %d %q", code, out)
+	}
+}
+
+func TestSandboxArgumentMapping(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	for _, c := range []struct {
+		raw  string
+		args []string
+	}{
+		{`{"action":"check"}`, []string{"check"}},
+		{`{"action":"probe"}`, []string{"probe"}},
+		{`{"action":"help","topic":"check"}`, []string{"help", "check"}},
+		{`{"action":"run","argv":["/bin/echo","hi"]}`, []string{"--", "/bin/echo", "hi"}},
+		{`{"action":"run","read":["/r1","/r2"],"write":["/w"],"netDeny":true,"netAllow":["localhost:5432"],"gpu":true,"env":["TMPDIR"],"argv":["/usr/bin/make","-j4"]}`,
+			[]string{"--read", "/r1", "--read", "/r2", "--write", "/w", "--net-deny", "--net-allow", "localhost:5432", "--gpu", "--env", "TMPDIR", "--", "/usr/bin/make", "-j4"}},
+	} {
+		var got ran
+		code, out := call(t, "sandbox", wall, c.raw, nil, fake("WALL grants=none net=open\n", 0, &got))
+		if code != 0 || out != "WALL grants=none net=open\n" || got.path != wall[0] || !reflect.DeepEqual(got.args, c.args) {
+			t.Errorf("%s: ran %v %v, exit %d", c.raw, got.path, got.args, code)
+		}
+	}
+	// The wall refused to start, and the command's own status: both as nova-sandbox gave them.
+	for _, code := range []int{125, 126, 127, 137, 3} {
+		var got ran
+		got2, out := call(t, "sandbox", wall, `{"action":"run","argv":["/bin/x"]}`, nil, fake("SANDBOX REFUSED landlock\n", code, &got))
+		if got2 != code || out != "SANDBOX REFUSED landlock\n" {
+			t.Errorf("exit %d became %d %q", code, got2, out)
+		}
+	}
+}
+
+func TestGoCacheCleanMapping(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-go-cache-clean"), "SECRET_TOKEN=x"}
+	var got ran
+	code, _ := call(t, "go-cache-clean", nil, `{"action":"dry-run","cache":"/Users/x/Library/Caches/go-build","ageMinutes":60,"pressedMinutes":10,"warnPercent":90}`, env, fake("WOULD-DONE\n", 0, &got))
+	want := []string{"PATH=" + filepath.Dir(got.path), "DISK_CLEAN_CACHE=/Users/x/Library/Caches/go-build", "DISK_CLEAN_DRY=1", "DISK_CLEAN_AGE_MIN=60", "DISK_CLEAN_PRESSED_MIN=10", "DISK_WARN_PCT=90"}
+	if code != 0 || len(got.args) != 0 || !reflect.DeepEqual(got.env, want) {
+		t.Errorf("ran %v env %v", got.args, got.env)
+	}
+	code, _ = call(t, "go-cache-clean", nil, `{"action":"clean","cache":"/c/go-build"}`, env, fake("CLEAN-DONE\n", 0, &got))
+	if code != 0 || strings.Contains(strings.Join(got.env, " "), "DISK_CLEAN_DRY") {
+		t.Errorf("clean ran dry: %v", got.env)
+	}
+}
+
+func TestEnvironmentIsTheCommandsOwnOnly(t *testing.T) {
+	env := commandEnv([]string{"HOME=/h", "PATH=/p", "NOVA_SECRETS_STORE=/s", "ANTHROPIC_API_KEY=k", "SSH_AUTH_SOCK=/a", "AWS_SECRET_ACCESS_KEY=z"}, []string{"X=1"})
+	if !reflect.DeepEqual(env, []string{"HOME=/h", "PATH=/p", "NOVA_SECRETS_STORE=/s", "SSH_AUTH_SOCK=/a", "X=1"}) {
+		t.Errorf("env %v", env)
+	}
+}
+
+func TestTheCommandsPathHasNoStandIns(t *testing.T) {
+	env := commandEnv([]string{"PATH=/stand-ins:/usr/bin:/stand-ins-not", "NEXUS_NOVA_STAND_INS=/stand-ins"}, nil)
+	if !reflect.DeepEqual(env, []string{"PATH=/usr/bin:/stand-ins-not"}) {
+		t.Errorf("env %v", env)
+	}
+}
+
+func TestResolveSkipsTheStandInsAndPrefersThePinnedBuild(t *testing.T) {
+	standIns, real, pinned := bin(t, "nova-fleet"), bin(t, "nova-fleet"), bin(t, "nova-fleet")
+	env := []string{"PATH=" + standIns + ":" + real, "NEXUS_NOVA_STAND_INS=" + standIns, "HOME=/nonexistent"}
+	if p, err := resolve("nova-fleet", "", env); err != nil || p != filepath.Join(real, "nova-fleet") {
+		t.Errorf("resolved %q %v, not the real one past the stand-ins", p, err)
+	}
+	if p, err := resolve("nova-fleet", filepath.Join(pinned, "nexus-nova"), env); err != nil || p != filepath.Join(pinned, "nova-fleet") {
+		t.Errorf("resolved %q %v, not the pinned build beside nexus-nova", p, err)
+	}
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".local/bin"), 0o755)
+	os.WriteFile(filepath.Join(home, ".local/bin/nova-fleet"), nil, 0o755)
+	if p, err := resolve("nova-fleet", "", []string{"HOME=" + home, "PATH=" + real}); err != nil || p != filepath.Join(home, ".local/bin/nova-fleet") {
+		t.Errorf("resolved %q %v, not the login's installed nova-tools", p, err)
+	}
+	if _, err := resolve("nova-fleet", "", []string{"PATH=" + standIns, "NEXUS_NOVA_STAND_INS=" + standIns}); err == nil {
+		t.Error("resolved the stand-in itself")
+	}
+}
+
+func TestRefusalsAreOneLineAndExitTwo(t *testing.T) {
+	never := func(context.Context, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a refused call")
+		return 0, nil
+	}
+	env := []string{"PATH=" + bin(t, "nova-fleet", "nova-go-cache-clean")}
+	for _, c := range []struct {
+		tool, raw string
+		context   []string
+	}{
+		{"fleet", `{"action":"../../bin/sh"}`, nil},
+		{"fleet", `{"action":"--inventory"}`, nil},
+		{"fleet", `{"action":"plays","extra":1}`, nil},
+		{"fleet", `not json`, nil},
+		{"fleet", `{"action":"plays"}`, []string{"/x"}},
+		{"sandbox", `{"action":"run"}`, []string{"/w"}},
+		{"sandbox", `{"action":"check","argv":["/bin/sh"]}`, []string{"/w"}},
+		{"sandbox", `{"action":"probe","read":["/"]}`, []string{"/w"}},
+		{"sandbox", `{"action":"run","argv":["/bin/sh"]}`, nil},
+		{"sandbox", `{"action":"delete"}`, []string{"/w"}},
+		{"go-cache-clean", `{"action":"clean"}`, nil},
+		{"go-cache-clean", `{"action":"wipe","cache":"/c/go-build"}`, nil},
+		{"go-cache-clean", `{"action":"clean","cache":"/c/go-build","ageMinutes":-1}`, nil},
+		{"nope", `{}`, nil},
+	} {
+		code, out := call(t, c.tool, c.context, c.raw, env, never)
+		if code != 2 || !strings.HasPrefix(out, "nexus-nova: "+c.tool+": ") || strings.Count(out, "\n") != 1 {
+			t.Errorf("%s %s: exit %d %q", c.tool, c.raw, code, out)
+		}
+	}
+	if code, out := call(t, "fleet", nil, `{"action":"plays"}`, []string{"PATH=/nonexistent"}, never); code != 2 || !strings.Contains(out, "no nova-fleet on this host") {
+		t.Errorf("missing nova-fleet: exit %d %q", code, out)
+	}
+}

@@ -424,6 +424,9 @@ def served_methods(turn):
                             ("vault", vault_tool.NAME), ("vault", registry_tool.NAME), ("cairn", cairn_tool.NAME), ("roadmap", roadmap_tool.NAME)):
         if getattr(turn, attribute, None):
             methods.add(name)
+    if getattr(turn, "nova", None):
+        from . import nova_tool
+        methods.update(spec["name"] for spec in nova_tool.listed(getattr(turn, "sandbox", None)))
     return methods
 
 
