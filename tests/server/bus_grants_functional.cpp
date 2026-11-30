@@ -34,9 +34,10 @@ int main() {
     table.drivers["muse"] = table.drivers["codex"];
     table.drivers["muse"][5] = "/other";
     table.ais["writer"] = {"muse", "/other-work"};
-    // The push guard wraps a launcher in one absolute program; its AI's inbox is still the server's.
+    // Wrappers (a GitHub login, then the push guard) run the launcher; its AI's inbox is still the server's.
     table.drivers["guarded"] = table.drivers["codex"];
     table.drivers["guarded"].insert(table.drivers["guarded"].begin(), "/push-guard/with-push-guard");
+    table.drivers["guarded"].insert(table.drivers["guarded"].begin(), "/recovery/with-rowan-github");
     table.ais["guard"] = {"guarded", "/guarded-work"};
 
     enum Revision { Initial, HeldOld, Updated, Legacy, Invalid };
