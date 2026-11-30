@@ -92,8 +92,9 @@
 (*                                                                         *)
 (* A server that stops (Shutdown) or crashes while the AI works tells the *)
 (* next server so (mark, durable, the code's DriverState::working: a turn *)
-(* open; the code also counts background agents, which this spec does not *)
-(* model, models/ResumeInterrupted.tla does). The next server's start     *)
+(* open, or a recovery owed for work; the code also counts background     *)
+(* agents, which this spec does not model, models/ResumeInterrupted.tla   *)
+(* does). The next server's start                                         *)
 (* (Restarted) puts its own prompt, "The session was interrupted. Please   *)
 (* continue", first among the waiting prompts, shown as the person's      *)
 (* entry, and clears the mark in the same step: one prompt per stop, only *)
@@ -116,7 +117,9 @@
 (* to 0. rcs counts the recoveries of a behaviour (MaxRecovered bounds     *)
 (* them, for TLC); their prompt ids are Recovers. In memory only: a        *)
 (* restart starts with none owed. Recovering is TRUE; the witness          *)
-(* WSupBrokenStays replaces it.                                            *)
+(* WSupBrokenStays replaces it. A recovery owed for work is durable work   *)
+(* all the same (OwedWork): a stop keeps the mark for it, and a restart    *)
+(* tells the AI to go on (OwedWorkSurvives; witness WSupOwedWorkLost).     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -202,6 +205,13 @@ Recovering == TRUE
 \* colour (MCSupervisor.cfg: 88,224 distinct states without it, 163,268 with). The recovery instances
 \* (MCSupervisorRecoverOne, Two), the witness WSupBrokenStays and the trace check (SupervisorTrace) keep it.
 TurnErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE] ELSE x
+
+\* A recovery owed for work is durable work (Supervisor::markWorking): the recovery itself is in memory only, so a
+\* server that stops or crashes before its backoff runs it keeps the mark, and the next server tells the AI to go on
+\* (found by the agents soak, tests/link/agents_soak.cpp). KeepsOwedWork is TRUE; the witness WSupOwedWorkLost
+\* replaces it with FALSE, as the code before 2026-11-30, whose mark was the open turn alone.
+KeepsOwedWork == TRUE
+OwedWork(x) == KeepsOwedWork /\ x.owe /\ x.owework
 
 \* A failure that leaves the session broken owes a recovery (w: the AI was working), unless the server is stopping or
 \* the window's recoveries are spent (Supervisor::owe).
@@ -449,7 +459,8 @@ Timeout == TimeoutWith(End, End)
 Shutdown ==
     /\ ~s.down
     /\ Keep
-    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0, !.owe = FALSE, !.owework = FALSE] IN
+    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0 \/ OwedWork(s), !.owe = FALSE,
+                                   !.owework = FALSE] IN
             CASE x.phase \in {"none", "ending"} -> x
               [] x.open # 0                     -> End(x)
               [] OTHER                          -> QuietEnd(x)
@@ -465,7 +476,7 @@ RestartA(R(_), A(_)) ==
 RestartWith(R(_)) == RestartA(R, Advance)
 \* An AI working when the server stopped (the mark a Shutdown kept, or a turn a crash left open) is given the
 \* server's prompt for this restart first, shown as the person's entry, and the mark is cleared in the same step.
-Interrupted(x) == x.mark \/ x.open # 0
+Interrupted(x) == x.mark \/ x.open # 0 \/ OwedWork(x)
 \* Whether it was interrupted is read before the open turn is cut (the cut clears open).
 Resumed(x, was, r) ==
     IF was
@@ -993,6 +1004,13 @@ ResumedOnRestart ==
             /\ Interrupted(s) => s'.fate[r] # "unsent"
             /\ ~s'.mark
        /\ restarts' = restarts => \A q \in Resumes : s'.fate[q] = "unsent" => s.fate[q] = "unsent"]_vars
+
+\* Work owed a recovery is never dropped by the server going away: a stop keeps the mark, and a restart (after a stop
+\* or a crash) writes the server's prompt. Stated on the owed recovery itself, not on Interrupted, so that a mark that
+\* forgets it (WSupOwedWorkLost) is rejected.
+OwedWorkSurvives ==
+    [][/\ (~s.down /\ s'.down /\ s.owe /\ s.owework) => s'.mark
+       /\ (restarts' > restarts /\ s.owe /\ s.owework) => s'.fate[ResumeOf(restarts')] # "unsent"]_vars
 
 \* Each of the server's prompts is written at most once (AtMostOnce), and at most one waits or runs at a time: a
 \* restart's or a recovery's.

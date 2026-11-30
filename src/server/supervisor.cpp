@@ -1415,11 +1415,14 @@ void Supervisor::advance(Millis now) {
     writeNext();
 }
 
-// The durable mark of an AI at work (DriverState::working): a turn open, or background agents its driver reports.
-// Kept as it is once the server is stopping, so the stop's own ending of the driver leaves the mark the next server
-// reads; a driver that ends while the server runs clears it with its work.
+// The durable mark of an AI at work (DriverState::working): a turn open, background agents its driver reports, or a
+// recovery owed for work its driver failed in (owe(true)). The recovery lives in memory only, so a server that stops
+// before its backoff runs it leaves the mark, and the next tells the AI to go on (found by the agents soak,
+// tests/link/agents_soak.cpp; models/Supervisor.tla OwedWorkSurvives). Kept as it is once the server is stopping, so
+// the stop's own ending of the driver leaves the mark the next server reads; a driver that ends while the server runs,
+// with no recovery owed for its work, clears it with its work.
 void Supervisor::markWorking() {
-    const bool working = state_.openTurn != 0 || childAgents_ != 0 || harnessBusy_;
+    const bool working = state_.openTurn != 0 || childAgents_ != 0 || harnessBusy_ || (owed_ && owedWork_);
     if (!down_ && working != state_.working) {
         state_.working = working;
         out_.durable = true;
