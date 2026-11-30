@@ -227,6 +227,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `submit` | `"Enter"` |
 | `queue` | `"Command+Enter"` |
 | `paste` | `"Command+V"` |
+| `remove_attachment` | `"Backspace"` |
 | `confirm` | `"Enter"` |
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
@@ -318,6 +319,20 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_empty` | `"No files could be read from the clipboard."` |
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
+| `attachment_loading` | `"{name} · loading… ×"` |
+| `attachment_ready` | `"{name} · {size} ×"` |
+| `attachment_failed` | `"{name} · failed: {reason} ×"` |
+| `attachment_read_failed` | `"Could not read {file}: {reason}"` |
+
+A paste of 4 KiB of text or more, a clipboard image, a clipboard file, a file chosen with the prompt's plus, and a
+file dropped on the window each become an attachment: a chip in a strip above the prompt's text, in paste order,
+showing `attachment_loading` at once while its bytes are read, converted and checked off the frame thread, then
+`attachment_ready` (`{size}` its size) or `attachment_failed` (`{reason}` what went wrong). The draft below is never
+touched, so typing goes on during a load. Enter and Command-Enter send the ready attachments, each as a line naming its
+path in the AI's `incoming/` ahead of the text; a loading one is not sent and stays above the now-empty prompt for the
+next message, as does a failed one until removed. Clicking a chip removes it; so does `ui_keys.remove_attachment` with
+the caret at the start of the prompt and nothing selected (the last chip). Nothing is attached while the window is
+locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 
 ## Rolling performance capture

@@ -58,7 +58,7 @@
     "fill": "#272728",
     "ink": "#f3f3f3",
     "radius": 20.16,
-    "show_plus": false,
+    "show_plus": true,
     "text_peak": 1.8,
     "width": 98
   },
@@ -405,12 +405,17 @@
     "clipboard_failed": "Could not read the clipboard.",
     "clipboard_empty": "No files could be read from the clipboard.",
     "clipboard_size": "Paste individual files up to 32 MiB each.",
-    "clipboard_image_failed": "The clipboard image could not be read within the 32 MiB limit."
+    "clipboard_image_failed": "The clipboard image could not be read within the 32 MiB limit.",
+    "attachment_loading": "{name} · loading… ×",
+    "attachment_ready": "{name} · {size} ×",
+    "attachment_failed": "{name} · failed: {reason} ×",
+    "attachment_read_failed": "Could not read {file}: {reason}"
   },
   "ui_keys": {
     "submit": "Enter",
     "queue": "Command+Enter",
     "paste": "Command+V",
+    "remove_attachment": "Backspace",
     "confirm": "Enter",
     "dismiss": "Escape",
     "previous": "ArrowUp",
