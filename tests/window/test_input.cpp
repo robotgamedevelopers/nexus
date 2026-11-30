@@ -1533,6 +1533,7 @@ Edges transcriptEdges(Harness& h, bool held) {
         CHECK(near(right, e.right));
     }
     for (const auto entry : ai) {
+        if (entry == command) continue;     // the edge itself: its box, not its text, is the edge
         float left = 1e9f, right = -1e9f;
         extent(h, entry, left, right);
         e.starts.push_back(left);
@@ -1618,7 +1619,7 @@ void transcriptEdgesAreShared() {
 // it (offscreen.h), to look at.
 int edgesShot(const char* path) {
     Harness h;
-    h.extent = h.view.extent = {1000, 1300};
+    h.extent = h.view.extent = {1000, 1800};
     edgesTranscript(h.model);
     h.view.cursor = [](std::size_t) { return CursorState::Busy; };
     h.frame();
