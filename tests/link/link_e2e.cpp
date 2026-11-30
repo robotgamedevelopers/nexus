@@ -2360,7 +2360,7 @@ bool handoverFree(const std::string& dir) {
 // (build 89af07c1): it judges its child by the build it spawned, so a child it finds serving another build with no
 // handover holding the lock is stale, and it drains it; a child the drain has not ended by the drain's deadline and a
 // second more it kills, and every driver with it. This process plays that supervisor too, on a thread, with a drain of
-// 3 s (NEXUS_DRAIN_MS) under a turn of 12 s. Then the install never swaps: it asks a drain, the turn outlasts it, and
+// 1.5 s (NEXUS_DRAIN_MS) under a turn of 4 s. Then the install never swaps: it asks a drain, the turn outlasts it, and
 // it defers (exit 6) with nothing ended: the same server process of the first build, the same driver, the turn done
 // with every word, sent once, and the supervisor never drains or kills anything. Before the fix the install swapped,
 // that supervisor drained the swapped server, the confirm refused a server serving the target ("and is draining"),
@@ -2381,19 +2381,19 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
 
-    // ada streams one long answer: 30 words, 150 ms apart (80 under the stale supervisor: 12 s, past its 3 s drain).
+    // ada streams one long answer: 30 words, 150 ms apart (40, 100 ms apart, under the stale supervisor: 4 s, past its 1.5 s drain).
     const std::string sent = dir + "/sent";
-    const int wordCount = stale ? 80 : 30;
+    const int wordCount = stale ? 40 : 30;
     const std::string lastWord = "w" + std::to_string(wordCount) + " ";
     std::string words;
     for (int i = 1; i <= wordCount; ++i) words += "w" + std::to_string(i) + " ";
-    constexpr std::uint64_t kStaleDrainMs = 3000;
+    constexpr std::uint64_t kStaleDrainMs = 1500;
     if (stale) ::setenv("NEXUS_DRAIN_MS", std::to_string(kStaleDrainMs).c_str(), 1);
     CHECK(writeFile(dir + "/ada.script",
         "option echo-input\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
-        "send\nrecord-send " + sent + "\nstream 150 \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+        "send\nrecord-send " + sent + "\nstream " + std::string(stale ? "100" : "150") + " \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir + "\n"));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
