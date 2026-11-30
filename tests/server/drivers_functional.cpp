@@ -559,7 +559,7 @@ void silent(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.serveUntil([&] { return s.sup().failedStarts() >= 1; }, 10));
     CHECK(now() - sent >= kTiming.hello);
     const std::vector<std::string> t = s.transcript();
-    CHECK(t.size() >= 2 && has(t[1], "did not say hello within 1 s"));
+    CHECK(t.size() == 1);       // the failure is in the server log and the cursor, not the transcript
     CHECK(s.driver().waiting == std::vector<std::string>{"anyone?"});
     CHECK(s.driver().openTurn == 0);
 }
@@ -699,15 +699,36 @@ void failsFirstStart(Server& s, const std::string& dir, const std::string& fake)
         "send\nemit {\"kind\":\"text\",\"delta\":\"ok\"}\nemit {\"kind\":\"text-end\"}\n"
         "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     s.send("q");
-    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 3; }, 10));
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 2; }, 10));
     const std::vector<std::string> t = s.transcript();
-    CHECK(t.size() == 3);
-    if (t.size() == 3) {
-        CHECK(has(t[1], "ada's driver exited with status 1."));
-        CHECK(t[2] == "F ok");
+    CHECK(t.size() == 2);       // the first start's failure is not a transcript item: it is in the log
+    if (t.size() == 2) {
+        CHECK(t[1] == "F ok");
     }
+    CHECK(s.activity() == sync::Activity::Idle);     // red while broken, back to normal once a turn is answered
     CHECK(s.sup().failedStarts() == 0);     // reset by the answered turn
     CHECK(s.pids.size() == 2);
+}
+
+// A harness error in a turn is not a transcript item (Glenn, 2026-11-29: "Hide these. they don't really add value to
+// me. they are just noise." and "if the session is broken, just make the cursor red. the end."): the cursor goes red
+// when the turn ends, stays red, and goes back once a later turn is answered with no error.
+void turnError(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, "count-starts " + dir + "/starts\n" + kHello + "send\n"
+        "on-start 1 emit {\"kind\":\"error\",\"turn\":1,\"cause\":\"the harness failed the turn\",\"fix\":\"retry\",\"code\":\"harness\"}\n"
+        "on-start 1 emit {\"kind\":\"done\",\"outcome\":\"error\"}\n"
+        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"fine\"}\nemit {\"kind\":\"text-end\"}\n"
+        "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    s.send("first");
+    CHECK(s.serveUntil([&] { return idle(s) && s.sup().finished(); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P first"}));      // no notice: the error is in the log
+    CHECK(s.activity() == sync::Activity::Down);                         // the red cursor
+    s.send("second");
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 3; }, 10));
+    CHECK(s.activity() == sync::Activity::Idle);                         // works again: the colour is back
+    for (const std::string& line : s.transcript()) {
+        CHECK(line.rfind("N ", 0) != 0);
+    }
 }
 
 // The primary conversation uses the installation's neutral driver, account and workspace.
@@ -1009,16 +1030,14 @@ void limitUnsupported(Server& s, const std::string& dir, const std::string& fake
     s.hub->reportSignedIn("a1", true);
     CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
     s.send("q");
-    const auto told = [&] {
-        for (const std::string& line : s.transcript()) {
-            if (has(line, "does not support the limit to its directory")) {
-                return true;
-            }
-        }
-        return false;
-    };
-    CHECK(s.serveUntil(told, 10));
-    CHECK(told());
+    // The refusal goes to the server log and the cursor, never the transcript (Glenn, 2026-11-29: "if the session is
+    // broken, just make the cursor red. the end."): the starts are held, and the session shows down.
+    CHECK(s.serveUntil([&] { return s.sup().held(); }, 10));
+    CHECK(s.activity() == sync::Activity::Down);
+    for (const std::string& line : s.transcript()) {
+        CHECK(!has(line, "does not support the limit to its directory"));
+        CHECK(!has(line, "stopped starting"));
+    }
     CHECK(has(readFile(dir + "/starts.log"), "limit=cwd\n"));
     CHECK(readFile(dir + "/sends.log").empty());     // the prompt never reached it
 }
@@ -2047,7 +2066,8 @@ int main(int argc, char** argv) {
             Server s(dir);
             CHECK(s.driver().openTurn == 0);
             const std::vector<std::string> t = s.transcript();
-            CHECK(t.size() == 2 && has(t.back(), "nexus-server restarted while ada was answering"));
+            CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
+            CHECK(s.activity() != sync::Activity::Down);     // a restart does not break the session
             s.send("second");
             CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
             CHECK(s.driver().nextTurn == 3);    // the second prompt was turn 2: the first's number is never reused
@@ -2072,7 +2092,7 @@ int main(int argc, char** argv) {
             CHECK(s.driver().waiting.empty());
             CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"queued"});
             const std::vector<std::string> t = s.transcript();
-            CHECK(t.size() == 2 && has(t.back(), "nexus-server restarted while ada was answering"));
+            CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
             CHECK(s.drivers->pid(kAda) < 0);
             s.end();
             if (failures != 0) {
@@ -2100,7 +2120,7 @@ int main(int argc, char** argv) {
             Server s(dir);
             using Case = void (*)(Server&, const std::string&, const std::string&);
             const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed},
-                {"silent", silent}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
+                {"silent", silent}, {"turn_error", turnError}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},

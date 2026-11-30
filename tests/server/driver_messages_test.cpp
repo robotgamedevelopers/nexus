@@ -175,6 +175,21 @@ void the_ids_are_the_right_ones() {
     CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");
 }
 
+// Which ids stay a notice and which only mark the session (Glenn, 2026-11-29: "Hide these..." and "if the session is
+// broken, just make the cursor red. the end.").
+void the_failures_are_quiet_and_the_answers_stay() {
+    CHECK(driverMessageShown("model_unavailable") == MessageShown::Shown);
+    CHECK(driverMessageShown("effort_unavailable") == MessageShown::Shown);
+    CHECK(driverMessageShown("server_stopping") == MessageShown::Quiet);
+    for (const std::string_view id : {"sign_in_needed", "usage_limit", "driver_crashed", "harness_unresponsive",
+                                      "driver_keeps_failing", "turn_failed", "unrecognized"}) {
+        CHECK(driverMessageShown(id) == MessageShown::Broken);
+    }
+    CHECK(driverMessageShown(driverMessageId("no-credential", "x")) == MessageShown::Broken);
+    CHECK(driverMessageShown(driverMessageId("server", "nexus-server is stopping, so ada's driver was ended.")) ==
+          MessageShown::Quiet);
+}
+
 void the_policy_words_every_id() {
     const std::string config = read(std::filesystem::path(NEXUS_SOURCE_DIR) / "policy/rules/config.json");
     const auto block = config.find("\"driver_messages\"");
@@ -218,6 +233,7 @@ int main() {
     every_driver_string_is_mapped();
     the_servers_reports_are_mapped();
     the_ids_are_the_right_ones();
+    the_failures_are_quiet_and_the_answers_stay();
     the_policy_words_every_id();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
