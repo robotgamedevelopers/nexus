@@ -11,7 +11,7 @@ bad=0
 # <test>=<TIMEOUT or none> for every test, from the CTestTestfile.cmake files the configure wrote
 timeouts() {
   find "$1" -name CTestTestfile.cmake -exec cat {} + |
-    sed -n -E 's/^set_tests_properties\("([A-Za-z_]+)" PROPERTIES .*TIMEOUT "([0-9]+)".*/\1=\2/p' | sort | tr '\n' ' '
+    sed -n -E 's/^set_tests_properties\("?([A-Za-z_]+)"? PROPERTIES .*TIMEOUT "([0-9]+)".*/\1=\2/p' | sort | tr '\n' ' '
 }
 for mode in ON OFF; do
   if ! cmake -S "$here/tests/ci/test-timeouts" -B "$work/$mode" "-DNEXUS_TLC_UNCAPPED=$mode" > "$work/out" 2>&1; then
