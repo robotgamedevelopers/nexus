@@ -180,8 +180,8 @@ struct Server {
     std::vector<std::string> logged;    // each line the drivers logged (Drivers::Options::logged)
     std::unique_ptr<SecretLines> lines;
     bool takers = false;
-    // The login's home: a directory of its own beside ada's, which works in `dir` (no AI but the admin works in the
-    // home directory or a folder holding it, policy::workDirRefusal).
+    // The login's home: a directory of its own beside ada's `dir`, neither holding it nor inside it (no AI but the
+    // admin works in the home directory or a folder holding it, policy::workDirRefusal).
     std::string home;
     std::set<pid_t> pids;               // every driver seen running
     std::uint64_t num = 1;
@@ -194,7 +194,7 @@ struct Server {
             std::fprintf(stderr, "drivers_functional: %s\n", why.c_str());
             std::exit(1);
         }
-        home = dir + "/home";
+        home = dir + "-home";
         std::filesystem::create_directories(home);
         Drivers::Options options{dir + "/drivers", home, kTiming, now, kHost, {}, secrets};
         options.logged = [this](const std::string& line) { logged.push_back(line); };
