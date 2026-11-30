@@ -541,8 +541,7 @@ class Turn:
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
-            broker = ({"ai": ai_name(self), "home": self.cwd, "registry": vault}
-                      if self.harness == "codex" or project else None)
+            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
             if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
@@ -700,6 +699,12 @@ async def reap(proc, rpc, *, stopped, interrupt=False):
             # ends without waiting for that.
             proc._transport.close()
     end_tree(tree, keep=(os.getpgrp(),))
+
+
+def broker_binding(harness, project, ai, cwd, vault):
+    """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
+    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault)."""
+    return {"ai": ai, "home": cwd, "registry": vault} if harness == "codex" or project else None
 
 
 def project_enabled(harness, limit, cwd, project_root):
