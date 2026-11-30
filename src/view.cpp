@@ -4598,6 +4598,12 @@ struct Builder {
             case WindowCommand::HideMode:
                 toggleHideMode();
                 break;
+            case WindowCommand::ReloadDashboard:
+                // The policy binds it on dashboard tabs only; the tab is checked again here, as a key and a tab change
+                // can land in one frame.
+                if (view.board && model.tab_count() && model.tab(model.active()).kind == TabKind::Dashboard)
+                    view.board->reload();
+                break;
             case WindowCommand::Zoom:
                 view.askedTextSteps = policy::textZoom(*view.application, {}, view.askedTextSteps,
                     key.argument, int(std::ceil((look.ui.zoom_min - 1) / look.ui.zoom_step)),

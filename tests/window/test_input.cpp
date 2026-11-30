@@ -181,6 +181,7 @@ struct FakeBoard final : Board {
     bool failedLoad = false;                    // the problem is a page that failed to load
     bool loadFailed() const override { return failedLoad; }
     int homes = 0;                              // times the sprint tab was chosen (Board::home)
+    int reloads = 0;                            // reloads asked for (Board::reload, Command-R)
 
     bool show(PrLayoutNode, PrVec2 e, std::string* why) override {
         ++shows;
@@ -192,6 +193,7 @@ struct FakeBoard final : Board {
     void hidden() override { ++hiddens; }
     void setTextScale(float k) override { scale = k; }
     void home() override { ++homes; }
+    void reload() override { ++reloads; }
 };
 
 // A window with no window: the view, its model of two AIs (or as many as asked), and a kit over a UI context over
@@ -5235,6 +5237,40 @@ void sprintTabIsFirstAndCommandOne() {
     CHECK(h.active().kind == TabKind::Dashboard);
 }
 
+// Command-R on a dashboard tab reloads its page (the policy's reload_dashboard; Glenn, 2026-11-30: "add this
+// functionality for any dashboard with cmd-r"), once per press. On an AI's tab and a terminal's it is not bound: no
+// reload, the AI's draft as it was, no tab change. /help lists it.
+void commandRReloadsOnlyTheDashboard() {
+    Harness h = withSprint();
+    CHECK(h.active().kind == TabKind::Dashboard && h.board.reloads == 0);
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    CHECK(h.board.reloads == 1 && h.active().kind == TabKind::Dashboard);
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    CHECK(h.board.reloads == 2);
+    h.commandDigit(2);
+    CHECK(h.active().kind == TabKind::AI);
+    h.type("draft");
+    const auto active = h.model.active();
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    h.frame();
+    CHECK(h.board.reloads == 2 && h.model.active() == active && h.active().draft == "draft");
+    h.commandT();
+    CHECK(h.active().kind == TabKind::Terminal);
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    CHECK(h.board.reloads == 2 && h.active().kind == TabKind::Terminal);
+    h.commandDigit(1);
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    CHECK(h.board.reloads == 3);
+    // /help names the key.
+    h.commandDigit(2);
+    h.model.set_draft(h.model.active(), {});
+    h.type("/help");
+    h.enter();
+    h.frame();
+    h.frame();
+    CHECK(h.view.helpText.find("| `Command+R` | On a dashboard tab: reload its page") != std::string::npos);
+}
+
 // Choosing the sprint tab takes its page back to the board: Command-1 from another tab and on the sprint tab itself, and
 // a click on its tab, selected already or not. Another tab's key, or a click on another tab, does not.
 void choosingTheSprintTabGoesHome() {
@@ -5961,6 +5997,7 @@ int main(int argc, char** argv) {
         hideModeChangesWithoutFlicker();
         return failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--reload") { commandRReloadsOnlyTheDashboard(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
@@ -6482,6 +6519,7 @@ int main(int argc, char** argv) {
     }
     sprintTabIsFirstAndCommandOne();
     choosingTheSprintTabGoesHome();
+    commandRReloadsOnlyTheDashboard();
     commandDigitsWorkFromTheSprintTab();
     commandOneWithCapsLockSelectsTheSprintTab();
     arrowsFollowTheActiveTab();

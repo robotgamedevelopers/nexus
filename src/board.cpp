@@ -43,6 +43,10 @@ constexpr double kTaskBudget = 8;
 // How long after a failed load, or a failed lookup of the address, the board tries again, while it shows.
 constexpr double kRetrySeconds = 10;
 
+// The longest a reload keeps the page as it was on screen while the new one loads, in seconds of the window's frames:
+// past it, the new page shows as far as it has come.
+constexpr double kReloadHoldSeconds = 5;
+
 // The names the board's style sheets ask for that are not the names of families: the system's own faces under their
 // marketing and engine names. Each goes to the family the font set's system gives the generic.
 struct Alias {
@@ -408,6 +412,10 @@ void PraxBoard::home() {
     post(Message{Message::Kind::Home, {}, {}, {}});
 }
 
+void PraxBoard::reload() {
+    post(Message{Message::Kind::Reload, {}, {}, {}});
+}
+
 bool PraxBoard::event(const PrAppEvent& e) {
     if (!shown_ || showing_ == nullptr) {
         return false;
@@ -463,6 +471,11 @@ bool PraxBoard::settled() {
 PrColor PraxBoard::canvas() {
     std::lock_guard<std::mutex> lock(mutex_);
     return out_.canvas;
+}
+
+std::uint64_t PraxBoard::handedOver() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return handedOver_;
 }
 
 double PraxBoard::overscroll() {
@@ -601,6 +614,15 @@ void PraxBoard::step(std::vector<Message>& inbox) {
                     }
                 }
                 break;
+            case Message::Kind::Reload:
+                // Before the page is made there is nothing to reload: its first load fetches everything anyway.
+                if (page_ != nullptr && !pageUrl_.empty()) {
+                    endScroll();
+                    reloading_ = true;
+                    revealBy_ = frameTime_ + kReloadHoldSeconds;
+                    navigate();
+                }
+                break;
             case Message::Kind::Event:
                 if (view_ != nullptr && recorded_ != nullptr) {
                     prAppEventSetText(&m.event, PrStringView{m.text.data(), m.text.size()});
@@ -670,18 +692,24 @@ void PraxBoard::publish() {
             }
         }
     }
+    // A reload keeps the page as it was on screen until the new one has loaded and settled, has failed (which the
+    // window says), or has had its time.
+    if (reloading_ && ((load_ == Load::Loaded && settled) || load_ == Load::Failed || frameTime_ >= revealBy_)) {
+        reloading_ = false;
+    }
     bool changed = false;
     bool notifyWindow = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         notifyWindow = onScreen_ || refreshStep_ != 0 || !opens_.empty();
         // A poll in flight must not withhold a completed local paint.
-        if (recorded_ && !dirty_ && out_.recorded != recorded_) {
+        if (!reloading_ && recorded_ && !dirty_ && out_.recorded != recorded_) {
             prDrawListRelease(out_.recorded);
             out_.recorded = recorded_;
             if (recorded_ != nullptr) {
                 prDrawListRetain(recorded_);
             }
+            ++handedOver_;
             changed = true;
         }
         const bool failed = load_ == Load::Failed;
@@ -695,7 +723,8 @@ void PraxBoard::publish() {
         changed = changed || out_.settled != settled;
         out_.settled = settled;
         if (settled || failed) prewarming_ = false;
-        out_.busy = dirty_ || scroller_.busy() || delay == 0;
+        // While a reload holds the old page, the window keeps its frames coming, so that the hold's time runs.
+        out_.busy = dirty_ || scroller_.busy() || delay == 0 || reloading_;
         out_.nextTask = delay;
         for (std::string& url : opens_) {
             out_.opens.push_back(std::move(url));
