@@ -509,7 +509,7 @@ bool Server::restoreAll(std::string* why) {
     if (!paths_.self.empty()) verifiedHelper_ = store::dir_of(paths_.self) + "/nexus-claude-auth";
     const char* path = std::getenv("PATH");
     authClaude_ = settings_.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings_.claude;
-    drivers_ = std::make_unique<Drivers>(store_, Drivers::Options{paths_.drivers, paths_.home, Timing{}, nowMs,
+    Drivers::Options driverOptions{paths_.drivers, paths_.home, Timing{}, nowMs,
                                                                   machine, host, true,
                                                                   [this] { return dirNow("drivers"); }, nullptr, {}, false,
                                                                   verifiedHelper_, authClaude_,
@@ -525,7 +525,10 @@ bool Server::restoreAll(std::string* why) {
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-config",
                                                                   paths_.dir + "/fleet-config",
                                                                   paths_.self.empty() ? "" : store::dir_of(paths_.self) + "/nexus-sprint",
-                                                                  paths_.dir + "/services.json"});
+                                                                  paths_.dir + "/services.json"};
+    // The nova-tools commands as MCP tools (tools/nova, docs/nova-tools.md).
+    if (!paths_.self.empty()) driverOptions.nova = store::dir_of(paths_.self) + "/nexus-nova";
+    drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
     hub_->goalsWith([] {

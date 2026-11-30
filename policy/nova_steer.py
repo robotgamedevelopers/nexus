@@ -26,6 +26,9 @@ STEER = (
     ("nova-secrets", "exec", "nexus_secrets"),
     ("nova-config", "", "nexus_registry"),
     ("nova-sprint", "", "nexus_sprint"),
+    ("nova-fleet", "", "nexus_fleet"),
+    ("nova-sandbox", "", "nexus_sandbox"),
+    ("nova-go-cache-clean", "", "nexus_go_cache_clean"),
 )
 
 # The environment variable that names the stand-in directory to a driver whose harness gets its own PATH (drivers/rpc).

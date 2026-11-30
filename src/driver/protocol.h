@@ -84,6 +84,7 @@ struct ServerInfo {
     std::string fleetScope{};
     std::string sprint{};
     std::string sprintServices{};
+    std::string nova{};         // nexus-nova (tools/nova): nexus_fleet, nexus_go_cache_clean, and with sandbox nexus_sandbox
     bool operator==(const ServerInfo&) const = default;
 };
 

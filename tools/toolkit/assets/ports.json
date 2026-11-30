@@ -474,210 +474,210 @@
   {
     "tool": "fleet",
     "verb": "audit",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers missing host prerequisites",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet audit",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "check",
-    "status": "adapted",
-    "nexus": "nexus_tools check fleet",
-    "scope": "Checks the packaged controller; no connection to hosts",
-    "evidence": "tests/driver/fleet_package.py"
+    "status": "available",
+    "nexus": "nexus_fleet check",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "ci-rules",
-    "status": "adapted",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile installed hooks and allowed push branches on a disposable runner",
-    "evidence": "tests/driver/fleet_package.py"
+    "status": "available",
+    "nexus": "nexus_fleet ci-rules",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "commit-guard",
-    "status": "adapted",
-    "nexus": "nexus_config fleet commit-guard",
-    "scope": "Current project, one commit or explicit range, operator rules",
-    "evidence": "tests/driver/config_package.py"
+    "status": "available",
+    "nexus": "nexus_fleet commit-guard",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "github-runners",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers missing runner scopes",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet github-runners",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "health",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers disk cleanup quarantine and live process protection",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet health",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "help",
     "status": "available",
-    "nexus": "nexus_tools help",
-    "scope": "Read-only bundled data",
-    "evidence": "tools/toolkit/check_ports.py"
+    "nexus": "nexus_fleet help",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "install",
-    "status": "adapted",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Explicit profile; checked local release applied to a disposable runner, corrupted asset refused",
-    "evidence": "tests/driver/fleet_package.py"
+    "status": "available",
+    "nexus": "nexus_fleet install",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "join",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers existing seat detection",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet join",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "netwatch",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers recovery, backoff and reboot behavior",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet netwatch",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "plays",
     "status": "available",
-    "nexus": "nexus_tools plays",
-    "scope": "Read-only bundled data",
-    "evidence": "tools/toolkit/check_ports.py"
+    "nexus": "nexus_fleet plays",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "postgres",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers atomic password-file creation",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet postgres",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "prompt",
-    "status": "adapted",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Explicit fleet.prompt.PROFILE grant; disposable-login apply verified",
-    "evidence": "tests/driver/fleet_package.py"
+    "status": "available",
+    "nexus": "nexus_fleet prompt",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "push-guard",
-    "status": "adapted",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Explicit profile; installed Nexus guard checks a real push and chains the repository hook",
-    "evidence": "tests/driver/fleet_package.py"
+    "status": "available",
+    "nexus": "nexus_fleet push-guard",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "redis",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers empty password rejection",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet redis",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "rented",
     "status": "available",
-    "nexus": "nexus_config fleet rented",
-    "scope": "Read-only shared rental records",
-    "evidence": "tests/driver/config_package.py"
+    "nexus": "nexus_fleet rented",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "runner-packages",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers VM kernel hook",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet runner-packages",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "sdk-toolchain",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers held SDK path migration",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet sdk-toolchain",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "seat",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers invalid age key rejection",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet seat",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "secrets-refresh",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers store-root symlink handling",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet secrets-refresh",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "services",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Native records started a real systemd unit in an offline VM; seat-backed units still use the legacy target helper",
-    "evidence": "tests/driver/fleet_guest_services.py"
+    "status": "available",
+    "nexus": "nexus_fleet services",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "show",
     "status": "available",
-    "nexus": "nexus_tools show",
-    "scope": "Read-only bundled data",
-    "evidence": "tools/toolkit/check_ports.py"
+    "nexus": "nexus_fleet show",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "ssh-names",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers host-key mismatch handling",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet ssh-names",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "tailscale",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers SSH access preservation",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet tailscale",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "up",
-    "status": "adapted",
-    "nexus": "nexus_config fleet apply (Nexus enrollment or explicit play sequence)",
-    "scope": "Install a pinned, tested Nexus release for the target login; explicit up grant, with per-step grants for custom sequences",
-    "evidence": "tests/driver/fleet_guest_bootstrap.py"
+    "status": "available",
+    "nexus": "nexus_fleet up",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "fleet",
     "verb": "windows-runners",
-    "status": "partial",
-    "nexus": "nexus_tools plan; nexus_config fleet apply (fixed profile)",
-    "scope": "Fixed profile; isolated upstream fixture covers runner install arguments",
-    "evidence": "tests/driver/fleet_roles.py"
+    "status": "available",
+    "nexus": "nexus_fleet windows-runners",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "reserve",
@@ -755,33 +755,33 @@
     "tool": "sandbox",
     "verb": "check",
     "status": "available",
-    "nexus": "nexus_tools check",
-    "scope": "Host diagnostics",
-    "evidence": "tools/sandbox"
+    "nexus": "nexus_sandbox check",
+    "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "sandbox",
     "verb": "help",
     "status": "available",
-    "nexus": "nexus_tools help",
-    "scope": "Read-only bundled data",
-    "evidence": "tools/toolkit/check_ports.py"
+    "nexus": "nexus_sandbox help",
+    "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "sandbox",
     "verb": "probe",
     "status": "available",
-    "nexus": "nexus_tools probe",
-    "scope": "Host diagnostics",
-    "evidence": "tools/sandbox"
+    "nexus": "nexus_sandbox probe",
+    "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "sandbox",
     "verb": "run",
-    "status": "adapted",
-    "nexus": "nexus_reserve sandbox",
-    "scope": "Granted AI, bound project, network denied; isolated scratch and bounded runtime",
-    "evidence": "tests/driver/reserve_run_package.py"
+    "status": "available",
+    "nexus": "nexus_sandbox run",
+    "scope": "Every AI; runs the packaged nexus-sandbox (nova-sandbox's code)",
+    "evidence": "tools/nova/main_test.go"
   },
   {
     "tool": "secrets",
@@ -1198,5 +1198,21 @@
     "nexus": "",
     "scope": "A server service (services.json), never an AI's call",
     "evidence": "docs/service-migration.md"
+  },
+  {
+    "tool": "go-cache-clean",
+    "verb": "clean",
+    "status": "available",
+    "nexus": "nexus_go_cache_clean clean",
+    "scope": "Every AI; runs the login's installed nova-go-cache-clean (macOS)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "go-cache-clean",
+    "verb": "dry-run",
+    "status": "available",
+    "nexus": "nexus_go_cache_clean dry-run",
+    "scope": "Every AI; runs the login's installed nova-go-cache-clean (macOS)",
+    "evidence": "tools/nova/main_test.go"
   }
 ]

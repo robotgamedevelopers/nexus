@@ -362,12 +362,13 @@ class Turn:
             broker = ({"ai": (getattr(self, "bus_sender", None) or "").split("@")[0], "home": self.cwd}
                       if self.harness == "codex" or project else None)
             sprint = getattr(self, "sprint", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint:
+            nova = getattr(self, "nova", None)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
-                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint,
+                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker))
@@ -617,7 +618,7 @@ async def serve(args):
                     args.sprint = (sprint, principal, services)
                 else:
                     raise ValueError("Invalid sprint binding")
-                for name in ("toolkit", "sandbox"):
+                for name in ("toolkit", "sandbox", "nova"):
                     path = msg.get(name)
                     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):
                         raise ValueError(f"Invalid {name} helper")

@@ -1,0 +1,162 @@
+// nexus-nova runs a nova-tools command for a Nexus MCP tool: nexus_fleet (nova-fleet), nexus_sandbox (nova-sandbox,
+// the build packaged beside the server as nexus-sandbox) and nexus_go_cache_clean (nova-go-cache-clean).
+//
+//	nexus-nova mcp-call <tool> [<nexus-sandbox path>]
+//
+// The tool's arguments are a JSON object on standard input. The command's standard output and standard error go to
+// this program's standard output as they come, so the driver can stream a long play back to the AI, and this program
+// exits with the command's own exit status: the nova-* command's messages and exit codes pass through unchanged. A
+// request this program cannot run (bad arguments, no such command on this host) is one line beginning "nexus-nova:"
+// and exit 2, nova-tools' status for a malformed invocation.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// The environment a nova-* command gets: what it needs to find its tools, the login's ssh agent and the fleet's
+// secrets store (NOVA_*), never anything else the driver happens to hold.
+func commandEnv(from []string, extra []string) []string {
+	keep := map[string]bool{"HOME": true, "USER": true, "LOGNAME": true, "PATH": true, "LANG": true, "LC_ALL": true,
+		"TMPDIR": true, "SSH_AUTH_SOCK": true, "TERM": true}
+	standIns := ""
+	for _, kv := range from {
+		if name, value, _ := strings.Cut(kv, "="); name == "NEXUS_NOVA_STAND_INS" {
+			standIns = value
+		}
+	}
+	var env []string
+	for _, kv := range from {
+		name, value, _ := strings.Cut(kv, "=")
+		if name == "PATH" && standIns != "" {
+			// A play runs nova-config and the other nova-* commands itself: the real ones, never a Nexus stand-in.
+			var kept []string
+			for _, d := range filepath.SplitList(value) {
+				if d != standIns {
+					kept = append(kept, d)
+				}
+			}
+			kv = "PATH=" + strings.Join(kept, string(filepath.ListSeparator))
+		}
+		if keep[name] || strings.HasPrefix(name, "NOVA_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, extra...)
+}
+
+// Where a nova-* command is found: a pinned build staged beside this helper (docs/builds.md), else the login's
+// installed nova-tools (~/.local/bin, where nova-fleet install puts them), else the PATH, never the Nexus stand-ins
+// (policy/nova_steer.py), which only name the tool that called here.
+func resolve(program string, self string, env []string) (string, error) {
+	get := func(name string) string {
+		for _, kv := range env {
+			if k, v, ok := strings.Cut(kv, "="); ok && k == name {
+				return v
+			}
+		}
+		return ""
+	}
+	executable := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
+	}
+	var dirs []string
+	if self != "" {
+		dirs = append(dirs, filepath.Dir(self))
+	}
+	if home := get("HOME"); filepath.IsAbs(home) {
+		dirs = append(dirs, filepath.Join(home, ".local/bin"))
+	}
+	standIns := get("NEXUS_NOVA_STAND_INS")
+	for _, d := range filepath.SplitList(get("PATH")) {
+		if filepath.IsAbs(d) && d != standIns {
+			dirs = append(dirs, d)
+		}
+	}
+	for _, d := range dirs {
+		if p := filepath.Join(d, program); executable(p) {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("no %s on this host (looked beside nexus-nova, in ~/.local/bin and on the PATH)", program)
+}
+
+// runner starts one command, its output to out, and returns its exit status. Tests give a fake.
+type runner func(ctx context.Context, path string, args, env []string, out io.Writer) (int, error)
+
+func execRunner(ctx context.Context, path string, args, env []string, out io.Writer) (int, error) {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Args[0] = filepath.Base(path)
+	cmd.Env = env
+	cmd.Stdin = nil
+	cmd.Stdout = out
+	cmd.Stderr = out
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if code := exit.ExitCode(); code >= 0 {
+			return code, nil
+		}
+		return 128 + signalOf(exit), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return 0, nil
+}
+
+// mcpCall runs one tool call: its arguments decoded, its command found and run. The exit status is the command's,
+// or 2 with one "nexus-nova:" line when the call cannot be run.
+func mcpCall(ctx context.Context, tool string, context []string, raw []byte, self string, env []string, run runner, out io.Writer) int {
+	refuse := func(err error) int {
+		fmt.Fprintf(out, "nexus-nova: %s: %v\n", tool, err)
+		return 2
+	}
+	build, ok := tools[tool]
+	if !ok {
+		return refuse(errors.New("unknown tool (fleet, sandbox, go-cache-clean)"))
+	}
+	cmd, err := build(raw)
+	if err != nil {
+		return refuse(err)
+	}
+	var path string
+	if tool == "sandbox" {
+		// The sandbox the server packaged (tools/sandbox, nova-sandbox's code), the one its project walls use.
+		if len(context) != 1 || !filepath.IsAbs(context[0]) {
+			return refuse(errors.New("this server has no packaged nexus-sandbox"))
+		}
+		path = context[0]
+	} else if len(context) != 0 {
+		return refuse(errors.New("takes no context"))
+	} else if path, err = resolve(cmd.Program, self, env); err != nil {
+		return refuse(err)
+	}
+	code, err := run(ctx, path, cmd.Args, commandEnv(env, cmd.Env), out)
+	if err != nil {
+		return refuse(fmt.Errorf("could not run %s: %v", cmd.Program, err))
+	}
+	return code
+}
+
+func main() {
+	if len(os.Args) < 3 || os.Args[1] != "mcp-call" {
+		fmt.Fprintln(os.Stderr, "usage: nexus-nova mcp-call <fleet|sandbox|go-cache-clean> [<nexus-sandbox>] < arguments.json")
+		os.Exit(2)
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
+	if err != nil || len(raw) > 1<<20 {
+		fmt.Println("nexus-nova: the arguments could not be read or exceed 1 MiB")
+		os.Exit(2)
+	}
+	self, _ := os.Executable()
+	os.Exit(mcpCall(context.Background(), os.Args[2], os.Args[3:], raw, self, os.Environ(), execRunner, os.Stdout))
+}
