@@ -22,6 +22,12 @@ void freezeClock();
 // mosh's frozen monotonic clock, in milliseconds: call freezeClock() first.
 std::uint64_t clockMs();
 
+// How long nexus-server keeps a session it has not heard from: its window's mosh sends at least every 3 s while it
+// runs, and a window that has not heard its server for sync::kQuietMs (6 s) makes a new session anyway
+// (sync/redial.h), so a session silent this long belongs to a window that is gone (crashed, killed, its machine
+// asleep or off the network). The server drops it, with its key, its UDP port and its place among the links.
+constexpr std::uint64_t kServerSilentMs = 30'000;
+
 // nexus-server's end of one client's session.
 class ServerSession {
 public:
@@ -45,6 +51,9 @@ public:
 
     // Reads one datagram; call when an fd is readable. False, with why, for one mosh refused or could not read.
     bool receive(std::string* why);
+    // A datagram is waiting to be read (a poll that does not wait): a server that was busy for longer than
+    // kServerSilentMs reads what came meanwhile before it calls a session silent.
+    bool waiting() const;
     // The actions this client sent that are new: each once, in number order (mosh's get_remote_diff, then the
     // session's Applier). `problem` says why, when a diff could not be read or was refused.
     std::vector<sync::Action> take(std::string* problem);
@@ -53,6 +62,9 @@ public:
     bool tick(std::string* why);
     int waitMs();
     bool ended() const;         // the client shut the session down, and its shutdown was acknowledged
+    // Since its client was last heard (clockMs(), after freezeClock()): the latest state mosh took from it, which its
+    // heartbeat renews; from the session's start until the first.
+    std::uint64_t heardMsAgo() const;
     // The server's end of the session, as the server stops: mosh's shutdown, so the window learns at once that it has
     // to make a session again (link/client.h). Tick until shutdownDone(); setState is not called after it, and any
     // diff arriving from the client after it is refused without advancing mosh's acknowledgement.

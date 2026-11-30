@@ -2127,6 +2127,45 @@ std::size_t sessionsLogged(const std::string& dir) {
 // number, and shows the new server's state with every prompt applied once. Second, the server is killed with SIGKILL
 // (no shutdown reaches the window) and started again: the window finds it lost after kQuietMs of silence, its cursor
 // grey meanwhile, and reconnects the same way.
+// A window that goes without a word (crashed, killed, its machine gone): its session sends nothing more and never
+// shuts down. The server drops it once it has not heard it for link::kServerSilentMs, and a window after it links as
+// before. A window that keeps talking, beside it, all that time, is kept.
+int silentWindow(const std::string& binary, const std::string& dir) {
+    Server server(binary, dir);
+    Window gone;
+    Window kept;
+    link::Connect connect;
+    CHECK(openWindow(server, "localhost", "127.0.0.1", nullptr, &gone, &connect));
+    CHECK(openWindow(server, "localhost", "127.0.0.1", nullptr, &kept, &connect));
+    if (failures != 0)
+        return 1;
+    std::vector<Window*> both{&gone, &kept};
+    CHECK(waitFor([&] { step(both, nullptr, 50); return gone.session->stateNum() > 0 && kept.session->stateNum() > 0; },
+        kStallSeconds));
+    gone.session.reset();       // no shutdown: the window is simply gone
+    std::vector<Window*> live{&kept};
+    const auto cut = Clock::now();
+    const std::string dropped = " not heard for ";
+    CHECK(waitFor([&] { step(live, nullptr, 50); return count(readFile(dir + "/server.log"), dropped) > 0; },
+        static_cast<int>(link::kServerSilentMs / 1000) + kStallSeconds));
+    const double after = seconds(cut);
+    std::printf("the silent window's session dropped %.1f s after it went quiet\n", after);
+    CHECK(after * 1000 + 4000 >= double(link::kServerSilentMs));  // its last heartbeat was up to 3 s before the cut
+    CHECK(count(readFile(dir + "/server.log"), dropped) == 1);     // only the silent one
+    // The window that kept talking still has its session: it hears the server.
+    step(live, nullptr, 50);
+    CHECK(kept.session->heardMsAgo() < sync::kQuietMs);
+    // A new window links as before.
+    Window next;
+    CHECK(openWindow(server, "localhost", "127.0.0.1", nullptr, &next, &connect));
+    if (next.session) {
+        std::vector<Window*> one{&next};
+        CHECK(waitFor([&] { step(one, nullptr, 50); return next.session->stateNum() > 0; }, kStallSeconds));
+    }
+    std::printf("silent_window: %s\n", failures == 0 ? "ok" : "FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 int takeover(const std::string& binary, const std::string& dir) {
     Server server(binary, dir);
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
@@ -2718,6 +2757,8 @@ int main(int argc, char** argv) {
         return roundtrip(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 4 && std::strcmp(argv[3], "outage") == 0)
         return outage(argv[1], argv[2]);
+    if (argc == 4 && std::strcmp(argv[3], "silent_window") == 0)
+        return silentWindow(argv[1], argv[2]);
     if (argc == 6 && std::strcmp(argv[3], "soak") == 0)
         return soak(argv[1], argv[2], std::atoi(argv[4]), std::atoi(argv[5]));
     if (argc == 4 && std::strcmp(argv[3], "older_server") == 0)
