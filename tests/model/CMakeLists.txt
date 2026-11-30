@@ -92,6 +92,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(login_preparation_trace PRIVATE ${warnings})
     add_dependencies(model_checks login_preparation_trace)
 
+    # A conversation's login switch (src/sync/hub.cpp), for LoginSwitchTrace.tla.
+    add_executable(login_switch_walk login_switch_walk.cpp)
+    target_link_libraries(login_switch_walk PRIVATE nexus_sync)
+    target_compile_options(login_switch_walk PRIVATE ${warnings})
+    add_dependencies(model_checks login_switch_walk)
+
     add_executable(account_menu_walk account_menu_walk.cpp)
     target_link_libraries(account_menu_walk PRIVATE nexus_sync)
     target_compile_options(account_menu_walk PRIVATE ${warnings})
@@ -879,6 +885,18 @@ tlc_test(tlc_login_switch_before_sign_in_rejected LoginSwitch witnesses/WSwitchB
          PROPERTY SwitchLandsSignedIn)
 tlc_test(tlc_login_switch_logout_keeps_driver_rejected LoginSwitch witnesses/WLogoutKeepsDriver.cfg invariant
          PROPERTY DriverOnSignedIn)
+# Bound to the code: the hub's walks (login_switch_walk: claims of signed-in and unsigned accounts from both sessions,
+# sign-ins that succeed and fail, drivers started and retired, /logout), each a behaviour of the spec; the move-first
+# picker, and a sign-out that leaves the driver, rejected.
+foreach(seed 1 2 3)
+    tlc_test(tlc_login_switch_trace_seed_${seed} LoginSwitchTrace LoginSwitchTrace.cfg pass
+             SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault move-first keep-driver)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
+             SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 
 # The supervised service name is shared by an old server's draining group and its replacement.
 tlc_test(tlc_managed_service_spec ManagedService ManagedService.cfg pass)
