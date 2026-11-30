@@ -568,8 +568,8 @@ void testHoldsWork() {
 
 // ---- wake: sub-agents that outlived a turn finished (docs/driver-protocol.md, "Waking the AI") ----
 
-// A wake with the driver idle opens the next turn for it at once, its send marked wake and its prompt shown as a
-// notice; one that crosses a send (a turn open) is dropped; a stop with no turn open while agents run stops the last
+// A wake with the driver idle opens the next turn for it at once, its send marked wake and nothing shown for it
+// (no notice); one that crosses a send (a turn open) is dropped; a stop with no turn open while agents run stops the last
 // turn, which ends them; with none running it writes nothing.
 void testWake() {
     Supervisor s = working();
@@ -585,7 +585,7 @@ void testWake() {
     CHECK(written(o).empty());
     o = s.message(Wake{"Sub-agents finished: hostname."}, kStart + 8);
     CHECK(written(o).size() == 1 && written(o)[0] == ServerMessage(Send{2, "Sub-agents finished: hostname.", true}));
-    CHECK(whats(o) == std::vector<What>{What::Notice} && s.state().openTurn == 2);
+    CHECK(whats(o).empty() && s.state().openTurn == 2);
     s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 9);
     o = s.prompt("next", kStart + 10);
     CHECK(sends(o, 3, "next"));     // the person's own prompt is no wake
@@ -1872,7 +1872,7 @@ void testSteering() {
         CHECK(written(o).empty() && noticeHas(o, "2 messages already wait"));
         s.message(Settled{1, true}, kStart + 7);
         o = s.message(doneOf(1, Outcome::Stopped), kStart + 8);
-        CHECK(noticeHas(o, "2 messages written into the turn were not taken in"));
+        CHECK(!noticeHas(o, "not taken in"));
         CHECK(sends(o, 2, "a"));
         CHECK((s.state().waiting == std::vector<std::string>{"b"}));
         CHECK(o.durable);
@@ -1982,7 +1982,7 @@ void testSteering() {
         s.stop(kStart + 6);
         s.message(Settled{1, true}, kStart + 7);
         o = s.message(doneOf(1, Outcome::Stopped), kStart + 8);
-        CHECK(noticeHas(o, "1 message written into the turn was not taken in"));
+        CHECK(!noticeHas(o, "not taken in"));
         CHECK(sends(o, 2, big) && s.state().waiting == std::vector<std::string>{"p1"});
     }
     {
