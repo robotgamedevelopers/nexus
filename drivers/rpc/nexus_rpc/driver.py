@@ -651,7 +651,7 @@ def main():
             raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
         if args.git_remote:
             if args.harness != "codex" and args.harness not in PROJECT_HARNESSES:
-                raise Failure("This harness does not take a GitHub repository grant.", "other")
+                raise Failure("Invalid startup arguments: this harness takes no GitHub repository grant.", "other")
             from .git_grant import parse_remote
             parse_remote(args.git_remote)
         if args.keep_out and not args.limit:
