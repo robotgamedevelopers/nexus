@@ -54,6 +54,19 @@ func commandEnv(from []string, extra []string) []string {
 	return append(env, extra...)
 }
 
+// sandboxEnv is the environment nova-sandbox gets: commandEnv's without the login's ssh agent and the fleet's NOVA_*
+// settings, which only nova-fleet needs. nova-sandbox passes on only what --env names, so nothing an AI could name
+// reaches the agent's socket or the secrets store.
+func sandboxEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); name != "SSH_AUTH_SOCK" && !strings.HasPrefix(name, "NOVA_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // Where a nova-* command is found: a pinned build staged beside this helper (docs/builds.md), else the login's
 // installed nova-tools (~/.local/bin, where nova-fleet install puts them), else the PATH, never the Nexus stand-ins
 // (policy/nova_steer.py), which only name the tool that called here.
@@ -191,7 +204,11 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 			return refuse(err)
 		}
 	}
-	code, err := run(ctx, path, cmd.Dir, cmd.Args, commandEnv(env, cmd.Env), out)
+	cmdEnv := commandEnv(env, cmd.Env)
+	if tool == "sandbox" {
+		cmdEnv = sandboxEnv(cmdEnv)
+	}
+	code, err := run(ctx, path, cmd.Dir, cmd.Args, cmdEnv, out)
 	if err != nil {
 		return refuse(fmt.Errorf("could not run %s: %v", cmd.Program, err))
 	}

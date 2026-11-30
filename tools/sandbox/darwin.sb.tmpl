@@ -14,7 +14,8 @@
 ;;                  /private or /Users. Listing stays denied.
 ;;   @@READS@@      read on each --read, and on the caller's symlink spellings
 ;;   @@WRITES@@     read+write on each --write, and network-outbound there: the only
-;;                  unix-socket reach is a socket inside a --write
+;;                  unix-socket reach is a socket inside a --write, and none at all
+;;                  when the caller named an outer wall (outer.go: an AI's grants)
 ;;   @@NET@@        IP-only outbound plus the DNS socket; under --net-deny only the
 ;;                  --net-allow ports. Never (allow network*), which would grant every
 ;;                  unix socket on the machine.

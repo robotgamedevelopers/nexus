@@ -721,3 +721,54 @@ func TestFunctionalPlantedSandboxExecIsIgnored(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(out, "bad"), "the real profile refused the write: "+got)
 	assert.NoFileExists(t, ran, "the planted sandbox-exec ran: "+got)
 }
+
+// TestAnOuterWallReachesNoUnixSocket: a caller that names an outer wall (an AI's nexus_sandbox grants) reaches no unix
+// socket, even one inside its --write. Without one, macOS reaches a socket inside a --write (project_shell reaches its
+// GitHub grant's sockets so), and Linux none. The socket is under /tmp: a path under TMPDIR can pass the kernel's limit.
+func TestAnOuterWallReachesNoUnixSocket(t *testing.T) {
+	t.Parallel()
+	root, err := os.MkdirTemp("/tmp", "nsx")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	job, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	sock := filepath.Join(job, "s")
+	l, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	self := bin(t)
+	selfDir, err := filepath.EvalSymlinks(filepath.Dir(self))
+	require.NoError(t, err)
+	run := func(extra ...string) (int, string) {
+		cmd := exec.Command(self, "--read", selfDir, "--write", job, "--", self, clientVerb, "dial", sock)
+		// HOME is not under the wall: a wall root at or above HOME holds nothing.
+		cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=/nonexistent-home", "TMPDIR=" + job}, extra...)
+		cmd.Dir = job
+		var errb bytes.Buffer
+		cmd.Stderr = &errb
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), errb.String()
+		}
+		require.NoError(t, err)
+		return 0, errb.String()
+	}
+	code, stderr := run()
+	if runtime.GOOS == "darwin" {
+		assert.Equal(t, 0, code, "without an outer wall a socket inside a --write is reachable on macOS: "+stderr)
+	} else {
+		assert.NotEqual(t, 0, code, "Linux reaches no unix socket: "+stderr)
+	}
+	code, stderr = run("NEXUS_WALL_READ="+selfDir+":"+job, "NEXUS_WALL_WRITE="+job)
+	assert.NotEqual(t, 0, code, "under an outer wall no unix socket is reachable: "+stderr)
+	assert.Contains(t, stderr, "WALL ", "the wall started, so the refusal is the connect's: "+stderr)
+}

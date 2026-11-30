@@ -424,3 +424,21 @@ func TestSandboxRunsInItsFirstGrantedDirectory(t *testing.T) {
 		}
 	}
 }
+
+// nova-sandbox never gets the login's ssh agent or the fleet's NOVA_* settings: an AI's --env could otherwise pass
+// them into its command. nova-fleet still gets both.
+func TestSandboxEnvironmentHasNoAgentOrFleetSettings(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	env := []string{"HOME=/h", "PATH=/usr/bin", "TMPDIR=/t", "SSH_AUTH_SOCK=/private/tmp/agent", "NOVA_SECRETS_STORE=/s",
+		"NOVA_BUS_REDIS=127.0.0.1:1", "NEXUS_WALL_READ=/w", "NEXUS_WALL_WRITE=/w"}
+	var got ran
+	if code, out := call(t, "sandbox", wall, `{"action":"run","env":["SSH_AUTH_SOCK","NOVA_SECRETS_STORE"],"argv":["/bin/ls"]}`, env, fake("", 0, &got)); code != 0 {
+		t.Fatalf("exit %d %q", code, out)
+	}
+	if want := []string{"HOME=/h", "PATH=/usr/bin", "TMPDIR=/t", "NEXUS_WALL_READ=/w", "NEXUS_WALL_WRITE=/w"}; !reflect.DeepEqual(got.env, want) {
+		t.Errorf("nova-sandbox's env %v, want %v", got.env, want)
+	}
+	if fleet := commandEnv(env, nil); !reflect.DeepEqual(fleet[3:5], []string{"SSH_AUTH_SOCK=/private/tmp/agent", "NOVA_SECRETS_STORE=/s"}) {
+		t.Errorf("nova-fleet's env lost the agent or the fleet's settings: %v", fleet)
+	}
+}
