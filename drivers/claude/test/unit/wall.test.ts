@@ -773,3 +773,31 @@ void test('no walled AI reads, makes or writes anything under ~/.config/nova-bus
         }
     }
 });
+
+// The hook judges every path a call names, whatever the tool: a list of paths, and paths nested in its arguments, as a
+// tool not known today may give them. A search with no path searches the working directory. A call it cannot judge is
+// refused, never let through.
+void test('the hook judges a list of paths and nested ones, of any tool, and refuses a call it cannot judge', async () => {
+    for (const input of [{ paths: [token] }, { file_paths: ['/w/a.c', token] }, { args: { file_path: token } },
+        { args: [{ path: token }] }, { commands: [`cat ${token}`] }]) {
+        assert.match(refuse('mcp__other__tool', input) ?? '', /accounts' directory/, JSON.stringify(input));
+    }
+    // A list of words in another field is what a call writes, not where it goes.
+    assert.equal(refuse('mcp__other__tool', { lines: [`see ${token}`] }), undefined);
+    const d = fakeFs({ '/w/a.c': '1:1', '/h/notes': '1:3' });
+    const limit = { roots: ['/w'], reads: [] };
+    assert.match(toolRefusal('mcp__other__tool', { file_paths: ['/w/a.c', '/h/notes'] }, wall, '/w', '/h', d, limit) ?? '',
+        /limits this AI to its directory/);
+    assert.equal(toolRefusal('mcp__other__tool', { file_paths: ['/w/a.c'] }, wall, '/w', '/h', d, limit), undefined);
+    // Grep with no path, in a directory the limit does not hold, is a search outside it.
+    assert.match(toolRefusal('Grep', { pattern: 'x' }, wall, '/h', '/h', d, limit) ?? '', /limits this AI to its directory/);
+    assert.equal(toolRefusal('Grep', { pattern: 'x' }, wall, '/w', '/h', d, limit), undefined);
+    const broken: WallFs = { ...d, identity() { throw new Error('no such device'); } };
+    const hook = wallHooks(wall, '/w', '/h', broken).PreToolUse?.[0]?.hooks[0];
+    assert.ok(hook !== undefined);
+    const out = await hook({ session_id: 's', transcript_path: '/t', cwd: '/w', hook_event_name: 'PreToolUse', tool_use_id: 'u',
+        tool_name: 'Read', tool_input: { file_path: '/w/a.c' } }, 'u', { signal: new AbortController().signal });
+    const decided = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput;
+    assert.equal(decided?.permissionDecision, 'deny');
+    assert.match(decided?.permissionDecisionReason ?? '', /could not check this call \(no such device\)/);
+});
