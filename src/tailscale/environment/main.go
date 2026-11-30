@@ -1,7 +1,9 @@
 // Command environment keeps the shim's environment policy current with the modules it links. It scans the Go source of
 // every package the shim (src/tailscale/shim) links on each platform nexus builds it for (the standard library
 // included, nexus's own not), for each read of the process environment: os.Getenv, os.LookupEnv, os.Environ,
-// syscall.Getenv and every tailscale.com/envknob lookup. Every variable read by a literal name must be listed in
+// os.ExpandEnv, syscall's, golang.org/x/sys/unix's and golang.org/x/sys/windows's Getenv and Environ (from other
+// packages and from inside their own), and every tailscale.com/envknob lookup. Reads in C (the cgo code the shim links)
+// are not scanned: the C library's own reads are listed by hand. Every variable read by a literal name must be listed in
 // src/tailscale/environment.txt with what the shim does about it, and every read by a name the source computes must be
 // listed there by its place; a read that is not listed, or a line that names nothing the source reads, fails.
 //
@@ -39,6 +41,16 @@ var platforms = []struct{ goos, goarch string }{
 
 const ownModules = "github.com/robotgamedevelopers/nexus/"
 const envknobPath = "tailscale.com/envknob"
+
+// The packages whose functions read the process environment, and those functions: called from another package by its
+// import name, or from inside the package by their own (os.TempDir's Getenv("TMPDIR")). os.ExpandEnv reads the names
+// its argument holds, so a call of it is a read by a computed name.
+var lookups = map[string]map[string]bool{
+	"os":                       {"Getenv": true, "LookupEnv": true, "Environ": true, "ExpandEnv": true},
+	"syscall":                  {"Getenv": true, "Environ": true},
+	"golang.org/x/sys/unix":    {"Getenv": true, "Environ": true},
+	"golang.org/x/sys/windows": {"Getenv": true, "Environ": true},
+}
 
 // The envknob functions whose first argument is a variable's name.
 var envknobLookups = map[string]bool{
@@ -180,21 +192,22 @@ func scanFile(path, file string, f *ast.File, consts map[string]string) []read {
 				if !ok {
 					return true
 				}
+				if lookups[names[x.Name]][fun.Sel.Name] {
+					add(call)
+					return true
+				}
 				switch names[x.Name] {
-				case "os":
-					if fun.Sel.Name == "Getenv" || fun.Sel.Name == "LookupEnv" || fun.Sel.Name == "Environ" {
-						add(call)
-					}
-				case "syscall":
-					if fun.Sel.Name == "Getenv" {
-						add(call)
-					}
 				case envknobPath:
 					if envknobLookups[fun.Sel.Name] {
 						add(call)
 					}
 				}
 			case *ast.Ident:
+				// Inside a package that reads the environment, its own lookups.
+				if lookups[path][fun.Name] {
+					add(call)
+					return true
+				}
 				// Inside envknob, its own lookups by literal name (UseWIPCode, CanSSHD, ...).
 				if path == envknobPath && envknobLookups[fun.Name] {
 					if len(call.Args) > 0 {
