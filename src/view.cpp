@@ -32,6 +32,7 @@
 #include "pr/unicode_grapheme.h"
 
 #include "bus_line.h"
+#include "scanner_glow.h"
 #include "style.h"
 
 namespace nexus {
@@ -232,17 +233,6 @@ float caretInset(const PromptStyle& prompt, float offset, float scale) {
 PrColor faded(PrColor c, float alpha) {
     c.a = alpha;
     return c;
-}
-
-// Smoothly interpolate normalized keyframes. Repeated values hold a level.
-double sampleMotion(const MotionCurve& curve, double time) {
-    const auto end = std::lower_bound(curve.begin(), curve.end(), time,
-        [](const auto& point, double t) { return point.first < t; });
-    if (end == curve.begin()) return end->second;
-    if (end == curve.end()) return curve.back().second;
-    const auto start = end - 1;
-    const double t = (time - start->first) / (end->first - start->first);
-    return std::lerp(start->second, end->second, (1 - std::cos(3.141592653589793 * t)) / 2);
 }
 
 PrColor linearGain(PrColor color, double gain) {
@@ -3208,11 +3198,17 @@ struct Builder {
                     std::hash<float>{}(look.prompt.caretRadius));
                 prLayoutTreeFrameSetContent(tree, ring, &content);
             }
+            // The head and the afterglow it leaves (scanner_glow.h, ui_style scanner_decay_seconds); reduced motion holds
+            // the head still and leaves no glow.
+            const ScannerSweep glow{&settings.scannerCurve, settings.scannerSeconds, look.ui.scanner_spread,
+                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps};
+            const auto lights = outline || lamps == 1 || reduced ? std::vector<double>{} :
+                glow.lights((busy ? view.time : view.scannerChanged) - view.scannerStarted);
             for (unsigned i = 0; i < (outline ? 0u : lamps); ++i) {
                 const double distance = (i - head) / look.ui.scanner_spread; // Gaussian width in lamp spacings
                 const double light = lamps == 1
                     ? (reduced ? 1.0 : std::lerp(double(settings.scannerPulseFloor), 1.0, sweep))
-                    : std::exp(-0.5 * distance * distance);
+                    : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
                     ScannerLight{uint8_t(std::lround(light * 255)), steps, uint16_t(std::lround(gain * 64)), uint8_t(std::lround(activity * 255))});

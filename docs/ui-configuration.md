@@ -99,8 +99,10 @@ Sizes are logical points before zoom unless the name says percent, em, lines, sc
 are numeric. Cursor hue is degrees; lightness/chroma are OKLCH components. `ui_scroll` durations are seconds except
 `coast_decay_per_ms`; speeds are pixels/second. Numeric settings must be finite. Geometry is bounded to 0–4096,
 with positive body size/line pitches and safe percentage/zoom limits. Scroll values are positive and at most 10000;
-`coast_decay_per_ms` must be below 1. Unknown `ui_*` fields are refused. Caption templates are at most 4096 bytes;
-formatted clock text is at most 256 bytes.
+`coast_decay_per_ms` must be below 1. `scanner_decay_seconds` is the working scanner's afterglow: every lamp its head
+lights keeps that light and lets it die away, to 1/e in that many seconds (0 leaves no trail, at most 3;
+`src/scanner_glow.h`). Unknown `ui_*` fields are refused. Caption templates are at most 4096 bytes; formatted clock
+text is at most 256 bytes.
 
 The higher-level binding maps (`tab_navigation`, `tab_reorder`, `account_picker_keys`, `account_shortcuts`,
 `transcript_scroll_keys`, `clear_draft_keys`, `hide_mode_keys`, etc.) remain Starlark-configurable. `/help` documents the shipped keys
@@ -168,6 +170,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
+| `scanner_decay_seconds` | `0.7` |
 | `account_chevron_scale` | `0.7` |
 | `account_anchor_extra_height` | `4` |
 | `dialog_margin` | `60` |
