@@ -51,7 +51,7 @@
 #   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
 #   PYWALK      optional, in place of WALK: the rpc driver's wake walk (drivers/rpc/wake_walk.py), run under PYTHON
 #               (3.11 or newer) from its own directory; it writes RpcWakeTraceData.tla into WORK, with SEED, STEPS and
-#               FAULTY (running-only, reap)
+#               FAULTY (running-only, reap, no-busy)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
 #               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
 #               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo

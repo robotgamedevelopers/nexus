@@ -7,13 +7,14 @@
 (* the server's rules for a wake and a stop, the person, and the driver's  *)
 (* crash) as RpcWakeTraceData.tla beside this module. Each record names    *)
 (* the step, with its agent, and the driver's state, running agents, held  *)
-(* results, count and unread lines after it. TraceMatches requires the     *)
+(* results, count, busy line and unread lines after it. TraceMatches requires the     *)
 (* spec's to equal the code's; a step the spec cannot take is a deadlock.  *)
 (* The model's invariants are checked on the trace.                        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, RpcWakeTraceData
 
-VARIABLES d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, prompts, waiting, stops, i
+VARIABLES d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
+          stops, i
 
 W == INSTANCE RpcWake WITH Agents <- TraceAgents, MaxPrompt <- TraceMaxPrompt, MaxStop <- TraceMaxStop
 
@@ -24,12 +25,12 @@ Step(r) ==
       [] r.op = "finish"      -> W!Finish(r.a)
       [] r.op = "interrupt"   -> W!Interrupted(r.a)
       [] r.op = "taken"       -> W!Taken
-      [] r.op = "turn-end"    -> W!TurnEndWith("fixed")
-      [] r.op = "turn-fail"   -> W!TurnFail
+      [] r.op = "turn-end"    -> W!TurnEndWith("fixed", "fixed")
+      [] r.op = "turn-fail"   -> W!TurnFail("fixed")
       [] r.op = "wake"        -> W!Wake
-      [] r.op = "timeout"     -> W!Timeout
-      [] r.op = "host-closes" -> W!HostCloses
-      [] r.op = "dread"       -> W!DRead
+      [] r.op = "timeout"     -> W!Timeout("fixed")
+      [] r.op = "host-closes" -> W!HostCloses("fixed")
+      [] r.op = "dread"       -> W!DRead("fixed")
       [] r.op = "crash"       -> W!Crash
       [] r.op = "type"        -> W!Type
       [] r.op = "write"       -> W!Write
@@ -41,9 +42,10 @@ Step(r) ==
 \* The code's state after record i - 1 (none before the first).
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
-             /\ d = r.d /\ run = r.run /\ pend = r.pend /\ children = r.children /\ dq = r.dq
+             /\ d = r.d /\ run = r.run /\ pend = r.pend /\ children = r.children /\ busy = r.busy /\ dq = r.dq
 
-traceVars == <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, prompts, waiting, stops, i>>
+traceVars == <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
+               stops, i>>
 
 TraceInit == W!Init /\ i = 1
 
@@ -63,4 +65,6 @@ GivenOnce == W!GivenOnce
 Accounted == W!Accounted
 CountExact == W!CountExact
 WokeHolds == W!WokeHolds
+GreyMeansStopped == W!GreyMeansStopped
+BusyExact == W!BusyExact
 =============================================================================

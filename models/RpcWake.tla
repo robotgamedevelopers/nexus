@@ -30,6 +30,13 @@
 \* collabAgentToolCall item names no agent, returns the final answers waiting in the parent's mailbox,
 \* fixtures/codex-0.167.2-subagent-interrupt-wait.json) or a later turn gives it.
 \*
+\* Grey (src/server/supervisor.cpp Supervisor::activity Idle; the window's grey cursor) must mean the AI is stopped and
+\* waits for input: no turn open, no agent counted, nothing waiting, and nothing its harness does or will wake it with.
+\* The driver says the last with its busy line (docs/driver-protocol.md, "busy"; driver.Turn.say_busy): true for as long
+\* as it keeps a host between turns, written before the done of the turn that keeps it, false as the host ends.
+\* GreyMeansStopped checks it; NoBusySpec, the driver before the busy line, shows the AI grey on a kept host holding a
+\* result (Aurora's harness, Muse, between its sub-agent's result and its own turn: models/witnesses/WWakeGrey.tla).
+\*
 \* `gave`, `cut` and `lost` are history: how many turns gave each agent's result, the agents a stop, an interrupt, a
 \* harness failure or a crash ended (results and all), and those ended or dropped by anything else. `lost` must stay
 \* empty.
@@ -51,15 +58,19 @@ VARIABLES
     sq,         \* the server's lines to the driver, in order
     sOpen,      \* the server has a turn open (Supervisor state_.openTurn != 0)
     sCount,     \* the server's count (Supervisor::childAgents_)
+    busy,       \* the driver's last busy line (Turn.busy)
+    sBusy,      \* the server's (Supervisor::harnessBusy_)
     prompts,    \* prompts the person typed (bounds the space)
     waiting,    \* the person's prompts waiting for a turn (Supervisor state_.waiting)
     stops       \* stops the person pressed (bounds the space)
 
-vars == <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, prompts, waiting, stops>>
+vars == <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
+          stops>>
 
 Init ==
     /\ d = "none" /\ up = TRUE /\ run = {} /\ pend = {} /\ gave = [a \in Agents |-> 0] /\ cut = {} /\ lost = {}
     /\ spawned = {} /\ children = 0 /\ dq = <<>> /\ sq = <<>> /\ sOpen = FALSE /\ sCount = 0
+    /\ busy = FALSE /\ sBusy = FALSE
     /\ prompts = 0 /\ waiting = 0 /\ stops = 0
 
 Count(n) == [k |-> "count", n |-> n]
@@ -70,6 +81,12 @@ StopLine == [k |-> "stop", w |-> FALSE]
 
 \* The count's line, when its number changes (Turn.child_agents).
 CountLines(n) == IF n = children THEN <<>> ELSE <<Count(n)>>
+
+\* The busy line, when it changes (Turn.say_busy), by a driver that says it ("fixed"), or none ("never": before #232's
+\* server half and this driver, the host's work went unsaid).
+BusyLine(b) == [k |-> "busy", n |-> IF b THEN 1 ELSE 0]
+BusyLines(say, b) == IF say = "never" \/ b = busy THEN <<>> ELSE <<BusyLine(b)>>
+Busy(say, b) == busy' = (say # "never" /\ b)
 
 \* ---- The driver ----
 
@@ -83,21 +100,21 @@ Spawn(a) ==
     /\ up /\ d = "turn" /\ a \notin spawned
     /\ run' = run \cup {a} /\ spawned' = spawned \cup {a}
     /\ children' = Cardinality(run') /\ dq' = dq \o CountLines(Cardinality(run'))
-    /\ UNCHANGED <<d, up, pend, gave, cut, lost, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, pend, gave, cut, lost, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops>>
 
 \* An agent ends while the driver reads the host (in a turn, or Turn.idle); its result is held for the AI.
 Finish(a) ==
     /\ up /\ d \in {"turn", "watch"} /\ a \in run
     /\ run' = run \ {a} /\ pend' = pend \cup {a}
     /\ children' = Cardinality(run') /\ dq' = dq \o CountLines(Cardinality(run'))
-    /\ UNCHANGED <<d, up, gave, cut, lost, spawned, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, gave, cut, lost, spawned, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops>>
 
 \* An agent's work is stopped short (Codex's subAgentActivity interrupted, Muse's subagent/stop): it ends with no result.
 Interrupted(a) ==
     /\ up /\ d \in {"turn", "watch"} /\ a \in run
     /\ run' = run \ {a} /\ cut' = cut \cup {a}
     /\ children' = Cardinality(run') /\ dq' = dq \o CountLines(Cardinality(run'))
-    /\ UNCHANGED <<d, up, pend, gave, lost, spawned, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, pend, gave, lost, spawned, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops>>
 
 \* The AI takes the held results in its turn: Codex's wait_agent returns the agents' final answers waiting in the
 \* parent's mailbox, and backends.codex_prompt drops what it gathered before the wait completed (every result held
@@ -105,7 +122,8 @@ Interrupted(a) ==
 Taken ==
     /\ up /\ d = "turn" /\ pend # {}
     /\ pend' = {} /\ gave' = [a \in Agents |-> IF a \in pend THEN gave[a] + 1 ELSE gave[a]]
-    /\ UNCHANGED <<d, up, run, cut, lost, spawned, children, dq, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, run, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
+                   stops>>
 
 \* What keeps the host when a turn ends well (Turn.run's keep). "fixed": an agent runs or results are held. "running":
 \* only an agent running (the driver of #217, whose codex_prompt held no result of an agent that ended in the turn).
@@ -115,41 +133,45 @@ Keeps(mode) ==
       [] mode = "running" -> run # {}
       [] OTHER            -> FALSE
 
-\* The turn ends well (the harness's turn completed).
-TurnEndWith(mode) ==
+\* The turn ends well (the harness's turn completed). A kept host is said busy before the done (Turn.run's finally),
+\* so the server never reads the turn's end while the host goes unsaid; a reaped one, not busy.
+TurnEndWith(mode, say) ==
     /\ up /\ d = "turn"
     /\ IF Keeps(mode)
-       THEN d' = "watch" /\ dq' = Append(dq, Done) /\ UNCHANGED <<run, pend, children, lost>>
-       ELSE Reaped(lost) /\ dq' = dq \o CountLines(0) \o <<Done>>
-    /\ UNCHANGED <<up, gave, cut, spawned, sq, sOpen, sCount, prompts, waiting, stops>>
+       THEN /\ d' = "watch" /\ dq' = dq \o BusyLines(say, TRUE) \o <<Done>> /\ Busy(say, TRUE)
+            /\ UNCHANGED <<run, pend, children, lost>>
+       ELSE Reaped(lost) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<Done>> /\ Busy(say, FALSE)
+    /\ UNCHANGED <<up, gave, cut, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* The turn ends badly: the harness failed or its stream closed. Turn.run reaps it.
-TurnFail ==
+TurnFail(say) ==
     /\ up /\ d = "turn"
-    /\ Reaped(cut) /\ dq' = dq \o CountLines(0) \o <<Done>>
-    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<Done>> /\ Busy(say, FALSE)
+    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* Turn.idle returns the wake's prompt: the harness has work for the AI. serve writes the wake and reads no further.
+\* The host stays kept, and busy.
 Wake ==
     /\ up /\ d = "watch" /\ pend # {}
     /\ d' = "woke" /\ dq' = Append(dq, WakeLine)
-    /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, children, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, children, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
+                   stops>>
 
 \* Turn.idle's grace passes with nothing running and no results: Turn.release ends the host.
-Timeout ==
+Timeout(say) ==
     /\ up /\ d = "watch" /\ run = {} /\ pend = {}
-    /\ d' = "none" /\ dq' = dq \o CountLines(0) /\ children' = 0
-    /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ d' = "none" /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) /\ children' = 0 /\ Busy(say, FALSE)
+    /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* The kept host's harness closes on its own (Turn.idle's reader fails): Turn.release.
-HostCloses ==
+HostCloses(say) ==
     /\ up /\ d = "watch"
-    /\ Reaped(cut) /\ dq' = dq \o CountLines(0)
-    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, prompts, waiting, stops>>
+    /\ Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) /\ Busy(say, FALSE)
+    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* The driver reads the server's next line (serve). A send on a kept host renews the turn on it and gives the AI the
 \* results it holds; on none it starts a host. A stop ends the open turn, or, with none open, the kept host.
-DRead ==
+DRead(say) ==
     /\ up /\ sq # <<>>
     /\ sq' = Tail(sq)
     /\ LET m == Head(sq) IN
@@ -158,36 +180,40 @@ DRead ==
           /\ d' = "turn"
           /\ gave' = [a \in Agents |-> IF a \in pend THEN gave[a] + 1 ELSE gave[a]]
           /\ pend' = {}
-          /\ UNCHANGED <<run, cut, children, dq>>
-       ELSE IF d = "none" THEN UNCHANGED <<d, run, pend, gave, cut, children, dq>>
-       ELSE IF d = "turn" THEN Reaped(cut) /\ dq' = dq \o CountLines(0) \o <<Done>> /\ UNCHANGED gave
-       ELSE Reaped(cut) /\ dq' = dq \o CountLines(0) /\ UNCHANGED gave
-    /\ UNCHANGED <<up, lost, spawned, sOpen, sCount, prompts, waiting, stops>>
+          /\ UNCHANGED <<run, cut, children, dq, busy>>
+       ELSE IF d = "none" THEN UNCHANGED <<d, run, pend, gave, cut, children, dq, busy>>
+       ELSE IF d = "turn" THEN
+          Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<Done>> /\ Busy(say, FALSE)
+          /\ UNCHANGED gave
+       ELSE Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) /\ Busy(say, FALSE) /\ UNCHANGED gave
+    /\ UNCHANGED <<up, lost, spawned, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* The driver dies anywhere; its host and agents end with it, and what was written to it is gone.
 Crash ==
     /\ up
-    /\ up' = FALSE /\ Reaped(cut) /\ sq' = <<>>
-    /\ UNCHANGED <<gave, lost, spawned, dq, sOpen, sCount, prompts, waiting, stops>>
+    /\ up' = FALSE /\ Reaped(cut) /\ sq' = <<>> /\ busy' = FALSE
+    /\ UNCHANGED <<gave, lost, spawned, dq, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* ---- The server and the person ----
 
 Type ==
     /\ prompts < MaxPrompt /\ waiting = 0
     /\ prompts' = prompts + 1 /\ waiting' = 1
-    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, stops>>
+    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, stops>>
 
 \* The server writes the waiting prompt to an idle driver (Supervisor::writeNext).
 Write ==
     /\ up /\ ~sOpen /\ waiting = 1
     /\ sOpen' = TRUE /\ waiting' = 0 /\ sq' = Append(sq, SendLine(FALSE))
-    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sCount, prompts, stops>>
+    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sCount, busy, sBusy, prompts, stops>>
 
-\* The person's stop: of the open turn, or, with none open, of the last while the driver counts child agents.
+\* The person's stop: of the open turn, or, with none open, of the last while the driver counts child agents or says
+\* busy.
 Stop ==
-    /\ up /\ stops < MaxStop /\ (sOpen \/ sCount # 0)
+    /\ up /\ stops < MaxStop /\ (sOpen \/ sCount # 0 \/ sBusy)
     /\ stops' = stops + 1 /\ sq' = Append(sq, StopLine)
-    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sOpen, sCount, prompts, waiting>>
+    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sOpen, sCount, busy, sBusy, prompts,
+                   waiting>>
 
 \* Whether the server opens a turn for a wake it reads. "idle": the driver up, no turn open and nothing waiting
 \* (Supervisor::receive). "always": a server that opens one whatever is open. "never": an older server, which skips it.
@@ -201,28 +227,32 @@ SReadWith(mode) ==
     /\ dq # <<>>
     /\ dq' = Tail(dq)
     /\ LET m == Head(dq) IN
-       CASE m.k = "count" -> sCount' = m.n /\ UNCHANGED <<sOpen, sq>>
-         [] m.k = "done"  -> sOpen' = FALSE /\ UNCHANGED <<sCount, sq>>
+       CASE m.k = "count" -> sCount' = m.n /\ UNCHANGED <<sOpen, sq, sBusy>>
+         [] m.k = "busy"  -> sBusy' = (m.n = 1) /\ UNCHANGED <<sOpen, sCount, sq>>
+         [] m.k = "done"  -> sOpen' = FALSE /\ UNCHANGED <<sCount, sq, sBusy>>
          [] OTHER         -> IF Takes(mode)
-                             THEN sOpen' = TRUE /\ sq' = Append(sq, SendLine(TRUE)) /\ UNCHANGED sCount
-                             ELSE UNCHANGED <<sOpen, sCount, sq>>
-    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, prompts, waiting, stops>>
+                             THEN sOpen' = TRUE /\ sq' = Append(sq, SendLine(TRUE)) /\ UNCHANGED <<sCount, sBusy>>
+                             ELSE UNCHANGED <<sOpen, sCount, sq, sBusy>>
+    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, busy, prompts, waiting, stops>>
 
 \* The server sees the driver's exit, once it has read what it wrote: the open turn is cut, the count reset, and the
 \* driver started again.
 Restart ==
     /\ ~up /\ dq = <<>>
-    /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sq' = <<>>
-    /\ UNCHANGED <<d, run, pend, gave, cut, lost, spawned, children, dq, prompts, waiting, stops>>
+    /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE /\ sq' = <<>>
+    /\ UNCHANGED <<d, run, pend, gave, cut, lost, spawned, children, dq, busy, prompts, waiting, stops>>
 
-NextWith(keep, take) ==
+NextAll(keep, take, say) ==
     \/ \E a \in Agents : Spawn(a) \/ Finish(a) \/ Interrupted(a)
-    \/ Taken \/ TurnEndWith(keep) \/ TurnFail \/ Wake \/ Timeout \/ HostCloses \/ DRead \/ Crash
-    \/ Type \/ Write \/ Stop \/ SReadWith(take) \/ Restart
+    \/ Taken \/ TurnEndWith(keep, say) \/ TurnFail(say) \/ Wake \/ Timeout(say) \/ HostCloses(say) \/ DRead(say)
+    \/ Crash \/ Type \/ Write \/ Stop \/ SReadWith(take) \/ Restart
 
-FairWith(keep, take) ==
-    /\ WF_vars(TurnEndWith(keep)) /\ WF_vars(Wake) /\ WF_vars(DRead) /\ WF_vars(SReadWith(take))
-    /\ WF_vars(Write) /\ WF_vars(Restart) /\ WF_vars(Timeout)
+FairAll(keep, take, say) ==
+    /\ WF_vars(TurnEndWith(keep, say)) /\ WF_vars(Wake) /\ WF_vars(DRead(say)) /\ WF_vars(SReadWith(take))
+    /\ WF_vars(Write) /\ WF_vars(Restart) /\ WF_vars(Timeout(say))
+
+NextWith(keep, take) == NextAll(keep, take, "fixed")
+FairWith(keep, take) == FairAll(keep, take, "fixed")
 
 Spec == Init /\ [][NextWith("fixed", "idle")]_vars /\ FairWith("fixed", "idle")
 SafeSpec == Init /\ [][NextWith("fixed", "idle")]_vars
@@ -235,6 +265,7 @@ TypeOK ==
     /\ spawned \subseteq Agents /\ gave \in [Agents -> 0..2]
     /\ children \in 0..Cardinality(Agents) /\ sCount \in 0..Cardinality(Agents)
     /\ sOpen \in BOOLEAN /\ prompts \in 0..MaxPrompt /\ waiting \in 0..1 /\ stops \in 0..MaxStop
+    /\ busy \in BOOLEAN /\ sBusy \in BOOLEAN
 
 Sends(q) == {j \in DOMAIN q : q[j].k = "send"}
 DriverOpen == IF up /\ d = "turn" THEN 1 ELSE 0
@@ -267,6 +298,18 @@ WokeHolds == d = "woke" => pend # {}
 \* Finished results eventually reach the AI in a turn, or were ended by a stop or a crash.
 Woken == \A a \in Agents : (a \in pend) ~> (gave[a] >= 1 \/ a \in cut)
 
+\* Grey, as the server shows it (Supervisor::activity Idle): no turn open, no agent counted, not busy, nothing waiting.
+Grey == ~sOpen /\ sCount = 0 /\ ~sBusy /\ waiting = 0
+
+\* Grey means the AI is stopped and waits for input: its driver keeps no host, so nothing runs and no result waits to
+\* wake it (Glenn, 2026-11-30: "I can trust the grey prompt literally means 'This AI is stopped and waiting for input'").
+GreyMeansStopped == Grey => (d = "none" /\ run = {} /\ pend = {})
+
+\* The driver's busy is the kept host: said true exactly while it keeps one, and the server's agrees once read.
+BusyExact ==
+    /\ up => ((d \in {"watch", "woke"} => busy) /\ (d = "none" => ~busy))
+    /\ (up /\ \A j \in DOMAIN dq : dq[j].k # "busy") => (sBusy <=> busy)
+
 \* A kept host with nothing on it is ended.
 IdleEnds == [](d = "watch" /\ run = {} /\ pend = {} => <>(d # "watch"))
 
@@ -275,4 +318,6 @@ ReapAtEndSpec == Init /\ [][NextWith("reap", "idle")]_vars /\ FairWith("reap", "
 RunningOnlySpec == Init /\ [][NextWith("running", "idle")]_vars /\ FairWith("running", "idle")
 NeverTakenSpec == Init /\ [][NextWith("fixed", "never")]_vars /\ FairWith("fixed", "never")
 IntoTurnSpec == Init /\ [][NextWith("fixed", "always")]_vars /\ FairWith("fixed", "always")
+\* The driver before the busy line: a kept host goes unsaid, and the AI shows grey while it runs (GreyMeansStopped).
+NoBusySpec == Init /\ [][NextAll("fixed", "idle", "never")]_vars /\ FairAll("fixed", "idle", "never")
 =============================================================================
