@@ -40,6 +40,7 @@ VARIABLES data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, acked, write
 Unbounded == 1000000
 
 J == INSTANCE Journal WITH Hdr <- 16, SnapHdr <- 24, RecLens <- TraceRecLens, SnapLens <- TraceSnapLens,
+                           SnapCap <- 4294967295,
                            MaxWrites <- Unbounded, MaxCrashes <- Unbounded, MaxCompacts <- Unbounded, Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"

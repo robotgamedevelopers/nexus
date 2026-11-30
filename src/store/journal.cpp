@@ -230,7 +230,8 @@ Status Journal::sync() {
 }
 
 Status Journal::compact(std::span<const std::uint8_t> snapshot) {
-    // Before anything changes on disk: a snapshot whose length its header cannot hold is never written.
+    // Before anything changes on disk: a snapshot whose length its header cannot hold is never written (Journal.tla
+    // AppendSnap, SnapCap; witness JSnapTooLong).
     if (Status c = check(); !c.is_ok())
         return c;
     if (snapshot.size() > max_payload_)

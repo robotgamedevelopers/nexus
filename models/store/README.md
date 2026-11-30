@@ -8,6 +8,8 @@ How the store joins the link: `models/Link.tla` already lets the server be given
 
 The filesystem at the level the code relies on (`src/store/fs.h`): each file has the units a reader sees now and the units that survive a crash; the directory has its names now, its names that survive, and the creates, renames and removes in between, in order. A crash keeps any subset of the directory's pending changes, applied in order, and gives each file a fate: its durable units, or those plus any number of the units written since, with any run of them damaged (a torn write). `MemFs` in the code implements exactly these crashes, and the unit tests and the trace walk crash it.
 
+A snapshot's length field holds at most `SnapCap` payload units (2^32 - 1 in the code, a u32): the code refuses a longer snapshot before anything is written (`Journal::compact`), and the store goes on with its log; the model's `AppendSnap` takes only a length that fits, and the header records the length as the code's u32 would hold it, so a length cut short is a damaged snapshot to the reader.
+
 A unit is one byte in the code. A record of n units is `<<1, s, i, n, w>>` at its i-th unit (record number s, the write w that put it there, a ghost so that two writes of one number differ as their checksums do); a snapshot's are `<<2, S, i, n, w>>`; a damaged unit is `NoUnit`. The reader's checksum is exact in the model: a record is whole when every unit is the one written (a CRC-32C collision is outside the model). The index arithmetic is the code's: a record at offset o spans o .. o + n - 1, its header (`Hdr` units) must be present before its length is read, and the cut is the offset after the last record kept.
 
 Each action is one filesystem call of the code, the recovery's decision, a crash, or an acknowledgement:
@@ -62,6 +64,7 @@ Each config in `witnesses/` sets `Bug` to one broken variant on a small instance
 | `JCompactNoSync` | compaction starts with records not yet synced | `NotBroken` | two appends, snapshot of both, crash loses the log's records, recover finds the log behind the snapshot |
 | `JNoSkip` | records the snapshot stands for are replayed again | `RecoveredWritten` | append, sync, a snapshot of record 1, rename, crash, recover returns record 1 twice (from the snapshot and from the log) |
 | `JTruncOffByOne` | the cut leaves one unit of the torn tail | `CutExact` | crash tears a record, recover, truncate one past the cut |
+| `JSnapTooLong` | a snapshot whose payload its length cannot hold is written with the length cut short (`SnapCap`, 2^32 - 1 in the code) | `NotBroken` | append, sync, a snapshot of two payload units under a length that holds one, synced, renamed, the log replaced; crash, recover finds the snapshot damaged |
 
 ## The binding: code traces checked against the spec
 
@@ -163,4 +166,4 @@ cmake --build build --target model_checks
 TLA2TOOLS_JAR=/path/to/tla2tools.jar ctest --test-dir build -R tlc_journal -L '^model$' -j "$(sysctl -n hw.ncpu)"
 ```
 
-`model` runs the two instances, the nine witnesses, five code traces (seeds 1 to 5, 1000 steps each) and the four faulty traces; `model_nightly` runs `JournalLarge`. `-R tlc_store_lock` runs StoreLock's five instances, eleven witnesses, five code traces and five faulty traces (CI shard `store-lock`). Each run has its own directory under `build/tests/store/tlc/<test>/` with its `tlc.log` (and the trace's `JournalTraceData.tla`), four TLC workers, and a 60 second cap (300 on the nightly). The runner is `tests/store/tlc.cmake`, which follows `tests/model/tlc.cmake`.
+`model` runs the two instances, the ten witnesses, five code traces (seeds 1 to 5, 1000 steps each) and the four faulty traces; `model_nightly` runs `JournalLarge`. `-R tlc_store_lock` runs StoreLock's five instances, eleven witnesses, five code traces and five faulty traces (CI shard `store-lock`). Each run has its own directory under `build/tests/store/tlc/<test>/` with its `tlc.log` (and the trace's `JournalTraceData.tla`), four TLC workers, and a 60 second cap (300 on the nightly). The runner is `tests/store/tlc.cmake`, which follows `tests/model/tlc.cmake`.

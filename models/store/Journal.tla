@@ -33,6 +33,7 @@ CONSTANTS
     SnapHdr,      \* units of the snapshot's header (24 in the code)
     RecLens,      \* the lengths a record may have, header included
     SnapLens,     \* the lengths a snapshot may have, header included
+    SnapCap,      \* the most payload units a snapshot's length field holds (2^32 - 1 in the code: a u32)
     MaxWrites,    \* bound: records and snapshots written
     MaxCrashes,   \* bound: crashes
     MaxCompacts,  \* bound: compactions started
@@ -41,9 +42,10 @@ CONSTANTS
 ASSUME Hdr >= 1 /\ SnapHdr >= 1
 ASSUME \A n \in RecLens : n > Hdr
 ASSUME \A n \in SnapLens : n >= SnapHdr
+ASSUME SnapCap \in Nat
 
 Bugs == {"none", "accepttorn", "cuttoofar", "notruncate", "ackbeforesync", "renamebeforesync", "nodirsync",
-         "compactnosync", "noskip", "truncoffbyone"}
+         "compactnosync", "noskip", "truncoffbyone", "nosizecheck"}
 ASSUME Bug \in Bugs
 
 Names == {"log", "snapshot", "snapshot.tmp", "log.new"}
@@ -51,7 +53,10 @@ NIno == 6
 Inos == 1..NIno
 NoUnit == <<0, 0, 0, 0, 0>>
 RecUnits(s, n, w) == [i \in 1..n |-> <<1, s, i, n, w>>]
-SnapUnits(s, n, w) == [i \in 1..n |-> <<2, s, i, n, w>>]
+\* The length the snapshot's header records for n units: its payload, n - SnapHdr, as the code's u32 holds it (cut
+\* to SnapCap + 1, as put_u32 cuts a size_t), plus the header. For a payload that fits it is n.
+HdrLen(n) == SnapHdr + ((n - SnapHdr) % (SnapCap + 1))
+SnapUnits(s, n, w) == [i \in 1..n |-> <<2, s, i, IF i = 1 THEN HdrLen(n) ELSE n, w>>]
 \* How one file comes through a crash (MemFs::FileFate): revert to its durable units, or keep the units it shares
 \* with them and `keep` more of those written since, with units bf+1 .. bt (offsets as the code's, 0-based [bf, bt))
 \* damaged.
@@ -224,9 +229,12 @@ CreateSnapTmp ==
     /\ compacts' = compacts + 1
     /\ UNCHANGED <<ddur, seq, dseq, hist, whist, acked, writes, crashes, torn, wrong, broken, found>>
 
-\* The snapshot: it stands for records 1 .. seq.
+\* The snapshot: it stands for records 1 .. seq. One whose payload its length cannot hold is refused by the code before
+\* anything is written (Journal::compact checks the size first, and the store goes on with the log as it is: no step
+\* here), so only a length that fits is taken (BROKEN nosizecheck: any, with the length the header records cut short).
 AppendSnap(n) ==
     /\ pc = "c2" /\ n \in SnapLens /\ writes < MaxWrites
+    /\ n - SnapHdr <= SnapCap \/ Bug = "nosizecheck"
     /\ data' = [data EXCEPT ![dnow["snapshot.tmp"]] = @ \o SnapUnits(seq, n, writes + 1)]
     /\ whist' = whist @@ ((writes + 1) :> hist)
     /\ writes' = writes + 1
