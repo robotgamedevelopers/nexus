@@ -283,11 +283,93 @@ def exercise(home, binary, driver, probe):
                         server.wait()
 
 
-if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="nexus-chat-", dir="/tmp") as directory:
-        root = Path(directory).resolve()
+def sprint_presence(home, binary, driver, prefixed):
+    # After a start, an AI whose registry row has no bus listener of its own (carol) is on the bus for nova-sprint when
+    # the server's AIs go by prefixed names: the server hooks it as nexus/carol at the sprint's Redis, the NOVA_BUS_REDIS
+    # of the service that runs `nova-sprint run` (BUS-10). bob keeps its own listener's address. With bare names carol
+    # is not hooked, since "carol" may be held by its own hook elsewhere.
+    state, tools, work, mark = home / ".nexus/server", home / ".local/bin", home / "work", home / ".config/nova-bus"
+    for directory in (state, tools, work, mark):
+        directory.mkdir(mode=0o700, parents=True)
+    (mark / "nexus-server").write_text("")
+    (mark / "nexus-server").chmod(0o600)  # the deploy's mark: nova-bus acts as nexus/<name> only where it is
+    (state / "config").write_text("machine testbench\n" + ("bus-names prefixed\n" if prefixed else ""))
+    (home / "fake-driver").symlink_to(driver)
+    (home / "driver-script").write_text('emit {"kind":"hello","protocol":1,"harness":"codex","features":["limit"]}\n'
+                                        'emit {"kind":"credential","billing":"subscription","plan":"fixture"}\n')
+    (state / "drivers").write_text(
+        f"driver codex {home}/policy -I -m nexus_policy ai-driver {home}/profile "
+        f"{{ai}} {{harness}} {home}/fake-driver --script {home}/driver-script\n"
+        f"ai bob codex {work}\nai carol codex {work}\n")
+    executable(home / "policy", """\
+[ "$1" = -I ] && [ "$2" = -m ] && [ "$3" = nexus_policy ]
+case "$4" in
+    bus-roster) printf 'nexus-bus-roster-v1\\nbob\\tcodex\\t127.0.0.1:6379\\ncarol\\tcodex\\t\\n' ;;
+    ai-driver) shift 7; exec "$@" ;;
+    *) exit 2 ;;
+esac
+""")
+    executable(tools / "nova-secrets", """\
+[ "$1" = exec ] && [ "$2" = --only ] && [ "$3" = NOVA_BUS_PASSWORD ] && [ "$4" = -- ]
+shift 4
+export NOVA_BUS_PASSWORD=fixture
+exec "$@"
+""")
+    # A nova-bus that takes --nexus-server: each hook writes its words and Redis, and holds until asked to release.
+    executable(tools / "nova-bus", """\
+[ "$1" = hook ] && [ "$NOVA_BUS_PASSWORD" = fixture ]
+printf '%s %s\\n' "$NOVA_BUS_REDIS" "$*" >> "$HOME/hooks"
+trap 'exit 0' TERM
+while :; do sleep 0.05; done
+""")
+    executable(home / "nova-sprint", "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")
+    service = {"owner": "nexus-server", "enabled": True, "cwd": str(home), "every": 0,
+               "env": {"HOME": str(home), "PATH": "/usr/bin:/bin", "NOVA_BUS_REDIS": "127.0.0.1:6390"}}
+    (state / "services.json").write_text(json.dumps({"version": 1, "services": [
+        {**service, "name": "sprint-run", "argv": [str(home / "nova-sprint"), "run"], "log": str(home / "sprint.log")}]}))
+    (state / "services.json").chmod(0o600)
+    env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1"}
+    hooks = home / "hooks"
+    with (home / "server-output").open("ab") as log:
+        server = subprocess.Popen([binary, "serve"], env=env, stdout=log, stderr=log)
         try:
-            exercise(root, *(Path(arg).absolute() for arg in sys.argv[1:]))
-        except Exception:
-            sys.stderr.write(read(root / "server-output"))
-            raise
+            if prefixed:
+                until(server, lambda: "--as nexus/carol" in read(hooks), "a hook for the AI with no listener of its own")
+                until(server, lambda: "--as nexus/bob" in read(hooks), "the hook at bob's own listener")
+                lines = read(hooks).splitlines()
+                carol = [line for line in lines if " --as nexus/carol " in line]
+                assert carol and all(line.startswith("127.0.0.1:6390 hook --as nexus/carol --nexus-server --exec ")
+                                     for line in carol), lines
+                assert all(line.startswith("127.0.0.1:6379 hook --as nexus/bob --nexus-server --exec ")
+                           for line in lines if " --as nexus/bob " in line), lines
+            else:
+                until(server, lambda: "--as bob " in read(hooks), "the hook at bob's own listener")
+                # Both inboxes would be hooked in the same pass; a hook started for carol has written its line by now.
+                time.sleep(0.5)
+                lines = read(hooks).splitlines()
+                assert lines and all(line.startswith("127.0.0.1:6379 hook --as bob --exec ") for line in lines), lines
+            subprocess.run([binary, "stop"], env=env, stdout=subprocess.DEVNULL, timeout=6, check=True)
+            assert server.wait(timeout=12) == 0
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+
+
+if __name__ == "__main__":
+    for scenario in ("chat", "sprint-prefixed", "sprint-bare"):
+        with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir="/tmp") as directory:
+            root = Path(directory).resolve()
+            binary, driver, probe = (Path(arg).absolute() for arg in sys.argv[1:])
+            try:
+                if scenario == "chat":
+                    exercise(root, binary, driver, probe)
+                else:
+                    sprint_presence(root, binary, driver, scenario == "sprint-prefixed")
+            except Exception:
+                sys.stderr.write(read(root / "server-output"))
+                raise

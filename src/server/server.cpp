@@ -420,6 +420,9 @@ private:
     Paths paths_;
     std::unique_ptr<ServiceProcesses> services_;
     std::string serviceProblem_;
+    // The Redis of the sprint this server runs (sprintBusAddress), read with each services.json: with prefixed names the
+    // AIs with no bus listener of their own are hooked there, so that nova-sprint finds them on the bus.
+    std::string sprintBus_;
     void refreshSubscriptionUsage(Millis now, bool startNew);
     std::map<std::pair<std::string, std::string>, Millis> nextUsage_;
     std::future<CommandResult> pendingUsage_;
@@ -868,6 +871,7 @@ bool Server::reloadServices() {
         return false;
     }
     services_->configure(next, nowMs());
+    sprintBus_ = sprintBusAddress(next);
     serviceProblem_.clear();
     return true;
 }
@@ -1748,7 +1752,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     refreshSubscriptionUsage(now, !drain_.draining() && !stopping_ && swapTarget_.empty());
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
-        bus_->refresh(dirNow("drivers"), hub_->accounts(), now);
+        bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
         drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes());
         nextBusRefresh_ = now + kResolveMs;
     }

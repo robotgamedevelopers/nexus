@@ -16,7 +16,8 @@ namespace {
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #test); return 1; } } while (false)
 
 const std::string header = "nexus-bus-roster-v1\n";
-const std::string owners = "review\tcodex\t127.0.0.1:6379\nauthor\tclaude\t127.0.0.1:6379\n";
+// sprinter is an AI the registry lists with no bus listener of its own.
+const std::string owners = "review\tcodex\t127.0.0.1:6379\nauthor\tclaude\t127.0.0.1:6379\nsprinter\tcodex\t\n";
 
 CommandResult success(const std::string& output) {
     return CommandResult{CommandResult::End::Exited, 0, output, {}};
@@ -29,6 +30,7 @@ int main() {
                               "{ai}", "{harness}", "/driver"};
     table.ais["review"] = {"codex", "/working"};
     table.ais["author"] = {"codex", "/work"};  // its registry harness does not match this driver
+    table.ais["sprinter"] = {"codex", "/sprint-work"};
     table.drivers["claude"] = table.drivers["codex"];
     table.ais["admin"] = {"claude", "/admin"};
     table.drivers["muse"] = table.drivers["codex"];
@@ -64,10 +66,11 @@ int main() {
         }
         return CommandResult{};
     });
+    std::string sprintBus;  // what the server passes: the sprint's Redis with prefixed names, nothing with bare
     const auto until = [&](std::int64_t now, auto done) {
         const auto deadline = std::chrono::steady_clock::now() + 2s;
         do {
-            subscriptions.refresh(table, now);
+            subscriptions.refresh(table, now, sprintBus);
             if (done()) return true;
             std::this_thread::sleep_for(1ms);
         } while (std::chrono::steady_clock::now() < deadline);
@@ -136,16 +139,39 @@ int main() {
     revision = Initial;
     CHECK(subscriptions.sender("review", "204-0", "new-peer") == BusPeer::Pending);
     CHECK(decision(43001, "review", "204-0", "new-peer", BusPeer::Other));
+    CHECK(!subscriptions.addresses().contains("sprinter"));  // bare names: an inbox is only its own listener's
 
+    // With prefixed names the server passes the sprint's Redis (BUS-10): an AI its roster lists with no bus listener of
+    // its own is given it, so that its hook, nexus/<name>, makes it present for nova-sprint. Not the admin (no sandbox),
+    // not an AI whose registry harness is not its driver's, not a roster name with no AI here; and never an address off
+    // this machine's loopback, which the problem names.
+    revision = Updated;
+    sprintBus = "127.0.0.1:6390";
+    CHECK(until(80000, [&] { return subscriptions.knownSenders().at("review").contains("admin"); }));
+    CHECK(subscriptions.addresses().at("sprinter") == "127.0.0.1:6390");
+    CHECK(subscriptions.addresses().at("review") == "127.0.0.1:6379");
+    CHECK(!subscriptions.addresses().contains("admin"));
+    CHECK(!subscriptions.addresses().contains("author"));
+    CHECK(!subscriptions.addresses().contains("new-peer"));
+    CHECK(subscriptions.problem().empty());
+    CHECK(decision(80001, "sprinter", "205-0", "review", BusPeer::AI));
+    CHECK(decision(80002, "sprinter", "206-0", "local-only", BusPeer::Other));
+    sprintBus = "192.0.2.1:6379";
+    subscriptions.refresh(table, 80003, sprintBus);
+    CHECK(!subscriptions.addresses().contains("sprinter"));
+    CHECK(subscriptions.problem().find("NOVA_BUS_REDIS 192.0.2.1:6379") != std::string::npos);
+    sprintBus.clear();
+    subscriptions.refresh(table, 80004, sprintBus);
+    CHECK(!subscriptions.addresses().contains("sprinter") && subscriptions.problem().empty());
 
     // Changing a fork's launcher must release inboxes that the fixed launcher arguments no longer cover.
     table.drivers.at("codex")[6] = "author";
-    subscriptions.refresh(table, 43001);
+    subscriptions.refresh(table, 80005);
     CHECK(!subscriptions.addresses().contains("review"));
     table.drivers.clear();
-    subscriptions.refresh(table, 43002);
+    subscriptions.refresh(table, 80006);
     CHECK(subscriptions.addresses().empty());
     CHECK(subscriptions.knownSenders().empty());
-    std::puts("server bus recipient grants, sender rosters, freshness and isolation passed");
+    std::puts("server bus recipient grants, sender rosters, freshness, isolation and the sprint's Redis passed");
     return 0;
 }
