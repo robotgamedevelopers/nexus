@@ -41,7 +41,7 @@ jobs:
   # test program with the Windows 10 manifest.
   tailscale-windows:
     runs-on: [self-hosted, nexus-pr, Windows, X64]
-    timeout-minutes: ${{ inputs.prime && 30 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
     strategy:
       fail-fast: false
       matrix:

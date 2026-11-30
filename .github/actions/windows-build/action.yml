@@ -26,6 +26,11 @@ inputs:
       has its own build directory on the runner (build-x64 off, build-x64-lto on), so the nightly on these runners
       never makes the next pull request's build start over.
     default: "ON"
+  tlc-uncapped:
+    description: >-
+      NEXUS_TLC_UNCAPPED, ON or OFF: no time cap on the TLC model checks (CMakeLists.txt). The nightly gives ON
+      (.github/nightly-no-limit-check.sh holds it to that); a pull request's build keeps the default.
+    default: "OFF"
 outputs:
   build:
     value: ${{ steps.dirs.outputs.build }}
@@ -149,9 +154,11 @@ runs:
     # The window and its logic, and not the link, which on Windows runs inside WSL2 (CMakeLists.txt says why).
     - name: Configure (Release, MSVC x64)
       shell: pwsh
+      env:
+        TLC_UNCAPPED: ${{ inputs.tlc-uncapped }}
       run: |
         cmake -S . -B $env:NEXUS_BUILD -A x64 "-DFETCHCONTENT_SOURCE_DIR_PRAX=$env:PRAX_SOURCE" `
-          -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=OFF "-DNEXUS_LTO=$env:NEXUS_LTO"
+          -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=OFF "-DNEXUS_LTO=$env:NEXUS_LTO" "-DNEXUS_TLC_UNCAPPED=$env:TLC_UNCAPPED"
         if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
     - name: Build
       shell: pwsh

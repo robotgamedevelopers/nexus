@@ -32,6 +32,12 @@ inputs:
       (CMakeLists.txt). ci.yml and cache-warm.yml give OFF for the pull requests' build directories; the nightly keeps
       the default.
     default: "ON"
+  tlc-uncapped:
+    description: >-
+      NEXUS_TLC_UNCAPPED, ON or OFF: no time cap on the TLC model checks and no ctest TIMEOUT on them (CMakeLists.txt).
+      The nightly has no time limit and gives ON (.github/nightly-no-limit-check.sh holds it to that); a pull request's
+      build keeps the default.
+    default: "OFF"
 runs:
   using: composite
   steps:
@@ -81,6 +87,7 @@ runs:
       env:
         CONFIG: ${{ inputs.config }}
         LTO: ${{ inputs.lto }}
+        TLC_UNCAPPED: ${{ inputs.tlc-uncapped }}
         DIR: ${{ inputs.dir || 'build' }}
       run: |
         set -euo pipefail
@@ -92,6 +99,8 @@ runs:
         off=(-DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF)
         linux_server=(-DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=ON -DNEXUS_SANDBOX_TOOLS=OFF)
         case "$LTO" in ON|OFF) ;; *) echo "::error::nexus-build: lto is '$LTO', not ON or OFF"; exit 1 ;; esac
+        case "$TLC_UNCAPPED" in ON|OFF) ;; *) echo "::error::nexus-build: tlc-uncapped is '$TLC_UNCAPPED', not ON or OFF"; exit 1 ;; esac
+        launch+=("-DNEXUS_TLC_UNCAPPED=$TLC_UNCAPPED")
         case "$CONFIG" in
           mac-release)
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${launch[@]}" \
