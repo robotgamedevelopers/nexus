@@ -13,7 +13,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -801,4 +801,26 @@ void test('the hook judges a list of paths and nested ones, of any tool, and ref
     assert.ok(decided !== undefined);
     assert.equal(decided.permissionDecision, 'deny');
     assert.match(decided.permissionDecisionReason ?? '', /could not check this call \(no such device\)/);
+});
+
+// The wall as the server builds it in production: the AIs under the work root, the AI working in one of them. Its own
+// directory and each other AI's are writable, the work root itself is not (it holds the session's own settings files),
+// and nothing in ~/.ssh is read.
+void test('the production layout: an AI under the work root writes its directory and the other AIs\', never the root or ~/.ssh', () => {
+    const home = '/Users/me';
+    const root = `${home}/NexusWorkspaces`;
+    const emma = `${root}/emma`;
+    const configDir = `${home}/.nexus/server/harness/claude/a`;
+    const env = { NEXUS_WALL_READ: `/usr:${root}:${emma}:${root}/johnny:/tmp`, NEXUS_WALL_WRITE: `${root}:${emma}:${root}/johnny:/tmp` };
+    const wide = processWallDirs(env, home, emma, (p) => p, () => true);
+    assert.ok(wide !== undefined);
+    const limit = limitOf(home, emma, configDir, [], 'darwin', {}, '/usr/local/bin/node', (p) => p, () => true);
+    const w = wallOf(home, emma, configDir, (p) => p, [], {}, () => true);
+    widenToWall(limit, wide, [...w.secrets, ...w.config]);
+    assert.ok(limit.allowWrite.includes(emma) && limit.allowWrite.includes(`${root}/johnny`), 'its directory and the other AI\'s');
+    assert.ok(limit.roots.includes(`${root}/johnny`));
+    assert.ok(!limit.allowWrite.includes(root) && !limit.roots.includes(root), 'never the work root, which holds its settings files');
+    assert.ok(limit.denyRead.includes(home), 'HOME is not read');
+    assert.ok(!limit.allowRead.some((p) => p === home || p.startsWith(`${home}/.ssh`)), 'nothing in ~/.ssh is read again');
+    assert.ok(wallDenyRules(w, limit).includes(`Read(/${home}/.ssh/**)`), 'nor by the file tools');
 });

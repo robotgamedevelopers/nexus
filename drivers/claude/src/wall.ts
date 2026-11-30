@@ -808,6 +808,26 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
     };
 }
 
+/**
+ * A limit widened to the process wall's directories (processWallDirs): each written directory read, written and a root
+ * of the file tools, each read one read, but none that holds or is inside one of `protectedPaths` (the secrets, the
+ * files of what runs outside the sandbox, the keep-outs). So the work root is never writable to an AI working inside
+ * it (its own settings files are in it); its own directory and the other AIs' are, as their own entries.
+ */
+export function widenToWall(limit: Limit, wide: { read: readonly string[]; write: readonly string[] },
+    protectedPaths: readonly string[]): void {
+    const clear = (dir: string): boolean => !protectedPaths.some(p => within(dir, p) || within(p, dir));
+    for (const dir of wide.write.filter(clear)) {
+        limit.allowRead.push(dir);
+        limit.allowWrite.push(dir);
+        limit.roots.push(dir);
+    }
+    for (const dir of wide.read.filter(clear)) {
+        limit.allowRead.push(dir);
+        limit.reads.push(dir);
+    }
+}
+
 /** The options of query() that build the wall (the rest are the driver's own: main.ts). */
 export type WallOptions = Required<Pick<Options, 'spawnClaudeCodeProcess' | 'sandbox' | 'settings' | 'hooks'>>;
 
@@ -874,17 +894,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         wall.config.push(...bothForms(dotGit));
     }
     if (limit && wide) {
-        const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
-        const clear = (dir: string): boolean => !protectedPaths.some(p => within(dir, p) || within(p, dir));
-        for (const dir of wide.write.filter(clear)) {
-            limit.allowRead.push(dir);
-            limit.allowWrite.push(dir);
-            limit.roots.push(dir);
-        }
-        for (const dir of wide.read.filter(clear)) {
-            limit.allowRead.push(dir);
-            limit.reads.push(dir);
-        }
+        widenToWall(limit, wide, [...wall.secrets, ...wall.config, ...keepsOut]);
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
     const wideWrites = limit && wide ? limit.roots.filter((r) => r !== here) : [];
