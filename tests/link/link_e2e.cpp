@@ -2320,7 +2320,7 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
     if (!writeFile(stage + "/formats", formats.out) || !writeFile(stage + "/drivers/marker", marker + "\n")) return {};
     std::string hash;
     if (!server::builds::hashTree(stage, &hash).is_ok()) return {};
-    if (!writeFile(stage + ".evidence", server::evidenceText(server::Evidence{hash, "pass", "link_e2e install_swap"})))
+    if (!writeFile(stage + ".evidence", server::builds::evidenceText(server::builds::Evidence{hash, "pass", "link_e2e install_swap"})))
         return {};
     return hash;
 }
