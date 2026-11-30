@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -134,6 +135,15 @@ void exercise(const fs::path& executable) {
     BusListeners listeners(home.root.string(), self.string(), [&](const std::string& message) {
         require(message.find("fixture-only") == std::string::npos, "hook diagnostic disclosed the fake credential");
         reports.push_back(message);
+    });
+    // Each hook's exit is seen one look late, as when the hook exits just after a look. A pass that looked twice saw
+    // a refused hook's exit at its second look, past the check for a refusal, and reported it as a failure: the flaky
+    // "a refused delivery was reported as a hook failure" (CI, 2026-11-30, macOS and Linux). Every pass looks once.
+    std::set<pid_t> exitSeen;
+    listeners.setRunningCheck([&](pid_t pid, bool running) {
+        if (running || exitSeen.contains(pid)) return running;
+        exitSeen.insert(pid);
+        return true;
     });
     writeFile(home.root / "reader.wire", "1730800000000-1\tsender\t1730800000000-0\ttopic\\tname\tfirst\\nsecond\\r\\\\end\n");
     listeners.configure({{"reader", "127.0.0.1:6379"}});
