@@ -2346,47 +2346,32 @@ void warningsUseReplyWidthFromTheLeft() {
     }
 }
 
-// The server's attention mark on an AI's tab (sync/attention.h): a round dot after the name, in the needs-you or the
-// unread colour, with room for it; none without a mark. The tab is still the tab's to click.
-void tabMarkIsADotAfterTheName() {
+// No dot or other mark stands beside an AI's tab name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when
+// they have something to say or need attention." / "I don't need it."): a tab holds only what it held before the AI
+// said anything, and none of its children is a small round shape (the window has no hook that could draw one).
+void noAttentionDotOnTabs() {
     Harness h;
-    std::map<std::size_t, int> marks;
-    h.view.tabMark = [&](std::size_t id) {
-        const auto it = marks.find(id);
-        return it == marks.end() ? 0 : it->second;
-    };
     h.frame();
-    const auto tabNode = h.tabs()[1];
     const auto childCount = [&](PrLayoutNode n) {
         int count = 0;
         for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
             ++count;
         return count;
     };
-    const int plainChildren = childCount(tabNode);
-    const float plainWidth = h.bounds(tabNode).right - h.bounds(tabNode).left;
-    marks[h.model.tab(1).id] = 2;
+    const int children = childCount(h.tabs()[1]);
+    const PrRect before = h.bounds(h.tabs()[1]);
+    h.model.append(1, Entry{EntryKind::AI, "Shall I merge it?"});
     h.frame();
     h.frame();
-    const auto marked = h.tabs()[1];
-    CHECK(childCount(marked) == plainChildren + 1);
-    PrLayoutNode dot = prLayoutNodeFirstChild(h.tree, marked);
-    while (prLayoutNodeNextSibling(h.tree, dot) != kPrLayoutNodeNone) dot = prLayoutNodeNextSibling(h.tree, dot);
-    const PrRect d = h.bounds(dot);
-    CHECK(d.right - d.left > 1 && near(d.right - d.left, d.bottom - d.top));
-    CHECK(h.bounds(marked).right - h.bounds(marked).left > plainWidth + (d.right - d.left));
-    // The dot sits after the name, inside the tab.
-    const PrRect name = h.bounds(h.findText(marked, h.model.tab(1).name));
-    CHECK(d.left >= name.right && d.right <= h.bounds(marked).right);
-    // A click on the marked tab selects it.
-    h.pointer(PrAppEventKind_PointerDown, h.centre(dot));
-    h.pointer(PrAppEventKind_PointerUp, h.centre(dot));
-    CHECK(h.model.active() == 1);
-    // Cleared by the server: the dot goes.
-    marks.clear();
-    h.frame();
-    h.frame();
-    CHECK(childCount(h.tabs()[1]) == plainChildren);
+    CHECK(childCount(h.tabs()[1]) == children);
+    const PrRect after = h.bounds(h.tabs()[1]);
+    CHECK(near(after.right - after.left, before.right - before.left));
+    for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, h.tabs()[1]); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) {
+        const PrRect r = h.bounds(c);
+        const bool dot = prLayoutNodeKind(h.tree, c) != PrLayoutNodeKind_Text && r.right - r.left > 1 &&
+            near(r.right - r.left, r.bottom - r.top) && r.right - r.left < 12;
+        CHECK(!dot);
+    }
 }
 
 // A driver's error in plain words (Entry::detailStart): the sentence shows, the technical text does not, until the
@@ -5505,7 +5490,7 @@ int main(int argc, char** argv) {
     aPromptShownFirstIsBoldInItsFirstFrame();
     noModelUnderThePrompt();
     switchNoticeBubble();
-    tabMarkIsADotAfterTheName();
+    noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();
     copyMarkdownConversation();

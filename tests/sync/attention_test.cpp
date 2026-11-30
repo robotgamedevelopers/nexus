@@ -28,14 +28,11 @@ int failures = 0;
 
 void desk_marks_only_what_no_window_views() {
     AttentionDesk d;
-    CHECK(d.event(1, AttentionReason::Posted, "hello"));
-    CHECK(d.mark(1).level == AttentionLevel::Unread && d.mark(1).seq == 1);
-    // A question upgrades it; a later reply never lowers it back to Unread.
+    // A plain reply (reason 1, Posted on the wire, never sent now) marks nothing: there is no unread badge.
+    CHECK(!d.event(1, static_cast<AttentionReason>(1), "hello") && d.mark(1).level == AttentionLevel::None);
     CHECK(d.event(1, AttentionReason::Question, "Shall I merge?"));
     CHECK(d.mark(1).level == AttentionLevel::NeedsYou && d.mark(1).reason == AttentionReason::Question);
-    CHECK(d.mark(1).text == "Shall I merge?" && d.mark(1).seq == 2);
-    CHECK(!d.event(1, AttentionReason::Posted, "more"));
-    CHECK(d.mark(1).level == AttentionLevel::NeedsYou && d.mark(1).seq == 2);
+    CHECK(d.mark(1).text == "Shall I merge?" && d.mark(1).seq == 1);
     // The Studio views session 1: cleared, for every window (one mark, the server's).
     CHECK(d.view("studio", 1) == std::vector<SessionId>{1});
     CHECK(d.mark(1).level == AttentionLevel::None);
@@ -46,13 +43,13 @@ void desk_marks_only_what_no_window_views() {
     // The MacBook views session 2: its mark goes; the Studio still views 1.
     CHECK(d.view("macbook", 2) == std::vector<SessionId>{2});
     CHECK(d.viewing("studio") == 1 && d.viewing("macbook") == 2 && d.viewers() == 2);
-    // The Studio hides (views none): session 1 is marked again by its next reply.
+    // The Studio hides (views none): session 1 is marked again by its next question.
     CHECK(d.view("studio", 0).empty());
     CHECK(d.viewing("studio") == 0 && !d.viewed(1));
-    CHECK(d.event(1, AttentionReason::Posted, "x"));
+    CHECK(d.event(1, AttentionReason::Question, "x?"));
     // A window gone views nothing.
     d.gone("macbook");
-    CHECK(!d.viewed(2) && d.event(2, AttentionReason::Posted, "y"));
+    CHECK(!d.viewed(2) && d.event(2, AttentionReason::Failed, "y"));
     // Sequence numbers only rise.
     CHECK(d.mark(2).seq > d.mark(1).seq);
     // Session 0 and a reason of None mark nothing.
@@ -70,8 +67,8 @@ void questions_and_long_turns() {
     CHECK(!asksQuestion(""));
     CHECK(turnEnded("Should I?", 1, 120'000) == AttentionReason::Question);
     CHECK(turnEnded("Done.", 120'000, 120'000) == AttentionReason::Finished);
-    CHECK(turnEnded("Done.", 119'999, 120'000) == AttentionReason::Posted);
-    CHECK(turnEnded("Done.", 999'999'999, 0) == AttentionReason::Posted);     // no long turns
+    CHECK(turnEnded("Done.", 119'999, 120'000) == AttentionReason::None);
+    CHECK(turnEnded("Done.", 999'999'999, 0) == AttentionReason::None);     // no long turns
     // The excerpt is the last line, cut between characters.
     CHECK(excerpt("one\ntwo?\n") == "two?");
     const std::string long_(300, 'a');
@@ -156,10 +153,6 @@ void notifier_posts_once_rate_limited_and_withdraws() {
     rules.enabled = false;
     CHECK(n.step(with(needs(5, "cy", 9)), 0, 200'000, rules).post.empty());
     rules.enabled = true;
-    // An Unread mark is a badge, never a notification.
-    st = n.step(with({6, "ada", AttentionMark{AttentionLevel::Unread, AttentionReason::Posted, 10, "hi"}}), 0, 300'000,
-                rules);
-    CHECK(st.post.empty() && st.withdraw.empty());
     // Read on another window: the marks clear, and the notifications standing are withdrawn.
     st = n.step({}, 0, 400'000, rules);
     CHECK((st.withdraw == std::vector<SessionId>{1, 2}));
@@ -199,11 +192,18 @@ void hub_marks_clears_and_tells_each_window() {
     hub.attentionWith([&] { return now; });
     const SessionId ada = ensureOne(hub, "ada");
     const SessionId bo = ensureOne(hub, "bo");
-    // ada replies while no window views her: Unread, in every window's state.
+    // ada replies while no window views her: no mark (there is no unread badge).
     CHECK(hub.commit(ada, {change(reply("Working on it."))}));
-    CHECK(hub.state().find(ada)->attention.level == AttentionLevel::Unread);
-    CHECK(hub.stateFor({}, "macbook").find(ada)->attention.level == AttentionLevel::Unread);
-    // The Studio views ada: cleared, and the MacBook's state says so too; each window's own view in its state.
+    CHECK(hub.state().find(ada)->attention.level == AttentionLevel::None);
+    // A failure marks her; the Studio views ada: cleared, and the MacBook's state says so too; each window's own view
+    // in its state.
+    auto adaFailed = std::make_shared<SessionEntry>();
+    adaFailed->kind = EntryKind::Notice;
+    adaFailed->text = "Ada's Codex stopped responding.\n\nada's driver reports: x";
+    adaFailed->detailStart = static_cast<std::uint32_t>(adaFailed->text.find("\n\n") + 2);
+    CHECK(hub.commit(ada, {change(adaFailed)}));
+    CHECK(hub.state().find(ada)->attention.level == AttentionLevel::NeedsYou);
+    CHECK(hub.stateFor({}, "macbook").find(ada)->attention.level == AttentionLevel::NeedsYou);
     std::string why;
     CHECK(hub.apply(viewOf(1, ada), &why, "studio"));
     CHECK(store.applied("studio") == 1);
@@ -227,14 +227,14 @@ void hub_marks_clears_and_tells_each_window() {
     CHECK(hub.setActivity(bo, Activity::Idle));
     m = hub.state().find(bo)->attention;
     CHECK(m.level == AttentionLevel::NeedsYou && m.reason == AttentionReason::Finished);
-    // A short turn that asks nothing leaves it as it was (a reply's Unread at most).
+    // A short turn that asks nothing leaves it as it was (no mark).
     CHECK(hub.apply(viewOf(3, bo), &why, "macbook"));
     CHECK(hub.apply(viewOf(4, 0), &why, "macbook"));
     CHECK(hub.setActivity(bo, Activity::Busy));
     now += 1'000;
     CHECK(hub.commit(bo, {change(reply("Done."))}));
     CHECK(hub.setActivity(bo, Activity::Idle));
-    CHECK(hub.state().find(bo)->attention.level == AttentionLevel::Unread);
+    CHECK(hub.state().find(bo)->attention.level == AttentionLevel::None);
     // An error told in plain words (an entry with a detail): NeedsYou, its plain sentence the text.
     auto failed = std::make_shared<SessionEntry>();
     failed->kind = EntryKind::Notice;
@@ -253,13 +253,13 @@ void hub_marks_clears_and_tells_each_window() {
     // A view of a session the server does not hold: refused, counted, and the window views nothing.
     CHECK(!hub.apply(viewOf(2, 99), &why, "studio"));
     CHECK(store.applied("studio") == 2 && hub.stateFor({}, "studio").viewing() == 0);
-    // The Studio views ada again; then its link ends: ada is marked again by her next reply.
+    // The Studio views ada again; then its link ends: ada is marked again by her next failure.
     CHECK(hub.apply(viewOf(3, ada), &why, "studio"));
-    CHECK(hub.commit(ada, {change(reply("x"))}));
+    CHECK(hub.commit(ada, {change(adaFailed)}));
     CHECK(hub.state().find(ada)->attention.level == AttentionLevel::None);
     hub.windowGone("studio");
-    CHECK(hub.commit(ada, {change(reply("y"))}));
-    CHECK(hub.state().find(ada)->attention.level == AttentionLevel::Unread);
+    CHECK(hub.commit(ada, {change(adaFailed)}));
+    CHECK(hub.state().find(ada)->attention.level == AttentionLevel::NeedsYou);
 }
 
 void wire_carries_marks_view_and_detail() {

@@ -40,7 +40,6 @@ std::string cut(std::string_view s, std::size_t bytes) {
 AttentionLevel levelOf(AttentionReason reason) {
     switch (reason) {
         case AttentionReason::None: return AttentionLevel::None;
-        case AttentionReason::Posted: return AttentionLevel::Unread;
         case AttentionReason::Question:
         case AttentionReason::Finished:
         case AttentionReason::Failed: return AttentionLevel::NeedsYou;
@@ -70,7 +69,7 @@ bool asksQuestion(std::string_view reply) {
 AttentionReason turnEnded(std::string_view lastReply, std::uint64_t turnMs, std::uint64_t longTurnMs) {
     if (asksQuestion(lastReply)) return AttentionReason::Question;
     if (longTurnMs != 0 && turnMs >= longTurnMs) return AttentionReason::Finished;
-    return AttentionReason::Posted;
+    return AttentionReason::None;
 }
 
 std::string excerpt(std::string_view text) {
@@ -104,8 +103,6 @@ bool AttentionDesk::viewed(SessionId session) const {
 bool AttentionDesk::event(SessionId session, AttentionReason reason, std::string_view text) {
     const AttentionLevel level = levelOf(reason);
     if (session == 0 || level == AttentionLevel::None || viewed(session)) return false;
-    auto it = marks_.find(session);
-    if (it != marks_.end() && it->second.level > level) return false;   // a NeedsYou is never lowered to Unread
     AttentionMark& m = marks_[session];
     m.level = level;
     m.reason = reason;

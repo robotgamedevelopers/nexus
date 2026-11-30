@@ -452,8 +452,9 @@ carries no tag, so after rolling forward again that session stays open.
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):
 
-- `SessionChange.attention` (`AttentionMark`: `level` Unread or NeedsYou, `reason` Posted, Question, Finished or
-  Failed, `seq` the event that set it, rising within one server's run, and `text`, a short excerpt of at most 200
+- `SessionChange.attention` (`AttentionMark`: `level` NeedsYou (the wire's Unread, 1, was the tab dot's badge: no window
+  draws a dot any more (Glenn, 2026-11-29), it is never sent, and a reader reads it as no mark), `reason` Question,
+  Finished or Failed (Posted, 1, likewise never sent and read as no reason), `seq` the event that set it, rising within one server's run, and `text`, a short excerpt of at most 200
   bytes). Absent reads level None: no mark. A level or reason a reader does not know reads None (no mark, or a mark of
   no reason). The server keeps marks in memory only: a restart starts with none.
 - `SessionsDiff.viewing`: the session the server holds this link's window to view, in that link's state alone

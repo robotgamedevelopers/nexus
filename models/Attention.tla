@@ -11,9 +11,9 @@
 (* what it last applied of the server's state (`shown`, a copy). It reports *)
 (* `want` by View actions, in order, through `inbox` (its actions the       *)
 (* server has not applied; kept across a link that drops, as the link       *)
-(* resends them). An AI's reply marks Unread, a question, a finished long   *)
-(* turn or an error NeedsYou, unless a window views the session; a NeedsYou *)
-(* is never lowered. A window's link that ends, or a server restart, ends   *)
+(* resends them). A question, a finished long turn or an error marks the    *)
+(* session NeedsYou, unless a window views it (no tab draws the mark: it    *)
+(* drives the notification alone). A window's link that ends, or a server restart, ends   *)
 (* the server's record of what it views; the window mends it on its next    *)
 (* link (AttentionReporter: once, when what it sent was applied and the     *)
 (* server believes otherwise).                                              *)
@@ -28,7 +28,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Windows, Sessions, MaxEvents, MaxDrops, MaxMsgs, Fault
 
-Levels == {"none", "unread", "needs"}
+Levels == {"none", "needs"}
 View == Sessions \cup {0}
 
 VARIABLES mark, viewer, want, asked, inbox, shown, linked, events, drops
@@ -76,12 +76,12 @@ Deliver(w) ==
     /\ inbox' = [inbox EXCEPT ![w] = Tail(@)]
     /\ UNCHANGED <<want, asked, shown, linked, events, drops>>
 
-\* An event in session s: a reply (unread), or a question, a finished long turn, an error (needs).
-Event(s, lv) ==
+\* An event in session s: a question, a finished long turn, an error (needs).
+Event(s) ==
     /\ events < MaxEvents
     /\ events' = events + 1
     /\ mark' = IF Viewed(s) /\ Fault # "postviewed" THEN mark
-               ELSE [mark EXCEPT ![s] = IF @ = "needs" THEN "needs" ELSE lv]
+               ELSE [mark EXCEPT ![s] = "needs"]
     /\ UNCHANGED <<viewer, want, asked, inbox, shown, linked, drops>>
 
 \* A window applies the server's newest state: its badges are a copy of the server's marks.
@@ -121,7 +121,7 @@ Restart ==
 Next ==
     \/ \E w \in Windows, v \in View : Select(w, v)
     \/ \E w \in Windows : Deliver(w) \/ Sync(w) \/ Drop(w) \/ Relink(w)
-    \/ \E s \in Sessions, lv \in {"unread", "needs"} : Event(s, lv)
+    \/ \E s \in Sessions : Event(s)
     \/ Restart
 
 Fairness == \A w \in Windows : WF_vars(Deliver(w)) /\ WF_vars(Sync(w))

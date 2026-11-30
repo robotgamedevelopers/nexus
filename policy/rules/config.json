@@ -387,8 +387,6 @@
     "cursor_lost_lightness": 0.42,
     "cursor_lost_chroma": 0,
     "cursor_lost_hue": 0,
-    "tab_mark_size": 7,
-    "tab_mark_gap": 6,
     "notification_interval_seconds": 60
   },
   "ui_colors": {
@@ -402,9 +400,7 @@
     "clock_ink": "#f3f3f3",
     "connecting_ink": "#ffffff",
     "find_match": "#5c4a12",
-    "find_current": "#c77a1a",
-    "unread_mark": "#86c5ff",
-    "needs_mark": "#ffa94d"
+    "find_current": "#c77a1a"
   },
   "ui_text": {
     "sign_in_action": "Sign in to {account}",
