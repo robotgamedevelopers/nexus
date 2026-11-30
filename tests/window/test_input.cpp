@@ -3673,6 +3673,39 @@ void pasteText(Harness& h, FrameHost& host, const std::string& text) {
     h.frame();
 }
 
+// The pending attachments' stamps (View::attachmentStrip), top-most last: the square nodes of ui_style.attachment_stamp_size
+// under the prompt's parent that are not inside another such square (an image fills its stamp, so it would count twice).
+std::vector<PrLayoutNode> stampsOf(const Harness& h) {
+    std::vector<PrLayoutNode> out;
+    const float size = h.look.ui.attachment_stamp_size * h.look.ui.scale(h.look.textSteps);
+    const auto square = [&](PrLayoutNode n) {
+        const PrRect b = h.bounds(n);
+        return std::abs((b.right - b.left) - size) < 0.6f && std::abs((b.bottom - b.top) - size) < 0.6f;
+    };
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (n != h.view.promptBox && square(n)) {
+            out.push_back(n);
+            return;
+        }
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            if (c != h.view.promptBox) walk(c);
+    };
+    for (auto c = prLayoutNodeFirstChild(h.tree, prLayoutNodeParent(h.tree, h.view.promptBox)); c != kPrLayoutNodeNone;
+            c = prLayoutNodeNextSibling(h.tree, c))
+        if (c != h.view.promptBox) walk(c);
+    return out;
+}
+
+// What the tray shows at the last layout, as numbers a still-frames check can compare.
+std::vector<float> trayShape(const Harness& h) {
+    std::vector<float> out;
+    for (const auto n : stampsOf(h)) {
+        const PrRect b = h.bounds(n);
+        out.insert(out.end(), {b.left, b.top, b.right, b.bottom});
+    }
+    return out;
+}
+
 // The hitch: a large paste returns before its load runs. The paste lists a loading attachment above the prompt and
 // leaves the draft as it was; the load (its copy checked off the frame thread) has not run when the paste returns.
 void pasteReturnsBeforeItsLoad() {
@@ -3690,11 +3723,15 @@ void pasteReturnsBeforeItsLoad() {
     const auto list = host.attachments().of(h.active().id);
     CHECK(list.size() == 1 && list[0]->state == AttachmentState::Loading && list[0]->name == "pasted.txt");
     h.frame();
-    CHECK(anyTextHas(allTexts(h), "pasted.txt · loading…"));
+    // Loading: one stamp in the tray and no words about it. Plant: draw the chip text again.
+    CHECK(stampsOf(h).size() == 1);
+    CHECK(!anyTextHas(allTexts(h), "pasted") && !anyTextHas(allTexts(h), "loading") && !anyTextHas(allTexts(h), "bytes"));
     loader.run(host);
     h.frame();
     CHECK(host.attachments().of(h.active().id)[0]->state == AttachmentState::Ready);
-    CHECK(anyTextHas(allTexts(h), "pasted.txt · 1.0 MB"));
+    // Ready, and not an image: still one stamp (a document glyph), still no name or size (Glenn, 2026-11-29).
+    CHECK(stampsOf(h).size() == 1);
+    CHECK(!anyTextHas(allTexts(h), "pasted") && !anyTextHas(allTexts(h), "1.0 MB") && !anyTextHas(allTexts(h), "bytes"));
     CHECK(h.active().draft == "before ");
 }
 
@@ -3745,23 +3782,84 @@ void severalPastesInFlight() {
     CHECK(list[0]->state == AttachmentState::Ready && list[1]->state == AttachmentState::Failed &&
           list[2]->state == AttachmentState::Ready);
     h.frame();
-    CHECK(anyTextHas(allTexts(h), "pasted-image.png · failed: The clipboard image could not be read"));
+    // Three stamps in the pile; the failure alone is said in words, and names no file.
+    CHECK(stampsOf(h).size() == 3);
+    CHECK(anyTextHas(allTexts(h), "Attachment failed: The clipboard image could not be read"));
+    CHECK(!anyTextHas(allTexts(h), "pasted-image.png") && !anyTextHas(allTexts(h), "a.txt"));
+    {
+        // They lie over one another, each a little to the right of and below the one beneath, the newest on top.
+        const auto stamps = stampsOf(h);
+        const auto first = h.bounds(stamps[0]), second = h.bounds(stamps[1]), third = h.bounds(stamps[2]);
+        CHECK(second.left > first.left && third.left > second.left && second.left < first.right);
+        CHECK(second.top > first.top && third.top > second.top);
+    }
     // The remove key with the caret at the start removes the last one; with text before the caret it edits the text.
     h.type("x");
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     CHECK(h.active().draft.empty() && host.attachments().of(h.active().id).size() == 3);
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     CHECK(host.attachments().of(h.active().id).size() == 2);
-    // A click on the failed chip removes it.
-    const auto chip = h.findText(h.window(),
-        "pasted-image.png · failed: The clipboard image could not be read within the 32 MiB limit. ×");
-    CHECK(chip != kPrLayoutNodeNone);
-    if (chip != kPrLayoutNodeNone) {
-        h.pointer(PrAppEventKind_PointerDown, h.centre(chip));
-        h.pointer(PrAppEventKind_PointerUp, h.centre(chip));
+    // A click on the top stamp, the failed one now, removes it.
+    h.frame();
+    const auto stamps = stampsOf(h);
+    CHECK(stamps.size() == 2);
+    if (stamps.size() == 2) {
+        h.pointer(PrAppEventKind_PointerDown, h.centre(stamps[1]));
+        h.pointer(PrAppEventKind_PointerUp, h.centre(stamps[1]));
         const auto left = host.attachments().of(h.active().id);
         CHECK(left.size() == 1 && left[0]->name == "a.txt");
     }
+}
+
+// An image is a thumbnail in its stamp, a text file a glyph; the tray is still from one frame to the next with none, one
+// and three attachments (no flicker), and a tray of none is no tray. Plants: draw no tray; offset no stamp; show the
+// name; redo the layout every frame.
+void trayStampsAreStillAndShowNoNames() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.frame();
+    h.frame();
+    CHECK(stampsOf(h).empty());
+    std::vector<uint8_t> pixels(64 * 32 * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView image{pixels.data(), 64 * 4, {64, 32}};
+    std::string png(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    const auto still = [&](std::size_t stamps) {
+        h.frame();
+        h.frame();
+        CHECK(stampsOf(h).size() == stamps);
+        const auto before = trayShape(h);
+        const auto texts = allTexts(h);
+        int moved = 0;
+        for (int i = 0; i < 120; ++i) {
+            h.frame();
+            moved += trayShape(h) != before || allTexts(h) != texts;
+        }
+        CHECK(moved == 0);
+        CHECK(!anyTextHas(allTexts(h), "bytes") && !anyTextHas(allTexts(h), ".png") && !anyTextHas(allTexts(h), ".txt"));
+    };
+    still(0);
+    CHECK(host.stageFile("shot.png", png));
+    loader.run(host);
+    still(1);
+    CHECK(host.stageFile("notes.txt", "words"));
+    CHECK(host.stageFile("more.png", png));
+    loader.run(host);
+    loader.run(host);
+    still(3);
+    // The image stamp holds a decoded picture, the text file's none.
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 3 && h.view.trayStamps.size() == 3);
+    CHECK(h.view.trayStamps.at(list[0]->id).image && h.view.trayStamps.at(list[0]->id).picture.source != nullptr);
+    CHECK(!h.view.trayStamps.at(list[1]->id).image && h.view.trayStamps.at(list[1]->id).picture.source == nullptr);
+    // Removing one gives its picture back, and the pile shrinks.
+    host.removeAttachment(list[0]->id);
+    still(2);
+    CHECK(h.view.trayStamps.size() == 2);
 }
 
 // The plus by the prompt (shipped prompt_style.show_plus) opens the file picker (View::attachFiles); a file dropped on
@@ -5499,6 +5597,7 @@ int main(int argc, char** argv) {
     plusOpensTheFilePicker();
     typingDuringALoadKeepsTheDraft();
     severalPastesInFlight();
+    trayStampsAreStillAndShowNoNames();
     sendCarriesTheLoadingOnesOver();
     escapeHidesAndCommandEscapeStops();
     forwardedCommandEscapeStops();
