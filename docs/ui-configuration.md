@@ -127,7 +127,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_max_percent` | `83` |
 | `person_bubble_max_percent` | `66.666667` |
 | `desktop_person_viewport_percent` | `50` |
-| `plus_size` | `36.4` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
 | `attachment_stamp_offset` | `14` (how far each stamp lies from the one beneath) |
 | `attachment_stamp_stack` | `4` (how many stamps show in the pile; a count says how many lie beneath) |
@@ -337,7 +336,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `attachment_failed` | `"Attachment failed: {reason}"` |
 | `attachment_read_failed` | `"Could not read {file}: {reason}"` |
 
-A paste of 4 KiB of text or more, a clipboard image, a clipboard file, a file chosen with the prompt's plus, and a
+A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
 file dropped on the window each become an attachment: a stamp in one small bubble above the prompt's text, in paste
 order, lying over the one before it like a pile of files (up to `attachment_stamp_stack` show, `attachment_more` counts
 the rest). An image is a postage-stamp thumbnail; any other file is an abstract document glyph; one still loading is a

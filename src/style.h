@@ -33,9 +33,8 @@ constexpr float kBubbleRadius = 0.9f * kU;
 constexpr float kBubbleMaxPercent = 83;       // of the column
 constexpr float kPromptHeight = 2.9f * kU;    // the prompt box with one line of text
 constexpr float kPromptRadius = 0.72f * kU;
-constexpr float kPromptPadX = 0.8f * kU;      // the box's sides to the plus and to the text's end
-constexpr float kPromptGap = 0.72f * kU;      // the plus to the text field
-constexpr float kPlusSide = 1.3f * kU;        // the plus icon's box; the kit draws its glyph inset in it
+constexpr float kPromptPadX = 0.8f * kU;      // the box's sides to the text and to its end
+constexpr float kPromptGap = 0.72f * kU;      // between the prompt's items
 constexpr float kPromptMaxLines = 8;          // the prompt grows to this many lines, then scrolls
 constexpr float kColumnInset = 0.6f * kU;     // above the first transcript entry
 // A tool line: one compact line, monospaced and dim, cut at the column's edge; tool lines in a row stand close

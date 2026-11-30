@@ -1065,28 +1065,6 @@ struct Builder {
             view.activateSignIn();
     }
 
-    bool showsPromptPlus(const Tab& tab) const {
-        return look.prompt.showPlus && !tab.primaryChat();
-    }
-
-    // The kit's plus, centred on the prompt's last line, where the box aligns its items at the bottom.
-    // The plus by the prompt: a click opens the system's file picker (View::attachFiles), whose files come back as
-    // attachments above the prompt.
-    void plus(PrLayoutNode box) {
-        const float side = look.ui.plus_size * k();
-        PrLayoutNode node = prKitIcon(kit, box, PrKitIcon{.key = 0, .icon = PrStudioIconKind_Plus},
-            PrKitIconStyle{.size = side, .tone = PrKitTone_Primary, ._pad = {}});
-        PrKitPlace place{};
-        place.margin.bottom = (oneLineArea(k(), look.ui.line_pitch) - side) / 2;
-        place.flex = PrKitFlex_Fixed;
-        prKitPlace(kit, node, place);
-        if (view.attachFiles && !pickerInput) {
-            prUiSetFlags(ui, node, PrUiFlag_Pressable);
-            prUiSetCursor(ui, node, PrAppCursor_Hand);
-            if (prUiClicked(ui, node, 0)) view.attachFiles();
-        }
-    }
-
     // A box's frame in the tray's look: a fill, a hairline outline and rounded corners, clipped to them.
     void trayFrame(PrLayoutNode node, unsigned fill, unsigned outline, float cornerPx, float outlinePx) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
@@ -3516,7 +3494,6 @@ struct Builder {
         }
         view.promptRows = promptRows();
 
-        if (showsPromptPlus(model.tab(active))) plus(box);
         PrKitTextArea area{};
         area.key = prHashString(PrStringView{"prompt", 6}, 0);
         area.text = sv(model.tab(active).draft);

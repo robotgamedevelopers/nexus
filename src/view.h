@@ -445,9 +445,6 @@ struct View {
     // nothing selected, removes it (the last one, by the key) through removeAttachment. Null: no strip.
     const PromptAttachments* attachments = nullptr;
     std::function<void(std::uint64_t)> removeAttachment;
-    // The plus by the prompt: opens the system's file picker, whose files come back as attachments. Unset: the plus
-    // is drawn and does nothing.
-    std::function<void()> attachFiles;
     // Files dropped on the window, as the source the drop names (valid during the round): read as attachments.
     std::function<void(PrAppDataSource)> dropFiles;
     // Text cut to fit the prompt (kPromptBytes): one dim line at the end of the transcript of the AI's tab it was
@@ -503,7 +500,7 @@ struct View {
     std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
-    PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the plus and the text area
+    PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the text area
     PrLayoutNode conversation = kPrLayoutNodeNone;
     PrLayoutNode transcript = kPrLayoutNodeNone; // the transcript's scroller, as the last round built it
     PrLayoutNode boardBox = kPrLayoutNodeNone;  // the box that holds the sprint tab's page, as the last round built it

@@ -58,7 +58,7 @@ struct PromptStyle {
         const float h = caretHeight * scale;
         return {h * caretAspect, h};
     }
-    bool bold = false, showPlus = false;
+    bool bold = false;
     bool operator==(const PromptStyle&) const = default;
 };
 
