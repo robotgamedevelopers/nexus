@@ -1007,9 +1007,7 @@ void conversation_commands() {
     CHECK(hub.apply(act(ActionKind::SetAccount, 1, "three")));
     CHECK(hub.apply(act(ActionKind::SetAccount, 2, "one")));
     CHECK(store.find(1)->info.account == "three" && store.find(2)->info.account == "one");
-    // The readings are what each account's own harness reported during its turns: nexus asks the provider for none.
-    hub.reportQuota("one", 10080, 100);
-    hub.reportQuota("one", 300, 27);
+    hub.setVerifiedQuota("one", 100, -1, 27, true);
     hub.reportQuota("two", 10080, 1);
     hub.reportQuota("three", 10080, 37);
     hub.reportQuota("three", 10080, 82, "Fable");
@@ -1018,24 +1016,26 @@ void conversation_commands() {
     CHECK(send("/usage"));
     const auto summary = store.find(1)->transcript.back()->text;
     CHECK(summary == "**Usage**\nWeekly 63% left\nFable 18% left");
+    CHECK(summary.find("Using API Rate") == std::string::npos);
     CHECK(summary.find("codex") == std::string::npos && summary.find("two") == std::string::npos);
     CHECK(store.find(2)->transcript.size() == siblingSize);
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
     const auto& reply = store.find(2)->transcript.back()->text;
-    CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.find("Using API Rate") == std::string::npos);
+    CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.ends_with("\nUsing API Rate"));
     CHECK(store.find(2)->queue.empty() && reply.find("73% left") != std::string::npos && reply.find("claude") == std::string::npos);
-    // A usage-limit stop leaves a 100%-used mark (window 0); a later real reading of the account under 100% supersedes
-    // it (a reset), a reading still at 100% does not.
-    hub.reportQuota("one", 0, 100);
+    // A usage-limit stop leaves a 100%-used mark (window 0) that, with credits on, shows "Using API Rate"; a later real
+    // reading of the account under 100% supersedes it (a reset), a reading still at 100% does not.
+    hub.setVerifiedQuota("three", 10, -1, -1, true);
+    hub.reportQuota("three", 0, 100);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
+    hub.reportQuota("three", 10080, 100);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
+    hub.reportQuota("three", 10080, 0);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
+    CHECK(store.find(1)->transcript.back()->text.find("Using API Rate") == std::string::npos);
+    hub.setVerifiedQuota("one", 50, -1, 27, true);
     CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
-    CHECK(store.find(2)->transcript.back()->text.find("Included 0% left") != std::string::npos);
-    hub.reportQuota("one", 10080, 100);
-    CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
-    CHECK(store.find(2)->transcript.back()->text.find("Included 0% left") != std::string::npos);
-    hub.reportQuota("one", 10080, 0);
-    CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
-    CHECK(store.find(2)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
-    CHECK(store.find(2)->transcript.back()->text.find("Included") == std::string::npos);
+    CHECK(store.find(2)->transcript.back()->text.find("Using API Rate") == std::string::npos);
 
 }
 
