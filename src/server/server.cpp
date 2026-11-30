@@ -463,6 +463,7 @@ private:
     // record it adopts, read before anything else, and its text (for an exec back while the start can still go back).
     std::string swapTarget_;
     std::string swapBinary_;
+    std::uint64_t swapDeadline_ = 0;  // when a swap asked is given up with no swap point (the drain's limit)
     std::optional<SwapRecord> adopting_;
     std::string adoptingText_;
     SwapPoint swapPoint() const;
@@ -780,6 +781,7 @@ void Server::swapNow() {
     if (fd >= 0) ::close(fd);
     std::fprintf(stderr, "nexus-server: the swap to build %s failed: %s; this server serves on and drains, and "
         "nothing it runs has ended\n", target.c_str(), why.c_str());
+    drain_.renew(static_cast<std::uint64_t>(nowMs()));
     makeBus();
     if (listenControl(&why) != StartOrder::Outcome::Ok) {
         std::fprintf(stderr, "nexus-server: after the failed swap the control socket could not be made again (%s): "
@@ -1101,19 +1103,21 @@ void Server::control(int fd) {
         return;
     }
     // A handover's swap (server/swap.h, docs/builds.md "The swap"): answered at once, and carried out at the next swap
-    // point. Accepted or refused, the server drains, as `drain` would have it: a swap refused drains as before.
+    // point. Refused, the server drains, as `drain` would have it. Accepted, it swaps: not draining, until a swap point
+    // or the deadline, when the swap is given up and it drains instead (Handover.tla DrainStep, SrvSwap).
     if (request.rfind("swap ", 0) == 0) {
         const std::string hash = request.substr(5);
         std::string binary;
         std::string why;
-        drain_.request(static_cast<std::uint64_t>(nowMs()));
         if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why)) {
+            drain_.request(static_cast<std::uint64_t>(nowMs()));
             std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
             writeAll(fd, "ERROR " + why + "; draining instead\n");
             return;
         }
         swapTarget_ = hash;
         swapBinary_ = binary;
+        swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
         std::fprintf(stderr, "nexus-server: swap to build %s asked: at the next swap point this server execs it in "
             "place, and every driver and service goes on\n", hash.c_str());
         writeAll(fd, "OK\n");
@@ -1129,7 +1133,7 @@ void Server::control(int fd) {
         // handover tells an image exec'ing (the socket gone a moment, the process alive) from one that ended.
         // While a swap it accepted waits for its swap point, the line says to which build (`swapping <hash>`).
         writeAll(fd, std::string(stopping_ ? "STOPPING" : kServingReply) + "\n" +
-                         statusBuildLine(paths_.build, drain_.draining()) + "\n" +
+                         statusBuildLine(paths_.build, drain_.draining() && swapTarget_.empty()) + "\n" +
                          statusPidLine(getpid(), swapTarget_) + "\n");
         return;
     }
@@ -1859,8 +1863,9 @@ int Server::run() {
         }
         return v == DrainVerdict::Exit;
     };
+    // While a swap is asked the server is not draining: it ends only by the swap (or its giving up).
     while (!stopping_ && !gStop) {
-        if (quietNow()) {
+        if (swapTarget_.empty() && quietNow()) {
             drained = true;
             break;
         }
@@ -1895,20 +1900,24 @@ int Server::run() {
         // The swap, at the end of the round (server/swap.h): exec'd at a swap point, or given up with a withdrawn drain.
         if (!swapTarget_.empty()) {
             const std::string notYet = swapPointRefusal(swapPoint());
-            switch (swapVerdict(true, drain_.draining(), notYet.empty())) {
+            const std::uint64_t now = static_cast<std::uint64_t>(nowMs());
+            switch (swapVerdict(true, now >= swapDeadline_, notYet.empty())) {
                 case SwapVerdict::Swap:
                     swapNow();      // returns only when the exec failed: this image drains
                     break;
                 case SwapVerdict::Abandon:
-                    std::fprintf(stderr, "nexus-server: the swap to %s is given up with the drain\n", swapTarget_.c_str());
+                    std::fprintf(stderr, "nexus-server: the swap to %s is given up: no swap point came before its "
+                        "deadline (%s); this server drains instead\n", swapTarget_.c_str(), notYet.c_str());
                     swapTarget_.clear();
+                    swapBinary_.clear();
+                    drain_.renew(now);
                     break;
                 case SwapVerdict::Wait:
                 case SwapVerdict::None:
                     break;
             }
         }
-        if (quietNow()) {
+        if (swapTarget_.empty() && quietNow()) {
             drained = true;
             break;
         }

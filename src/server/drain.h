@@ -53,6 +53,13 @@ public:
     bool draining() const { return draining_; }
     // Draining, and the deadline has passed.
     bool late(std::uint64_t now_ms) const { return draining_ && now_ms >= deadline_ms_; }
+    // Draining from `now_ms` with a new deadline, whether or not it was: a swap given up drains as a drain asked then
+    // would (docs/builds.md "The swap"; Handover.tla SrvSwap, its refused branch: draining, not late).
+    void renew(std::uint64_t now_ms) {
+        draining_ = true;
+        deadline_ms_ = now_ms + limit_ms_;
+    }
+    std::uint64_t limit() const { return limit_ms_; }
     // This pass's verdict (drainVerdict) for `busy` at `now_ms`; a withdrawal ends the draining.
     DrainVerdict step(bool busy, std::uint64_t now_ms);
     // Milliseconds remaining until the deadline, or nothing when not draining.

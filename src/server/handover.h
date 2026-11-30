@@ -104,6 +104,14 @@ enum class Fault {
     HoldLockStart,   // a start the launch agent took is awaited under the handover lock (the code before 2026-11-29)
     StopMarks,       // the code before 2026-11-29: a handover's stop leaves supervise/stopped (the server's `stop` writes it),
                      // nothing clears it before the start, and the supervisor honours it over an unfinished handover
+    // The swap's witnesses (Handover.tla swap_*). SwapToOlder: the handover asks a swap whatever the target's formats
+    // (and the walk's server takes it, as one with no target check). The rest are the walk's server only: SwapDrops
+    // ends the drivers it is handed, SwapResends writes the open turn's prompt again, SwapAsPerson re-applies each
+    // session's settings (a harness shows them as the person's).
+    SwapToOlder,
+    SwapDrops,
+    SwapResends,
+    SwapAsPerson,
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.
@@ -114,6 +122,12 @@ public:
     virtual int checkSwitch(const std::string& hash, builds::Result& r, bool allowUntested) = 0;
     virtual int makeCurrent(const std::string& hash, builds::Result& r, bool allowUntested) = 0;
     virtual int rollback(const std::string& hash, builds::Result& r) { return makeCurrent(hash, r, false); }
+    // Whether the placed build `hash` takes a swap (its formats state server-swap: server/swap.h takesSwap), the
+    // target's half of Handover.tla Swappable. A port that cannot tell says no, and the server is drained.
+    virtual bool takesSwap(const std::string& hash) {
+        (void)hash;
+        return false;
+    }
 };
 
 enum class DrainReply {

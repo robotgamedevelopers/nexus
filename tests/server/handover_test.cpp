@@ -48,6 +48,9 @@ struct FakePlacement final : PlacementPort {
     std::set<std::string> placed;
     std::set<std::string> tested;
     std::set<std::string> badFormats;
+    std::set<std::string> swaps;  // the builds whose formats state server-swap
+
+    bool takesSwap(const std::string& hash) override { return swaps.count(hash) > 0; }
 
     FakePlacement() {
         cur = kB1;
@@ -143,12 +146,9 @@ struct FakeServer final : ServerPort {
         if (down) {
             return;
         }
-        if (!swapTo.empty() && draining) {
-            gapLeft = gapPolls;  // at its swap point: the exec
-            return;
-        }
         if (!swapTo.empty()) {
-            swapTo.clear();  // the drain withdrawn: the swap goes with it
+            gapLeft = gapPolls;  // at its swap point (the next round): the exec
+            return;
         }
         // The server's own decision (server/drain.h), as its loop takes it.
         switch (drainVerdict(draining, turnOpen || agents, now >= drainDeadline)) {
@@ -225,15 +225,15 @@ struct FakeServer final : ServerPort {
         if (!takesSwap) {
             return SwapReply::UnknownRequest;
         }
-        if (!draining) {
-            draining = true;
-            drainDeadline = now + drainLimitMs;
-        }
         if (swapTargets.count(hash) == 0) {
+            if (!draining) {
+                draining = true;
+                drainDeadline = now + drainLimitMs;
+            }
             *why = "build " + hash + " does not take a swap; draining instead";
             return SwapReply::Refused;
         }
-        swapTo = hash;
+        swapTo = hash;  // swapping, not draining (Handover.tla DrainStep)
         return SwapReply::Accepted;
     }
 
@@ -1180,6 +1180,7 @@ void testSwap() {
             opts.sleep_ms = [this](std::uint64_t ms) { now += ms; };
             srv.takesSwap = true;
             srv.swapTargets = {kB2, kB3};
+            pl.swaps = {kB2, kB3};
             srv.turnOpen = true;  // an AI at work: a turn open that never ends by itself, and a background agent
             srv.agents = true;
         }
@@ -1202,23 +1203,23 @@ void testSwap() {
         CHECK(!g.fs.has("handover/state"));
     }
 
-    // 2. A target it does not swap to (formats with no server-swap: HSwapToOlder) is refused; the server drains as it
-    //    would have been asked to, and the handover goes on as a drain's: the work outlasts the deadline, the drain is
-    //    withdrawn, nothing is cut, and the handover is deferred.
+    // 2. A target that does not take a swap (formats with no server-swap: HSwapToOlder) is never asked for: the server
+    //    is drained, and the handover goes on as a drain's: the work outlasts the deadline, the drain is withdrawn,
+    //    nothing is cut, and the handover is deferred.
     {
         Rig g;
-        g.srv.swapTargets = {kB3};
+        g.pl.swaps = {kB3};
         g.srv.drainLimitMs = 200;
         Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
         Result r;
         CHECK(h.to(kB2, r) == kExitDeferred);
-        CHECK(g.srv.swapRequests == 1 && g.srv.swaps == 0 && g.srv.drainRequests == 0);
+        CHECK(g.srv.swapRequests == 0 && g.srv.swaps == 0 && g.srv.drainRequests == 1);
         CHECK(g.srv.build == kB1 && g.srv.turnOpen && g.srv.agents && g.srv.stopCalls == 0 && g.srv.startCalls == 0);
         CHECK(g.pl.cur == kB1);
-        CHECK(!r.err.empty() && r.err[0].find("did not swap to " + kB2) != std::string::npos);
     }
 
-    // 3. Refused, and idle: the drain exits and the target is started, as before the swap.
+    // 3. Refused by the server all the same (its own check of the target), and idle: it drains instead, the drain
+    //    exits, and the target is started, as before the swap; the handover says why.
     {
         Rig g;
         g.srv.swapTargets = {};
@@ -1228,6 +1229,7 @@ void testSwap() {
         Result r;
         CHECK(h.to(kB2, r) == kExitOk);
         CHECK(g.srv.build == kB2 && g.srv.swaps == 0 && g.srv.startCalls >= 1 && g.srv.stopCalls == 0);
+        CHECK(g.srv.swapRequests == 1 && !r.err.empty() && r.err[0].find("did not swap to " + kB2) != std::string::npos);
     }
 
     // 4. A server from before the swap (no pid in its status) is drained, never asked to swap.
@@ -1286,8 +1288,6 @@ void testSwap() {
     {
         Rig g;
         g.srv.swapTo = kB2;
-        g.srv.draining = true;
-        g.srv.drainDeadline = 1000000;
         g.pl.cur = kB2;
         g.pl.prev = kB1;
         Handover h(g.fs, g.pl, g.srv, "handover", g.opts);

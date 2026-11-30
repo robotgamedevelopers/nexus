@@ -4,6 +4,7 @@
 #include "server/handover.h"
 #include "server/migration.h"
 #include "server/supervise_state.h"
+#include "server/swap.h"
 
 #include <algorithm>
 #include <atomic>
@@ -110,6 +111,11 @@ public:
     int rollback(const std::string& hash, builds::Result& r) override {
         builds::Builds b(serverDir_, options_);
         return b.rollbackTo(hash, r);
+    }
+
+    bool takesSwap(const std::string& hash) override {
+        builds::Manifest m;
+        return builds::checkBuild(serverDir_ + "/builds", hash, &m).is_ok() && nexus::server::takesSwap(m.formats);
     }
 
 private:
@@ -1056,10 +1062,13 @@ struct Handover::Run {
                     // A swap it took and has not carried out (asked by this command or one before it that ended) is
                     // waited for (Handover.tla DrainStep, DrainWait: srv.to # 0). A server that took one says so on every
                     // `status` until it execs, so serving without saying it, the swap is over: carried out, given up
-                    // with a withdrawn drain, or refused by the target (the image exec'd back drains).
+                    // at its deadline, or refused by the target (the image exec'd back drains). Until then nothing
+                    // times out here: the server gives the swap up by itself at its deadline.
                     swapPid = seen.swapping.empty() ? 0 : seen.pid;
                     if (!seen.swapping.empty()) {
                         asked = true;
+                        pause(h.options_.poll_ms);
+                        continue;
                     }
                     if (!seen.legacy && seen.build == rtgt && !seen.draining) {
                         if (didOwn) {
@@ -1095,9 +1104,7 @@ struct Handover::Run {
                         const std::string why =
                             (seen.draining ? "the server was still draining after " +
                                                  std::to_string(h.options_.drain_wait_ms / 1000) +
-                                                 (seen.swapping.empty() ? " s; it hands over by itself once its work ends"
-                                                                        : " s; it swaps to " + seen.swapping +
-                                                                              " by itself at its swap point")
+                                                 " s; it hands over by itself once its work ends"
                                            : std::string("work was still running when the drain's deadline passed (an "
                                                          "open turn or a background agent), so the server withdrew "
                                                          "the drain and serves on")) +
@@ -1126,7 +1133,9 @@ struct Handover::Run {
                         }
                         asked = true;
                         bool drainAsked = false;
-                        if (seen.pid > 0 && seen.build != rtgt) {
+                        // Swappable: the server takes a swap (its status says its pid), and so does the target.
+                        if (seen.pid > 0 && seen.build != rtgt &&
+                            (h.placement_.takesSwap(rtgt) || fault(Fault::SwapToOlder))) {
                             std::string why;
                             const SwapReply sr = h.server_.requestSwap(rtgt, &why);
                             if (sr == SwapReply::Accepted) {

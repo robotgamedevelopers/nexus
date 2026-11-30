@@ -409,9 +409,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is
   the one exemption from `NeverCutsWork`). Placed builds carry test evidence, so this is a broken build, not a deploy's
   ordinary path.
-- **`status`.** A server that takes a swap answers `status` with a third line, `pid <n>`, which a swap leaves the same:
-  while the control socket is gone during the exec, the handover waits on that pid rather than concluding the server
-  is down.
+- **`status`.** A server that takes a swap answers `status` with a third line, `pid <n>`, which a swap leaves the same,
+  with ` swapping <hash>` while a swap it took waits for its swap point; it is not `draining` then (it ends only by the
+  swap, or, the swap given up at the deadline, by draining). The handover waits while it says `swapping`, and while
+  the control socket is gone during the exec it waits on that pid rather than concluding the server is down.
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
   by the build the child reports on `status`, never by the build it spawned, so it never drains a swapped child that
   serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).

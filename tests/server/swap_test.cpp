@@ -95,12 +95,12 @@ void testDecisions() {
     p.lockHeld = false;
     CHECK(contains(swapPointRefusal(p), "lock"));
 
-    // swapVerdict: every combination.
-    for (const bool draining : {false, true})
-        for (const bool atPoint : {false, true}) CHECK(swapVerdict(false, draining, atPoint) == SwapVerdict::None);
-    CHECK(swapVerdict(true, false, false) == SwapVerdict::Abandon);
-    CHECK(swapVerdict(true, false, true) == SwapVerdict::Abandon);
-    CHECK(swapVerdict(true, true, false) == SwapVerdict::Wait);
+    // swapVerdict(asked, late, atPoint): every combination; a swap point wins over a deadline passed.
+    for (const bool late : {false, true})
+        for (const bool atPoint : {false, true}) CHECK(swapVerdict(false, late, atPoint) == SwapVerdict::None);
+    CHECK(swapVerdict(true, false, false) == SwapVerdict::Wait);
+    CHECK(swapVerdict(true, false, true) == SwapVerdict::Swap);
+    CHECK(swapVerdict(true, true, false) == SwapVerdict::Abandon);
     CHECK(swapVerdict(true, true, true) == SwapVerdict::Swap);
 
     // swapArgv.

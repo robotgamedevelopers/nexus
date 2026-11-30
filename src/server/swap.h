@@ -4,10 +4,11 @@
 //
 // `swap <hash>` on the control socket: the target is checked at once (placed, whole, tested, and its formats file
 // states server-swap at a version that reads what this build writes: takesSwap), and refused with ERROR and the
-// reason otherwise; accepted or refused, the server drains, exactly as `drain` would have it (a swap refused drains as
-// before). Accepted, at the end of each round of its loop the server asks swapVerdict: at a swap point (swapPoint
-// says none of its blocks holds) it execs the target; while the drain is withdrawn (its work outlasted the deadline
-// with no swap point) the swap is given up with it.
+// reason otherwise, and the server drains instead, exactly as `drain` would have it. Accepted, the server is not
+// draining (it does not exit at a quiet point, and `status` does not say draining) but swapping: at the end of each
+// round of its loop it asks swapVerdict, and at a swap point (swapPoint says none of its blocks holds) it execs the
+// target; with no swap point by the deadline (the drain's limit from the request) the swap is given up and the server
+// drains instead (Handover.tla DrainStep, SrvSwap).
 
 #pragma once
 
@@ -51,9 +52,10 @@ enum class SwapVerdict {
     None,       // no swap asked
     Wait,       // asked, and no swap point yet
     Swap,       // asked, at a swap point: exec the target
-    Abandon,    // asked, but the drain was withdrawn: the swap goes with it
+    Abandon,    // asked, and its deadline passed with no swap point: given up, and the server drains instead
 };
-SwapVerdict swapVerdict(bool asked, bool draining, bool atPoint);
+// `late`: the swap's deadline (the drain's limit from the request) has passed. A swap point wins over a deadline passed.
+SwapVerdict swapVerdict(bool asked, bool late, bool atPoint);
 
 // The descriptors a record names, each checked open and of its kind: the store's lock and the server's directory
 // directories, each driver's pipes FIFOs, each service's lifetime socket a socket. False, with which and why.
