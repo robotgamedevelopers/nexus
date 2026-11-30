@@ -9,8 +9,13 @@ import os
 import re
 import shutil
 import signal
+import stat
+import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+if sys.platform == "darwin":
+    import fcntl
 
 from .git_grant import log
 
@@ -70,26 +75,106 @@ def gh_argv(args, gh=None):
     return [gh or shutil.which("gh") or "/opt/homebrew/bin/gh", *args]
 
 
-def home_file(home, path, *, exists):
-    """A file in the AI's home, resolved; never in its .git."""
-    root = Path(home).resolve(strict=True)
+def fd_path(fd):
+    """Where an open descriptor is, as the kernel has it: a link swapped in after the open cannot move it."""
+    if sys.platform == "darwin":
+        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+    return os.readlink(f"/proc/self/fd/{fd}")
+
+
+def home_root(home):
+    """The AI's home as the kernel names it, so it compares with fd_path whatever case or links the setting has."""
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return Path(fd_path(fd))
+    finally:
+        os.close(fd)
+
+
+def in_home(root, real):
+    return Path(real).is_relative_to(root) and ".git" not in Path(real).relative_to(root).parts
+
+
+def copy_out_of_home(home, path, into):
+    """A copy, in `into`, of a file in the AI's home (never its .git), checked where it is open: the AI's home is its
+    own to change while the copy is made, so nothing is checked by name and then used by name."""
+    root = home_root(home)
     if not isinstance(path, str) or not path:
         raise ValueError("Name a file in your home.")
     try:
-        target = (root / path).resolve(strict=True) if exists else (root / path).parent.resolve(strict=True) / Path(path).name
-    except (OSError, RuntimeError):
+        fd = os.open(root / path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
         raise ValueError("Name a file in your home.") from None
-    if not exists and target.is_symlink():
-        raise ValueError("The file in your home is a link: name the file itself.")
-    if not target.is_relative_to(root) or target == root or ".git" in target.relative_to(root).parts:
-        raise ValueError("The file must be in your home, outside its .git.")
-    if exists and not target.is_file():
+    try:
+        info = os.fstat(fd)
+        real = Path(fd_path(fd))
+        if not stat.S_ISREG(info.st_mode) or real == root:
+            raise ValueError("Name a file in your home.")
+        if info.st_nlink != 1 or not in_home(root, real):
+            raise ValueError("The file must be in your home, outside its .git.")
+        folder = Path(tempfile.mkdtemp(dir=into))
+        copy = folder / real.name
+        with open(fd, "rb", closefd=False) as source, open(copy, "xb") as sink:
+            shutil.copyfileobj(source, sink)
+        return copy
+    finally:
+        os.close(fd)
+
+
+def home_folder(home, path):
+    """An open descriptor of the folder in the AI's home that `path` names a file in, and the file's name; checked
+    where the folder is open. The name is a plain file name: never empty, `.`, `..` or `.git`."""
+    root = home_root(home)
+    if not isinstance(path, str) or not path or path.endswith("/"):
         raise ValueError("Name a file in your home.")
-    return target
+    name = PurePosixPath(path).name
+    if name in ("", ".", "..", ".git"):
+        raise ValueError("Name a file in your home, not a folder.")
+    try:
+        folder = os.open(root / PurePosixPath(path).parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        raise ValueError("Name a file in your home.") from None
+    if not in_home(root, fd_path(folder)):
+        os.close(folder)
+        raise ValueError("The file must be in your home, outside its .git.")
+    return folder, name
 
 
-def ssh_argv(arguments, home):
-    """ssh's or scp's argv for an AI's call, or ValueError."""
+def check_home_target(home, path):
+    """Refuse a copy_from before it runs when its file in the home could not be written (write_into_home checks
+    again, at the write)."""
+    folder, name = home_folder(home, path)
+    try:
+        if stat.S_ISLNK(os.lstat(name, dir_fd=folder).st_mode):
+            raise ValueError("The file in your home is a link: name the file itself.")
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(folder)
+
+
+def write_into_home(home, path, source):
+    """Put `source` at `path` in the AI's home, through the folder's descriptor; never through a link."""
+    folder, name = home_folder(home, path)
+    try:
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=folder)
+        except OSError:
+            raise ValueError("The file in your home is a link or not a file: name the file itself.") from None
+        with open(fd, "wb") as sink:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("The file in your home is a link or not a file: name the file itself.")
+            os.ftruncate(fd, 0)
+            with open(source, "rb") as data:
+                shutil.copyfileobj(data, sink)
+    finally:
+        os.close(folder)
+
+
+def ssh_argv(arguments, home, cwd):
+    """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. A copy goes
+    through `cwd`, the call's own folder, so scp never names a path in the AI's home."""
     action, host = arguments.get("action"), arguments.get("host")
     if not isinstance(host, str) or not HOST.fullmatch(host):
         raise ValueError("Name a fleet machine by its ssh name.")
@@ -98,16 +183,19 @@ def ssh_argv(arguments, home):
         command = arguments.get("command")
         if not isinstance(command, str) or not command.strip():
             raise ValueError("Give the command to run.")
-        return ["/usr/bin/ssh", *options, "--", host, command]
+        return ["/usr/bin/ssh", *options, "--", host, command], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
         raise ValueError("Give the path on the machine.")
     if action == "copy_to":
-        return ["/usr/bin/scp", "-q", *options, "--", str(home_file(home, arguments.get("path"), exists=True)),
-                f"{host}:{remote}"]
+        return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd)),
+                f"{host}:{remote}"], None
     if action == "copy_from":
-        return ["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}",
-                str(home_file(home, arguments.get("path"), exists=False))]
+        path = arguments.get("path")
+        check_home_target(home, path)
+        incoming = Path(cwd) / "incoming"
+        return (["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}", str(incoming)],
+                lambda: write_into_home(home, path, incoming))
     raise ValueError("The action is run, copy_to or copy_from.")
 
 
@@ -136,21 +224,27 @@ async def run(argv, cwd, timeout=600):
 async def call(name, arguments, *, ai, home, runner=run):
     """One tool call: the result for the AI, and one line in the server log."""
     arguments = arguments if isinstance(arguments, dict) else {}
-    try:
-        if name == GITHUB:
-            argv = gh_argv(arguments.get("args"))
-            target, command = "github.com", " ".join(argv[1:])[:300]
-        else:
-            if not home:
-                raise ValueError("This conversation has no home for ssh copies.")
-            argv = ssh_argv(arguments, home)
-            target, command = arguments["host"], (arguments.get("command") or arguments.get("action"))[:300]
-    except (ValueError, OSError) as error:
-        log(ai, name, "-", "-", f"refused: {error}")
-        return refused(str(error))
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
         try:
+            finish = None
+            if name == GITHUB:
+                argv = gh_argv(arguments.get("args"))
+                target, command = "github.com", " ".join(argv[1:])[:300]
+            else:
+                if not home:
+                    raise ValueError("This conversation has no home for ssh copies.")
+                argv, finish = ssh_argv(arguments, home, cwd)
+                target, command = arguments["host"], (arguments.get("command") or arguments.get("action"))[:300]
+        except (ValueError, OSError) as error:
+            log(ai, name, "-", "-", f"refused: {error}")
+            return refused(str(error))
+        try:
             code, output, truncated = await runner(argv, cwd)
+            if code == 0 and finish:
+                finish()
+        except ValueError as error:
+            log(ai, name, target, command, f"refused: {error}")
+            return refused(str(error))
         except (OSError, TimeoutError) as error:
             log(ai, name, target, command, f"failed: {error}")
             return refused(f"The call did not finish: {error}")

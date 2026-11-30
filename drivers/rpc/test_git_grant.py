@@ -136,22 +136,86 @@ class Broker(unittest.TestCase):
     def test_ssh_runs_on_a_named_machine_and_copies_only_within_the_home(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)
-        (root / ".git").mkdir()
+        cwd = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, cwd)
+        (root / ".git" / "hooks").mkdir(parents=True)
         (root / "out.txt").write_text("x")
-        argv = broker_tools.ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root)
+        (root / "sub").mkdir()
+        argv, finish = broker_tools.ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root, cwd)
         self.assertEqual(argv[0], "/usr/bin/ssh")
         self.assertEqual(argv[-3:], ["--", "hetzner2", "uptime"])
-        argv = broker_tools.ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"}, root)
-        self.assertEqual(argv[-2:], [str(root / "out.txt"), "mini-m5:/tmp/o"])
+        self.assertIsNone(finish)
+        argv, _ = broker_tools.ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"},
+                                        root, cwd)
+        self.assertEqual(argv[-1], "mini-m5:/tmp/o")
+        self.assertEqual((Path(argv[-2]).name, Path(argv[-2]).read_text()), ("out.txt", "x"))
+        self.assertTrue(Path(argv[-2]).is_relative_to(cwd))
         (root / "link").symlink_to("/etc/hosts")
+        (root / "inside").symlink_to(root / "out.txt")
+        argv, _ = broker_tools.ssh_argv({"action": "copy_to", "host": "h", "path": "inside", "remote": "/tmp"}, root, cwd)
+        self.assertEqual(Path(argv[-2]).read_text(), "x")
         for bad in ({"action": "run", "host": "-oProxyCommand=sh", "command": "x"},
                     {"action": "copy_to", "host": "h", "path": "../escape", "remote": "/tmp"},
                     {"action": "copy_to", "host": "h", "path": "/etc/hosts", "remote": "/tmp"},
+                    {"action": "copy_to", "host": "h", "path": "link", "remote": "/tmp"},
                     {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "link", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": "..", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": "sub/..", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": "sub/", "remote": "/x"},
                     {"action": "copy_to", "host": "h", "path": "out.txt", "remote": "-oProxyCommand=x"}):
             with self.assertRaises(ValueError, msg=bad):
-                broker_tools.ssh_argv(bad, root)
+                broker_tools.ssh_argv(bad, root, cwd)
+
+    def test_a_copy_lands_only_in_the_home_even_if_the_home_changes_under_it(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        outside = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, outside)
+        home, cwd = root / "home", root / "cwd"
+        home.mkdir()
+        cwd.mkdir()
+        (home / "sub").mkdir()
+        argv, finish = broker_tools.ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
+                                             home, cwd)
+        self.assertEqual(argv[-2:], ["h:/r", str(cwd / "incoming")])
+        (cwd / "incoming").write_text("fetched")
+        finish()
+        self.assertEqual((home / "sub" / "got.txt").read_text(), "fetched")
+        # The folder checked before the copy is swapped for a link out of the home before the file is written.
+        argv, finish = broker_tools.ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
+                                             home, cwd)
+        shutil.rmtree(home / "sub")
+        (home / "sub").symlink_to(outside)
+        with self.assertRaises(ValueError):
+            finish()
+        self.assertEqual(list(outside.iterdir()), [])
+        # A hard link to a file elsewhere is neither read nor written.
+        (outside / "key").write_text("secret")
+        os.link(outside / "key", home / "hard")
+        with self.assertRaises(ValueError):
+            broker_tools.ssh_argv({"action": "copy_to", "host": "h", "path": "hard", "remote": "/r"}, home, cwd)
+        argv, finish = broker_tools.ssh_argv({"action": "copy_from", "host": "h", "path": "hard", "remote": "/r"},
+                                             home, cwd)
+        with self.assertRaises(ValueError):
+            finish()
+        self.assertEqual((outside / "key").read_text(), "secret")
+
+    def test_a_copy_from_goes_through_the_call_and_into_the_home(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+
+        async def runner(argv, cwd):
+            Path(argv[-1]).write_text("fetched")
+            return 0, b"", False
+
+        with mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_from", "host": "hetzner2",
+                                                                 "path": "got.txt", "remote": "/r"},
+                                                   ai="stella", home=str(home), runner=runner))
+        self.assertFalse(result["isError"])
+        self.assertEqual((home / "got.txt").read_text(), "fetched")
 
     def test_each_call_is_one_line_in_the_server_log(self):
         async def runner(argv, cwd):
