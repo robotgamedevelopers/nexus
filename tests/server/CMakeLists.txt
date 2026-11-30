@@ -64,6 +64,14 @@ target_compile_options(driver_messages_test PRIVATE ${warnings})
 add_test(NAME server_unit_driver_messages COMMAND driver_messages_test)
 set_tests_properties(server_unit_driver_messages PROPERTIES LABELS unit TIMEOUT 30)
 
+# nexus-receive (tools/nexus-receive): the path it answers is durable, file and directories synced. In a directory of
+# the test's own; no server, no network.
+if(NOT WIN32)
+    add_test(NAME server_unit_receive COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/receive_test.py
+             ${CMAKE_CURRENT_BINARY_DIR}/receive-work)
+    set_tests_properties(server_unit_receive PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+
 # One pass of the server's loop (src/server/pass.h): unit test and trace walk (models/LoopPass.tla).
 add_executable(server_pass_test pass_test.cpp)
 target_include_directories(server_pass_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
