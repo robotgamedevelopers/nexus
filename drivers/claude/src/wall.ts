@@ -257,6 +257,7 @@ export const kRunsLaterUnderHome = [
 /** The names nexus-server keeps in its directory, ~/.nexus/server (src/server/home.h), whether they exist yet or not. */
 const kServerNames = [
     'config', 'drivers', 'nexus-config', 'store', 'server.sock', 'server.log', 'signin.sock', 'signin-bin', 'accounts', 'harness', 'vault', 'vault-jobs', 'tool-grants', 'fleet-config',
+    'services.json', 'policy.bundle.json', 'policy-runtime', 'nova-registry.json', 'catalogs', 'ai-info',
 ];
 
 /**
@@ -803,6 +804,13 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     const here = wide ? realCwd : cwd;
     const limit = limited || wide ? limitOf(home, here, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;
+    // An AI the server walls (limited, or held to the process wall) writes nothing in ~/.nexus with any tool, whatever
+    // its directory (one working in HOME too): what is there, nexus-server and the helpers it runs read and obey, and
+    // the names there are not all known now. Its shell writes none of it already, and its file tools write only its
+    // directories, which are never in ~/.nexus.
+    if (limit) {
+        wall.config.push(...bothForms(`${home}/.nexus`));
+    }
     if (limit && wide) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         const clear = (dir: string): boolean => !protectedPaths.some(p => within(dir, p) || within(p, dir));
