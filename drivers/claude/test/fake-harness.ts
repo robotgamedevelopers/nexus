@@ -20,6 +20,8 @@ export class FakeHarness implements Harness {
     readonly prompts: string[] = [];
     /** Each prompt's content as pushed: its text, or its blocks (text and images). */
     readonly contents: SDKUserMessage['message']['content'][] = [];
+    /** Each prompt's uuid as pushed: a message written into a running turn carries one (Driver.steer). */
+    readonly uuids: (string | undefined)[] = [];
     onPrompt: (text: string) => void = () => undefined;
     onInterrupt: () => void = () => undefined;
     interruptFails: Error | undefined;
@@ -36,18 +38,21 @@ export class FakeHarness implements Harness {
 
     /** While true the harness takes no prompt from the driver (as a query that has not yet read its input). */
     holdPrompts = false;
+    /** With a number, the harness reads no more than that many prompts in all, until takePrompts(). */
+    readLimit: number | undefined;
     private release: (() => void) | undefined;
 
     /** Lets the harness take prompts again. */
     takePrompts(): void {
         this.holdPrompts = false;
+        this.readLimit = undefined;
         this.release?.();
     }
 
     private async consume(): Promise<void> {
         const prompts = start(this.start.prompts)[Symbol.asyncIterator]();
         for (;;) {
-            while (this.holdPrompts) {
+            while (this.holdPrompts || (this.readLimit !== undefined && this.prompts.length >= this.readLimit)) {
                 await new Promise<void>((resolve) => { this.release = resolve; });
             }
             const next = await prompts.next();
@@ -58,6 +63,7 @@ export class FakeHarness implements Harness {
             const text = typeof content === 'string' ? content :
                 content.map((b) => (typeof b === 'object' && b.type === 'text' ? b.text : '')).join('');
             this.contents.push(content);
+            this.uuids.push(next.value.uuid);
             this.prompts.push(text);
             this.onPrompt(text);
         }

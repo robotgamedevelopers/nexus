@@ -24,6 +24,15 @@ export interface Stop {
     turn: number;
 }
 
+/** A message from the person into the open turn `turn` (docs/driver-protocol.md, "Steering a turn"); `id` from 1,
+ * strictly increasing within the driver's process. */
+export interface Steer {
+    kind: 'steer';
+    turn: number;
+    id: number;
+    text: string;
+}
+
 /** Model and effort for the turns that follow; a field that is absent stays as it is. */
 export interface Settings {
     kind: 'settings';
@@ -67,7 +76,7 @@ export interface Unknown {
 
 export interface BusResult { kind: 'bus-result'; nonce: string; receipt: string; error: string }
 
-export type ServerMessage = BusResult | Send | Stop | Settings | ServerInfo | SecretAnswer | Unknown;
+export type ServerMessage = BusResult | Send | Stop | Steer | Settings | ServerInfo | SecretAnswer | Unknown;
 
 /** A line read: the message, or why it was refused and the turn it named if that was readable. */
 export type Decoded = { message: ServerMessage } | { error: string; turn?: number };
@@ -97,6 +106,8 @@ export type DriverMessage =
     | { kind: 'wake'; prompt: string }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
+    | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }
+    | { kind: 'settled'; turn: number; aborted: boolean }
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode }
     | { kind: 'bus-query'; turn: number; nonce: string; action: string }
@@ -228,6 +239,21 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 return field(t === undefined ? 'has no "turn"' : 'has "turn" that is not a whole number from 1 to 9007199254740991');
             }
             return { message: { kind: 'stop', turn: t } };
+        }
+        case 'steer': {
+            const t = member(value, 'turn');
+            const id = member(value, 'id');
+            const text = member(value, 'text');
+            if (!isTurn(t)) {
+                return field(t === undefined ? 'has no "turn"' : 'has "turn" that is not a whole number from 1 to 9007199254740991');
+            }
+            if (!isTurn(id)) {
+                return field(id === undefined ? 'has no "id"' : 'has "id" that is not a whole number from 1 to 9007199254740991');
+            }
+            if (typeof text !== 'string') {
+                return field(text === undefined ? 'has no "text"' : 'has "text" that is not a string');
+            }
+            return { message: { kind: 'steer', turn: t, id, text } };
         }
         case 'settings': {
             const message: Settings = { kind: 'settings' };
