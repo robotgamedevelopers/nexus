@@ -18,9 +18,11 @@
 (*                                                                         *)
 (* The spec takes the builds before this one as they were, and this      *)
 (* build (the last release) as the design law says it must be: its        *)
-(* window's floor is its own format (Law's WFloor = Proto) and its server  *)
-(* serves every older window (SFloor = 1), not as the data says, so code   *)
-(* that drifts from the law decides other than the spec and is rejected.  *)
+(* window's floor is the first format that carries out all it sends      *)
+(* (Law's WFloor = Acts: TraceActs, the code's kActsFormat, at or below    *)
+(* its own format) and its server serves every older window (SFloor = 1), *)
+(* not as the data says, so code that drifts from the law decides other   *)
+(* than the spec and is rejected.                                         *)
 (*                                                                         *)
 (* Each record after the first must be one step of Hello's Next from the  *)
 (* one before, or no change at all. The decision's safety properties are  *)
@@ -32,7 +34,8 @@ EXTENDS Integers, Sequences, TLC, HelloTraceData
 VARIABLES w, s, outcome, side, said, format, l
 
 Last == CHOOSE r \in TraceReleases : \A q \in TraceReleases : q <= r
-LawWFloor == [r \in TraceReleases |-> IF r = Last THEN TraceProto[r] ELSE TraceWFloor[r]]
+ASSUME TraceActs <= TraceProto[Last]
+LawWFloor == [r \in TraceReleases |-> IF r = Last THEN TraceActs ELSE TraceWFloor[r]]
 LawSFloor == [r \in TraceReleases |-> IF r = Last THEN 1 ELSE TraceSFloor[r]]
 
 D == INSTANCE Hello WITH Releases <- TraceReleases, Proto <- TraceProto, WFloor <- LawWFloor,
@@ -79,4 +82,5 @@ NamesOlder == D!NamesOlder
 Agreed == D!Agreed
 SameLinks == D!SameLinks
 OlderFormat == D!OlderFormat
+LinkWithinBounds == D!LinkWithinBounds
 =============================================================================

@@ -180,6 +180,8 @@ int main(int argc, char** argv) {
     row("TraceProto", [](const Release& r) { return r.window.proto; });
     row("TraceWFloor", [](const Release& r) { return r.window.minPeer; });
     row("TraceSFloor", [](const Release& r) { return r.server.minPeer; });
+    // The first format whose server carries out all this build's window sends: the law's floor for its window.
+    out << "TraceActs == " << kActsFormat << "\n";
     out << "Trace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) {
         out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
