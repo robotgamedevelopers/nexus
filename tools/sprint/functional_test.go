@@ -19,7 +19,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -226,12 +225,8 @@ func (s *scratch) coordinator() {
 	if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out := s.must("policy", "set", file, "--reason", "scratch", "--as", "carol")
-	m := regexp.MustCompile(`\bv(\d+)\b`).FindStringSubmatch(out)
-	if m == nil {
-		t.Fatalf("policy set named no version:\n%s", out)
-	}
-	s.must("policy", "activate", m[1], "--reason", "scratch", "--as", "carol")
+	// The first policy stored is the active one.
+	s.must("policy", "set", file, "--reason", "scratch", "--as", "carol")
 	s.must("stream", "add", "s", "--repo", s.origin0(), "--forge", "none", "--as", "carol")
 	brief := filepath.Join(s.dir, "c1.md")
 	if err := os.WriteFile(brief, []byte("tier: pro\nPATHS: done.txt\nTEST: test -f done.txt\nDONE-WHEN: test -f done.txt\n\nWrite done.txt containing the word done.\n"), 0o644); err != nil {
