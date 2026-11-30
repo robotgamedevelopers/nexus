@@ -43,7 +43,9 @@ sockets the driver serves, and the driver runs ssh to github.com for each connec
 Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
 machine, or a copy between the AI's home and one) as tools (`broker_tools.py`). All three run on the person's own
 GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
-`~/.ssh/config` but no key in `~/.ssh`, the walled shell's ssh view links only public keys, and `gh`'s commands that
-print or change a credential, or name a local file, are refused. Each call is one `nexus broker:` line in the server
+`~/.ssh/config` but no key in `~/.ssh`, the walled shell's ssh view links only public keys, and `gh` runs only an
+allowlist of commands, subcommands and API endpoints and methods (the work of pull requests, issues, reviews, runs and
+releases; never a credential, key, hook, collaborator, secret or setting) and reads no local file but a release's
+files from the AI's home. Each call is one `nexus broker:` line in the server
 log. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).

@@ -133,6 +133,109 @@ class Broker(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 broker_tools.gh_argv(bad, gh="/gh")
 
+    def test_gh_never_reads_a_file_outside_the_home(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        cwd = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, cwd)
+        (home / "link").symlink_to("/etc/hosts")
+        for bad in (["release", "create", "v1", "/etc/hosts", "--repo", "o/r"],
+                    ["release", "upload", "v1", "/etc/hosts#hosts", "--repo", "o/r"],
+                    ["release", "upload", "v1", "link", "--repo", "o/r"],
+                    ["release", "upload", "v1", "../../etc/hosts", "--repo", "o/r"],
+                    ["release", "--repo", "o/r", "upload", "v1", "/etc/hosts"],
+                    ["repo", "--repo", "o/r", "clone", "x"],
+                    ["api", "user", "-Fx=@/etc/hosts"], ["pr", "create", "-F/etc/hosts"], ["pr", "create", "-dF", "/x"],
+                    ["pr", "create", "-T", "/etc/hosts"], ["pr", "create", "--template=/etc/hosts"],
+                    ["pr", "create", "--recover", "/etc/hosts"], ["release", "verify-asset", "v1", "/etc/hosts"],
+                    ["repo", "create", "x", "--source", "/Users", "--push"], ["issue", "develop", "1", "--checkout"],
+                    ["release", "create", "v1", "--notes-file=/etc/hosts"], ["api", "user", "--jq", "$ENV"],
+                    ["pr", "list", "-q", "env.GH_TOKEN"], ["api", "user", "--jq=$ENV.HOME"]):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.gh_argv(bad, gh="/gh", home=home, cwd=cwd)
+
+    def test_gh_api_is_the_work_and_never_keys_hooks_secrets_or_settings(self):
+        for bad in (["api", "repos/o/r/keys"], ["api", "-X", "POST", "repos/o/r/keys", "-f", "key=x"],
+                    ["api", "repos/o/r/hooks"], ["api", "-X", "POST", "repos/o/r/hooks", "-f", "name=web"],
+                    ["api", "repos/o/r/actions/secrets"], ["api", "-X", "PUT", "repos/o/r/actions/secrets/X"],
+                    ["api", "repos/o/r/collaborators"], ["api", "-X", "PUT", "repos/o/r/collaborators/someone"],
+                    ["api", "-X", "PATCH", "repos/o/r", "-f", "visibility=public"], ["api", "-XDELETE", "repos/o/r"],
+                    ["api", "--method=DELETE", "repos/o/r"], ["api", "-X", "DELETE", "repos/o/r/releases/1"],
+                    ["api", "user/keys"], ["api", "-X", "POST", "user/keys", "-f", "key=x"], ["api", "user/emails"],
+                    ["api", "repos/o/r/branches/main/protection"], ["api", "repos/o/r/actions/variables"],
+                    ["api", "repos/o/r/environments/prod/secrets"], ["api", "repos/o/r/../../user/keys"],
+                    ["api", "https://evil.example/x"], ["api", "repos/o/r/pulls", "-F", "x=1"], ["api"],
+                    ["api", "graphql", "-f", "query=mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }"],
+                    ["api", "graphql", "-f", "query=mutation { a: archiveRepository(input: {}) { x } }"],
+                    ["api", "graphql", "-f", "query=mutation M($x: I = {a: 1}) { deleteRef(input: $x) { x } }"],
+                    ["api", "graphql", "-f", "query=mutation { ...F } fragment F on Mutation { deleteRef { x } }"],
+                    ["api", "graphql", "-f", "query=subscription { x }"], ["api", "graphql", "-f", "query=mutation {"],
+                    ["api", "graphql"]):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.gh_argv(bad, gh="/gh")
+
+    def test_gh_keeps_the_work_ais_do(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        cwd = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, cwd)
+        for good in (["pr", "create", "--repo", "o/r", "--title", "t", "--body", "- one\n- two", "--base", "main"],
+                     ["pr", "view", "1", "-R", "o/r", "--json", "state", "-q", ".state"], ["pr", "list", "--repo", "o/r"],
+                     ["pr", "diff", "1", "--repo", "o/r"], ["pr", "checks", "1", "--repo", "o/r"],
+                     ["pr", "comment", "1", "--repo", "o/r", "--body", "cc @rowan"],
+                     ["pr", "review", "1", "--repo", "o/r", "--approve", "-b", "ok"],
+                     ["pr", "merge", "1", "--repo", "o/r", "--merge"], ["run", "list", "--repo", "o/r"],
+                     ["run", "view", "5", "--repo", "o/r", "--log-failed"], ["run", "rerun", "5", "--repo", "o/r", "--failed"],
+                     ["repo", "view", "o/r"], ["issue", "create", "--repo", "o/r", "--title", "t", "--body", "b"],
+                     ["release", "view", "v1", "--repo", "o/r"], ["search", "prs", "is:open"], ["status"],
+                     ["api", "repos/o/r/pulls?state=open", "--paginate", "--jq", ".[].number"],
+                     ["api", "repos/{owner}/{repo}/actions/runs/5/jobs"], ["api", "user"], ["api", "search/issues?q=x"],
+                     ["api", "repos/o/r/contents/src/main.cpp?ref=feature/x"], ["api", "repos/o/r/compare/main...topic"],
+                     ["api", "-X", "POST", "repos/o/r/pulls/1/reviews", "-f", "event=APPROVE"],
+                     ["api", "repos/o/r/pulls/1/comments/7/replies", "-f", "body=done"],
+                     ["api", "repos/o/r/issues/1/comments", "-f", "body=hi"],
+                     ["api", "-X", "PATCH", "repos/o/r/pulls/1", "-f", "base=main"],
+                     ["api", "--method", "PUT", "repos/o/r/pulls/1/merge"],
+                     ["api", "-X", "POST", "repos/o/r/releases", "-f", "tag_name=v1"],
+                     ["api", "-X", "PATCH", "repos/o/r/releases/9", "-f", "draft=false"],
+                     ["api", "-X", "POST", "repos/o/r/actions/runs/5/rerun"],
+                     ["api", "-X", "DELETE", "repos/o/r/git/refs/heads/topic"],
+                     ["api", "graphql", "-f", "query={ viewer { login } }"],
+                     ["api", "graphql", "-f", "query=query($n: Int!) { repository(owner: \"o\", name: \"r\") "
+                                              "{ pullRequest(number: $n) { reviewThreads(first: 9) { nodes { id } } } } }"],
+                     ["api", "graphql", "-f", "query=mutation R($id: ID!) { r: resolveReviewThread(input: {threadId: $id})"
+                                              " { thread { isResolved } } # deleteRef\n}", "-f", "id=T"]):
+            self.assertEqual(broker_tools.gh_argv(good, gh="/gh", home=home, cwd=cwd)[1:], good, msg=good)
+        (home / "dist").mkdir()
+        (home / "dist" / "app.tar").write_text("tar")
+        argv = broker_tools.gh_argv(["release", "create", "v1", "dist/app.tar#The app", "--title", "v1", "-n", "notes",
+                                     "--repo", "o/r", "--draft"], gh="/gh", home=home, cwd=cwd)
+        copy, label = argv[4].split("#")
+        self.assertEqual((Path(copy).name, Path(copy).read_text(), label), ("app.tar", "tar", "The app"))
+        self.assertTrue(Path(copy).is_relative_to(cwd))
+        self.assertEqual(argv[1:4] + argv[5:], ["release", "create", "v1", "--title", "v1", "-n", "notes", "--repo",
+                                                "o/r", "--draft"])
+        argv = broker_tools.gh_argv(["release", "upload", "v1", str(home / "dist" / "app.tar"), "--clobber", "-R", "o/r"],
+                                    gh="/gh", home=home, cwd=cwd)
+        self.assertEqual(Path(argv[4]).read_text(), "tar")
+        self.assertTrue(Path(argv[4]).is_relative_to(cwd))
+
+    def test_a_release_file_goes_through_the_call(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        (home / "app.tar").write_text("tar")
+        seen = []
+
+        async def runner(argv, cwd):
+            seen.append((Path(argv[4]).read_text(), Path(argv[4]).resolve().is_relative_to(Path(cwd).resolve())))
+            return 0, b"", False
+
+        with mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_github", {"args": ["release", "upload", "v1", "app.tar"]},
+                                                   ai="stella", home=str(home), runner=runner))
+        self.assertFalse(result["isError"])
+        self.assertEqual(seen, [("tar", True)])
+
     def test_ssh_runs_on_a_named_machine_and_copies_only_within_the_home(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)

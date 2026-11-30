@@ -2,8 +2,10 @@
 
 nexus_github runs `gh` with the person's GitHub login (pull requests, issues, checks, the API); nexus_ssh runs a command
 on a fleet machine, or copies a file between the AI's home and one, with the person's ssh setup. The AI never reads the
-token or a key: gh's commands that would print, change or move a credential or touch this machine's files are refused,
-and so is any argument that names a local file. Each call is one plain line in the server log (git_grant.log)."""
+token or a key: gh runs only the commands, subcommands and API endpoints on its allowlists (the work of pull
+requests, issues, reviews, runs and releases; never a credential, a key, a hook, a secret or a setting), and reads no
+local file but a release's files from the AI's home, copied first. Each call is one plain line in the server log
+(git_grant.log)."""
 import asyncio
 import os
 import re
@@ -24,8 +26,10 @@ SSH = "nexus_ssh"
 TOOLS = [
     {"name": GITHUB,
      "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and "
-                    "checks, repositories, releases, search and the API. Give gh's arguments without 'gh', and name "
-                    "the repository with --repo owner/name. Plain git pull and git push in your home already work.",
+                    "checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the "
+                    "subcommand right after the command, and name the repository with --repo owner/name. A "
+                    "release's files are paths in your home; a body goes inline. Plain git pull and git push in your "
+                    "home already work.",
      "inputSchema": {"type": "object", "required": ["args"], "additionalProperties": False, "properties": {
          "args": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
     {"name": SSH,
@@ -40,13 +44,77 @@ TOOLS = [
 ]
 NAMES = {tool["name"] for tool in TOOLS}
 
-# gh's top-level commands an AI may run. Left out: auth, config, secret, variable, ssh-key, gpg-key, codespace,
-# extension, alias, gist and the rest, which print, change or hold a credential or a setting.
-GH_COMMANDS = {"pr", "issue", "run", "workflow", "repo", "api", "release", "search", "label", "status", "cache"}
-# Subcommands that write this machine's files outside the AI's home, or check out into the driver's directory.
-GH_REFUSED = {("repo", "clone"), ("repo", "fork"), ("release", "download"), ("run", "download"), ("pr", "checkout"),
-              ("repo", "sync"), ("repo", "set-default"), ("repo", "deploy-key"), ("release", "upload")}
-GH_FILE_FLAGS = {"--input", "--body-file", "-F", "--field", "--notes-file"}
+# gh's commands an AI may run, each with the subcommands it may run (named right after the command). Left out: auth,
+# config, secret, variable, ssh-key, gpg-key, codespace, extension, alias, gist and the rest, which print, change or hold
+# a credential or a setting; and the subcommands that read or write this machine's files or run git here (pr checkout,
+# issue develop, run download, release download and verify-asset, repo clone, fork, sync and create), or change or
+# delete a repository or a release (repo edit, rename, archive, delete, deploy-key, autolink, set-default; release
+# delete).
+GH_SUBCOMMANDS = {
+    "pr": {"checks", "close", "comment", "create", "diff", "edit", "list", "lock", "merge", "ready", "reopen", "review",
+           "revert", "status", "unlock", "update-branch", "view"},
+    "issue": {"close", "comment", "create", "delete", "edit", "list", "lock", "pin", "reopen", "status", "transfer",
+              "unlock", "unpin", "view"},
+    "run": {"cancel", "delete", "list", "rerun", "view", "watch"},
+    "workflow": {"disable", "enable", "list", "run", "view"},
+    "repo": {"gitignore", "license", "list", "view"},
+    "release": {"create", "delete-asset", "edit", "list", "upload", "verify", "view"},
+    "search": {"code", "commits", "issues", "prs", "repos"},
+    "label": {"clone", "create", "delete", "edit", "list"},
+    "cache": {"delete", "list"},
+    "status": None,
+    "api": None,
+}
+# Flags whose value gh reads as a local file (or, for --field, may: `@path`). A file for a release goes as a positional
+# argument from the AI's home (release_assets); a body goes inline.
+GH_FILE_FLAGS = {"--input", "--body-file", "--field", "--notes-file", "--recover"}
+# Short flags that read a file: -F everywhere (--body-file, --notes-file or --field), and pr create's -T (--template).
+GH_FILE_SHORT = {"F"}
+# release create and upload: the flags that take a value, and those that take none, so the files are known exactly.
+RELEASE_VALUES = {"-t", "--title", "-n", "--notes", "--target", "--discussion-category", "--notes-start-tag", "-R",
+                  "--repo"}
+RELEASE_SWITCHES = {"-d", "--draft", "-p", "--prerelease", "--generate-notes", "--verify-tag", "--notes-from-tag",
+                    "--fail-on-no-commits", "--latest", "--clobber"}
+# gh api: the flags offered, with a value and without; --input, -F/--field and --hostname are not.
+API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-q", "--jq", "-t", "--template", "--cache",
+              "-p", "--preview"}
+API_SWITCHES = {"-i", "--include", "--paginate", "--slurp", "--silent", "--verbose"}
+# gh api reads: a repository's work (pull requests, issues, code, releases, Actions runs and checks), users and
+# organisations, and search. Never its keys, hooks, collaborators, invitations, secrets, variables or settings.
+REPO = r"repos/[^/]+/[^/]+"
+API_READS = re.compile(
+    rf"{REPO}(/(pulls|issues|commits|compare|contents|readme|git|branches|tags|releases|actions/(runs|jobs|workflows|"
+    r"artifacts|caches)|check-runs|check-suites|statuses|status|labels|milestones|contributors|languages|topics|"
+    r"deployments|stats|events|license|assignees|comments|forks|stargazers|subscribers|community/profile)(/.*)?)?"
+    r"|user|users/[^/]+(/(repos|orgs))?|orgs/[^/]+(/repos)?|search/[a-z]+|rate_limit|graphql")
+# gh api writes: what pull-request, issue, review, label, release and Actions-run work needs, and git data a push could
+# write anyway. Never a repository's settings, keys, hooks, collaborators or secrets, and never deleting it.
+API_WRITES = [(set(methods.split()), re.compile(REPO + "/" + path)) for methods, path in (
+    ("POST", r"pulls"), ("PATCH", r"pulls/\d+"), ("PUT", r"pulls/\d+/(merge|update-branch)"),
+    ("POST", r"pulls/\d+/(reviews|comments|requested_reviewers)"), ("DELETE", r"pulls/\d+/requested_reviewers"),
+    ("POST", r"pulls/\d+/comments/\d+/replies"), ("PUT", r"pulls/\d+/reviews/\d+(/dismissals)?"),
+    ("POST", r"pulls/\d+/reviews/\d+/events"), ("DELETE", r"pulls/\d+/reviews/\d+"),
+    ("PATCH DELETE", r"pulls/comments/\d+"), ("POST", r"pulls/comments/\d+/reactions"),
+    ("POST", r"issues"), ("PATCH", r"issues/\d+"), ("POST", r"issues/\d+/(comments|labels|assignees|reactions)"),
+    ("PUT", r"issues/\d+/labels"), ("DELETE", r"issues/\d+/labels(/[^/]+)?"), ("DELETE", r"issues/\d+/assignees"),
+    ("PUT DELETE", r"issues/\d+/lock"), ("PATCH DELETE", r"issues/comments/\d+"),
+    ("POST", r"issues/comments/\d+/reactions"),
+    ("POST", r"labels"), ("PATCH DELETE", r"labels/[^/]+"), ("POST", r"milestones"), ("PATCH", r"milestones/\d+"),
+    ("POST", r"releases(/generate-notes)?"), ("PATCH", r"releases/\d+"), ("PATCH DELETE", r"releases/assets/\d+"),
+    ("POST", r"actions/runs/\d+/(rerun|rerun-failed-jobs|cancel|force-cancel)"), ("POST", r"actions/jobs/\d+/rerun"),
+    ("POST", r"actions/workflows/[^/]+/dispatches"),
+    ("POST", r"git/(blobs|trees|commits|tags|refs)"), ("PATCH DELETE", r"git/refs/heads/.+"), ("PUT", r"contents/.+"))]
+# GraphQL mutations for the same work; any other mutation, and every subscription, is refused.
+GRAPHQL_MUTATIONS = {
+    "addComment", "updateIssueComment", "deleteIssueComment", "minimizeComment", "unminimizeComment", "addReaction",
+    "removeReaction", "createIssue", "updateIssue", "closeIssue", "reopenIssue", "addLabelsToLabelable",
+    "removeLabelsFromLabelable", "addAssigneesToAssignable", "removeAssigneesFromAssignable", "createPullRequest",
+    "updatePullRequest", "closePullRequest", "reopenPullRequest", "markPullRequestReadyForReview",
+    "convertPullRequestToDraft", "mergePullRequest", "enablePullRequestAutoMerge", "disablePullRequestAutoMerge",
+    "enqueuePullRequest", "dequeuePullRequest", "updatePullRequestBranch", "requestReviews", "addPullRequestReview",
+    "addPullRequestReviewComment", "addPullRequestReviewThread", "addPullRequestReviewThreadReply",
+    "submitPullRequestReview", "updatePullRequestReview", "deletePullRequestReview", "dismissPullRequestReview",
+    "updatePullRequestReviewComment", "deletePullRequestReviewComment", "resolveReviewThread", "unresolveReviewThread"}
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 LIMIT = 131072
 
@@ -60,18 +128,165 @@ def refused(why):
     return {"content": [{"type": "text", "text": why}], "isError": True}
 
 
-def gh_argv(args, gh=None):
-    """gh's argv for an AI's arguments, or ValueError saying why it is refused."""
+def jq_reads_the_environment(args):
+    """True if a --jq expression asks for the environment gh runs in ($ENV or env)."""
+    for i, arg in enumerate(args):
+        if arg in ("--jq", "-q") and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith("--jq="):
+            value = arg[5:]
+        elif arg.startswith("-q") and len(arg) > 2:
+            value = arg[2:]
+        else:
+            continue
+        if re.search(r"\$ENV\b|(?<![\w.$])env\b", value):
+            return True
+    return False
+
+
+def api_args(args):
+    """gh api's arguments, checked: one endpoint, offered flags only, a read or a write on the allowlists."""
+    endpoint, method, fields, i = None, None, [], 0
+    while i < len(args):
+        arg = args[i]
+        name, attached = (arg.split("=", 1) + [None])[:2] if arg.startswith("--") else (arg[:2], arg[2:] or None)
+        if arg == "--":
+            raise ValueError("gh api: give the endpoint before any '--'.")
+        if not arg.startswith("-") or arg == "-":
+            if endpoint is not None:
+                raise ValueError("gh api takes one endpoint.")
+            endpoint = arg
+        elif name in API_VALUES:
+            if attached is None:
+                if i + 1 >= len(args):
+                    raise ValueError(f"gh api {name} needs a value.")
+                i += 1
+                attached = args[i]
+            if name in ("-X", "--method"):
+                method = attached.upper()
+            elif name in ("-f", "--raw-field"):
+                fields.append(attached)
+        elif arg in API_SWITCHES:
+            pass
+        else:
+            raise ValueError(f"gh api {name} is not offered: the flags are {', '.join(sorted(API_VALUES | API_SWITCHES))}.")
+        i += 1
+    if endpoint is None:
+        raise ValueError("gh api needs an endpoint, such as repos/OWNER/REPO/pulls.")
+    path = endpoint.split("?", 1)[0].strip("/")
+    parts = path.split("/")
+    if "://" in endpoint or not all(re.fullmatch(r"[A-Za-z0-9_.{}@:+,%-]+", p) and p not in (".", "..") for p in parts):
+        raise ValueError("gh api: name the endpoint as a path on GitHub's API, such as repos/OWNER/REPO/pulls.")
+    method = method or ("POST" if fields or path == "graphql" else "GET")
+    if path == "graphql":
+        if method != "POST":
+            raise ValueError("gh api graphql is a POST.")
+        queries = [f.split("=", 1)[1] for f in fields if f.startswith("query=")]
+        if len(queries) != 1:
+            raise ValueError("gh api graphql: give the query once, as -f query=...")
+        for mutation in graphql_mutations(queries[0]):
+            if mutation not in GRAPHQL_MUTATIONS:
+                raise ValueError(f"The GraphQL mutation {mutation} is not offered: the mutations are those of pull "
+                                 "requests, reviews, issues, comments, labels and reactions.")
+    elif method in ("GET", "HEAD"):
+        if not API_READS.fullmatch(path) or "protection" in parts:
+            raise ValueError(f"gh api: reading {path} is not offered. The API offered is a repository's pull requests, "
+                             "issues, code, releases, Actions runs and checks; users, organisations and search.")
+    elif not any(method in methods and pattern.fullmatch(path) for methods, pattern in API_WRITES):
+        raise ValueError(f"gh api: {method} {path} is not offered. Writes offered are those of pull requests, reviews, "
+                         "issues, comments, labels, milestones, releases, Actions runs and git data.")
+
+
+def graphql_mutations(document):
+    """The field names at the top of every mutation in a GraphQL document; ValueError if one cannot be named
+    (a fragment spread at its top, a subscription, or braces that do not balance)."""
+    text = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', " ", document)
+    tokens = re.findall(r"\.\.\.|[_A-Za-z][_0-9A-Za-z]*|\S", text)
+    fields, kind, depth, paren = [], None, 0, 0
+    for i, token in enumerate(tokens):
+        if token == "(":
+            paren += 1
+        elif token == ")":
+            paren -= 1
+        elif token == "{":
+            if depth == 0 and paren == 0 and kind is None:
+                kind = "query"
+            depth += 1
+        elif token == "}":
+            depth -= 1
+            if depth == 0 and paren == 0:
+                kind = None
+        elif depth == 0 and paren == 0 and kind is None and token in ("query", "mutation", "subscription", "fragment"):
+            kind = token
+        elif kind == "mutation" and depth == 1 and paren == 0:
+            if token == "...":
+                raise ValueError("A GraphQL mutation names its fields itself, not through a fragment.")
+            if re.fullmatch(r"[_A-Za-z]\w*", token) and tokens[i - 1] != "@" and tokens[i + 1:i + 2] != [":"]:
+                fields.append(token)
+        if kind == "subscription":
+            raise ValueError("GraphQL subscriptions are not offered.")
+        if depth < 0 or paren < 0:
+            break
+    if depth != 0 or paren != 0:
+        raise ValueError("The GraphQL document does not balance its braces.")
+    return fields
+
+
+def release_assets(args, home, cwd):
+    """release create and upload's arguments with each file, which must be in the AI's home, replaced by a copy in the
+    call's own folder (copy_out_of_home); a file may carry gh's '#label'."""
+    out, positional, i = list(args[:2]), [], 2
+    while i < len(args):
+        arg = args[i]
+        name = arg.split("=", 1)[0] if arg.startswith("--") else arg[:2]
+        if arg == "--":
+            positional += [(len(out) + k, a) for k, a in enumerate(args[i + 1:])]
+            out += args[i + 1:]
+            break
+        if not arg.startswith("-") or arg == "-":
+            positional.append((len(out), arg))
+        elif name in RELEASE_VALUES:
+            if arg == name:
+                out.append(arg)
+                i += 1
+                arg = args[i] if i < len(args) else ""
+        elif name not in RELEASE_SWITCHES or (arg != name and not arg.startswith("--latest=")):
+            raise ValueError(f"gh release {args[1]}: {name} is not offered here.")
+        out.append(arg)
+        i += 1
+    for index, arg in positional[1:]:
+        if not home:
+            raise ValueError("This conversation has no home to take a release's files from.")
+        path, mark, label = arg.partition("#") if arg.find("#") > 0 else (arg, "", "")
+        out[index] = str(copy_out_of_home(home, path, cwd)) + mark + label
+    return out
+
+
+def gh_argv(args, gh=None, *, home=None, cwd=None):
+    """gh's argv for an AI's arguments, or ValueError saying why it is refused. A release's files are copied from the
+    AI's home into `cwd`, the call's own folder."""
     if not isinstance(args, list) or not args or not all(isinstance(a, str) and "\0" not in a for a in args):
         raise ValueError("Give gh's arguments as a list of strings.")
-    if args[0] not in GH_COMMANDS:
-        raise ValueError(f"gh {args[0]} is not offered: the commands are {', '.join(sorted(GH_COMMANDS))}.")
-    if len(args) > 1 and (args[0], args[1]) in GH_REFUSED:
-        raise ValueError(f"gh {args[0]} {args[1]} would use this machine's files outside your home: refused.")
+    if args[0] not in GH_SUBCOMMANDS:
+        raise ValueError(f"gh {args[0]} is not offered: the commands are {', '.join(sorted(GH_SUBCOMMANDS))}.")
+    offered = GH_SUBCOMMANDS[args[0]]
+    if offered is not None and (len(args) < 2 or args[1] not in offered):
+        raise ValueError(f"gh {' '.join(args[:2])} is not offered. Name the subcommand right after '{args[0]}' (flags "
+                         f"such as --repo after it); the subcommands are {', '.join(sorted(offered))}.")
+    short = GH_FILE_SHORT | ({"T"} if args[:2] == ["pr", "create"] else set())
     for arg in args:
         flag = arg.split("=", 1)[0]
-        if flag in GH_FILE_FLAGS or arg.startswith("@") or "=@" in arg or (args[0] == "api" and flag == "--hostname"):
-            raise ValueError(f"{arg!r} names a local file or another host: give the content inline instead.")
+        letters = re.match(r"-([A-Za-z]+)", arg)
+        if (flag in GH_FILE_FLAGS or (letters and short & set(letters.group(1))) or arg.startswith("@") or "=@" in arg
+                or (flag == "--template" and args[:2] == ["pr", "create"])):
+            raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                             "argument and its value as the next one.")
+    if jq_reads_the_environment(args):
+        raise ValueError("A --jq expression may not read the environment.")
+    if args[0] == "api":
+        api_args(args[1:])
+    if args[0] == "release" and args[1] in ("create", "upload"):
+        args = release_assets(args, home, cwd)
     return [gh or shutil.which("gh") or "/opt/homebrew/bin/gh", *args]
 
 
@@ -228,7 +443,7 @@ async def call(name, arguments, *, ai, home, runner=run):
         try:
             finish = None
             if name == GITHUB:
-                argv = gh_argv(arguments.get("args"))
+                argv = gh_argv(arguments.get("args"), home=home, cwd=cwd)
                 target, command = "github.com", " ".join(argv[1:])[:300]
             else:
                 if not home:
