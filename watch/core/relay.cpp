@@ -556,37 +556,54 @@ void PhoneRelay::readReplies(const LinkView& view) {
     for (auto it = awaits_.begin(); it != awaits_.end();) {
         const auto s = std::find_if(view.sessions.begin(), view.sessions.end(),
                                     [&](const LinkSession& x) { return x.id == it->first; });
-        if (s == view.sessions.end()) {
+        const bool settled = s != view.sessions.end() && !s->entries.empty() && s->entries.back().closed &&
+            (s->activity == LinkSession::Activity::Idle || s->activity == LinkSession::Activity::Down);
+        if (!settled) {
             ++it;
             continue;
         }
-        // The prompt's own entry, the newest Person entry since it was handed; the reply is what follows it.
-        std::size_t person = s->entries.size();
-        for (std::size_t k = 0; k < s->entries.size(); ++k) {
-            if (s->first + k >= it->second.since && s->entries[k].kind == LinkEntry::Kind::Person)
-                person = k;
+        const auto person = [&](std::size_t k) { return s->entries[k].kind == LinkEntry::Kind::Person; };
+        // Each prompt owed a reply, in the order handed, finds its own entry: the first Person entry since it was
+        // handed, after the one the prompt before it found, that carries its words (or, when none carries them, the
+        // first Person entry there). Its reply is what follows that entry, up to the next Person entry.
+        std::deque<Await>& owed = it->second;
+        std::size_t from = 0;
+        while (!owed.empty()) {
+            const Await& a = owed.front();
+            std::size_t own = s->entries.size(), any = s->entries.size();
+            for (std::size_t k = from; k < s->entries.size(); ++k) {
+                if (s->first + k < a.since || !person(k))
+                    continue;
+                if (any == s->entries.size())
+                    any = k;
+                if (s->entries[k].text == a.text) {
+                    own = k;
+                    break;
+                }
+            }
+            const std::size_t at = own != s->entries.size() ? own : any;
+            if (at == s->entries.size())
+                break;          // its entry has not come yet: it and the ones after it wait
+            std::string reply, notice;
+            std::size_t k = at + 1;
+            for (; k < s->entries.size() && !person(k); ++k) {
+                const LinkEntry& e = s->entries[k];
+                if (e.kind == LinkEntry::Kind::Ai)
+                    reply += (reply.empty() ? "" : "\n") + e.text;
+                else if (e.kind == LinkEntry::Kind::Notice)
+                    notice = e.text;
+            }
+            const std::string& name = a.aiName;
+            if (!reply.empty())
+                event(Event::Kind::Reply, 0, name, reply);
+            else if (s->activity == LinkSession::Activity::Down)
+                event(Event::Kind::Notice, 0, name, notice.empty() ? name + " can't run right now." : notice);
+            else
+                event(Event::Kind::Notice, 0, name, notice.empty() ? name + " finished without a reply." : notice);
+            owed.pop_front();
+            from = at + 1;
         }
-        const bool settled = s->activity == LinkSession::Activity::Idle || s->activity == LinkSession::Activity::Down;
-        if (person == s->entries.size() || !settled || !s->entries.back().closed) {
-            ++it;
-            continue;
-        }
-        std::string reply, notice;
-        for (std::size_t k = person + 1; k < s->entries.size(); ++k) {
-            const LinkEntry& e = s->entries[k];
-            if (e.kind == LinkEntry::Kind::Ai)
-                reply += (reply.empty() ? "" : "\n") + e.text;
-            else if (e.kind == LinkEntry::Kind::Notice)
-                notice = e.text;
-        }
-        const std::string& name = it->second.aiName;
-        if (!reply.empty())
-            event(Event::Kind::Reply, 0, name, reply);
-        else if (s->activity == LinkSession::Activity::Down)
-            event(Event::Kind::Notice, 0, name, notice.empty() ? name + " can't run right now." : notice);
-        else
-            event(Event::Kind::Notice, 0, name, notice.empty() ? name + " finished without a reply." : notice);
-        it = awaits_.erase(it);
+        it = owed.empty() ? awaits_.erase(it) : std::next(it);
     }
 }
 
@@ -676,7 +693,7 @@ std::vector<LinkAction> PhoneRelay::link(const LinkView& view) {
         ++linkSent_;
         persisted_.handed = p.num;
         inflight_.emplace_back(p.num, linkSent_);
-        awaits_.try_emplace(session->id, Await{p.aiName, session->total()});
+        awaits_[session->id].push_back(Await{p.aiName, p.text, session->total()});
         waiting_.pop_front();
     }
     // A prompt to no such AI is acknowledged with the ones before it.
