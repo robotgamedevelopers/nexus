@@ -374,13 +374,17 @@ class Turn:
                     git_grant=grant if project else None, broker=broker))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
-                if self.harness != "muse":
-                    options["project_socket"] = socket
+                options["project_socket"] = socket
                 if project:
                     self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
                 if self.harness == "muse" and project:
                     self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
                                           " Nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
+                if self.harness == "muse":
+                    # The host, and every sub-agent in it, ends with the turn (Turn.run).
+                    self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your Nexus tools and"
+                                          " no others. They stop when your reply ends, so wait for each with"
+                                          " subagent_wait before you finish.")
                 if self.harness == "grok":
                     self.instructions += ("\nYour Nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
