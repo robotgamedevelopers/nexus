@@ -112,15 +112,15 @@ foreach(seed 1 2 3 4)
              SEED ${seed} STEPS 600)
 endforeach()
 # The binding can fail: a driver that drops a stopped turn's settings (seed 1 stops a turn that carries settings), one
-# whose refusal leaves a text block open (seed 3 refuses mid-block), one that keeps a stop for a later turn, one
+# whose refusal leaves a text block open (seed 14 refuses mid-block), one that keeps a stop for a later turn, one
 # that writes ask-secret without a server line naming secrets, and one that writes bus-send while its turn is stopped
 # (seed 2 sends while stopping).
 tlc_test(tlc_claude_driver_trace_faulty_settings_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
          PROPERTY TraceMatches DRIVERWALK SEED 1 STEPS 600 FAULTY settings)
 tlc_test(tlc_claude_driver_trace_faulty_refusal_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
-         PROPERTY TraceMatches DRIVERWALK SEED 3 STEPS 600 FAULTY refusal)
+         PROPERTY TraceMatches DRIVERWALK SEED 14 STEPS 600 FAULTY refusal)
 tlc_test(tlc_claude_driver_trace_faulty_latch_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
-         PROPERTY TraceMatches DRIVERWALK SEED 1 STEPS 600 FAULTY latch)
+         PROPERTY TraceMatches DRIVERWALK SEED 2 STEPS 600 FAULTY latch)
 tlc_test(tlc_claude_driver_trace_faulty_secret_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
          PROPERTY TraceMatches DRIVERWALK SEED 1 STEPS 600 FAULTY secret)
 tlc_test(tlc_claude_driver_trace_faulty_bus_rejected ClaudeDriverTrace ClaudeDriverTrace.cfg invariant
