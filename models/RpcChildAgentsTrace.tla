@@ -1,0 +1,85 @@
+------------------------- MODULE RpcChildAgentsTrace -------------------------
+(***************************************************************************)
+(* Trace validation: TLC checks that a trace of the real rpc driver's      *)
+(* child-agent count (drivers/rpc/nexus_rpc: serve, Turn.run, Turn.idle,   *)
+(* Turn.release, Turn.child_agents, Turn.reaped, Turn.say_busy, and the    *)
+(* backends' trackers CodexAgents, GrokAgents, MuseAgents and              *)
+(* AntigravityAgents behind codex, acp and muse) is a behaviour of         *)
+(* RpcChildAgents.tla. The trace is written by                             *)
+(* drivers/rpc/child_agents_walk.py as RpcChildAgentsTraceData.tla beside   *)
+(* this module; each seed walks one harness (seed mod 4: Codex, Grok, Muse, *)
+(* Antigravity), and TraceKeeps says whether that harness keeps its host.  *)
+(* Each record names the step and the state after it; TraceMatches        *)
+(* requires the spec's to equal the code's, and a step the spec cannot     *)
+(* take is a deadlock. The model's invariants are checked on the trace.    *)
+(*                                                                         *)
+(* The seam, where the walk plays a part and the code does not run:        *)
+(* - the harness: a fake app server per harness in the walk's process,     *)
+(*   speaking each one's protocol as recorded (fixtures/*-subagent-*.json): *)
+(*   its handshake, the agents' starts and ends as the harness reports      *)
+(*   them, in each of the forms the tracker reads, the parent's turn        *)
+(*   completing, failing, and closing. `running` is the walk's truth of    *)
+(*   which agents have work; an end never reported is the walk dropping    *)
+(*   one without a word. `hq` is the walk's own ledger of the agent        *)
+(*   notifications written and not yet taken by a tracker: each one is     *)
+(*   tagged, and the tracker's call on it is the read;                     *)
+(* - the server and the person: the walk sends, stops (a stop of the open  *)
+(*   turn fails it; with none open it releases a kept host), passes the    *)
+(*   idle grace on the event loop's clock, reads the driver's lines one at  *)
+(*   a time (count, busy and done; a wake is RpcWake's, and left out), and *)
+(*   restarts the driver; `dq` and the server's state are the walk's;      *)
+(* - the crash: the driver's stdin closing (serve's end, as when the       *)
+(*   server ends it), which abandons its turn and host writing nothing.    *)
+(* The driver's own state (open, host, known, reported, busy) is read off  *)
+(* the real Turn and tracker.                                              *)
+(***************************************************************************)
+EXTENDS Naturals, Sequences, TLC, RpcChildAgentsTraceData
+
+VARIABLES turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up, i
+
+M == INSTANCE RpcChildAgents WITH Agents <- TraceAgents, MaxTurn <- TraceMaxTurn, MaxWork <- TraceMaxWork,
+                                  Keeps <- TraceKeeps
+
+ASSUME Len(Trace) >= 1
+
+Step(r) ==
+    CASE r.op = "send"          -> M!Send
+      [] r.op = "start"         -> M!Start(r.a)
+      [] r.op = "finish-told"   -> M!Finish(r.a, TRUE)
+      [] r.op = "finish-untold" -> M!Finish(r.a, FALSE)
+      [] r.op = "complete"      -> M!ParentDone
+      [] r.op = "read"          -> M!ReadWith(TRUE, TRUE, FALSE)
+      [] r.op = "end"           -> M!ReadWith(TRUE, TRUE, r.keep)
+      [] r.op = "fail"          -> M!FailWith(TRUE)
+      [] r.op = "release"       -> M!Release
+      [] r.op = "serve"         -> M!Serve
+      [] r.op = "crash"         -> M!Crash
+      [] r.op = "restart"       -> M!Restart
+      [] OTHER                  -> FALSE
+
+\* The code's state after record i - 1 (none before the first).
+TraceMatches ==
+    i > 1 => LET r == Trace[i - 1] IN
+             /\ up = r.up /\ open = r.open /\ host = r.host /\ running = r.running /\ known = r.known
+             /\ reported = r.reported /\ busy = r.busy /\ hq = r.hq /\ dq = r.dq /\ sOpen = r.sOpen
+             /\ sCount = r.sCount /\ sBusy = r.sBusy
+
+traceVars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up, i>>
+
+TraceInit == M!Init /\ i = 1
+
+TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
+
+\* the end of the trace: stutter, so that a trace read to its end is no deadlock
+Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
+
+TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
+
+\* The model's spec (without its fairness, which a finite trace cannot meet) and its invariants, checked on the trace.
+RpcChildAgentsSpec == M!SafeSpec
+TypeOK == M!TypeOK
+DrainSafe == M!DrainSafe
+NeverUnder == M!NeverUnder
+ShownCovers == M!ShownCovers
+ZeroWhenIdle == M!ZeroWhenIdle
+=============================================================================

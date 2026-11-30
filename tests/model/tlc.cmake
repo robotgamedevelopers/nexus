@@ -49,10 +49,11 @@
 #               agents-walk.js), run under NODE; it is run first and writes ClaudeChildAgentsTraceData.tla into WORK,
 #               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear, no-busy, no-shells
 #   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
-#   PYWALK      optional, in place of WALK: a walk of the rpc driver (drivers/rpc/wake_walk.py, or turn_walk.py), run
-#               under PYTHON (3.11 or newer) from its own directory; it writes DATA.tla (RpcWakeTraceData unless given)
-#               into WORK, with SEED, STEPS and FAULTY (wake_walk.py: running-only, reap, no-busy; turn_walk.py:
-#               ends-unanswered, interrupt-kills, tool-survives)
+#   PYWALK      optional, in place of WALK: a walk of the rpc driver (drivers/rpc/wake_walk.py, turn_walk.py or
+#               child_agents_walk.py), run under PYTHON (3.11 or newer) from its own directory; it writes DATA.tla
+#               (RpcWakeTraceData unless given) into WORK, with SEED, STEPS and FAULTY (wake_walk.py: running-only,
+#               reap, no-busy; turn_walk.py: ends-unanswered, interrupt-kills, tool-survives; child_agents_walk.py:
+#               zero-on-success, blind)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
 #               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
 #               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
