@@ -464,6 +464,13 @@ int main(int argc, char** argv) {
             lateBroken = {};
             swaps = {1, 2};
             unreadable = {2};
+        } else if (seed == 5) {
+            // Seed 5: builds 1 and 2 take a swap, and 2 crashes once serving: a child swapped to 2 is taken as the
+            // build watched, and its crash counted against 2 (Supervision.tla SwapAdopted).
+            tested = {1, 2};
+            startupBroken = {};
+            lateBroken = {2};
+            swaps = {1, 2};
         }
 
         // Place 3 real builds in `<work>/builds`.

@@ -61,6 +61,7 @@ Properties:
 | `SupervisorSettles` | temporal | supervision always settles: serving a healthy tested build, `stopped`, or `halted` |
 | `NeverDrainsCurrent` | action | a supervisor never drains a child that serves `current`, as a swapped child does though it is not the build the supervisor spawned |
 | `SettledHealthy` | temporal | when `Initial` is healthy and no `UserStop` occurs, handover to a `LateBroken` build rolls back after post-start crashes and settles serving `Initial` |
+| `SwapAdopted` | temporal | a supervisor watching a child swapped in place to `current` comes to track that build, so a crash of it is counted against it |
 
 ## Instances
 
@@ -92,6 +93,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `SSwapDrainsCurrent` | the supervisor judges its child stale by the build it spawned, not the build the child reports: after a swap it drains the child serving `current` | `NeverDrainsCurrent` | 44 |
 | `SSpawnWaitsSpawned` | the start waits for its child to serve the build it spawned: a swap that comes before the wait looks leaves it waiting, deaf to a stop, and at its limit it kills the swapped child and its work | `SupNeverCutsWork` | 89 |
 | `SHaltStopsServing` | a supervisor that cannot read or verify `current` (a build newer than it reads, or damaged) halts while its child serves: its exit ends the child swapped to that build, and its work | `SupNeverCutsWork` | 116 |
+| `SSwapNotAdopted` | a child swapped in place to `current` is watched as the build the supervisor spawned: it never tracks the build served, and a crash of it is counted against the other build | `SwapAdopted` | 113 |
 
 ## The code bound to the model
 

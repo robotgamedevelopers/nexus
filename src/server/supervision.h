@@ -98,6 +98,8 @@ enum class Fault {
     SpinOnFormatRefusal,
     StopOverHandover,   // the code before 2026-11-29: supervise/stopped holds over an unfinished handover, and a
                         // server ended 0 by a handover's `stop` is reaped as an intentional stop
+    SwapNotAdopted,     // the code before 2026-11-30: a child swapped in place to `current` is watched as the build it
+                        // was spawned as, and a crash of it is counted against that build
 };
 
 enum class ChildState { Down, Serving, Exited };

@@ -835,7 +835,7 @@ endif()
 add_executable(supervision_test supervision_test.cpp)
 target_link_libraries(supervision_test PRIVATE nexus_supervision)
 target_compile_options(supervision_test PRIVATE ${warnings})
-foreach(group state units lifecycle handover_stop rollback dual_fail crash unreadable)
+foreach(group state units lifecycle handover_stop rollback dual_fail crash unreadable swap_adopted)
     add_test(NAME supervision_unit_${group} COMMAND supervision_test ${group})
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -922,8 +922,10 @@ if(NOT WIN32)
                          invariant PROPERTY SupNeverCutsWork)
     supervision_tlc_test(tlc_supervision_witness_halt_stops_serving witnesses/SHaltStopsServing.cfg Supervision invariant
                          PROPERTY SupNeverCutsWork)
+    supervision_tlc_test(tlc_supervision_witness_swap_not_adopted witnesses/SSwapNotAdopted.cfg Supervision temporal
+                         PROPERTY SwapAdopted)
 
-    foreach(seed 1 2 3 4)
+    foreach(seed 1 2 3 4 5)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
                              PROPERTY TraceUnfinished WALK ${seed} 350)
     endforeach()

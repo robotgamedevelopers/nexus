@@ -85,7 +85,7 @@ ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
                 "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills",
-                "spawn_waits_spawned", "halt_stops_serving"}
+                "spawn_waits_spawned", "halt_stops_serving", "swap_not_adopted"}
 ASSUME Swaps \subseteq Builds
 ASSUME Unreadable \subseteq Builds
 
@@ -321,6 +321,14 @@ SupWatch(s) ==
        \* goes back to Check, which waits for the handover lock, then looks at `current` and the child again.
        \/ /\ hlock = HandoverHolder
           /\ child.state = "serving" /\ child.b \in Swaps
+          /\ pc' = [pc EXCEPT ![s] = "check"]
+          /\ UNCHANGED <<child, cut, work>>
+       \* A swap made the child serve `cur` in place, a build this supervisor did not start: Check takes it as the build
+       \* it watches (its crash count, the handover's pick), so a crash of it is counted against it. "swap_not_adopted"
+       \* (the code before 2026-11-30) watches it as the build it spawned, and counts its crash against that build.
+       \/ /\ hlock = None
+          /\ child.state = "serving" /\ child.b = cur /\ child.b # sbuild[s]
+          /\ Bug # "swap_not_adopted"
           /\ pc' = [pc EXCEPT ![s] = "check"]
           /\ UNCHANGED <<child, cut, work>>
     /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory,
@@ -670,5 +678,13 @@ NeverDrainsCurrent ==
 \* its deadline is withdrawn, the child serving on (the studio, 2026-11-30: a supervisor's drain of a swapped server
 \* ended in a SIGKILL of it and every turn in it).
 SupNeverCutsWork == ~cut
+
+\* A child swapped in place to `current` is taken by its supervisor as the build it watches: from a free handover lock,
+\* the supervisor watching it comes to track the build it serves (so a crash of it is counted against that build, and
+\* rollback shuns the build that crashed), unless it stops watching it first.
+SwapAdopted ==
+    \A s \in SupActors :
+        (pc[s] = "watch" /\ hlock = None /\ child.state = "serving" /\ child.b = cur /\ sbuild[s] # child.b)
+            ~> (sbuild[s] = child.b \/ pc[s] # "watch" \/ hlock # None \/ child.state # "serving" \/ child.b # cur)
 
 =============================================================================
