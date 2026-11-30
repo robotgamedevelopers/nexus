@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from nexus_rpc.account_runtime import process_env
-from nexus_rpc.codex_account import PROFILE, chat_command, grant_stamp, login_command, staged_login
+from nexus_rpc.codex_account import PROFILE, chat_command, grant_stamp, login_command, staged_login, user_temp_dir
 from nexus_rpc.driver import Rpc
 
 BINARY = shutil.which("codex")
@@ -24,7 +24,10 @@ BINARY = shutil.which("codex")
 
 class Accounts(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        # On macOS the tree is in the login's own temporary directory, whatever TMPDIR says: tempfile's default is /tmp
+        # when TMPDIR is unset (an ssh session, a service), and Codex's sandbox always writes /tmp, so a path there is
+        # never outside every writable directory as test_real_sandbox needs.
+        temp = tempfile.TemporaryDirectory(dir=user_temp_dir())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.operator = self.root / "operator"
