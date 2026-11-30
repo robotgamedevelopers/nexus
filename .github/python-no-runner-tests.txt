@@ -1,0 +1,17 @@
+# The Python tests no CI machine can run today: each needs a vendor's AI harness program on a real Mac (agy for
+# Antigravity, grok, and Muse through NEXUS_TEST_MUSE_BINARY), and no CI machine has those installed. That is
+# deliberate (2026-11-30): these programs are not to be installed on the fleet's CI Macs. No job runs these
+# tests, and every job leaves them out (.github/python-tests.py reads this file with the others); they come back to
+# .github/python-vendor-tests.txt when a CI machine carries the programs. A row naming a test that does not exist
+# fails every run.
+#
+# <start directory> <unittest id>
+drivers/rpc test_antigravity_account.AntigravityAccounts.test_real_vendor_uses_private_file_and_preserves_permission_denies
+drivers/rpc test_antigravity_account.AntigravityAccounts.test_real_vendor_login_in_clean_home
+drivers/rpc test_grok_account.NativeGrok.test_new_and_resumed_dialogues_have_no_local_tools
+drivers/rpc test_grok_account.NativeGrok.test_native_sandbox_denies_other_accounts
+drivers/rpc test_grok_account.NativeGrok.test_native_device_flow
+drivers/rpc test_muse_account.NativeMuseTests.test_real_login_and_cold_subscription_without_model_turn
+drivers/rpc test_muse_account.NativeMuseTests.test_approved_login_survives_mint_outage_and_missing_receipt
+drivers/rpc test_muse_account.NativeMuseTests.test_unsubscribed_replacement_keeps_original_grant
+drivers/rpc test_muse_account.NativeMuseTests.test_empty_toolset_replaces_old_session_toolset_on_resume

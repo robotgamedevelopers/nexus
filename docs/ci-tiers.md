@@ -61,7 +61,8 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
   - `agents-soak`: the agents soak (label `soak`, tests/link/agents_soak.cpp), 45 minutes of five AIs on the real server
     checked against the state cursor's rules, and its reversed witness, on Linux.
 - The nightly also runs configurations a pull request does not build: the Release build with LTO, the sanitizers, WSL2, the token walls, and the Tailscale shim's functional tests and Windows build.
-- `python-native`: the Python tests that need a vendor's CLI on a real Mac (`.github/python-vendor-tests.txt`), on the fleet Mac; the ones that need a Mac and no CLI (`.github/python-mac-tests.txt`) run on every pull request in `python-macos`. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
+- `python-native`: the Python tests that need a vendor's CLI on a real Mac (`.github/python-vendor-tests.txt`), on the fleet Mac; the ones that need agy, grok or Muse run in no job, as no CI machine carries those harnesses (`.github/python-no-runner-tests.txt`); the ones that need a Mac and no CLI (`.github/python-mac-tests.txt`) run on every pull request in `python-macos`. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
+- By hand, the nightly runs every job, or only the ones its `only` input names: `gh workflow run nightly.yml --ref main -f only=python-native` proves a fix to one job without starting the rest.
 
 Every ctest call goes through `.github/ctest.sh` (`ctest.ps1` on Windows). It fails a skipped or disabled test and a selection of no tests.
 

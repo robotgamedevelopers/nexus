@@ -4,7 +4,8 @@
     python .github/python-tests.py --tier pr|native --start <dir> [--list <file>]...
 
 The lists name the tests that are not the pr tier's: by default .github/python-mac-tests.txt (a real Mac, every pull
-request) and .github/python-vendor-tests.txt (a vendor's CLI, the nightly). --tier native runs the tests the lists
+request), .github/python-vendor-tests.txt (a vendor's CLI, the nightly) and .github/python-no-runner-tests.txt
+(a harness no CI machine carries: no job runs them). --tier native runs the tests the lists
 given name; --tier pr every other test of the start directory, so a test lives in exactly one tier.
 
 The same rules as .github/ctest.sh: a skipped test fails the run, and so does an empty run, an expected failure, an
@@ -49,7 +50,8 @@ def main():
     start = os.path.normpath(args.start)
 
     here = os.path.dirname(os.path.abspath(__file__))
-    lists = args.list or [os.path.join(here, "python-mac-tests.txt"), os.path.join(here, "python-vendor-tests.txt")]
+    lists = args.list or [os.path.join(here, name) for name in
+                         ("python-mac-tests.txt", "python-vendor-tests.txt", "python-no-runner-tests.txt")]
     native = set()
     for path in lists:
         native |= read_list(path, start)
