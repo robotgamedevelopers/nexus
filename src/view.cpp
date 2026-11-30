@@ -2349,6 +2349,18 @@ struct Builder {
         float indent = 0;       // from the block's left edge to its text: the bar and the gap
     };
 
+    // A quote's wrapped lines are closer than the body's: the node's line height becomes the font's size times
+    // ui_style quote_line_pitch (Glenn, 2026-11-30: "Less vertical spacing between quote text"), the prompt's, the
+    // person's bubble's and the AI's alike. Call on the block of the quote's text and on its spans.
+    void quoteLinePitch(PrLayoutNode node) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        if (!font.font) return;
+        font.lineHeight = prLayoutLineHeightPx(prTextFontStyle(font.font).size * look.ui.quote_line_pitch);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
     // The quoted text's face: the regular weight, never the person's bold. Apart from quoteLook so that a round with no
     // quote does not read the quote style (a policy that has not loaded yet would be cached as the default).
     static PrKitTextRole quoteRole() { return PrKitTextRole_Body; }
@@ -2869,6 +2881,7 @@ struct Builder {
                 list = kPrLayoutNodeNone;
             }
             const auto text = prKitText(kit, row, {}, body);
+            if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             for (const auto& run : paragraph.runs) {
                 std::string_view content = run.text;
@@ -2894,6 +2907,7 @@ struct Builder {
                     colors.color = quoteLook().text;
                     record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
                     prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                    quoteLinePitch(span);
                 }
                 if (run.inlineCode && !quoted) {
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
@@ -4289,6 +4303,7 @@ struct Builder {
                         prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &frame));
                     }
                     boldFace(box, look.prompt.bold && !quoteText);
+                    if (quoteText) quoteLinePitch(box);
                     offset += size;
                 });
             } else if (look.prompt.bold) {

@@ -169,6 +169,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `letter_spacing` | `0` |
 | `list_column_em` | `0.7` |
 | `code_line_height` | `1.3` |
+| `quote_line_pitch` | `1.2` |
 | `prompt_border_width` | `1` |
 | `insertion_caret_width` | `2.5` |
 | `insertion_caret_min_width` | `2` |
