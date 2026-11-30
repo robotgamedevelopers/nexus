@@ -278,9 +278,11 @@ foreach(seed 1 2 3 4)
     tlc_test(tlc_secrets_trace_tables_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
              FORMAT 4)
 endforeach()
+# And in the state format the server writes now (src/sync/formats.h kStateFormat, 7; the only one beside 3 and 4 that
+# secrets_walk takes). These were format 5's until the state format moved on and the walk refused 5.
 foreach(seed 1 2 3 4)
-    tlc_test(tlc_secrets_trace_format5_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
-             FORMAT 5)
+    tlc_test(tlc_secrets_trace_state_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
+             FORMAT 7)
 endforeach()
 tlc_test(tlc_secrets_trace_tables_faulty_echo_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY CodeNoSecretInLog
          SECWALK SEED 1 STEPS 2000 FAULTY echo FORMAT 4)
