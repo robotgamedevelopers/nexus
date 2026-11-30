@@ -107,7 +107,7 @@ ASSUME Swaps \subseteq Builds
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
-                "swap_drops", "swap_resends", "swap_as_person", "swap_to_older"}
+                "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -410,6 +410,9 @@ HandoverStopMark ==
 \* it execs the target in place with its drivers (SrvSwap), and nothing it runs ends. Any other is drained (or, for
 \* LegacyBuild, stopped): asked to drain (a new request starts a new deadline). Then wait in "drain_wait". A swap
 \* already asked (by a command that died) is waited for as it is.
+\* A swap asked of a server already draining (a supervisor's drain) sets the drain aside (draining FALSE), as the
+\* server does (server.cpp, `swap <hash>`; Drain::setAside). Until 2026-11-30 the code kept draining, and a usage refresh
+\* a draining server never finishes kept its swap point away (the studio: a rollback's swap back that never came).
 DrainStep(a) ==
     /\ pc[a] = "drain"
     /\ IF srv.b = 0
@@ -422,7 +425,7 @@ DrainStep(a) ==
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
             /\ UNCHANGED srv
        ELSE IF Swappable(srv, rtgt[a])
-       THEN /\ srv' = [srv EXCEPT !.to = rtgt[a], !.draining = FALSE, !.late = FALSE]
+       THEN /\ srv' = [srv EXCEPT !.to = rtgt[a], !.draining = (Bug = "swap_keeps_drain" /\ srv.draining), !.late = FALSE]
             /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
        ELSE IF srv.b = LegacyBuild \/ Bug = "stop_cuts"
        THEN /\ srv' = DownSrv
@@ -666,7 +669,7 @@ SrvSwap ==
     /\ srv.b # 0 /\ srv.to # 0
     /\ LET t == srv.to
            kept == Bug # "swap_drops"
-       IN \/ /\ t \notin Broken /\ t \in Swaps
+       IN \/ /\ t \notin Broken /\ t \in Swaps /\ ~srv.draining
              /\ srv' = [b |-> t, draining |-> FALSE, late |-> FALSE, to |-> 0,
                         turn |-> srv.turn /\ kept, agents |-> srv.agents /\ kept,
                         sent |-> IF ~kept THEN 0
@@ -872,6 +875,11 @@ NeverCutsWork ==
 \* t-takeover-no-interrupt: "the driver outlives the old server and the new one reattaches it".
 SwapKeepsWork ==
     [][(srv.b # 0 /\ srv'.b # 0 /\ srv'.b # srv.b) => (srv'.turn = srv.turn /\ srv'.agents = srv.agents)]_vars
+
+\* A swap is never asked of a draining server: asking it sets the drain aside (server.cpp `swap <hash>`, Drain::setAside).
+\* A draining server skips the work a swap point waits on (a usage refresh it never finishes), so a swap asked while it
+\* drains never comes: on the studio, 2026-11-30, a rollback's swap back waited until the supervisor killed the server.
+SwapNotDraining == srv.to # 0 => ~srv.draining
 
 \* No prompt reaches a driver twice: the open turn's prompt is written once, across any swap (a resume would write it,
 \* or a "please continue", again).

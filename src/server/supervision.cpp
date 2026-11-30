@@ -641,7 +641,10 @@ public:
         }
     }
 
+    bool drainWithdrawn() const override { return drainWithdrawn_; }
+
     Status drainToExit() override {
+        drainWithdrawn_ = false;
         const std::string buildBefore = activeBuild_;
         const int fd = connectUnix(socketPath_);
         if (fd >= 0) {
@@ -678,6 +681,21 @@ public:
                 return Status::ok();
             }
             sleep_(kPollMs);
+        }
+        // Past the drain's deadline. A child that still answers SERVING withdrew the drain because its work outlasted
+        // it: it is never killed for that (a kill ends every driver and turn it holds: Supervision.tla
+        // SupNeverCutsWork). Only a child that no longer answers (hung) is ended.
+        ServerSeen seen;
+        if (probeControlSocket(socketPath_, &seen).is_ok() && seen.serving) {
+            appendServerLog(logPath_, "the drain of the server (build " +
+                                          (seen.build.empty() ? std::string("unknown") : seen.build) +
+                                          ") passed its deadline with work still running: it serves on, nothing was "
+                                          "ended, and it hands over at a quiet point");
+            drainWithdrawn_ = true;
+            if (!seen.legacy && !seen.build.empty()) {
+                activeBuild_ = seen.build;
+            }
+            return Status::ok();
         }
         killDirectChild();
         adopted_ = false;
@@ -828,6 +846,7 @@ private:
     pid_t directPid_ = -1;
     bool adopted_ = false;
     bool adoptedSawDrain_ = false;
+    bool drainWithdrawn_ = false;   // the last drainToExit found the child serving past the deadline: not ended
     std::string activeBuild_;
     bool hasExited_ = false;
     std::string exitedBuild_;
@@ -1487,10 +1506,32 @@ struct SupervisorLoop::Run {
                         builds::Result br;
                         if (sup.placement_.active(&curNow, &prevNow, br) == builds::kExitOk && !curNow.empty() &&
                             obs.state == ChildState::Serving && obs.build != curNow) {
+                            // Looked at again, now that the lock is seen free: a handover's swap may have made the
+                            // child serve current between the look above and the lock's (a swap holds the lock until
+                            // its target serves). Only a child that still reports another build, with no handover
+                            // under way, is stale (Supervision.tla SupWatch reads the child's build in the step that
+                            // drains; NeverDrainsCurrent).
+                            ChildObs fresh;
+                            s = sup.child_.inspect(&fresh);
+                            if (!s.is_ok()) {
+                                outcome = s;
+                                next = Step::Unlock;
+                                break;
+                            }
+                            if (fresh.state != ChildState::Serving || fresh.build == curNow ||
+                                sup.handoverGate_.isLockedByOther()) {
+                                pause(sup.options_.poll_ms);
+                                continue;
+                            }
                             s = sup.child_.drainToExit();
                             if (!s.is_ok()) {
                                 outcome = s;
                                 next = Step::Unlock;
+                            } else if (sup.child_.drainWithdrawn()) {
+                                // Its work outlasted the drain: it serves on, nothing ended; watched on, and drained
+                                // again at the next look while it is stale.
+                                pause(sup.options_.poll_ms);
+                                continue;
                             } else {
                                 next = Step::Reap;
                             }

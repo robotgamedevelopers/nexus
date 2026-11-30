@@ -54,6 +54,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -2292,15 +2293,19 @@ int olderServer(const std::string& binary, const std::string& dir) {
 
 
 // ---- install_swap: an install swaps the server under an AI mid-turn, and nothing it ran ends ----
+// ---- install_stale_supervisor: under a supervisor from before the swap, install never swaps, and nothing ends ----
 
 namespace {
 
 // The service manager's job, for the test: this process, whose child the server is. A swap needs no start; a start
-// asked of it is refused and counted, so the run fails if install asks for one.
+// asked of it is refused and counted, so the run fails if install asks for one. Its supervisor keeps a swapped server,
+// or (keepsSwap false) is one from before the swap.
 struct ThisProcessJob final : server::install::Manager {
     int starts = 0;
+    bool keepsSwap = true;
     std::optional<server::install::Job> find(std::string*) override {
-        return server::install::Job{"test", "this test's process", true, true, ::getpid()};
+        server::install::Job j{"test", "this test's process", true, true, ::getpid(), keepsSwap};
+        return j;
     }
     bool start(std::string* why) override {
         ++starts;
@@ -2330,6 +2335,16 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
     return hash;
 }
 
+// Whether no handover holds `<dir>/handover`'s lock (as a supervisor's HandoverGate asks before it drains).
+bool handoverFree(const std::string& dir) {
+    const int fd = ::open((dir + "/handover").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return true;
+    const bool free = ::flock(fd, LOCK_SH | LOCK_NB) == 0;
+    if (free) ::flock(fd, LOCK_UN);
+    ::close(fd);
+    return free;
+}
+
 } // namespace
 
 // Two builds of this nexus-server placed under <dir>, the first current and serving as this test's child (this process
@@ -2339,7 +2354,17 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
 // same process, never sent the prompt again, a settings line or "please continue"; the turn's text still coming after
 // the swap and its done arriving; the person's entries in the transcript only the one prompt; the service's helper
 // the same process; and the job never asked to start anything.
-int installSwap(const std::string& binary, const std::string& dir, const std::string& fake) {
+//
+// `stale` (install_stale_supervisor): the job's supervisor is from before the swap, as the studio's was on 2026-11-30
+// (build 89af07c1): it judges its child by the build it spawned, so a child it finds serving another build with no
+// handover holding the lock is stale, and it drains it; a child the drain has not ended by the drain's deadline and a
+// second more it kills, and every driver with it. This process plays that supervisor too, on a thread, with a drain of
+// 1.5 s (NEXUS_DRAIN_MS) under a turn of 4 s. Then the install never swaps: it asks a drain, the turn outlasts it, and
+// it defers (exit 6) with nothing ended: the same server process of the first build, the same driver, the turn done
+// with every word, sent once, and the supervisor never drains or kills anything. Before the fix the install swapped,
+// that supervisor drained the swapped server, the confirm refused a server serving the target ("and is draining"),
+// the rollback asked a swap back, and the supervisor killed the server with the turn at its deadline.
+int installSwap(const std::string& binary, const std::string& dir, const std::string& fake, bool stale) {
     Server stopper(binary, dir);
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
     CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
@@ -2355,15 +2380,19 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
 
-    // ada streams one long answer: 30 words, 150 ms apart.
+    // ada streams one long answer: 30 words, 150 ms apart (40, 100 ms apart, under the stale supervisor: 4 s, past its 1.5 s drain).
     const std::string sent = dir + "/sent";
+    const int wordCount = stale ? 40 : 30;
+    const std::string lastWord = "w" + std::to_string(wordCount) + " ";
     std::string words;
-    for (int i = 1; i <= 30; ++i) words += "w" + std::to_string(i) + " ";
+    for (int i = 1; i <= wordCount; ++i) words += "w" + std::to_string(i) + " ";
+    constexpr std::uint64_t kStaleDrainMs = 1500;
+    if (stale) ::setenv("NEXUS_DRAIN_MS", std::to_string(kStaleDrainMs).c_str(), 1);
     CHECK(writeFile(dir + "/ada.script",
         "option echo-input\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
-        "send\nrecord-send " + sent + "\nstream 150 \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+        "send\nrecord-send " + sent + "\nstream " + std::string(stale ? "100" : "150") + " \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir + "\n"));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
@@ -2376,6 +2405,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(pid > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
     if (failures != 0) return 1;
+    std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
 
     // The window's own link thread, as the app runs it: the swap ends its link session with the old image (a link is
     // not carried across the exec), and it reconnects to the same process by itself, as after any takeover.
@@ -2415,7 +2445,6 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     // The turn open, a few words in.
     CHECK(until([&] { return adaText().find("w3 ") != std::string::npos; }));
 
-    std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
     server::install::Processes before;
     bool known = false;
     std::string why;
@@ -2425,9 +2454,41 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     const pid_t driver = before.drivers.at(sid("ada"));
     const pid_t board = before.services.at("board");
 
+    // The supervisor from before the swap (stale), on a thread of its own while the install runs and after.
+    std::atomic<bool> watching{stale};
+    std::atomic<bool> supDrained{false};
+    std::atomic<bool> supKilled{false};
+    std::unique_ptr<server::install::Control> supControl = server::install::makeControl(dir);
+    std::thread staleSupervisor([&] {
+        std::chrono::steady_clock::time_point drainAt;
+        while (watching) {
+            if (!supDrained) {
+                server::ServerSeen look;
+                if (supControl->status(&look).is_ok() && look.serving && !look.build.empty() && look.build != hashA &&
+                    handoverFree(dir)) {
+                    (void)runCommand(Command{binary, {"drain", "--dir", dir}, "drain"}, 30);
+                    supDrained = true;
+                    drainAt = std::chrono::steady_clock::now();
+                    std::fprintf(stderr, "link_e2e: the supervisor from before the swap drained its child, serving %s\n",
+                                 look.build.c_str());
+                }
+            } else if (std::chrono::steady_clock::now() - drainAt >= std::chrono::milliseconds(kStaleDrainMs + 1000)) {
+                if (::kill(pid, 0) == 0) {
+                    ::kill(pid, SIGKILL);
+                    supKilled = true;
+                    std::fprintf(stderr, "link_e2e: the supervisor from before the swap killed its child at the drain's "
+                                         "deadline\n");
+                }
+                watching = false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
+
     // The install, on a thread, while the window's link runs on.
     ::setenv("HOME", (dir + "/home").c_str(), 1);
     ThisProcessJob job;
+    job.keepsSwap = !stale;
     server::install::Result result;
     std::atomic<bool> installed{false};
     int rc = -1;
@@ -2446,6 +2507,43 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     installer.join();
     for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
     for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
+    if (stale) {
+        // Not swapped: drained, the turn outlasted the drain, deferred; the same process serves the first build.
+        CHECK(rc == server::install::kExitDeferred);
+        CHECK(job.starts == 0);
+        bool saidNotSwapped = false;
+        for (const std::string& line : result.out) saidNotSwapped = saidNotSwapped || line.find("not swapped: ") == 0;
+        CHECK(saidNotSwapped);
+        server::ServerSeen seen;
+        CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashA && seen.pid == pid);
+        server::install::Processes after;
+        CHECK(control->processes(&after, &known, &why));
+        CHECK(after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == driver);
+        // The turn goes on to its done, every word, while the supervisor watches past its drain's deadline.
+        CHECK(until([&] {
+            const sync::SessionView* v = adaView();
+            return v != nullptr && adaText().find(lastWord) != std::string::npos && v->activity == sync::Activity::Idle;
+        }));
+        watching = false;
+        staleSupervisor.join();
+        CHECK(!supDrained && !supKilled);
+        CHECK(::kill(pid, 0) == 0 && ::kill(driver, 0) == 0 && ::kill(board, 0) == 0);
+        CHECK(adaText() == words);
+        const std::string sentText = readFile(sent);
+        CHECK(count(sentText, "send ") == 1 && count(sentText, "\ngo\n") == 1);
+        std::vector<std::string> persons;
+        if (const sync::SessionView* v = adaView()) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::Person) persons.push_back(e->text);
+        }
+        CHECK(persons == std::vector<std::string>{"go"});
+        const std::string log = readFile(dir + "/server.log");
+        CHECK(log.find("swapped from") == std::string::npos && log.find("turn cut short") == std::string::npos);
+        std::printf("install_stale_supervisor: %s\n", failures == 0 ? "ok" : "FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+    watching = false;
+    staleSupervisor.join();
     CHECK(rc == server::install::kExitOk);
     CHECK(job.starts == 0);
     bool saidSwapped = false;
@@ -2471,7 +2569,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(atSwap.find("w30 ") == std::string::npos);
     CHECK(until([&] {
         const sync::SessionView* v = adaView();
-        return v != nullptr && adaText().find("w30 ") != std::string::npos && v->activity == sync::Activity::Idle;
+        return v != nullptr && adaText().find(lastWord) != std::string::npos && v->activity == sync::Activity::Idle;
     }));
     std::printf("ada's turn at its done: %zu bytes shown, after %llu reconnects\n", adaText().size(),
         static_cast<unsigned long long>(s.reconnects));
@@ -2547,13 +2645,16 @@ int main(int argc, char** argv) {
         return takeover(argv[1], argv[2]);
     }
     if (argc == 5 && std::strcmp(argv[3], "install_swap") == 0) {
-        return installSwap(argv[1], argv[2], argv[4]);
+        return installSwap(argv[1], argv[2], argv[4], false);
+    }
+    if (argc == 5 && std::strcmp(argv[3], "install_stale_supervisor") == 0) {
+        return installSwap(argv[1], argv[2], argv[4], true);
     }
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "signin <fake claude> [leaky] | private-signin <python> <fixture> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
-                         "       install_swap <nexus-fake-driver>\n"
+                         "       install_swap <nexus-fake-driver> | install_stale_supervisor <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;
 }

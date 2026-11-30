@@ -1,13 +1,19 @@
 // The install's trace walk (models/InstallTrace.tla): the real install engine (src/server/install.h Engine::run)
 // driven over a world of the walk's own, and each step's state written for TLC to check against Install.tla.
 //
-//   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm]
+//   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm |
+//                                          --faulty-swap-stale | --faulty-rollback-stop]
 //
-// The seed picks the world's start (1 to 14 go through every one: the server under the job, outside it under a
-// supervisor of its own, outside it alone, or none; work running or not; a target that passes the confirm or not) and
-// the walk's choices (work starting and ending between the engine's steps, and whether a handover the engine lets
-// swap does, or drains). The handover is the walk's: it swaps where the engine allows a swap, else drains at a quiet
-// point (and calls back the engine's start, as the real handover's wrapped port does) or defers while work runs.
+// The seed picks the world's start (1 to 56 go through every one: the server under the job, outside it under a
+// supervisor of its own, outside it alone, or none; work running or not; a target that passes the confirm or not; the
+// job's supervisor from before the swap or not; the build before taking a swap or not; 1 to 14 are the worlds before
+// those two, a current supervisor and a build before that swaps) and the walk's choices (work starting and ending
+// between the engine's steps, whether a handover the engine lets swap does, or drains, and whether a swap back reaches
+// its swap point). The handover is the walk's: it swaps where the engine allows a swap and the running build takes
+// one, else drains at a quiet point (and calls back the engine's start, as the real handover's wrapped port does) or
+// defers while work runs. A swap under a supervisor from before the swap is drained by it (draining). In a rollback
+// it swaps back, or the swap back is given up (the target serves on); a rollback the engine hands over with no swap
+// stops the server, its work with it, as the studio's supervisor did on 2026-11-30.
 // <steps> bounds the records. Writes InstallTraceData.tla: one record per step, the state after it. Each --faulty-*
 // runs the engine with that reversed fault (install.h Fault), and TLC must reject its trace.
 
@@ -37,6 +43,9 @@ struct World {
     std::string where = "manager";
     std::string build = "old";
     bool sup = false;
+    bool stale = false;      // the job's supervisor is from before the swap
+    bool oldSwaps = true;    // the build before takes a swap
+    bool draining = false;
     bool work = false;
     bool repair = false;
     bool healthy = true;
@@ -51,7 +60,8 @@ std::string boolean(bool b) { return b ? "TRUE" : "FALSE"; }
 
 std::string record(const World& w) {
     return "[pc |-> \"" + w.pc + "\", where |-> \"" + w.where + "\", build |-> \"" + w.build + "\", sup |-> " +
-           boolean(w.sup) + ", work |-> " + boolean(w.work) + ", repair |-> " + boolean(w.repair) + ", healthy |-> " +
+           boolean(w.sup) + ", stale |-> " + boolean(w.stale) + ", oldSwaps |-> " + boolean(w.oldSwaps) +
+           ", draining |-> " + boolean(w.draining) + ", work |-> " + boolean(w.work) + ", repair |-> " + boolean(w.repair) + ", healthy |-> " +
            boolean(w.healthy) + ", forked |-> " + boolean(w.forked) + ", cut |-> " + boolean(w.cut) +
            ", result |-> \"" + w.result + "\"]";
 }
@@ -62,9 +72,11 @@ class FakeManager final : public install::Manager {
 public:
     explicit FakeManager(World& w) : w_(w) {}
     std::optional<install::Job> find(std::string*) override {
-        return install::Job{"launchd", "gui/501/walk", true, true, kJob};
+        install::Job j{"launchd", "gui/501/walk", true, true, kJob, !w_.stale};
+        return j;
     }
     bool start(std::string*) override {
+        w_.stale = false;   // the job's supervisor is now of the current build
         if (w_.where == "none") {
             w_.where = "manager";
             w_.serverPid += 100;
@@ -87,15 +99,23 @@ public:
         return pid == kSup && w_.sup ? 1 : 0;
     }
     bool alive(pid_t pid) override {
-        return (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
+        return (pid == kJob && w_.stale) || (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
     }
     std::vector<std::string> args(pid_t pid) override {
         if (pid == kSup && w_.sup) {
             return {"/walk/builds/x/bin/nexus-server", "supervise", "--dir", "/walk"};
         }
+        if (pid == kJob && w_.stale) {
+            return {"/home/.local/bin/nexus-server", "supervise", "--launchd", "--dir", "/walk"};
+        }
         return {};
     }
     bool signal(pid_t pid, int) override {
+        if (pid == kJob && w_.stale) {
+            // The job's supervisor from before the swap, ended once its server has gone.
+            w_.stale = false;
+            return true;
+        }
         if (pid != kSup || !w_.sup) {
             return false;
         }
@@ -123,6 +143,7 @@ public:
             out->serving = true;
             out->build = w_.build == "new" ? kNew : kOld;
             out->pid = w_.serverPid;
+            out->draining = w_.draining;
         }
         return store::Status::ok();
     }
@@ -150,11 +171,13 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--faulty-swap-outside") == 0) fault = install::Fault::SwapOutside;
         else if (std::strcmp(argv[i], "--faulty-early-stop") == 0) fault = install::Fault::EarlyStop;
         else if (std::strcmp(argv[i], "--faulty-no-confirm") == 0) fault = install::Fault::NoConfirm;
+        else if (std::strcmp(argv[i], "--faulty-swap-stale") == 0) fault = install::Fault::SwapStale;
+        else if (std::strcmp(argv[i], "--faulty-rollback-stop") == 0) fault = install::Fault::RollbackStop;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
-                             "| --faulty-no-confirm]\n");
+                             "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop]\n");
         return 2;
     }
     const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
@@ -162,16 +185,20 @@ int main(int argc, char** argv) {
     std::mt19937 rng(seed);
     auto coin = [&](unsigned in) { return rng() % in == 0; };
 
-    // The start: the seed's place among the fourteen.
+    // The start: the seed's place among the fifty-six (the first fourteen with a current supervisor and a build before
+    // that swaps, as before those two were in the world).
     World w;
     {
-        struct Start { const char* where; bool sup; bool work; bool healthy; };
+        struct Start { const char* where; bool sup; bool work; bool healthy; bool stale; bool oldSwaps; };
         std::vector<Start> starts;
-        for (const auto& [where, sup] : std::vector<std::pair<const char*, bool>>{
-                 {"manager", false}, {"outside", true}, {"outside", false}, {"none", false}}) {
-            for (bool work : {false, true}) {
-                if (work && std::strcmp(where, "none") == 0) continue;
-                for (bool healthy : {true, false}) starts.push_back({where, sup, work, healthy});
+        for (const auto& [stale, oldSwaps] : std::vector<std::pair<bool, bool>>{
+                 {false, true}, {true, true}, {false, false}, {true, false}}) {
+            for (const auto& [where, sup] : std::vector<std::pair<const char*, bool>>{
+                     {"manager", false}, {"outside", true}, {"outside", false}, {"none", false}}) {
+                for (bool work : {false, true}) {
+                    if (work && std::strcmp(where, "none") == 0) continue;
+                    for (bool healthy : {true, false}) starts.push_back({where, sup, work, healthy, stale, oldSwaps});
+                }
             }
         }
         const Start& s = starts[(seed + starts.size() - 1) % starts.size()];
@@ -180,6 +207,8 @@ int main(int argc, char** argv) {
         w.sup = s.sup;
         w.work = s.work;
         w.healthy = s.healthy;
+        w.stale = s.stale;
+        w.oldSwaps = s.oldSwaps;
     }
 
     std::vector<std::string> trace{record(w)};
@@ -206,9 +235,28 @@ int main(int argc, char** argv) {
         const std::string to = hash == kNew ? "new" : "old";
         w.pending = to;
         if (w.where != "none") {
-            // Asked to swap and taking it (the rollback always does: it swaps back where it can), else a drain.
-            if (allowSwap && (quiet || !coin(4))) {
+            if (quiet) {
+                // The rollback. Asked to swap back: it does, or no swap point comes before its deadline and the swap is
+                // given up (the target serves on). Handed over with no swap: the server is stopped, its work with it.
+                if (allowSwap) {
+                    if (coin(3)) return handover::kExitDeferred;
+                    w.build = to;
+                    w.draining = false;
+                    return handover::kExitOk;
+                }
+                w.cut = w.cut || w.work;
+                w.work = false;
+                w.where = "none";
+                w.build = "none";
+                w.draining = false;
+                std::string why;
+                return engine->startThroughManager(&why) ? handover::kExitOk : handover::kExitFailed;
+            }
+            // Asked to swap, of a build that takes one, and taking it; else a drain. A supervisor from before the swap
+            // drains the server it now finds serving a build it did not spawn.
+            if (allowSwap && w.oldSwaps && !coin(4)) {
                 w.build = to;
+                w.draining = w.stale;
                 return handover::kExitOk;
             }
             if (w.work) {
@@ -224,18 +272,26 @@ int main(int argc, char** argv) {
     options.now_ms = [] { return std::uint64_t{0}; };
     options.sleep_ms = [](std::uint64_t) {};
     options.fault = fault;
+    options.build_states = [&](const std::string& hash, const char*, std::uint32_t) {
+        return hash != kOld || w.oldSwaps;
+    };
     options.hook = [&](const std::string& e) {
         if (e == "rolled-back") {
             quiet = false;
             w.pc = "done";
             w.result = "rolledback";
+        } else if (e == "failed" && w.pc == "rollback") {
+            // Not rolled back: the target serves on, nothing stopped (or a swap back given up).
+            quiet = false;
+            w.pc = "done";
+            w.result = "failed";
         } else if (quiet) {
             return;
         } else if (e == "inspected") {
             w.pc = "handover";
             w.repair = engine->before().outside;
         } else if (e == "drained") {
-            w.pc = w.sup ? "stopsup" : "start";
+            w.pc = (w.sup || w.stale) ? "stopsup" : "start";
         } else if (e == "sup-ended") {
             w.pc = "start";
         } else if (e == "started" || e == "handed") {
@@ -277,6 +333,8 @@ int main(int argc, char** argv) {
         << (fault == install::Fault::SwapOutside ? ", faulty-swap-outside"
             : fault == install::Fault::EarlyStop  ? ", faulty-early-stop"
             : fault == install::Fault::NoConfirm  ? ", faulty-no-confirm"
+            : fault == install::Fault::SwapStale  ? ", faulty-swap-stale"
+            : fault == install::Fault::RollbackStop ? ", faulty-rollback-stop"
                                                   : "")
         << ".\n";
     out << "Trace == <<\n";

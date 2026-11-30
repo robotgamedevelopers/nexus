@@ -420,7 +420,7 @@ private:
     Paths paths_;
     std::unique_ptr<ServiceProcesses> services_;
     std::string serviceProblem_;
-    void refreshSubscriptionUsage(Millis now);
+    void refreshSubscriptionUsage(Millis now, bool startNew);
     std::map<std::pair<std::string, std::string>, Millis> nextUsage_;
     std::future<CommandResult> pendingUsage_;
     std::pair<std::string, std::string> usageSlot_;
@@ -1140,6 +1140,12 @@ void Server::control(int fd) {
         swapTarget_ = hash;
         swapBinary_ = binary;
         swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
+        // A drain asked before (by a supervisor, or a handover before this one) is set aside: the swap replaces it, and
+        // a swap given up at its deadline drains again (drain_.renew below).
+        if (drain_.draining()) {
+            std::fprintf(stderr, "nexus-server: the drain asked before is set aside for the swap\n");
+            drain_.setAside();
+        }
         std::fprintf(stderr, "nexus-server: swap to build %s asked: at the next swap point this server execs it in "
             "place, and every driver and service goes on\n", hash.c_str());
         writeAll(fd, "OK\n");
@@ -1577,12 +1583,12 @@ void Server::checkLogins() {
 }
 
 // A subscription lookup runs outside the serving loop, once per signed-in subscription slot per five minutes.
-void Server::refreshSubscriptionUsage(Millis now) {
+void Server::refreshSubscriptionUsage(Millis now, bool startNew) {
     const auto* registry = hub_->accounts();
-    if (!registry) return;
     if (pendingUsage_.valid()) {
         if (pendingUsage_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         const auto result = pendingUsage_.get();
+        if (!registry) return;
         const auto* slot = registry->account(usageSlot_.first);
         if (slot && slot->provider == usageProvider_ && slot->email == usageSlot_.second &&
             hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
@@ -1595,6 +1601,7 @@ void Server::refreshSubscriptionUsage(Millis now) {
             }
         }
     }
+    if (!registry || !startNew) return;
     std::erase_if(nextUsage_, [&](const auto& item) {
         const auto* slot = registry->account(item.first.first);
         return !slot || slot->email != item.first.second || !hub_->signedIn().contains(slot->name);
@@ -1678,7 +1685,9 @@ PassOrder::Outcome Server::wait(std::string* why) {
         }
     }
     const auto now = nowMs();
-    if (!drain_.draining() && !stopping_) refreshSubscriptionUsage(now);
+    // A refresh running is always finished, so it never stands between the server and its swap point
+    // (SwapPoint::usageRunning); a new one starts only while the server is neither stopping, draining nor swapping.
+    refreshSubscriptionUsage(now, !drain_.draining() && !stopping_ && swapTarget_.empty());
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now);

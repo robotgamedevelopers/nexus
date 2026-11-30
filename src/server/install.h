@@ -10,15 +10,19 @@
 //   inspect   the running server (`status`, `processes`): its process, its drivers and services, and whether it runs
 //             under that job (its process is the job's, or the job's child) or outside it (`repair`)
 //   handover  `handover <target>` with two of its ports wrapped: a swap is asked only when the server runs under the
-//             job (a swap keeps the process, and a process outside the job would stay outside); and a start never
-//             forks a server: an outside supervisor is first ended (the server is down by then: it drained at a quiet
-//             point), then the job is started (`launchctl kickstart` without -k, `systemctl --user start`), and its
+//             job (a swap keeps the process, and a process outside the job would stay outside) and the job's
+//             supervisor keeps a swapped server (its build states supervise-swap: an older one drains the swapped
+//             server as stale, and kills it with its work at the drain's deadline); and a start never forks a server:
+//             an outside supervisor, or the job's own from before the swap, is first ended (the server is down by
+//             then: it drained at a quiet point), then the job is started (`launchctl kickstart` without -k, `systemctl --user start`), and its
 //             supervisor finishes the handover (Handover.tla Await)
 //   confirm   SERVING on the target, not draining; its process under the job; its session the login session
 //             (`processes` says `session login`); after a swap, the same process and every driver and service that
 //             was up before under the same process
-//   rollback  a confirm that fails hands over back to the build that served before, through the same ports, and
-//             exits 5 with why
+//   rollback  a confirm that fails swaps back to the build that served before, and exits 5 with why. Only a swap: a
+//             server that serves and cannot be swapped back (outside the job, under a supervisor from before the swap,
+//             or the build before takes no swap) is left serving the target, nothing stopped, and install exits 1
+//             saying so. Only when no server serves at all does the job start the build before.
 //
 // install never starts a server itself: the server is always the service manager's child, or the same process after
 // a swap. So it is safe from ssh or an AI's room, whose sessions cannot read the login keychain.
@@ -79,6 +83,9 @@ struct Job {
     bool loaded = false;     // known to the manager (a plist loaded in gui/<uid>, a unit file loaded)
     bool supervises = false; // its program is `nexus-server supervise` (it finishes a handover's start)
     pid_t pid = 0;           // its process while it runs, else 0
+    // Whether its supervisor keeps a swapped server (its build states supervise-swap: server/swap_format.h), when the
+    // manager knows; unset, the engine reads it off the build of the job's process (Os::exe).
+    std::optional<bool> keepsSwap;
 };
 
 // `systemctl --user show <unit> -p LoadState -p MainPID -p ExecStart` read into `out`: loaded, its process, and whether
@@ -102,6 +109,11 @@ public:
     virtual bool alive(pid_t pid) = 0;
     virtual std::vector<std::string> args(pid_t pid) = 0;      // its command line, empty when it cannot be read
     virtual bool signal(pid_t pid, int sig) = 0;
+    // The path of its executable (the file it runs, links resolved), empty when it cannot be read.
+    virtual std::string exe(pid_t pid) {
+        (void)pid;
+        return std::string();
+    }
 };
 
 // The running server, through its control socket.
@@ -125,6 +137,8 @@ enum class Fault {
     SwapOutside,   // a swap asked of a server that runs outside the manager (it stays outside)
     EarlyStop,     // the outside supervisor ended before its server drained (its SIGTERM stops the server and the work)
     NoConfirm,     // the handover's word taken as the install's: no confirm
+    SwapStale,     // a swap asked under a supervisor from before the swap (it drains the swapped server as stale)
+    RollbackStop,  // a rollback that cannot swap hands over anyway (a drain and a start, or the supervisor's kill)
 };
 
 struct Options {
@@ -137,6 +151,9 @@ struct Options {
     // The session the confirm wants the server in: "login" (its keychain readable). The functional test, run from ssh
     // or a CI job where no login session exists, names its own session (the server is its child).
     std::string session = "login";
+    // Whether the placed build `hash` states `format <name>` at `version` or later; unset, its formats file under the
+    // server directory is read. The unit tests and the walk answer it from their worlds.
+    std::function<bool(const std::string& hash, const char* name, std::uint32_t version)> build_states;
     Fault fault = Fault::None;
 };
 
@@ -155,6 +172,8 @@ struct Before {
     Processes processes;
     bool outside = false;        // it runs outside the manager's job (install repairs that)
     pid_t outsideSupervisor = 0; // its parent, when that is a `nexus-server supervise` for this directory
+    pid_t staleSupervisor = 0;   // the job's supervisor, when its build does not keep a swapped server
+    std::string staleWhy;        // why it does not
 };
 
 class Engine {
@@ -168,8 +187,17 @@ public:
     // The start a handover asks for (its wrapped ServerPort::stepStart): ends an outside supervisor, whose server has
     // drained by now, then starts the manager's job. Never forks. False with why.
     bool startThroughManager(std::string* why);
-    // Whether the handover may ask a swap (its wrapped PlacementPort::takesSwap): not of a server outside the manager.
-    bool swapAllowed() const { return !before_.outside || options_.fault == Fault::SwapOutside; }
+    // Whether the handover may ask a swap (its wrapped PlacementPort::takesSwap): not of a server outside the manager,
+    // and not under a supervisor from before the swap.
+    bool swapAllowed() const {
+        return (!before_.outside || options_.fault == Fault::SwapOutside) &&
+               (before_.staleSupervisor == 0 || options_.fault == Fault::SwapStale);
+    }
+    // Whether the job's supervisor keeps a swapped server (Job::keepsSwap, else its process's build states
+    // supervise-swap). False with why.
+    bool supervisorKeepsSwap(const Job& job, std::string* why);
+    // Whether the placed build `hash` states `format <name>` at `version` or later.
+    bool buildStates(const std::string& hash, const char* name, std::uint32_t version);
     // Whether the server `pid` runs under the manager's job `job`.
     bool underJob(pid_t pid, const Job& job);
     const Before& before() const { return before_; }
@@ -177,7 +205,7 @@ public:
 private:
     void emit(const char* event);
     bool inspect(const Job& job, Result& r);
-    bool endOutsideSupervisor(std::string* why);
+    bool endSupervisor(pid_t* sup, const char* what, std::string* why);
     bool confirm(const std::string& target, const Job& job, std::vector<std::string>* problems);
     std::uint64_t now() const;
     void pause(std::uint64_t ms) const;

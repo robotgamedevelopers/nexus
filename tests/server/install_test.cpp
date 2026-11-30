@@ -105,6 +105,13 @@ struct World {
     bool loaded = true;
     bool supervises = true;
     int starts = 0;
+    // The job's supervisor keeps a swapped server (its build states supervise-swap); one from before the swap is
+    // ended only after its server drained, and the job's start brings one of the current build.
+    bool keepsSwap = true;
+    bool jobSupAlive = true;
+    std::vector<int> jobSupSignals;
+    bool jobSupEndedWhileServing = false;
+    bool oldTakesSwap = true;   // the build before states server-swap
     // The server.
     bool serving = true;
     std::string build = kOld;
@@ -134,11 +141,14 @@ struct FakeManager final : Manager {
     explicit FakeManager(World& world) : w(world) {}
     std::optional<Job> find(std::string*) override {
         if (!w.hasJob) return std::nullopt;
-        return Job{"launchd", "gui/501/com.robotgamedevelopers.nexus-server", w.loaded, w.supervises, kJobPid};
+        Job j{"launchd", "gui/501/com.robotgamedevelopers.nexus-server", w.loaded, w.supervises, kJobPid, w.keepsSwap};
+        return j;
     }
     bool start(std::string*) override {
         ++w.starts;
         w.events.push_back("job-start");
+        w.keepsSwap = true;   // the job's supervisor now runs the current build
+        w.jobSupAlive = true;
         return true;
     }
 };
@@ -153,6 +163,7 @@ struct FakeOs final : Os {
     }
     bool alive(pid_t pid) override {
         if (pid == kSupPid) return w.sup;
+        if (pid == kJobPid) return w.jobSupAlive;
         if (pid == w.pid) return w.serving;
         for (const auto& [id, p] : w.drivers) {
             if (p == pid) return w.serving;
@@ -164,9 +175,17 @@ struct FakeOs final : Os {
     }
     std::vector<std::string> args(pid_t pid) override {
         if (pid == kSupPid && w.sup) return {"/h/.nexus/server/builds/x/bin/nexus-server", "supervise", "--dir", "/srv"};
+        if (pid == kJobPid && w.jobSupAlive) return {"/h/.local/bin/nexus-server", "supervise", "--launchd", "--dir", "/srv"};
         return {};
     }
     bool signal(pid_t pid, int sig) override {
+        if (pid == kJobPid && w.jobSupAlive) {
+            w.jobSupSignals.push_back(sig);
+            w.events.push_back("job-sup-term");
+            if (w.serving) w.jobSupEndedWhileServing = true;
+            w.jobSupAlive = false;
+            return true;
+        }
         if (pid != kSupPid || !w.sup) return false;
         w.supSignals.push_back(sig);
         w.events.push_back(sig == SIGTERM ? "sup-term" : "sup-kill");
@@ -213,6 +232,9 @@ struct Rig {
         o.now_ms = [t]() mutable { return t += 100; };
         o.sleep_ms = [](std::uint64_t) {};
         o.hook = [this](const std::string& e) { w.events.push_back(e); };
+        o.build_states = [this](const std::string& hash, const char*, std::uint32_t) {
+            return hash != kOld || w.oldTakesSwap;
+        };
         engine = std::make_unique<Engine>("/srv", "/h", manager, os, control,
             [this](const std::string& hash, bool allowSwap, std::vector<std::string>* out, std::vector<std::string>*) {
                 w.handovers.emplace_back(hash, allowSwap);
@@ -352,6 +374,46 @@ void testEngine() {
         Result r;
         CHECK(g.run(r) == kExitRolledBack);
         CHECK(has(r.err, "does not answer `processes`"));
+    }
+    // The job's supervisor is from before the swap (the studio, 2026-11-30: it drained the swapped server as stale, the
+    // confirm refused a server serving the target, and the rollback ended every turn): no swap. The server drains at a
+    // quiet point, then that supervisor is ended, never while its server serves, and the job starts the target under a
+    // supervisor of the current build.
+    {
+        Rig g;
+        g.w.keepsSwap = false;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && !g.w.handovers[0].second);
+        CHECK(g.w.jobSupSignals == std::vector<int>{SIGTERM});
+        CHECK(!g.w.jobSupEndedWhileServing);
+        CHECK(g.w.starts == 1 && g.w.build == kNew);
+        CHECK(has(r.out, "not swapped: gui/501/com.robotgamedevelopers.nexus-server's supervisor"));
+        CHECK(has(r.out, "handed over at a quiet point"));
+    }
+    // The same with work running: deferred, nothing cut, nothing signalled or started.
+    {
+        Rig g;
+        g.w.keepsSwap = false;
+        g.w.work = true;
+        Result r;
+        CHECK(g.run(r) == kExitDeferred);
+        CHECK(g.w.handovers.size() == 1 && !g.w.handovers[0].second);
+        CHECK(g.w.jobSupSignals.empty() && g.w.starts == 0 && g.w.serving && g.w.build == kOld);
+    }
+    // A confirm that fails where the build before takes no swap: no rollback at all. The target serves on with its
+    // work, nothing stopped or started, and install says so (exit 1).
+    {
+        Rig g;
+        g.w.newSession = "background";
+        g.w.oldTakesSwap = false;
+        g.w.work = true;
+        Result r;
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(g.w.handovers.size() == 1);
+        CHECK(g.w.serving && g.w.build == kNew && g.w.starts == 0 && g.w.drivers.size() == 1);
+        CHECK(has(r.err, "not rolled back: the server (process 100) serves " + kNew));
+        CHECK(has(r.err, "a rollback never stops work"));
     }
     // The rollback fails: exit 1, said.
     {

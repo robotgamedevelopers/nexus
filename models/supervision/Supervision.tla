@@ -40,6 +40,13 @@
 (*     its child go on serving, and judges a stale child by the build the *)
 (*     child reports, never by the build it spawned, so it never drains a *)
 (*     swapped child serving `current` (NeverDrainsCurrent).               *)
+(*   - Work (an open turn, a background agent) in a serving child is never *)
+(*     cut by the supervisor: a stale child is drained only at a quiet     *)
+(*     point. A drain that outlasts its deadline is withdrawn by the       *)
+(*     server, and the supervisor watches on, never killing a child that   *)
+(*     still serves (SupNeverCutsWork; witness drain_kills, the code       *)
+(*     before 2026-11-30, whose SIGKILL at the drain's deadline ended a    *)
+(*     swapped studio server and every turn in it).                        *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -72,7 +79,7 @@ ASSUME Initial \in Tested
 ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
-                "in_memory_sup_state", "serve_untested", "watch_by_spawned"}
+                "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills"}
 ASSUME Swaps \subseteq Builds
 
 DownChild == [b |-> 0, state |-> "down", code |-> 0]
@@ -94,13 +101,17 @@ VARIABLES
     stopped,     \* TRUE after an intentional `stop` until a new start/handover
     halted,      \* TRUE when supervision halted after exhausting rollback and restart bounds
     rbHistory,   \* ghost: builds rolled back from since the last explicit handover to them
-    races, supDeaths, handovers, stops
+    races, supDeaths, handovers, stops,
+    work,        \* the serving child holds work (an open turn or a background agent)
+    cut,         \* ghost: the supervisor ended a child while it held work
+    works        \* how many times work started (bounded: one)
 
 vars == <<pc, sbuild, scrashes, sshunned, supLock, hlock, hTarget, explicitPick,
-          cur, prev, disk, child, stopped, halted, rbHistory, races, supDeaths, handovers, stops>>
+          cur, prev, disk, child, stopped, halted, rbHistory, races, supDeaths, handovers, stops, work, cut, works>>
 
 SupLocals == <<sbuild, scrashes, sshunned>>
-Counts == <<races, supDeaths, handovers, stops>>
+\* The counters, and the work the child holds (only ChildWorkStart, ChildWorkEnd and SupWatch change those three).
+Counts == <<races, supDeaths, handovers, stops, work, cut, works>>
 
 Init ==
     /\ pc = [s \in SupActors |-> "idle"]
@@ -122,6 +133,9 @@ Init ==
     /\ supDeaths = 0
     /\ handovers = 0
     /\ stops = 0
+    /\ work = FALSE
+    /\ cut = FALSE
+    /\ works = 0
 
 ResetSup(s) ==
     /\ sbuild' = [sbuild EXCEPT ![s] = 0]
@@ -152,7 +166,7 @@ RaceSupStart(s) ==
     /\ pc' = [pc EXCEPT ![s] = "lock"]
     /\ ResetSup(s)
     /\ races' = races + 1
-    /\ UNCHANGED <<supLock, hlock, hTarget, explicitPick, cur, prev, disk, child, stopped, halted, rbHistory, supDeaths, handovers, stops>>
+    /\ UNCHANGED <<supLock, hlock, hTarget, explicitPick, cur, prev, disk, child, stopped, halted, rbHistory, supDeaths, handovers, stops, work, cut, works>>
 
 SupLockTry(s) ==
     /\ pc[s] = "lock"
@@ -261,15 +275,21 @@ SupWatch(s) ==
     /\ pc[s] = "watch"
     /\ \/ /\ child.state = "exited"
           /\ pc' = [pc EXCEPT ![s] = "reap"]
-          /\ UNCHANGED child
+          /\ UNCHANGED <<child, cut, work>>
        \/ /\ hlock = None
           /\ child.state = "serving"
           \* Stale by the build the child reports on `status` (obs.build); `watch_by_spawned` judges by the build this
           \* supervisor spawned, which a swap changed in place.
-          /\ IF Bug = "watch_by_spawned" THEN sbuild[s] # cur ELSE child.b # cur
+          /\ IF Bug \in {"watch_by_spawned", "drain_kills"} THEN sbuild[s] # cur ELSE child.b # cur
+          \* The drain ends the child only at a quiet point: with work open it is withdrawn at its deadline and the
+          \* child serves on (no step). `drain_kills` kills a child that still serves at the deadline, its work with it.
+          /\ (~work \/ Bug = "drain_kills")
           /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitDrain]
           /\ pc' = [pc EXCEPT ![s] = "reap"]
-    /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
+          /\ cut' = (cut \/ work)
+          /\ work' = FALSE
+    /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory,
+                   races, supDeaths, handovers, stops, works>>
 
 \* Reap exited child and decide: stop (0), drain-restart (75), rollback, backoff-restart, or halt.
 SupReap(s) ==
@@ -388,7 +408,7 @@ SupDie(s) ==
     /\ child' = IF supLock = s THEN DownChild ELSE child
     /\ supDeaths' = supDeaths + 1
     /\ ResetSup(s)
-    /\ UNCHANGED <<hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, races, handovers, stops>>
+    /\ UNCHANGED <<hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, races, handovers, stops, work, cut, works>>
 
 \* Healthy serving build passes stability window: resets `crashes` to 0 while keeping `shunned`.
 ChildStable(s) ==
@@ -407,6 +427,18 @@ ChildLateCrash ==
     /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitCrash]
     /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory, Counts>>
 
+\* Work opens in the serving child (once), and ends.
+ChildWorkStart ==
+    /\ child.state = "serving" /\ ~work /\ works < 1
+    /\ work' = TRUE /\ works' = works + 1
+    /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, child, stopped, halted,
+                   rbHistory, races, supDeaths, handovers, stops, cut>>
+
+ChildWorkEnd ==
+    /\ work /\ work' = FALSE
+    /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, child, stopped, halted,
+                   rbHistory, races, supDeaths, handovers, stops, cut, works>>
+
 \* Intentional `nexus-server stop` on `server.sock`: records `stopped` on disk before the server exits 0 so even if the
 \* supervisor dies before reaping the child, a restarted supervisor honors the stop!
 UserStop ==
@@ -416,7 +448,7 @@ UserStop ==
     /\ child' = [b |-> child.b, state |-> "exited", code |-> ExitStop]
     /\ disk' = [disk EXCEPT !.stopped = TRUE]
     /\ stops' = stops + 1
-    /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, stopped, halted, rbHistory, races, supDeaths, handovers>>
+    /\ UNCHANGED <<pc, SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, stopped, halted, rbHistory, races, supDeaths, handovers, work, cut, works>>
 
 \* External `nexus-server handover <t>`: acquires `hlock`, drains running child (ExitDrain = 75), switches `(cur, prev)`
 \* (or leaves `cur` unchanged if `t \in StartupBroken`, matching Layer 3 Handover), and releases `hlock`.
@@ -434,7 +466,7 @@ HandoverBegin(t) ==
     /\ IF child.state = "serving" /\ child.b # t
        THEN child' = [b |-> child.b, state |-> "exited", code |-> ExitDrain]
        ELSE UNCHANGED child
-    /\ UNCHANGED <<pc, SupLocals, supLock, explicitPick, cur, prev, rbHistory, races, supDeaths, stops>>
+    /\ UNCHANGED <<pc, SupLocals, supLock, explicitPick, cur, prev, rbHistory, races, supDeaths, stops, work, cut, works>>
 
 HandoverFinish ==
     /\ hlock = HandoverHolder
@@ -472,7 +504,7 @@ HandoverSwap(t) ==
     /\ child' = IF t \in StartupBroken
                 THEN [b |-> t, state |-> "exited", code |-> ExitCrash]
                 ELSE [b |-> t, state |-> "serving", code |-> 0]
-    /\ UNCHANGED <<pc, SupLocals, supLock, explicitPick, cur, prev, rbHistory, races, supDeaths, stops>>
+    /\ UNCHANGED <<pc, SupLocals, supLock, explicitPick, cur, prev, rbHistory, races, supDeaths, stops, work, cut, works>>
 
 SupStep(s) ==
     \/ SupLockTry(s) \/ SupLockGiveUp(s) \/ SupLoad(s) \/ SupCheck(s)
@@ -492,6 +524,7 @@ Next ==
     \/ AnyEnsureSup
     \/ \E s \in SupActors : RaceSupStart(s) \/ SupStep(s) \/ SupDie(s)
     \/ ChildLateCrash
+    \/ ChildWorkStart \/ ChildWorkEnd
     \/ UserStop
     \/ \E t \in Builds : HandoverBegin(t) \/ HandoverSwap(t)
     \/ HandoverFinish
@@ -505,6 +538,7 @@ Live ==
     /\ (\A s \in SupActors : WF_vars(SupStep(s)))
     /\ WF_vars(HandoverFinish)
     /\ WF_vars(ChildLateCrash)
+    /\ WF_vars(ChildWorkEnd)
 
 \* Spec variant where at least one handover occurs, to prove post-start failure rollback end-to-end.
 AnyHandover == \E t \in (Builds \ {Initial}) : HandoverBegin(t)
@@ -588,5 +622,10 @@ SettledHealthy ==
 NeverDrainsCurrent ==
     [][\A s \in SupActors :
          (pc[s] = "watch" /\ pc'[s] = "reap" /\ child.state = "serving" /\ child'.code = ExitDrain) => child.b # cur]_vars
+
+\* The supervisor never ends a child while it holds work: a drain ends it only at a quiet point, and one that outlasts
+\* its deadline is withdrawn, the child serving on (the studio, 2026-11-30: a supervisor's drain of a swapped server
+\* ended in a SIGKILL of it and every turn in it).
+SupNeverCutsWork == ~cut
 
 =============================================================================

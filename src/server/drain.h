@@ -59,6 +59,11 @@ public:
         draining_ = true;
         deadline_ms_ = now_ms + limit_ms_;
     }
+    // Not draining any more, whatever asked it: a swap accepted sets a drain aside, as Handover.tla's DrainStep does
+    // (its Swappable branch: draining FALSE). A server swapping is not draining: it goes on serving everything a
+    // draining server stops (the usage refresh, the bus listeners, the health check), so nothing it holds open keeps
+    // its swap point away (the studio, 2026-11-30: a supervisor's drain, then a rollback's swap that never came).
+    void setAside() { draining_ = false; }
     std::uint64_t limit() const { return limit_ms_; }
     // This pass's verdict (drainVerdict) for `busy` at `now_ms`; a withdrawal ends the draining.
     DrainVerdict step(bool busy, std::uint64_t now_ms);

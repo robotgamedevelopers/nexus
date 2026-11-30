@@ -1727,6 +1727,8 @@ std::string thisBuildFormats() {
         // The swap record this build writes and adopts (docs/builds.md, "The swap"): a handover swaps only to a build
         // that states it (server/swap.h takesSwap).
         {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
+        // Its supervisor keeps a swapped server (server/swap_format.h): install swaps only under such a supervisor.
+        {kSuperviseSwapFormatName, kSuperviseSwapVersion, kSuperviseSwapVersion},
     };
     return formatsText(f);
 }

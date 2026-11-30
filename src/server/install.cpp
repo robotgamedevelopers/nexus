@@ -7,6 +7,7 @@
 #include "server/builds.h"
 #include "server/launch_agent.h"
 #include "server/supervision.h"
+#include "server/swap_format.h"
 
 #include <cerrno>
 #include <chrono>
@@ -20,6 +21,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <climits>
+#include <cstdlib>
 #include <thread>
 #include <unistd.h>
 
@@ -213,8 +216,64 @@ bool Engine::underJob(pid_t pid, const Job& job) {
     return pid > 0 && job.pid > 0 && (pid == job.pid || os_.parent(pid) == job.pid);
 }
 
+bool Engine::buildStates(const std::string& hash, const char* name, std::uint32_t version) {
+    if (options_.build_states) {
+        return options_.build_states(hash, name, version);
+    }
+    std::ifstream in(serverDir_ + "/builds/" + hash + "/formats");
+    if (!in) {
+        return false;
+    }
+    std::ostringstream text;
+    text << in.rdbuf();
+    builds::Formats formats;
+    std::string why;
+    if (!builds::readFormats(text.str(), &formats, &why)) {
+        return false;
+    }
+    const builds::Format* f = builds::findFormat(formats, name);
+    return f != nullptr && f->writes >= version;
+}
+
+bool Engine::supervisorKeepsSwap(const Job& job, std::string* why) {
+    if (job.keepsSwap) {
+        if (!*job.keepsSwap) {
+            *why = "the service manager says it does not";
+        }
+        return *job.keepsSwap;
+    }
+    if (job.pid <= 0) {
+        *why = job.name + " is not running";
+        return false;
+    }
+    // The build of the file the job's process runs: <server dir>/builds/<hash>/..., however it was started (a link to
+    // current, the PATH link). A supervisor run from anywhere else is not one install can vouch for.
+    const std::string exe = os_.exe(job.pid);
+    char resolved[PATH_MAX];
+    const std::string buildsDir = serverDir_ + "/builds";
+    const std::string root = ::realpath(buildsDir.c_str(), resolved) != nullptr ? std::string(resolved) : buildsDir;
+    const std::string prefix = root + "/";
+    if (exe.rfind(prefix, 0) != 0) {
+        *why = "its process (" + std::to_string(job.pid) + ") runs " + (exe.empty() ? std::string("a file it cannot read") : exe) +
+               ", not a placed build";
+        return false;
+    }
+    const std::string hash = exe.substr(prefix.size(), exe.find('/', prefix.size()) - prefix.size());
+    if (!buildStates(hash, kSuperviseSwapFormatName, kSuperviseSwapVersion)) {
+        *why = "its process (" + std::to_string(job.pid) + ") runs build " + hash + ", from before the swap (its formats "
+               "state no " + kSuperviseSwapFormatName + "): it would drain a swapped server as stale, and end it with its "
+               "work at the drain's deadline";
+        return false;
+    }
+    return true;
+}
+
 bool Engine::inspect(const Job& job, Result& r) {
     before_ = Before{};
+    if (std::string why; !supervisorKeepsSwap(job, &why) && job.pid > 0) {
+        before_.staleSupervisor = job.pid;
+        before_.staleWhy = why;
+    }
     ServerSeen seen;
     const Status s = control_.status(&seen);
     if (!s.is_ok()) {
@@ -257,22 +316,21 @@ bool Engine::inspect(const Job& job, Result& r) {
     return true;
 }
 
-bool Engine::endOutsideSupervisor(std::string* why) {
-    const pid_t sup = before_.outsideSupervisor;
+bool Engine::endSupervisor(pid_t* who, const char* what, std::string* why) {
+    const pid_t sup = *who;
     if (sup <= 0 || !os_.alive(sup)) {
-        before_.outsideSupervisor = 0;
+        *who = 0;
         return true;
     }
     // The same process still (not a pid used again): a supervisor of this directory.
     launch::Agent a{"", os_.args(sup)};
     if (!launch::runsServerFor(a, serverDir_, home_) || !launch::supervises(a)) {
-        before_.outsideSupervisor = 0;
+        *who = 0;
         return true;
     }
     for (int sig : {SIGTERM, SIGKILL}) {
         if (!os_.signal(sup, sig) && os_.alive(sup)) {
-            *why = "cannot end the supervisor running outside the service manager (process " + std::to_string(sup) +
-                   "): " + std::strerror(errno);
+            *why = std::string("cannot end ") + what + " (process " + std::to_string(sup) + "): " + std::strerror(errno);
             return false;
         }
         const std::uint64_t began = now();
@@ -281,20 +339,23 @@ bool Engine::endOutsideSupervisor(std::string* why) {
             pause(kPollMs);
         }
         if (!os_.alive(sup)) {
-            before_.outsideSupervisor = 0;
+            *who = 0;
             return true;
         }
     }
-    *why = "the supervisor running outside the service manager (process " + std::to_string(sup) +
-           ") did not end on SIGTERM or SIGKILL";
+    *why = std::string(what) + " (process " + std::to_string(sup) + ") did not end on SIGTERM or SIGKILL";
     return false;
 }
 
 bool Engine::startThroughManager(std::string* why) {
     // The server has gone (drained at a quiet point, or none ran): its work ended with nothing open.
     emit("drained");
-    if (before_.outsideSupervisor > 0) {
-        if (!endOutsideSupervisor(why)) {
+    // A supervisor that would take the server back up outside the job, or the job's own from before the swap, is ended
+    // now that its server has gone, so nothing it ran ends: the job starts a supervisor of the current build, which
+    // finishes the handover (and keeps a swapped server at the next install).
+    if (before_.outsideSupervisor > 0 || before_.staleSupervisor > 0) {
+        if (!endSupervisor(&before_.outsideSupervisor, "the supervisor running outside the service manager", why) ||
+            !endSupervisor(&before_.staleSupervisor, "the service manager's supervisor from before the swap", why)) {
             return false;
         }
         emit("sup-ended");
@@ -398,9 +459,14 @@ int Engine::run(const std::string& hash, Result& r) {
                              : std::string()) +
                         ": it drains at a quiet point and " + job->name + " starts the target");
     }
+    if (before_.staleSupervisor > 0 && !before_.outside && before_.serving) {
+        r.out.push_back("not swapped: " + job->name + "'s supervisor " + before_.staleWhy + ". The server drains at a "
+                        "quiet point instead, and then the supervisor is ended and " + job->name + " starts the target "
+                        "under a supervisor that keeps a swap");
+    }
     if (options_.fault == Fault::EarlyStop && before_.outsideSupervisor > 0) {
         std::string ew;
-        (void)endOutsideSupervisor(&ew);
+        (void)endSupervisor(&before_.outsideSupervisor, "the supervisor running outside the service manager", &ew);
         emit("sup-ended");
     }
     std::vector<std::string> out;
@@ -464,9 +530,36 @@ int Engine::run(const std::string& hash, Result& r) {
         emit("failed");
         return r.exit;
     }
+    // Back to the build before only by a swap, the same process and its work going on (models/Install.tla
+    // RollbackSwap). A server that serves and cannot be swapped back is left serving the target: a rollback never ends
+    // work (NeverCutsWork, witness rollback-stop; the studio, 2026-11-30: a rollback that could not swap was ended by
+    // its supervisor with every turn). Only with no server serving does the job start the build before.
     ServerSeen seen;
     (void)control_.status(&seen);
-    const bool swapBack = now && seen.serving && underJob(seen.pid, *now);
+    std::string cannot;
+    if (seen.serving) {
+        std::string sw;
+        if (!now) {
+            cannot = "the service manager's job is gone";
+        } else if (!underJob(seen.pid, *now)) {
+            cannot = "it runs outside " + now->name;
+        } else if (!supervisorKeepsSwap(*now, &sw)) {
+            cannot = now->name + "'s supervisor " + sw;
+        } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordVersion)) {
+            cannot = "build " + before_.build + " takes no swap";
+        }
+    }
+    if (!cannot.empty() && options_.fault != Fault::RollbackStop) {
+        r.err.push_back("not rolled back: the server (process " + std::to_string(seen.pid) + ") serves " +
+                        (seen.build.empty() ? std::string("its build") : seen.build) + " and cannot be swapped back to " +
+                        before_.build + " (" + cannot + "), and a rollback never stops work: it serves on, nothing was "
+                        "ended. Fix what the confirm found, then install again, or roll back at a quiet point with "
+                        "`nexus-server install " + before_.build + "`");
+        r.exit = kExitFailed;
+        emit("failed");
+        return r.exit;
+    }
+    const bool swapBack = seen.serving && cannot.empty();
     std::vector<std::string> rout;
     std::vector<std::string> rerr;
     const int rc = handover_(before_.build, swapBack, &rout, &rerr);
@@ -672,6 +765,28 @@ public:
 
     bool signal(pid_t pid, int sig) override {
         return pid > 1 && ::kill(pid, sig) == 0;
+    }
+
+    std::string exe(pid_t pid) override {
+        std::string path;
+#if defined(__APPLE__)
+        char buf[PROC_PIDPATHINFO_MAXSIZE];
+        if (pid > 0 && ::proc_pidpath(pid, buf, sizeof buf) > 0) {
+            path = buf;
+        }
+#else
+        char buf[PATH_MAX];
+        const std::string link = "/proc/" + std::to_string(pid) + "/exe";
+        const ssize_t n = pid > 0 ? ::readlink(link.c_str(), buf, sizeof buf - 1) : -1;
+        if (n > 0) {
+            path.assign(buf, static_cast<std::size_t>(n));
+        }
+#endif
+        char resolved[PATH_MAX];
+        if (!path.empty() && ::realpath(path.c_str(), resolved) != nullptr) {
+            path = resolved;
+        }
+        return path;
     }
 
 private:

@@ -747,6 +747,8 @@ if(NOT WIN32)
                       PROPERTY NothingAsPerson)
     handover_tlc_test(tlc_handover_witness_swap_to_older witnesses/HSwapToOlder.cfg Handover invariant
                       PROPERTY NoOrphanDriver)
+    handover_tlc_test(tlc_handover_witness_swap_keeps_drain witnesses/HSwapKeepsDrain.cfg Handover invariant
+                      PROPERTY SwapNotDraining)
     handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
                       PROPERTY StartServes)
 
@@ -881,6 +883,8 @@ if(NOT WIN32)
                          PROPERTY SupervisorSettles)
     supervision_tlc_test(tlc_supervision_witness_swap_drains_current witnesses/SSwapDrainsCurrent.cfg Supervision action
                          PROPERTY NeverDrainsCurrent)
+    supervision_tlc_test(tlc_supervision_witness_drain_kills witnesses/SDrainKills.cfg Supervision invariant
+                         PROPERTY SupNeverCutsWork)
 
     foreach(seed 1 2 3)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
@@ -1161,9 +1165,11 @@ endforeach()
 #          after, the job started; a drain deferred by work; refusals; a confirm failed and rolled back), and the
 #          command line's refusals. No real time, files, processes, sockets or network.
 #   model  TLC: Install.tla, a reversed witness for each of a forked start, an outside supervisor ended before its
-#          server drained, a swap of a server outside the job and an install taken as done without the confirm; and
-#          install_walk's traces of the real engine checked against InstallTrace.tla on every start of the world
-#          (seeds 1 to 14), with three faulty engines' walks rejected.
+#          server drained, a swap of a server outside the job, an install taken as done without the confirm, a swap
+#          under a supervisor from before the swap (the confirm refuses a server serving the target) and a rollback
+#          that cannot swap handed over anyway (it cuts work); and install_walk's traces of the real engine checked
+#          against InstallTrace.tla on every start of the world (seeds 1 to 56), with five faulty engines' walks
+#          rejected.
 add_executable(install_test install_test.cpp)
 target_link_libraries(install_test PRIVATE nexus_install)
 target_compile_options(install_test PRIVATE ${warnings})
@@ -1177,20 +1183,22 @@ target_link_libraries(install_walk PRIVATE nexus_install)
 target_compile_options(install_walk PRIVATE ${warnings})
 add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
-foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed)
+foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
+        SwapStale:HealthyInstalls RollbackStop:NeverCutsWork)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
     string(TOLOWER "${fault}" lower)
     tlc_test(tlc_install_witness_${lower} Install witnesses/WInstall${fault}.cfg invariant PROPERTY ${property})
 endforeach()
-foreach(seed RANGE 1 14)
+foreach(seed RANGE 1 56)
     tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
              SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
 endforeach()
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
-# fails the confirm.
-foreach(faulty swap-outside:5 early-stop:5 no-confirm:2)
+# fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
+# with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42).
+foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
