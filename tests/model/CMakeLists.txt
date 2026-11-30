@@ -835,6 +835,8 @@ tlc_test(tlc_tailscale_witness_no_relogin Tailscale witnesses/WTsNoRelogin.cfg l
 tlc_test(tlc_tailscale_witness_poll_ignored Tailscale witnesses/WTsPollIgnored.cfg liveness NODEADLOCK)
 tlc_test(tlc_tailscale_witness_cert_ignored Tailscale witnesses/WTsCertIgnored.cfg invariant NODEADLOCK
          PROPERTY CertNeverReady)
+tlc_test(tlc_tailscale_witness_stale_applied Tailscale witnesses/WTsStaleApplied.cfg invariant NODEADLOCK
+         PROPERTY ReadyAfterMap)
 # Orders recorded from the real shim against the test control server: each must be a behaviour of the model's Next,
 # its world included (TailscaleOrders.tla: OrderNotReached violated means the model produces the whole order).
 foreach(order restart authkey cert starting)
@@ -844,6 +846,10 @@ endforeach()
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_tailscale_trace_seed_${seed} TailscaleTrace TailscaleTrace.cfg pass SEED ${seed} STEPS 1000 TSWALK)
 endforeach()
+# The stale fault shows only once a map from the login before arrives after the new login's sign-in finished (before,
+# an expired key's node drops it either way): seed 8 reaches that.
+tlc_test(tlc_tailscale_trace_faulty_stale_rejected TailscaleTrace TailscaleTrace.cfg deadlock SEED 8 STEPS 1000
+         TSWALK FAULTY stale)
 foreach(fault ready url close table down)
     tlc_test(tlc_tailscale_trace_faulty_${fault}_rejected TailscaleTrace TailscaleTrace.cfg deadlock SEED 1 STEPS 1000
              TSWALK FAULTY ${fault})

@@ -464,7 +464,11 @@ since this start or sign-in: tsnet's own signal, never a time. tsnet sends the s
 after it applies each map from control; a watcher that subscribes after one came sees it in its first status
 (`InitialStatus`, `Self.InNetworkMap`), which counts only before any `nts_login`. The shim builds tsnet without its
 map cache (`ts_omit_cachenetmap`), so a map tsnet holds is one control sent since this start. A map for an expired
-key is not ready; a new login or an expiry clears ready.
+key is not ready; a new login or an expiry clears ready. The shim reads tsnet's notifications and status on
+goroutines of its own, so something read before an `nts_login` (a map tsnet had just applied, a URL, a refusal) can
+reach the node after it: each observation carries the login it was read under (`lifecycle.Event.Epoch`), `nts_login`
+subscribes a new bus watcher before it asks tsnet for anything, and the node drops an observation from an earlier
+login. A node is ready after a new login only on a map tsnet applied under it.
 
 **Control down** (`control_down`, reason `control-unreachable`): set the moment the node's map poll to control closes
 (tsnet's health tracker, `GetInPollNetMap`, read every 250 ms: the poll is the node's one connection to control), in
@@ -518,9 +522,10 @@ start with an auth key or without, a control server whose certificate is trusted
 enrolled. Invariants: ready implies running and the peer map (`ReadyHasPeers`); a closed node never reports running
 (`ClosedNeverRunning`); the URL is shown only in needs-login (`URLOnlyInNeedsLogin`); one live node per state
 directory (`OneNodePerDir`); every state and reason is one of the header's (`StatesNamed`); a node whose control
-certificate is not trusted is never ready (`CertNeverReady`). Liveness: `GetsReady`, a started node never closed whose
-control certificate is trusted ends ready, and again after every expiry, outage or refusal; `CertFails`, one whose
-certificate is not trusted ends failed with reason `certificate` and stays there.
+certificate is not trusted is never ready (`CertNeverReady`); ready only on a map that came since the start or latest
+login, never on one from the login before that reached the node late (`ReadyAfterMap`). Liveness: `GetsReady`, a
+started node never closed whose control certificate is trusted ends ready, and again after every expiry, outage or
+refusal; `CertFails`, one whose certificate is not trusted ends failed with reason `certificate` and stays there.
 
 The liveness holds only under assumptions about the world outside the shim, which the spec's `Fairness` states and
 which nothing in the shim can make true: the person approves a sign-in URL that stays shown; the host calls
@@ -530,20 +535,22 @@ that never comes back leaves the node short of ready for good, and the model say
 a start, a close, an outage, an expiry or a refusal.
 
 Checked by TLC on three instances (two node slots on one directory, one outage, one expiry, one refusal):
-`MCTailscale.cfg` (interactive starts, trusted certificates: 47,169 distinct states, about 10 s), `MCTailscaleKeys.cfg`
-(starts with and without a key, no expiry: 68,635, about 16 s) and `MCTailscaleCerts.cfg` (certificates trusted or not:
-74,329, about 17 s), every invariant and both liveness properties. Seven reversed witnesses under `models/witnesses/`
-(`WTs*`) each break the code in one way and must fail: ready without peers, the URL kept after needs-login, a closed
-node still running, the table ignoring a held directory, a certificate failure ignored (each its invariant), no new
-login after expiry and the poll's state ignored (each liveness). Four orders recorded from the real shim against the
-test control server (`TailscaleOrders.tla`: a restart running straight from its own state, an auth-key start with no
-sign-in, a certificate failure first, an interactive restart by way of starting) must each be produced by the model's
+`MCTailscale.cfg` (interactive starts, trusted certificates: 98,521 distinct states), `MCTailscaleKeys.cfg` (starts
+with and without a key, no expiry: 74,115) and `MCTailscaleCerts.cfg` (certificates trusted or not: 141,033), each
+under 10 s with eight workers on the Studio, every invariant and both liveness properties. Eight reversed witnesses
+under `models/witnesses/` (`WTs*`) each break the code in one way and must fail: ready without peers, the URL kept
+after needs-login, a closed node still running, the table ignoring a held directory, a certificate failure ignored, a
+map from the login before applied after a new one (each its invariant), no new login after expiry and the
+poll's state ignored (each liveness). Four orders recorded from the real shim against the test control server
+(`TailscaleOrders.tla`: a restart running straight from its own state, an auth-key start with no sign-in, a
+certificate failure first, an interactive restart by way of starting) must each be produced by the model's
 `Next`, environment included. The trace check (`TailscaleTrace.tla`) binds the Go code to the model: a random walk
 (`src/tailscale/lifecycle/walk`) plays the model's world (control's outages, key expiries, refusals, enrolled
 directories, keys and certificates, each bounded as the model bounds them) and drives the real `lifecycle` code with
 only the events that world can produce; TLC checks every record is a step of the spec's actions, the world's
-included, on five seeds (up to 1,000 steps; a walk ends when its world is spent, 92 to 271 steps on those seeds); five
-faulty walks (ready, url, close, table, down) must be rejected. All run as `tlc_tailscale_*` in CI's model shard.
+included, on five seeds (up to 1,000 steps; a walk ends when its world is spent, a few hundred steps on those seeds);
+six faulty walks (ready, url, close, table, down, stale) must be rejected. All run as `tlc_tailscale_*` in CI's model
+shard.
 
 ### Tests against a test control server
 

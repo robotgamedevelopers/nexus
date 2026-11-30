@@ -55,6 +55,7 @@ type node struct {
 	relogged     bool // under mu: nts_login was called since the start (a map tsnet holds is then an old one)
 	wasInPoll    bool // the status watcher's own: the map poll was open at its last look
 	stopped      bool // under mu: the node is closing, and no callback starts again
+	busCancel    context.CancelFunc // under mu: ends the bus watcher of the current login (subscribe)
 }
 
 func newNode(id int) *node {
@@ -72,10 +73,33 @@ func newNode(id int) *node {
 }
 
 // apply steps the node's state (lifecycle.Step, the code the TLA+ trace check binds) and wakes whoever waits on a
-// change. It never calls into tsnet, so it may be called from inside tsnet's logger.
+// change. It never calls into tsnet, so it may be called from inside tsnet's logger. An observation of tsnet's carries
+// the login it was made under (e.Epoch, from epoch() when it was read): Step drops one from a login before the
+// node's latest.
 func (n *node) apply(e lifecycle.Event) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.step(e)
+}
+
+// applyNow applies e as an observation made now, under the node's current login: for what tsnet says synchronously
+// (its backend log), with nothing queued between it and the node.
+func (n *node) applyNow(e lifecycle.Event) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e.Epoch = n.state.Epoch
+	n.step(e)
+}
+
+// epoch is the node's current login (lifecycle.Node.Epoch): an observation read now carries it.
+func (n *node) epoch() uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.state.Epoch
+}
+
+// step is apply's work, under mu.
+func (n *node) step(e lifecycle.Event) {
 	before := n.state.Gen
 	n.state = lifecycle.Step(n.state, e)
 	if n.state.Gen != before {
@@ -166,43 +190,71 @@ func (n *node) backendLog(format string, args ...any) {
 		return
 	}
 	text := strings.TrimPrefix(fmt.Sprintf(format, args...), receivedError)
-	n.apply(lifecycle.Event{Kind: lifecycle.Logged, Text: controlText(text)})
+	n.applyNow(lifecycle.Event{Kind: lifecycle.Logged, Text: controlText(text)})
 }
 
 // pollClosed is the reason's text when the map poll to control closes.
 const pollClosed = "the map poll to control closed; the tailnet keeps working while tsnet reconnects"
 
 // watch turns what tsnet says into the node's events, until the node closes: its notifications as they come
-// (watchBus), and its status every look (watchStatus).
+// (watchBus, one subscription per login), and its status every look (watchStatus).
 func (n *node) watch() {
-	n.watchersDone.Add(2)
-	go n.watchBus()
+	n.watchersDone.Add(1)
 	go n.watchStatus()
+	n.subscribe()
 }
 
-func (n *node) watchBus() {
+// subscribe starts the bus watcher for the node's current login, ending the one before, and returns a channel closed
+// once it has subscribed to tsnet's bus (or its first try failed). A notification the old watcher still holds when
+// a login starts was sent before it, and carries the old login, so Step drops it; everything tsnet sends for the new
+// login reaches the new watcher, which subscribed before nts_login asks tsnet for anything. Nothing once the node is
+// closing.
+func (n *node) subscribe() <-chan struct{} {
+	ready := make(chan struct{})
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stopped || n.ctx.Err() != nil {
+		close(ready)
+		return ready
+	}
+	if n.busCancel != nil {
+		n.busCancel()
+	}
+	ctx, cancel := context.WithCancel(n.ctx)
+	n.busCancel = cancel
+	n.watchersDone.Add(1)
+	go n.watchBus(ctx, n.state.Epoch, ready)
+	return ready
+}
+
+func (n *node) watchBus(ctx context.Context, epoch uint64, ready chan struct{}) {
 	defer n.watchersDone.Done()
-	for n.ctx.Err() == nil {
+	var once sync.Once
+	subscribed := func() { once.Do(func() { close(ready) }) }
+	defer subscribed()
+	for ctx.Err() == nil {
 		client, err := n.server.LocalClient()
 		if err == nil {
 			var watcher interface {
 				Next() (ipn.Notify, error)
 				Close() error
 			}
-			watcher, err = client.WatchIPNBus(n.ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus)
+			watcher, err = client.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus)
+			subscribed()
 			if err == nil {
 				for {
 					note, err := watcher.Next()
 					if err != nil {
 						break
 					}
-					n.fromNotify(note)
+					n.fromNotify(note, epoch)
 				}
 				watcher.Close()
 			}
 		}
+		subscribed()
 		select {
-		case <-n.ctx.Done():
+		case <-ctx.Done():
 		case <-time.After(look):
 		}
 	}
@@ -214,19 +266,19 @@ func (n *node) watchBus() {
 // (ipnlocal.LocalBackend.SetControlClientStatus), which is when the node has its peers; that is the map event, never a
 // time. A watcher that subscribes after a map came sees it in its first notification's status (InitialStatus,
 // Self.InNetworkMap); since the shim builds tsnet without its map cache (pins.cmake), a map tsnet holds came from
-// control since this start, but after nts_login only a new one counts.
-func (n *node) fromNotify(note ipn.Notify) {
+// control since this start, but after nts_login only a new one counts. epoch is the login the note was read under.
+func (n *node) fromNotify(note ipn.Notify, epoch uint64) {
 	if note.ErrMessage != nil {
-		n.apply(lifecycle.Event{Kind: lifecycle.ErrMessage, Text: controlText(*note.ErrMessage)})
+		n.apply(lifecycle.Event{Kind: lifecycle.ErrMessage, Text: controlText(*note.ErrMessage), Epoch: epoch})
 	}
 	if note.State != nil {
-		n.apply(lifecycle.Event{Kind: lifecycle.Backend, Text: note.State.String()})
+		n.apply(lifecycle.Event{Kind: lifecycle.Backend, Text: note.State.String(), Epoch: epoch})
 	}
 	if note.BrowseToURL != nil {
-		n.apply(lifecycle.Event{Kind: lifecycle.URL, Text: *note.BrowseToURL})
+		n.apply(lifecycle.Event{Kind: lifecycle.URL, Text: *note.BrowseToURL, Epoch: epoch})
 	}
 	if note.LoginFinished != nil {
-		n.apply(lifecycle.Event{Kind: lifecycle.LoginFinished})
+		n.apply(lifecycle.Event{Kind: lifecycle.LoginFinished, Epoch: epoch})
 	}
 	if st := note.InitialStatus; st != nil && st.Self != nil && st.Self.InNetworkMap {
 		n.mu.Lock()
@@ -234,32 +286,35 @@ func (n *node) fromNotify(note ipn.Notify) {
 		n.mu.Unlock()
 		if !relogged {
 			if st.Self.KeyExpiry != nil {
-				n.selfExpiry(true, *st.Self.KeyExpiry)
+				n.selfExpiry(true, *st.Self.KeyExpiry, epoch)
 			}
-			n.apply(lifecycle.Event{Kind: lifecycle.Poll, Flag: true})
+			n.apply(lifecycle.Event{Kind: lifecycle.Poll, Flag: true, Epoch: epoch})
 		}
 	}
 	if note.SelfChange != nil {
 		expiry := note.SelfChange.KeyExpiry
-		n.selfExpiry(!expiry.IsZero(), expiry)
+		n.selfExpiry(!expiry.IsZero(), expiry, epoch)
 		// A map for an expired key brings no peers; lifecycle.Step ignores it then.
-		n.apply(lifecycle.Event{Kind: lifecycle.Poll, Flag: true})
+		n.apply(lifecycle.Event{Kind: lifecycle.Poll, Flag: true, Epoch: epoch})
 	}
 }
 
-// selfExpiry records the node's key expiry and, when it changed whether the key has expired, says so.
-func (n *node) selfExpiry(known bool, expiry time.Time) {
+// selfExpiry records the node's key expiry and, when it changed whether the key has expired, says so; read under
+// login epoch, it is dropped once a later login started.
+func (n *node) selfExpiry(known bool, expiry time.Time, epoch uint64) {
 	expired := known && expiry.Before(time.Now())
 	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state.Epoch != epoch {
+		return
+	}
 	if known {
 		n.keyExpiry = expiry.Unix()
 	} else {
 		n.keyExpiry = 0
 	}
-	same := n.state.KeyExpired == expired
-	n.mu.Unlock()
-	if !same {
-		n.apply(lifecycle.Event{Kind: lifecycle.Self, Flag: expired})
+	if n.state.KeyExpired != expired {
+		n.step(lifecycle.Event{Kind: lifecycle.Self, Flag: expired, Epoch: epoch})
 	}
 }
 
@@ -287,6 +342,8 @@ func (n *node) lookOnce() {
 	if err != nil {
 		return
 	}
+	// The login this look is made under: what it reads is about that one.
+	epoch := n.epoch()
 	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 	defer cancel()
 	status, err := client.StatusWithoutPeers(ctx)
@@ -298,31 +355,38 @@ func (n *node) lookOnce() {
 	facts := n.state
 	n.mu.Unlock()
 	if status.BackendState != "" && status.BackendState != facts.Backend {
-		n.apply(lifecycle.Event{Kind: lifecycle.Backend, Text: status.BackendState})
+		n.apply(lifecycle.Event{Kind: lifecycle.Backend, Text: status.BackendState, Epoch: epoch})
 	}
 	if status.AuthURL != facts.PendingURL && status.AuthURL != "" {
-		n.apply(lifecycle.Event{Kind: lifecycle.URL, Text: status.AuthURL})
+		n.apply(lifecycle.Event{Kind: lifecycle.URL, Text: status.AuthURL, Epoch: epoch})
 	}
 	if self := status.Self; self != nil && status.CurrentTailnet != nil {
 		if self.KeyExpiry != nil {
-			n.selfExpiry(true, *self.KeyExpiry)
+			n.selfExpiry(true, *self.KeyExpiry, epoch)
 		} else {
-			n.selfExpiry(false, time.Time{})
+			n.selfExpiry(false, time.Time{}, epoch)
 		}
 	}
 	closed := n.wasInPoll && !inPoll
 	n.wasInPoll = inPoll
 	if closed {
-		n.apply(lifecycle.Event{Kind: lifecycle.Poll, Text: pollClosed})
+		n.apply(lifecycle.Event{Kind: lifecycle.Poll, Text: pollClosed, Epoch: epoch})
 	}
 }
 
-// login asks tsnet for a new login: the node's peers must come again, from a new map.
+// login asks tsnet for a new login: the node's peers must come again, from a map tsnet applies under it. The login
+// starts (lifecycle's Login, a new epoch) and a bus watcher for it subscribes before tsnet is asked, so that what tsnet
+// sends for the new login is read under it, and what the old watcher still held from before is dropped.
 func (n *node) login(ctx context.Context) error {
 	n.mu.Lock()
 	n.relogged = true
+	n.step(lifecycle.Event{Kind: lifecycle.Login})
 	n.mu.Unlock()
-	n.apply(lifecycle.Event{Kind: lifecycle.Login})
+	select {
+	case <-n.subscribe():
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	client, err := n.server.LocalClient()
 	if err != nil {
 		return err

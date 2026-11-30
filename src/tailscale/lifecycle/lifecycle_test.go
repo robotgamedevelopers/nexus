@@ -10,10 +10,16 @@ import (
 	"unicode/utf8"
 )
 
+// now is Step with e as an observation made under the node's current login, as the shim makes them.
+func now(n Node, e Event) Node {
+	e.Epoch = n.Epoch
+	return Step(n, e)
+}
+
 func run(events ...Event) Node {
 	var n Node
 	for _, e := range events {
-		n = Step(n, e)
+		n = now(n, e)
 	}
 	return n
 }
@@ -68,42 +74,42 @@ func TestNamesMatchTheHeader(t *testing.T) {
 func TestInteractiveSignInToReady(t *testing.T) {
 	n := run(start)
 	expect(t, "start", n, Starting, ReasonNone)
-	n = Step(n, backend("NeedsLogin"))
+	n = now(n, backend("NeedsLogin"))
 	expect(t, "needs login, no URL yet", n, NeedsLogin, ReasonNone)
 	if n.URL != "" {
 		t.Fatal("a URL before tsnet gave one")
 	}
-	n = Step(n, urlEvent(signIn))
+	n = now(n, urlEvent(signIn))
 	expect(t, "URL", n, NeedsLogin, ReasonNone)
 	if n.URL != signIn {
 		t.Fatal("the URL is not shown in needs-login")
 	}
-	n = Step(n, finished)
+	n = now(n, finished)
 	if n.URL != "" || n.PendingURL != "" {
 		t.Fatal("the URL outlived the login")
 	}
-	n = Step(n, backend("Starting"))
+	n = now(n, backend("Starting"))
 	expect(t, "starting", n, Starting, ReasonNone)
-	n = Step(n, backend("Running"))
+	n = now(n, backend("Running"))
 	expect(t, "running without the map", n, Running, ReasonNone)
-	n = Step(n, poll(true))
+	n = now(n, poll(true))
 	expect(t, "ready", n, Ready, ReasonNone)
 }
 
 func TestPollClosedIsControlDownWhileReady(t *testing.T) {
 	n := run(start, backend("Running"), poll(true))
 	gen := n.Gen
-	n = Step(n, Event{Kind: Poll, Text: "the map poll to control closed"})
+	n = now(n, Event{Kind: Poll, Text: "the map poll to control closed"})
 	expect(t, "poll closed", n, Ready, ReasonControlUnreachable)
 	if !n.Down || n.Text != "the map poll to control closed" || n.Gen != gen+1 {
 		t.Fatalf("poll closed: down %v, text %q, generation +%d", n.Down, n.Text, n.Gen-gen)
 	}
 	// A second close, or an error logged meanwhile, keeps the first reason's text.
-	n = Step(n, Event{Kind: Poll, Text: "again"})
+	n = now(n, Event{Kind: Poll, Text: "again"})
 	if n.Text != "the map poll to control closed" {
 		t.Fatalf("the text changed to %q", n.Text)
 	}
-	n = Step(n, poll(true))
+	n = now(n, poll(true))
 	expect(t, "a new map", n, Ready, ReasonNone)
 	if n.Down {
 		t.Fatal("still down after a new map")
@@ -111,7 +117,7 @@ func TestPollClosedIsControlDownWhileReady(t *testing.T) {
 	// Down is a change on its own, even where the reason does not show it (a refusal outranks it).
 	n = run(start, backend("NeedsLogin"), errMsg("invalid authkey"))
 	gen = n.Gen
-	n = Step(n, Event{Kind: Poll, Text: "closed"})
+	n = now(n, Event{Kind: Poll, Text: "closed"})
 	expect(t, "refused, then down", n, Failed, ReasonAuthKey)
 	if !n.Down || n.Gen != gen+1 {
 		t.Fatal("down while failed is not a change")
@@ -121,7 +127,7 @@ func TestPollClosedIsControlDownWhileReady(t *testing.T) {
 func TestMapForAnExpiredKeyIsNotReady(t *testing.T) {
 	n := run(start, backend("Running"), poll(true), self(true))
 	expect(t, "expired", n, Running, ReasonNone)
-	n = Step(n, poll(true))
+	n = now(n, poll(true))
 	expect(t, "a map for the expired key", n, Running, ReasonNone)
 	if n.Peers {
 		t.Fatal("a map for an expired key counted as the peers")
@@ -225,13 +231,38 @@ func TestRunningIsNotReadyUntilTheMapComesAgain(t *testing.T) {
 	}
 }
 
+// What the shim read under the login before the host's new one (a map tsnet had applied, a URL, a refusal) reaches
+// Step after it and is dropped: the node is ready only on the new login's own map.
+func TestAnObservationFromTheLoginBeforeIsDropped(t *testing.T) {
+	n := run(start, backend("Running"), poll(true))
+	expect(t, "ready", n, Ready, ReasonNone)
+	before := n.Epoch
+	n = now(n, login)
+	if n.Epoch != before+1 {
+		t.Fatalf("a login left the epoch at %d", n.Epoch)
+	}
+	for _, e := range []Event{poll(true), urlEvent(signIn), errMsg("invalid authkey"), self(true)} {
+		e.Epoch = before
+		if got := Step(n, e); got != n {
+			t.Fatalf("an observation (%s) from the login before changed the node: %+v", e.Kind, got)
+		}
+	}
+	expect(t, "after the login, before its map", n, Running, ReasonNone)
+	n = now(n, poll(true))
+	expect(t, "the new login's map", n, Ready, ReasonNone)
+	// The host's own calls carry no epoch and always count.
+	if got := Step(n, closeIt); !got.Closed {
+		t.Fatal("a close was dropped")
+	}
+}
+
 func TestCloseIsFinal(t *testing.T) {
 	n := run(start, backend("Running"), poll(true), closeIt)
 	expect(t, "closed", n, Stopped, ReasonClosed)
 	gen := n.Gen
 	for _, e := range []Event{start, backend("Running"), poll(true), urlEvent(signIn), errMsg("invalid authkey"),
 		finished, login, self(true)} {
-		n = Step(n, e)
+		n = now(n, e)
 		expect(t, "after close, "+e.Kind.String(), n, Stopped, ReasonClosed)
 	}
 	if n.Gen != gen || n.URL != "" {
@@ -263,15 +294,15 @@ func TestRefusals(t *testing.T) {
 			t.Fatalf("%s: the text is %q", c.text, n.Text)
 		}
 		// A new login clears the refusal, and so does running.
-		expect(t, c.text+", login", Step(n, login), NeedsLogin, ReasonNone)
-		expect(t, c.text+", running", Step(n, backend("Running")), Running, ReasonNone)
+		expect(t, c.text+", login", now(n, login), NeedsLogin, ReasonNone)
+		expect(t, c.text+", running", now(n, backend("Running")), Running, ReasonNone)
 	}
 }
 
 func TestRateLimitIsUnreachableNotARefusal(t *testing.T) {
 	n := run(start, backend("NeedsLogin"), errMsg("node registration rate limited; will retry after 1s"))
 	expect(t, "rate limited", n, NeedsLogin, ReasonControlUnreachable)
-	n = Step(n, urlEvent(signIn))
+	n = now(n, urlEvent(signIn))
 	expect(t, "control answered", n, NeedsLogin, ReasonNone)
 }
 
@@ -284,27 +315,27 @@ func TestLoggedErrors(t *testing.T) {
 	if n.Text != "PollNetMap: unexpected EOF" {
 		t.Fatalf("the text is %q", n.Text)
 	}
-	expect(t, "control back", Step(n, poll(true)), Ready, ReasonNone)
+	expect(t, "control back", now(n, poll(true)), Ready, ReasonNone)
 	n = run(start, logged("fetch control key: connection refused"))
 	expect(t, "unreachable at start", n, Starting, ReasonControlUnreachable)
-	expect(t, "stopped by control wins", Step(n, backend("Stopped")), Stopped, ReasonControlStopped)
+	expect(t, "stopped by control wins", now(n, backend("Stopped")), Stopped, ReasonControlStopped)
 }
 
 func TestExpiryAndNewLogin(t *testing.T) {
 	n := run(start, backend("Running"), poll(true))
-	n = Step(n, self(true))
+	n = now(n, self(true))
 	expect(t, "key expired, still running", n, Running, ReasonNone)
-	n = Step(n, backend("NeedsLogin"))
+	n = now(n, backend("NeedsLogin"))
 	expect(t, "expired", n, Expired, ReasonNone)
-	n = Step(n, login)
+	n = now(n, login)
 	expect(t, "login asked", n, Expired, ReasonNone)
-	n = Step(n, urlEvent(signIn))
+	n = now(n, urlEvent(signIn))
 	expect(t, "new URL", n, NeedsLogin, ReasonNone)
-	n = Step(n, finished)
+	n = now(n, finished)
 	if n.KeyExpired {
 		t.Fatal("the login did not clear the expiry")
 	}
-	n = Step(Step(n, backend("Running")), poll(true))
+	n = now(now(n, backend("Running")), poll(true))
 	expect(t, "ready again", n, Ready, ReasonNone)
 }
 
@@ -316,15 +347,15 @@ func TestMachineApproval(t *testing.T) {
 func TestGenerationCountsChangesOnly(t *testing.T) {
 	n := run(start)
 	gen := n.Gen
-	n = Step(n, backend("Starting"))
+	n = now(n, backend("Starting"))
 	if n.Gen != gen {
 		t.Fatal("no change counted as one")
 	}
-	n = Step(n, backend("NeedsLogin"))
+	n = now(n, backend("NeedsLogin"))
 	if n.Gen != gen+1 {
 		t.Fatalf("one change counted as %d", n.Gen-gen)
 	}
-	n = Step(n, urlEvent(signIn))
+	n = now(n, urlEvent(signIn))
 	if n.Gen != gen+2 {
 		t.Fatal("the URL's arrival is not a change")
 	}
@@ -366,7 +397,7 @@ func TestInvariantsOnRandomRuns(t *testing.T) {
 				e = self(rng.Intn(3) == 0)
 			}
 			was := n
-			n = Step(n, e)
+			n = now(n, e)
 			if n.Phase == Ready && !n.Peers {
 				t.Fatalf("walk %d step %d: ready without peers", walk, step)
 			}

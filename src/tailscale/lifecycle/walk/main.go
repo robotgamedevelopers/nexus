@@ -2,7 +2,8 @@
 // TailscaleTraceData.tla, which models/TailscaleTrace.tla checks against models/Tailscale.tla (tests/model's
 // tlc_tailscale_trace_* tests, through tests/model/tlc.cmake).
 //
-//	walk <seed> <steps> <out.tla> [--faulty-ready | --faulty-url | --faulty-close | --faulty-table | --faulty-down]
+//	walk <seed> <steps> <out.tla> [--faulty-ready | --faulty-url | --faulty-close | --faulty-table | --faulty-down |
+//	                               --faulty-stale]
 //
 // The walk plays Tailscale.tla's world: the host (starts, held in a lifecycle.Table or refused while another node
 // holds the directory, each with an auth key or not and a trusted certificate or not; closes; new logins), and tsnet,
@@ -74,6 +75,9 @@ type world struct {
 	outages, expiries, refusals       int
 	enrolled, keyDead                 [dirs + 1]bool
 	keyed, badCert, wantURL, approved [nodes + 1]bool
+	// The shim's: a map applied under the login before the latest is on its way, and a map came since the start or
+	// latest login.
+	staleMap, mapSince [nodes + 1]bool
 }
 
 type walker struct {
@@ -138,7 +142,9 @@ func (w *walker) record(a action) {
 	w.count++
 }
 
+// apply gives node n the event; an observation is one made under the node's current login.
 func (w *walker) apply(n int, e lifecycle.Event) {
+	e.Epoch = w.nodes[n].Epoch
 	w.nodes[n] = lifecycle.Step(w.nodes[n], e)
 }
 
@@ -207,6 +213,7 @@ func (w *walker) actions() []action {
 				w.dirOf[n] = sd
 				w.apply(n, lifecycle.Event{Kind: lifecycle.Start})
 				w.w.keyed[n], w.w.badCert[n], w.w.wantURL[n], w.w.approved[n] = k, c, !k, false
+				w.w.staleMap[n], w.w.mapSince[n] = false, false
 			}})
 			continue
 		}
@@ -221,6 +228,8 @@ func (w *walker) actions() []action {
 			add(action{op: "HostLogin", n: n, d: d, do: func() {
 				w.apply(n, lifecycle.Event{Kind: lifecycle.Login})
 				w.w.wantURL[n] = true
+				w.w.staleMap[n] = w.w.staleMap[n] || w.w.mapSince[n]
+				w.w.mapSince[n] = false
 			}})
 		}
 		if !w.enrolledNode(n) && backend == "NoState" {
@@ -264,6 +273,15 @@ func (w *walker) actions() []action {
 		if w.reach(n) && w.enrolledNode(n) && in(backend, "NoState", "Starting", "Running") && (!r.Peers || r.Down) {
 			add(action{op: "TsNetMap", n: n, d: d, do: func() {
 				w.apply(n, lifecycle.Event{Kind: lifecycle.Poll, Flag: true})
+				w.w.mapSince[n] = true
+			}})
+		}
+		if w.w.staleMap[n] {
+			add(action{op: "TsStaleMap", n: n, d: d, weight: 1, do: func() {
+				// Made under the login before: its Epoch is the node's less one.
+				w.nodes[n] = lifecycle.Step(w.nodes[n], lifecycle.Event{Kind: lifecycle.Poll, Flag: true,
+					Epoch: w.nodes[n].Epoch - 1})
+				w.w.staleMap[n] = false
 			}})
 		}
 		if !w.w.up && r.Peers && !r.Down {
@@ -355,7 +373,7 @@ func (w *walker) step() bool {
 func main() {
 	if len(os.Args) < 4 || len(os.Args) > 5 {
 		fmt.Fprintln(os.Stderr, "usage: walk <seed> <steps> <out.tla> "+
-			"[--faulty-ready|--faulty-url|--faulty-close|--faulty-table|--faulty-down]")
+			"[--faulty-ready|--faulty-url|--faulty-close|--faulty-table|--faulty-down|--faulty-stale]")
 		os.Exit(2)
 	}
 	seed, err1 := strconv.ParseInt(os.Args[1], 10, 64)
@@ -376,6 +394,8 @@ func main() {
 			lifecycle.Faults.TableIgnores = true
 		case "--faulty-down":
 			lifecycle.Faults.PollClosedIgnored = true
+		case "--faulty-stale":
+			lifecycle.Faults.StaleApplied = true
 		default:
 			fmt.Fprintf(os.Stderr, "walk: unknown flag %s\n", os.Args[4])
 			os.Exit(2)
