@@ -87,6 +87,28 @@ std::string tlaPrompt(const std::pair<std::size_t, std::uint64_t>& p) {
     return "<<" + std::to_string(p.first) + ", " + std::to_string(p.second) + ">>";
 }
 
+// The turns each recovery cut while the AI worked, in order: each such recovery gives the AI kInterruptedPrompt, which
+// LoopPass.tla names Resume(t) == <<0, t>> after the turn t it cut. The text is the same every time, so a waiting or
+// sent one is the newest (only a turn opened from it, or a later cut, comes after it), and the i-th in a transcript is
+// the i-th recovery's (transcripts only grow, and the recovery's entry is durable before the pass starts).
+std::vector<std::uint64_t> resumeTurns;
+
+std::pair<std::size_t, std::uint64_t> resumeLabel(std::size_t index) {
+    if (index >= resumeTurns.size()) {
+        std::fprintf(stderr, "pass_walk: '%s' with no recovery that cut a turn\n", kInterruptedPrompt);
+        std::exit(1);
+    }
+    return {0, resumeTurns[index]};
+}
+
+// A prompt waiting, queued or sent: a window's, or the newest recovery's kInterruptedPrompt.
+std::pair<std::size_t, std::uint64_t> promptOf(const std::string& s) {
+    if (s == kInterruptedPrompt) {
+        return resumeLabel(resumeTurns.empty() ? 0 : resumeTurns.size() - 1);
+    }
+    return parsePrompt(s);
+}
+
 std::string tlaBool(bool b) {
     return b ? "TRUE" : "FALSE";
 }
@@ -100,9 +122,12 @@ const char* actionKindName(sync::ActionKind k) {
     }
 }
 
-std::string tlaEntry(const sync::SessionEntry& e) {
+// `resumes`: how many of kInterruptedPrompt's entries came before this one in its transcript.
+std::string tlaEntry(const sync::SessionEntry& e, std::size_t* resumes) {
     if (e.kind == EntryKind::Person) {
-        return "[k |-> \"P\", t |-> 0, p |-> " + tlaPrompt(parsePrompt(e.text)) + "]";
+        const std::pair<std::size_t, std::uint64_t> p =
+            e.text == kInterruptedPrompt ? resumeLabel((*resumes)++) : parsePrompt(e.text);
+        return "[k |-> \"P\", t |-> 0, p |-> " + tlaPrompt(p) + "]";
     }
     if (e.kind == EntryKind::AI) {
         if (e.text.rfind("reply:", 0) != 0) {
@@ -203,7 +228,7 @@ public:
                 std::exit(1);
             }
             if (const auto* s = std::get_if<driver::Send>(&*item.message)) {
-                sends_.push_back(Sent{s->turn, parsePrompt(s->prompt)});
+                sends_.push_back(Sent{s->turn, promptOf(s->prompt)});
                 p.activeTurn = s->turn;
             } else if (const auto* st = std::get_if<driver::Stop>(&*item.message)) {
                 stops_.push_back(st->turn);
@@ -657,6 +682,20 @@ private:
             std::exit(1);
         }
         const std::uint64_t kept = store_.durableSeq() - durBefore;
+        // The supervisor's start (Drivers::start) tells an AI that was working (DriverState::working, or a turn left
+        // open) to go on unless a continuation is owed. This walk's driver reports no background agents and reaches no
+        // limit, so working is a turn open and no continuation is ever owed; LoopPass.tla models exactly that.
+        if (const sync::StoredSession* s = store_.find(kSession)) {
+            if (s->driver.working != (s->driver.openTurn != 0) || !s->driver.continuationPrompt.empty()) {
+                std::fprintf(stderr, "pass_walk: recovered working %d with turn %llu open and continuation '%s'\n",
+                             int(s->driver.working), static_cast<unsigned long long>(s->driver.openTurn),
+                             s->driver.continuationPrompt.c_str());
+                std::exit(1);
+            }
+            if (s->driver.openTurn != 0) {
+                resumeTurns.push_back(s->driver.openTurn);
+            }
+        }
 
         Drivers::Options opts;
         opts.table = "/drivers";
@@ -870,14 +909,15 @@ private:
         std::uint64_t open = 0;
         std::uint64_t next = 1;
         if (s != nullptr) {
+            std::size_t resumes = 0;
             for (const sync::EntryRef& e : s->transcript) {
-                tr.push_back(tlaEntry(*e));
+                tr.push_back(tlaEntry(*e, &resumes));
             }
             for (const std::string& p : s->queue) {
-                q.push_back(tlaPrompt(parsePrompt(p)));
+                q.push_back(tlaPrompt(promptOf(p)));
             }
             for (const std::string& p : s->driver.waiting) {
-                w.push_back(tlaPrompt(parsePrompt(p)));
+                w.push_back(tlaPrompt(promptOf(p)));
             }
             open = s->driver.openTurn;
             next = s->driver.nextTurn;
@@ -896,11 +936,12 @@ private:
         std::vector<std::string> tr;
         std::vector<std::string> q;
         if (v != nullptr) {
+            std::size_t resumes = 0;
             for (const sync::EntryRef& e : v->entries) {
-                tr.push_back(tlaEntry(*e));
+                tr.push_back(tlaEntry(*e, &resumes));
             }
             for (const std::string& p : v->queue) {
-                q.push_back(tlaPrompt(parsePrompt(p)));
+                q.push_back(tlaPrompt(promptOf(p)));
             }
         }
         return "[tr |-> " + tlaSeq(tr) + ", queue |-> " + tlaSeq(q) + "]";
