@@ -444,7 +444,10 @@ async def codex(rpc, turn):
     result = await session(
         rpc.call,
         ("thread/start", options),
-        ("thread/resume", {**options, "threadId": turn.resume}),
+        # excludeTurns: the driver reads nothing of the thread's history, and Codex 0.167 otherwise sends all of it in
+        # this one response line, which grows with every turn (Stella's thread passed 4 MiB on 2026-11-30, and each
+        # resume of it then failed until the session was cleared).
+        ("thread/resume", {**options, "threadId": turn.resume, "excludeTurns": True}),
         turn.resume,
         turn.missing,
     )
