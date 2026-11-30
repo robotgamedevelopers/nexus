@@ -16,7 +16,7 @@ from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
-TOOL = {"name": COMMAND, "description": "Run a shell command in the assigned project. Read or edit files, use git, build and test here.",
+TOOL = {"name": COMMAND, "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in Nexus; this one is not.",
         "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
                         "required": ["command"], "additionalProperties": False}}
 

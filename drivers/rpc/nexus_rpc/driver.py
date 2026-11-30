@@ -638,16 +638,6 @@ async def serve(args):
         transport.close()
 
 
-def harness_note(harness):
-    """A line for the AI's instructions about its harness in Nexus. Muse runs with its own shell and writes off
-    (muse_account.chat_command), and says so to the model: Aurora took her session for read-only and ran no git
-    on Studio, 2026-11-29, though project_shell writes in her home."""
-    if harness == "muse":
-        return ("\nMuse's own shell and file tools are off in Nexus because project_shell replaces them: project_shell "
-                "runs in your home with write access, so edit files, git commit, pull and push, build and test there.")
-    return ""
-
-
 def main():
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
@@ -708,7 +698,7 @@ def main():
             data = f.read(262145)
         if not data or len(data) > 262144:
             raise ValueError("Invalid AI context.")
-        args.instructions = data.decode() + harness_note(args.harness)
+        args.instructions = data.decode()
         if args.bus_sender:
             from .bus_tool import validate
             validate(args.bus_sender)

@@ -26,13 +26,13 @@ class AccountTests(unittest.TestCase):
                 chat_command("muse", home, d)
 
     def test_muse_is_told_project_shell_writes_while_its_own_writes_are_off(self):
-        from nexus_rpc.driver import harness_note
+        # Muse runs with its own shell and writes off and tells the model so; on Studio, 2026-11-29, Aurora took her
+        # session for read-only and ran no git, though project_shell writes in her home.
+        from nexus_rpc.project_tools import TOOL
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("--disable-write", chat_command("muse", Path(d), d))
-        self.assertIn("project_shell runs in your home with write access", harness_note("muse"))
-        self.assertIn("git commit, pull and push", harness_note("muse"))
-        for harness in ("grok", "antigravity", "codex"):
-            self.assertEqual(harness_note(harness), "")
+        self.assertIn("with write access", TOOL["description"])
+        self.assertIn("git commit, pull and push", TOOL["description"])
 
     def test_stamp_accepts_only_private_oauth_files(self):
         with tempfile.TemporaryDirectory() as d:
