@@ -4136,6 +4136,62 @@ void quoteBarStandsOnTheTextEdge() {
     CHECK(h.bounds(picked).left >= h.bounds(drawn.bar).right);
 }
 
+// The distance between the first two lines of a text node, in px, or zero if it has one line.
+float linePitch(const Harness& h, PrLayoutNode text, PrLayoutCoordinates coords = PrLayoutCoordinates_Viewport) {
+    PrLayoutRect lines[16]{};
+    const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, text, 0,
+        uint32_t(prLayoutNodeText(h.tree, text).size), coords, lines, 16), 16);
+    float first = 0, second = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto top = prLayoutRectToPx(lines[i]).top;
+        if (i == 0) first = top;
+        else if (top > first + 1) { second = top; break; }
+    }
+    return second > 0 ? second - first : 0.f;
+}
+
+// A quote's wrapped lines are spaced as the body text's are, in the prompt, in the person's bubble and in the AI's
+// reply (Glenn, 2026-11-30: "Less vertical spacing between quote text"): one line height, from the shared quote look.
+void quoteLinesAreSpacedAsBodyText() {
+    std::string words = "Words that run on and on until they have to wrap onto a second line of the bubble and then "
+        "a third one, so that the pitch between lines can be measured.";
+    words += " " + words + " " + words;
+    QuoteHarness q;
+    auto& h = q.h;
+    h.extent = h.view.extent = {900, 3000};     // tall enough that every message is in view
+    h.model.append(0, {EntryKind::AI, "Plain AI words " + words + " end of the AI's plain paragraph."});
+    h.model.append(0, {EntryKind::Person, "> " + words + "\n\nPlain person words " + words + " end of the person's paragraph."});
+    h.model.append(0, {EntryKind::AI, "> " + words + "\n\nAnd the AI's reply."});
+    h.frame(); h.frame();
+    const auto plainAI = textStarting(h.tree, h.view.transcript, "Plain AI words");
+    const auto plainPerson = textStarting(h.tree, h.view.transcript, "Plain person words");
+    CHECK(plainAI && plainPerson);
+    if (!plainAI || !plainPerson) return;
+    const auto body = linePitch(h, plainAI), person = linePitch(h, plainPerson);
+    CHECK(body > 0 && person > 0);
+    // Every quote in the transcript: the texts that are exactly the quoted words.
+    std::vector<PrLayoutNode> all;
+    leavesUnder(h, h.view.transcript, all);
+    int seen = 0;
+    for (const auto leaf : all) {
+        const auto t = prLayoutNodeText(h.tree, leaf);
+        if (std::string_view(t.data, t.size) != words) continue;
+        ++seen;
+        const auto pitch = linePitch(h, leaf);
+        if (!near(pitch, body)) std::fprintf(stderr, "  a quote's line pitch is %g, the body text's %g\n", double(pitch), double(body));
+        CHECK(near(pitch, body));
+    }
+    CHECK(seen == 2);
+    // In the prompt.
+    q.doubleClick("And the AI's reply.");
+    std::vector<PrLayoutNode> leaves;
+    leavesUnder(h, h.view.prompt, leaves);
+    CHECK(!leaves.empty());
+    if (leaves.empty()) return;
+    const auto inPrompt = linePitch(h, leaves[0]);
+    CHECK(near(inPrompt, body) || inPrompt == 0);
+}
+
 // A sent message with a quote and the reply typed under it, and an AI's reply holding a quote, drawn offscreen at 2x
 // (`--transcript-quote-shot <sent.png> <ai.png>`).
 int transcriptQuoteShot(const char* sent, const char* ai) {
@@ -4144,8 +4200,8 @@ int transcriptQuoteShot(const char* sent, const char* ai) {
         Harness h;
         h.extent = h.view.extent = {900, 560};
         if (shot == 0) {
-            h.model.append(0, {EntryKind::AI, "The ring keeps four slots and reuses the oldest.\n\nThe second reader agreed."});
-            h.model.append(0, {EntryKind::Person, "> The ring keeps four slots and reuses the oldest.\n\nWhy four, and not eight?"});
+            h.model.append(0, {EntryKind::AI, "The ring keeps four slots and reuses the oldest one when a fifth arrives, and the second reader agreed with every part of the reasoning behind it, which is body text on more than one line."});
+            h.model.append(0, {EntryKind::Person, "> The ring keeps four slots and reuses the oldest one when a fifth arrives, and the second reader agreed with every part of the reasoning behind it, which is body text on more than one line.\n\nWhy four, and not eight, when the fifth arrives and the oldest is reused anyway?"});
         } else {
             h.model.append(0, {EntryKind::Person, "Can we ship the ring today?"});
             h.model.append(0, {EntryKind::AI, "You asked:\n\n> Can we ship the ring today?\n\nYes: the model and the tests are green."});
@@ -7461,6 +7517,7 @@ int main(int argc, char** argv) {
         transcriptQuoteLooksLikeThePrompts();
         quoteTextIsTheRegularWeight();
         quoteBarStandsOnTheTextEdge();
+        quoteLinesAreSpacedAsBodyText();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
     }
