@@ -157,7 +157,6 @@ def _help(config):
         ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown.", prompt),
         ("output_selection_keys", _OUTPUT_SELECTION_KEYS, "With an AI paragraph double-clicked: extend up / down, dismiss, quote it into the prompt (Enter).", prompt),
         ("copy_message_keys", _COPY_MESSAGE_KEYS, "Copy the selected message, or the newest reply, as Markdown.", prompt),
-        ("bus_fold_keys", _BUS_FOLD_KEYS, "Collapse or expand the bus message nearest the bottom of the view. Clicking its first line does the same.", prompt),
         ("find_keys", _FIND_KEYS, "Find in this conversation: open the find bar, next / previous match.", prompt),
         ("find_bar_keys", _FIND_BAR_KEYS, "In the find bar: next / previous match, close.", prompt),
     ]
@@ -188,8 +187,6 @@ def _help(config):
 _OUTPUT_SELECTION_KEYS = {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"}
 # Copy the message holding the output selection, or the newest reply, as its Markdown source.
 _COPY_MESSAGE_KEYS = ["Command+Shift+C"]
-# Collapse or expand the bus message nearest the bottom of the view.
-_BUS_FOLD_KEYS = ["Command+Shift+E"]
 # The find bar: open it (or focus it), and step through its matches while it is open.
 _FIND_KEYS = {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"}
 _FIND_BAR_KEYS = {"Enter": "next", "Shift+Enter": "previous", "Escape": "close"}
@@ -507,8 +504,6 @@ def handle(event, state, config):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["clear_composer"])
             for chord in config.get("copy_message_keys", _COPY_MESSAGE_KEYS):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["copy_message"])
-            for chord in config.get("bus_fold_keys", _BUS_FOLD_KEYS):
-                window["shortcuts"] = _bind(window["shortcuts"], chord, ["bus_fold"])
             # The find bar over this tab's transcript. While it is open its keys come last, so they win: Enter and
             # Shift+Enter step through the matches instead of holding or sending, Escape closes the bar before it
             # hides the overlay, and plain Up/Down stay out of account switching.

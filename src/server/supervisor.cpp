@@ -1,4 +1,5 @@
 #include "server/supervisor.h"
+#include "server/driver_messages.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -261,9 +262,11 @@ void Supervisor::acceptModelChoice(const sync::DriverState& durable) {
 
 Output Supervisor::rotationExhausted() {
     if (awaitingRotation()) {
-        if (!config_.autoAccount)
+        if (!config_.autoAccount) {
             effect(Effect::What::Notice, "The selected account " + config_.account +
                 " already reached its limit on this request. The interrupted work stopped.");
+            problem("usage-limit", "The selected account " + config_.account + " already reached its limit on this request");
+        }
         clearContinuation();
         held_ = true;
         out_.durable = true;
@@ -550,6 +553,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             problem(std::string(errorCodeName(e->code)), lastCause_);
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
+            turnErrored_ = true;
             problem(std::string(errorCodeName(e->code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next
@@ -987,6 +991,7 @@ void Supervisor::startDriver(Millis now) {
             }
             effect(Effect::What::Notice, reason + config_.name +
                 " starts afresh, given a summary of it with the next prompt.");
+            problem(std::string(kSessionFreshCode), "the harness session cannot be resumed here");     // log only
         }
         state_.session.clear();
         state_.sessionDir.clear();
@@ -1101,6 +1106,7 @@ void Supervisor::writeNext() {
     command(Command::Kind::Write, {}, encode(sendOf(turn, prefix + openPrompt_)).line);
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
+    turnErrored_ = false;
     out_.durable = true;
     phase_ = Phase::Working;
 }

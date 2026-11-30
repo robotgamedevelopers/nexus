@@ -148,7 +148,8 @@ turn must be greater than the last turn that driver process saw.
 
 The server writes each prompt to a driver at most once and never sends it again. If a driver exits while a turn is
 open, the server ends that turn itself and marks it as cut short: whether the harness took the prompt, or finished its
-reply, is unknown, and the person decides whether to send it again.
+reply, is unknown, and the person decides whether to send it again. Nothing of this is a transcript item: the server logs the
+cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value to me. they are just noise.").
 
 ## Driver to server
 
