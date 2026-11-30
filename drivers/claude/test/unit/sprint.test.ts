@@ -78,7 +78,7 @@ void test('nexus_sprint calls nexus-sprint as the bound AI and passes a refusal 
 void test('a server line with half a sprint binding, or a relative one, is refused', () => {
     for (const bad of [{sprint: '/b/nexus-sprint'}, {sprintServices: '/s.json'}, {sprint: 'nexus-sprint', sprintServices: '/s.json'}]) {
         const parsed = decodeServerLine(new TextEncoder().encode(JSON.stringify({kind: 'server', features: [], ...bad})));
-        assert.ok('error' in parsed && /sprint configuration/.test(parsed.error), JSON.stringify(parsed));
+        assert.ok('error' in parsed && parsed.error.includes('sprint configuration'), JSON.stringify(parsed));
     }
     const good = decodeServerLine(new TextEncoder().encode(JSON.stringify({kind: 'server', features: [], sprint: '/b/nexus-sprint', sprintServices: '/s.json'})));
     assert.ok('message' in good && good.message.kind === 'server' && good.message.sprint === '/b/nexus-sprint', JSON.stringify(good));
