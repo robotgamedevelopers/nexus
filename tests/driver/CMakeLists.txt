@@ -265,7 +265,8 @@ endforeach()
 # The background work the Claude driver reports (models/ClaudeChildAgents.tla: Driver.children, busy): the spec per
 # commit and a wider instance nightly, a reversed witness each for a driver that counts every task, one that ends a
 # run on any run's notification, one that keeps its tasks across a new harness, the driver before busy (grey while a
-# background shell runs or Claude has a result queued) and one that counts shells but never says busy; and the
+# background shell runs or Claude has a result queued), one that counts shells but never says busy and one that ends
+# without stopping its background commands; and the
 # binding, the driver's own walk (test/agents-walk.ts), with each fault shown rejected.
 tlc_test(tlc_claude_child_agents ClaudeChildAgents ClaudeChildAgents.cfg pass)
 tlc_test(tlc_claude_child_agents_wide ClaudeChildAgents ClaudeChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
@@ -274,6 +275,8 @@ tlc_test(tlc_claude_child_agents_witness_any_run WClaudeAnyRun WClaudeAnyRun.cfg
 tlc_test(tlc_claude_child_agents_witness_no_clear WClaudeNoClear WClaudeNoClear.cfg invariant PROPERTY DriverExact)
 tlc_test(tlc_claude_child_agents_witness_grey_main WClaudeGreyMain WClaudeGreyMain.cfg invariant PROPERTY GreyMeansStopped)
 tlc_test(tlc_claude_child_agents_witness_no_busy WClaudeNoBusy WClaudeNoBusy.cfg invariant PROPERTY GreyMeansStopped)
+tlc_test(tlc_claude_child_agents_witness_keep_commands WClaudeKeepCommands WClaudeKeepCommands.cfg invariant
+         PROPERTY EndStopsCommands)
 foreach(seed 1 2 3)
     tlc_test(tlc_claude_child_agents_trace_seed_${seed} ClaudeChildAgentsTrace ClaudeChildAgentsTrace.cfg pass
              AGENTSWALK SEED ${seed} STEPS 600)

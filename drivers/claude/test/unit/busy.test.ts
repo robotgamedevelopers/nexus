@@ -189,3 +189,21 @@ void test('busy: a new harness for a changed credential stops the background com
     assert.deepEqual(first.calls, ['stopTask sh', 'close']);
     assert.deepEqual(activity(host.take()), ['count 1', 'count 2', 'done 1', 'count 0']);
 });
+
+void test('busy: the driver\'s end stops the background commands first, and leaves agents to the harness\'s close', async () => {
+    // Closing Claude's process leaves a background shell running (recorded): on standard input's end, a failure or a
+    // refusal, each background command is stopped before the harness is closed and the driver exits.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        { ...base, subtype: 'task_started', task_id: 'sh', run_id: 'r1', task_type: 'local_bash', description: 'serve', is_backgrounded: true } as SDKMessage,
+        { ...base, subtype: 'task_started', task_id: 'ag', run_id: 'r1', task_type: 'local_agent', description: 'look', is_backgrounded: true } as SDKMessage,
+        result(S));
+    await settle();
+    host.harness.calls.length = 0;
+    driver.end();
+    await settle();
+    assert.deepEqual(host.harness.calls, ['stopTask sh', 'close']);
+    assert.equal(host.exitCode, 0);
+});
