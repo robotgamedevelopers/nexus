@@ -12,7 +12,9 @@ class BusInbox {
 public:
     BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd);
     ~BusInbox();
-    void refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now);
+    // sprintBus: the sprint's Redis with prefixed names, "" with bare (BusGrants::refresh).
+    void refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now,
+                 const std::string& sprintBus = {});
     BusAccept receive(sync::Hub& hub, const std::string& recipient, const BusMessage& message);
     const std::map<std::string, std::set<std::string>>& knownSenders() const { return grants_.knownSenders(); }
     // Each inbox this server hooks, with its Redis address: where its AI sends from (server/bus_relay.h).

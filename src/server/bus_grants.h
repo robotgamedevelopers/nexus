@@ -21,7 +21,11 @@ enum class BusPeer { Pending, AI, Other };
 class BusGrants {
 public:
     explicit BusGrants(CommandRunner run = runCommand) : run_(std::move(run)) {}
-    void refresh(const DriverTable& table, std::int64_t nowMs);
+    // sprintBus is the Redis of the sprint this server runs when its AIs go by prefixed names, "" with bare names
+    // (Server::wait): an AI its roster lists with no bus listener of its own, and that runs in the sandbox, is then
+    // given that address, so that the server hooks it as nexus/<name> and nova-sprint finds it on the bus. With bare
+    // names an AI's inbox is only its listener's: its bare name may be held by its own hook elsewhere.
+    void refresh(const DriverTable& table, std::int64_t nowMs, const std::string& sprintBus = {});
     const std::map<std::string, std::string>& addresses() const { return addresses_; }
     const std::string& problem() const { return problem_; }
     // Each new delivery waits for its own profile's next successful registry query. AIs may have

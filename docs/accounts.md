@@ -798,6 +798,17 @@ The names this server's AIs go by on the message bus are its config's `bus-names
   restarted: the log and the status name the nova-tools it needs, and the server hooks it again when nova-bus (or
   the bus launcher) is replaced.
 
+nova-sprint's verbs that change the sprint (`nexus_sprint`: take, hold, land, hook and the rest) need the AI on the
+bus: a hook holding its name. With `prefixed`, an AI of this server that its `bus-roster` lists with no
+`bus_listener` of its own, and that runs in the sandbox, is hooked too, as `nexus/<name>`, at the Redis of the sprint
+this server runs: the `NOVA_BUS_REDIS` of the service in `services.json` that runs `nova-sprint run` (by an absolute
+path), when it is `127.0.0.1:<port>`; when it is not, the log says so. So every such AI is on the bus from the
+server's start, and nova-sprint (after v2.0.64) takes the hook of `nexus/<name>` as the AI's own. With `bare`, an AI
+is hooked only at its own `bus_listener` (`bus_owner` `nexus-server`, above), since its bare name may be held by its
+own hook elsewhere; an AI with none is not on the bus, and nova-sprint refuses those verbs until its registry row has
+one or the names are `prefixed`. The admin (no sandbox) is hooked only at its own listener, so that bus mail reaches
+it only where its registry row asks for it.
+
 One function makes the name a Nexus AI goes by outside Nexus: `outsideBusName` in `src/sync/bus_peer.h`.
 
 ### Project tools in a Claude session on macOS

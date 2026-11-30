@@ -194,4 +194,16 @@ bool readServiceManifest(const std::string& path, std::vector<ManagedService>& o
     return parseServiceManifest(text, out, why);
 }
 
+std::string sprintBusAddress(const std::vector<ManagedService>& services) {
+    for (const ManagedService& service : services) {
+        for (std::size_t i = 0; i + 1 < service.argv.size(); ++i) {
+            const std::string& word = service.argv[i];
+            if (!word.starts_with('/') || !word.ends_with("/nova-sprint") || service.argv[i + 1] != "run") continue;
+            const auto redis = service.env.find("NOVA_BUS_REDIS");
+            return redis == service.env.end() ? std::string() : redis->second;
+        }
+    }
+    return {};
+}
+
 } // namespace nexus::server

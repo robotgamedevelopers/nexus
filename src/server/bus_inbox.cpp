@@ -26,12 +26,13 @@ BusInbox::~BusInbox() {
     if (serverDirFd_ >= 0) ::close(serverDirFd_);
 }
 
-void BusInbox::refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now) {
+void BusInbox::refresh(const std::string& driversFile, const accounts::Registry* registry, std::int64_t now,
+                       const std::string& sprintBus) {
     std::ifstream file(driversFile);
     std::ostringstream text;
     text << file.rdbuf();
     const auto table = parseDriverTable(text.str(), home_);
-    grants_.refresh(table, now);
+    grants_.refresh(table, now, sprintBus);
     if (grantError_ != grants_.problem()) {
         grantError_ = grants_.problem();
         if (!grantError_.empty()) reportBus(grantError_);

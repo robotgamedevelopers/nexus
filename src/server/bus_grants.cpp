@@ -86,8 +86,9 @@ BusPeer BusGrants::sender(const std::string& recipient, const std::string& id, c
     return query.roster->contains(name) ? BusPeer::AI : BusPeer::Other;
 }
 
-void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs) {
+void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std::string& sprintBus) {
     using namespace std::chrono_literals;
+    const bool atSprint = endpoint(sprintBus);
     std::map<Program, std::map<std::string, std::string>> wanted;
     std::map<std::string, Program> routes;
     for (const auto& [name, entry] : table.ais) {
@@ -165,12 +166,18 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs) {
             if (state.problem.empty() && state.roster) {
                 for (const auto& [name, harness] : owners->second) {
                     auto grant = state.roster->find(name);
-                    if (grant != state.roster->end() && grant->second.harness == harness && !grant->second.address.empty())
-                        addresses_.emplace(name, grant->second.address);
+                    if (grant == state.roster->end() || grant->second.harness != harness) continue;
+                    if (!grant->second.address.empty()) addresses_.emplace(name, grant->second.address);
+                    else if (atSprint && !grant->second.noSandbox) addresses_.emplace(name, sprintBus);
                 }
             }
         }
         ++it;
+    }
+    if (!sprintBus.empty() && !atSprint) {
+        if (!problem_.empty()) problem_ += '\n';
+        problem_ += "The sprint's Redis, NOVA_BUS_REDIS " + sprintBus + " in services.json, is not 127.0.0.1:<port>, so an AI "
+                    "with no bus listener of its own is not hooked and nova-sprint does not find it on the bus.";
     }
     if (rosterChanged) {
         knownSenders_.clear();
