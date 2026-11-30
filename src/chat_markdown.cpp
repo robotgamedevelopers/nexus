@@ -106,8 +106,9 @@ struct Writer {
                 auto& cell = paragraphs.back().tableRows.back().emplace_back();
                 cell.align = static_cast<PrKitTextAlign>(s.alignment == PrMarkdownAlignment_Right ? PrKitTextAlign_End :
                     s.alignment == PrMarkdownAlignment_Center ? PrKitTextAlign_Center : PrKitTextAlign_Start);
+                cell.markedStart = s.alignment == PrMarkdownAlignment_Left;
             }
-            if (s.header) strong += delta;
+            // A header cell keeps its runs' own looks (an italic name stays italic); the bubble draws the row heavier.
             break;
         case PrMarkdownNodeKind_SoftBreak: if (enter) put(preserveBreaks ? "\n" : " "); break;
         case PrMarkdownNodeKind_HardBreak: if (enter) put("\n"); break;
@@ -222,6 +223,38 @@ std::vector<ChatLink> chatLinks(std::string_view source, bool preserveBreaks) {
     if (source.find("http") == source.npos && source.find("www.") == source.npos && source.find('&') == source.npos)
         return {};
     return chatLinks(parseChatMarkdown(source, preserveBreaks, false), source);
+}
+
+std::string chatTableMarkdown(const ChatParagraph& table) {
+    std::string out;
+    const auto cellText = [](const ChatCell& cell) {
+        std::string text;
+        for (const auto& run : cell.runs) {
+            std::string words;
+            for (const char c : run.text) {
+                if (c == '|') words += '\\';
+                words += c == '\n' ? ' ' : c;
+            }
+            if (run.inlineCode) words = "`" + words + "`";
+            else if (run.role == PrKitTextRole_Strong) words = "**" + words + "**";
+            else if (run.role == PrKitTextRole_BodyItalic) words = "*" + words + "*";
+            if (!run.href.empty() && run.href != run.text) words = "[" + words + "](" + run.href + ")";
+            text += words;
+        }
+        return text;
+    };
+    for (size_t r = 0; r < table.tableRows.size(); ++r) {
+        if (r) out += "\n";
+        out += "|";
+        for (const auto& cell : table.tableRows[r]) out += " " + cellText(cell) + " |";
+        if (r == 0) {
+            out += "\n|";
+            for (const auto& cell : table.tableRows.front())
+                out += cell.align == PrKitTextAlign_End ? " ---: |" : cell.align == PrKitTextAlign_Center ? " :---: |" :
+                    cell.markedStart ? " :--- |" : " --- |";
+        }
+    }
+    return out;
 }
 
 const ChatMarkdown& ChatMarkdownCache::get(std::string_view source, bool preserveBreaks) {

@@ -214,7 +214,7 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws across the transcript's width. A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws as any Markdown table (below). A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -360,6 +360,15 @@ aligns left." and "All stuff from the human aligns right!").
   and its caret start: the prompt's border and `prompt_style.padding_x` in from the panel's left side (the panel and
   the prompt's box are the same width, centred), so the caret stands under the working strip's first cell (Glenn,
   2026-11-30).
+- **A Markdown table is a native table** on that edge, its columns as wide as their content needs: a short table stays
+  short, a long one fills the reply's width and wraps its cells. Each column's cells line up as its marker says
+  (`:---` start, `:---:` middle, `---:` end). The header row stands on the code fill in a heavier face, each cell keeping
+  its own look (an italic name stays italic, a code span is set in strong mono); body cells keep their bold, italic,
+  code and links, and a link opens as anywhere else. No word breaks inside itself while every column's longest word fits
+  the reply; in a window too narrow for that, the columns with the longest words break words where they must, so the
+  table never runs past the reply's edge. Command-C over a table copies it as Markdown, its formatting, links, escaped
+  `|` and alignment markers written back (`chatTableMarkdown`; `window_input` `markdownTablesSizeColumnsToContent`,
+  `markdownTablesKeepFormattingAndCopy`, `markdownTablesFitANarrowWindow`).
 - **Everything from the person ends on the right edge:** their sent, queued, sending and held messages and the
   pictures and attachments in them end on one shared right edge, the column's, less the panel's bottom inset when the
   conversation panel is on, so a bubble sits the same distance from the panel's right side as from its bottom.

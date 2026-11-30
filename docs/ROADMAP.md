@@ -92,7 +92,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Keep sub-agents across an empty Enter that takes the queue on the rpc harnesses (Codex, Antigravity, Grok, Muse): today it stops the turn as Command-Escape does, which ends their tools by design (driver protocol rule 7); the Claude driver keeps them (later) | ❌ |
 | Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering | ✅ |
 | Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color | ✅ |
-| Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links | ❌ |
+| Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links | ✅ |
 | Reduce the header height by six points while preserving notch avoidance, clock alignment and tab hit targets | ❌ |
 | Prax cursor-rendering hook: match the prompt HDR pulse while preserving shell and editor cursor behavior | ❌ |
 | Terminal tabs: a shell per tab, after the AIs; added with Cmd-T, closed with Cmd-W | ✅ |
