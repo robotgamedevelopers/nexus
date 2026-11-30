@@ -42,6 +42,7 @@
 #include "hitch.h"
 #include "model.h"
 #include "prompt_quotes.h"
+#include "scanner_glow.h"
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
 #include "transcript_find.h"
@@ -438,14 +439,22 @@ struct View {
     std::set<std::pair<std::size_t, std::size_t>> openDetails;
     std::string choiceKind, choiceValue;
     std::size_t choiceTab = SIZE_MAX;
-    unsigned scannerCount = 1;
-    bool scannerBusy = false;
-    double scannerChanged = 0, scannerStarted = 0;
+    // Each AI tab's working scanner (by Tab::id), kept whichever tab shows: the sweep is a function of the time since
+    // that AI began working, so a tab shown again has its light where it would be had it never been left (Glenn,
+    // 2026-11-30: "it should be tracked as a function of time so I can return and it is not reset to left."). Tabs not
+    // showing are followed each round for when their AI starts and stops working.
+    struct Scanner {
+        unsigned count = 1;
+        bool busy = false;
+        double changed = -100, started = 0, time = 0;
+        float spread = 0;
+        ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
+    };
+    std::unordered_map<std::size_t, Scanner> scanners;
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
-    size_t scannerTab = SIZE_MAX, energyTab = SIZE_MAX;
+    size_t energyTab = SIZE_MAX;
     std::string energyAccount;
-    double scannerTime = 0, tabEnergyTime = -100, accountEnergyTime = -100;
-    float scannerSpread = 0;
+    double tabEnergyTime = -100, accountEnergyTime = -100;
     bool energyAnimating = false;
     unsigned pendingDashStep = 0;
     bool breathing = false;                     // the last round drew a busy cursor: frames go on while it shows

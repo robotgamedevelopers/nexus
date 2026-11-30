@@ -4113,8 +4113,11 @@ void stateCursorUnderTheLastText() {
     state = CursorState::Working;
     h.frame();
     CHECK(lamps().size() == agents);
+    // The agents came mid-cycle: the cycle under way finishes over the one lamp, and the next crosses all four
+    // (scanner_glow.h), so phases count from the next cycle.
     auto blueAt = [&](double phase, unsigned cell) {
-        h.time = h.view.scannerStarted + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
+        h.time = h.view.scanners.at(h.model.tab(h.model.active()).id).started +
+            h.look.transcriptStyle.scannerSeconds * (1 + phase) - 1.0 / 60;
         h.frame();
         return fillOf(h, lamps()[cell]).b;
     };
@@ -4422,7 +4425,7 @@ std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool 
     h.view.activeAgents = [agents](std::size_t) { return agents; };
     h.frame();
     h.frame();
-    h.time = h.view.scannerStarted + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
+    h.time = h.view.scanners.at(h.model.tab(h.model.active()).id).started + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
     h.frame();
     std::vector<PrColor> lamps;
     for (auto n = prLayoutNodeFirstChild(h.tree, h.entries().back()); n != kPrLayoutNodeNone;
@@ -4450,6 +4453,187 @@ void scannerDecaySettingIsDrawn() {
     const auto still = scannerAt(0, 4, 0.57, true), stillSlow = scannerAt(1.5f, 4, 0.57, true);
     CHECK(still.size() == stillSlow.size());
     for (size_t i = 0; i < std::min(still.size(), stillSlow.size()); ++i) CHECK(same(still[i], stillSlow[i]));
+}
+
+// A frame of the working scanner drawn at 2x (offscreen.h): its pixels, and each lamp's box in pixels.
+struct ScannerFrame {
+    std::vector<uint8_t> bytes;
+    uint32_t width = 0, height = 0;
+    std::vector<PrRect> lamps;
+};
+
+// The scanner of an AI working with `agents(frame)` agents, drawn frame by frame of made-up 60 Hz time from the moment
+// it starts working, and frame `at` read back.
+ScannerFrame scannerFrame(const std::function<unsigned(int)>& agents, int at) {
+    const PrVec2 extent{520, 400};
+    const float ratio = 2;
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.model.append(0, Entry{EntryKind::AI, "Working with the agents."});
+    unsigned count = agents(0);
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [&count](std::size_t) { return count; };
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    for (int f = 0; f <= at; ++f) {
+        count = agents(f);
+        shot.frame();
+    }
+    ScannerFrame out;
+    out.width = uint32_t(extent.x * ratio);
+    out.height = uint32_t(extent.y * ratio);
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    PrLayoutNode last = kPrLayoutNodeNone;
+    for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+        last = n;
+    for (auto n = prLayoutNodeFirstChild(tree, last); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+        out.lamps.push_back({r.left * ratio, r.top * ratio, r.right * ratio, r.bottom * ratio});
+    }
+    if (!shot.pixels(out.bytes, false)) out.bytes.clear();
+    return out;
+}
+
+// The pixels of two frames that differ outside `cell` (a lamp's box in pixels, widened by a pixel for its edge).
+int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell) {
+    if (a.bytes.size() != b.bytes.size() || a.bytes.empty()) return -1;
+    int differing = 0;
+    for (uint32_t y = 0; y < a.height; ++y)
+        for (uint32_t x = 0; x < a.width; ++x) {
+            const bool inside = x + 1 >= cell.left && x <= cell.right && y + 1 >= cell.top && y <= cell.bottom;
+            if (!inside && std::memcmp(&a.bytes[(size_t(y) * a.width + x) * 4], &b.bytes[(size_t(y) * a.width + x) * 4], 4))
+                ++differing;
+        }
+    return differing;
+}
+
+// A pip comes and goes whole (Glenn, 2026-11-30: "Please just add/remove pips as a whole, don't do anything else."):
+// drawn at the same moment with one agent more, or one fewer, every pixel outside that agent's lamp is the same, so the
+// head keeps its lamp and its timing, the afterglow and the lamps' places and sizes stay, and nothing tweens; the
+// lamps already there are where they were. Changes come at several moments of a cycle, the head at the far end among
+// them (on the lamp removed), and are read at once and later in the same cycle. The next cycle crosses the lamps
+// there are. Plants: the head's span rescaled at once (the old (lamps - 1) * sweep), the spacing eased in from
+// squeezed (the old scannerSpread tween).
+void scannerPipsComeAndGoWhole() {
+    const int cycle = 90;   // frames in a cycle, scanner_seconds 1.5 at 60 Hz
+    for (const unsigned n : {1u, 3u}) {
+        for (const int change : {cycle + 20, cycle + 47, cycle + 75}) {
+            for (const int later : {0, 12}) {
+                const int at = std::min(change + later, 2 * cycle - 1);
+                const auto steady = scannerFrame([n](int) { return n; }, at);
+                const auto added = scannerFrame([n, change](int f) { return f < change ? n : n + 1; }, at);
+                const auto full = scannerFrame([n](int) { return n + 1; }, at);
+                const auto removed = scannerFrame([n, change](int f) { return f < change ? n + 1 : n; }, at);
+                CHECK(steady.lamps.size() == n && added.lamps.size() == n + 1 && full.lamps.size() == n + 1 &&
+                    removed.lamps.size() == n);
+                if (steady.lamps.size() != n || added.lamps.size() != n + 1 || full.lamps.size() != n + 1 ||
+                    removed.lamps.size() != n) continue;
+                for (unsigned i = 0; i < n; ++i) {
+                    CHECK(near(steady.lamps[i].left, added.lamps[i].left) && near(steady.lamps[i].right, added.lamps[i].right));
+                    CHECK(near(full.lamps[i].left, removed.lamps[i].left) && near(full.lamps[i].right, removed.lamps[i].right));
+                }
+                const int addedDiff = differingOutside(steady, added, added.lamps[n]);
+                const int removedDiff = differingOutside(full, removed, full.lamps[n]);
+                if (addedDiff || removedDiff)
+                    std::fprintf(stderr, "%u -> %u lamps at frame %d, read at %d: %d pixels changed outside the new lamp; "
+                        "%u -> %u: %d outside the removed one\n", n, n + 1, change, at, addedDiff, n + 1, n, removedDiff);
+                CHECK(addedDiff == 0 && removedDiff == 0);
+            }
+        }
+    }
+    // The next cycle's head reaches the added lamp: at the far end it is the brightest.
+    const auto next = scannerFrame([](int f) { return f < 90 + 20 ? 3u : 4u; }, 2 * 90 + 50);
+    CHECK(next.lamps.size() == 4);
+    if (next.lamps.size() == 4 && !next.bytes.empty()) {
+        const auto blue = [&](const PrRect& r) {
+            const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
+            const uint8_t* p = &next.bytes[(size_t(y) * next.width + x) * 4];
+            return int(p[0]) + p[1] + p[2];
+        };
+        std::printf("next cycle, head at the far end: lamp 0 %d, added lamp %d\n", blue(next.lamps[0]), blue(next.lamps[3]));
+        CHECK(blue(next.lamps[3]) > blue(next.lamps[0]) + 60);
+    }
+}
+
+// The sweep is a function of the time since the AI began working, not of when its tab was last shown (Glenn,
+// 2026-11-30: "it should be tracked as a function of time so I can return and it is not reset to left."): working
+// for 0.9 s, away on another tab for 0.7 s (its AI working too), back, the lamps are lit as the sweep never left would
+// light them, its afterglow with them. Plant: the sweep restarted when its tab shows (the old scannerStarted = now).
+void scannerKeepsItsTimeAcrossTabs() {
+    const auto lit = [](bool away) {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Hello."});
+        h.model.append(1, Entry{EntryKind::AI, "Hello from emma."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 4u; };
+        h.frame();
+        const double start = h.time;
+        while (h.time < start + 0.9) h.frame();
+        if (away) h.commandDigit(2);
+        while (h.time < start + 1.6) h.frame();
+        if (away) h.commandDigit(1);
+        while (h.time < start + 2.35) h.frame();
+        CHECK(h.model.active() == 0);
+        std::vector<PrColor> out;
+        for (auto n = prLayoutNodeFirstChild(h.tree, h.entries().back()); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(h.tree, n)) out.push_back(fillOf(h, n));
+        return std::make_pair(h.time, out);
+    };
+    const auto [stayedAt, stayed] = lit(false);
+    const auto [returnedAt, returned] = lit(true);
+    CHECK(near(float(stayedAt - 1000), float(returnedAt - 1000)));
+    CHECK(stayed.size() == 4 && returned.size() == 4);
+    if (stayed.size() != 4 || returned.size() != 4) return;
+    const auto same = [](PrColor a, PrColor b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!same(stayed[i], returned[i]))
+            std::fprintf(stderr, "lamp %u after the tab came back: blue %.3f, the sweep never left %.3f\n", i,
+                double(returned[i].b), double(stayed[i].b));
+        CHECK(same(stayed[i], returned[i]));
+    }
+    // The head is away from the first lamp: what came back is not a sweep started over.
+    CHECK(stayed[0].b < stayed[3].b || stayed[0].b < stayed[2].b);
+}
+
+// `nexus_input_tests --pips-shot DIR`: the working scanner as agents come and go: three lamps, a fourth from frame
+// 110, back to three from frame 230, drawn at 2x every 3 frames from frame 98 to 260 (offscreen.h), each frame's strip
+// zoomed 3x and stacked top to bottom in DIR/scanner-pips.png, a red mark in the margin on the rows where the count
+// changed. Prints each lamp's blue level per row.
+int pipsShot(const char* dir) {
+    constexpr uint32_t kZoom = 3, kPad = 8, kMark = 6;
+    const auto agents = [](int f) { return f < 110 ? 3u : (f < 230 ? 4u : 3u); };
+    std::vector<uint8_t> sheet;
+    uint32_t cropW = 0, cropH = 0, rows = 0, x0 = 0, y0 = 0;
+    for (int f = 98; f <= 260; f += 3) {
+        const auto shot = scannerFrame(agents, f);
+        if (shot.bytes.empty() || shot.lamps.empty()) return 1;
+        std::printf("frame %3d:", f);
+        for (const auto& r : shot.lamps) {
+            const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
+            std::printf(" %3d", shot.bytes[(size_t(y) * shot.width + x) * 4 + 2]);
+        }
+        std::printf("\n");
+        if (!cropW) {
+            x0 = uint32_t(std::max(0.f, shot.lamps.front().left - kPad));
+            y0 = uint32_t(std::max(0.f, shot.lamps.front().top - kPad));
+            cropW = std::min(shot.width - x0, uint32_t(6 * (shot.lamps.front().right - shot.lamps.front().left) * 2.2f) + 2 * kPad);
+            cropH = std::min(shot.height - y0, uint32_t(shot.lamps.front().bottom - shot.lamps.front().top) + 2 * kPad);
+        }
+        const bool changed = agents(f) != agents(f - 3);
+        const uint32_t rowW = (cropW + kMark) * kZoom;
+        sheet.resize(size_t(rowW) * 4 * cropH * kZoom * (rows + 1));
+        for (uint32_t y = 0; y < cropH * kZoom; ++y)
+            for (uint32_t x = 0; x < rowW; ++x) {
+                uint8_t* to = &sheet[((size_t(rows) * cropH * kZoom + y) * rowW + x) * 4];
+                if (x < kMark * kZoom) {
+                    const uint8_t mark[4] = {uint8_t(changed ? 220 : 0), 0, 0, 255};
+                    std::memcpy(to, mark, 4);
+                } else {
+                    std::memcpy(to, &shot.bytes[(size_t(y0 + y / kZoom) * shot.width + x0 + (x / kZoom - kMark)) * 4], 4);
+                }
+            }
+        ++rows;
+    }
+    return writePng(sheet, {(cropW + kMark) * kZoom, cropH * kZoom * rows}, (std::string(dir) + "/scanner-pips.png").c_str()) ? 0 : 1;
 }
 
 // `nexus_input_tests --scanner-shot DIR`: the working scanner of eight lamps, the second cycle of its sweep drawn at 2x
@@ -6978,7 +7162,13 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
-    if (argc == 2 && std::string(argv[1]) == "--scanner") { scannerDecaySettingIsDrawn(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--scanner") {
+        scannerDecaySettingIsDrawn();
+        scannerPipsComeAndGoWhole();
+        scannerKeepsItsTimeAcrossTabs();
+        return failures ? 1 : 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
         outOfCreditsBubbleShowsInHideMode();
         return failures ? 1 : 0;
@@ -7663,6 +7853,8 @@ int main(int argc, char** argv) {
     lostDrawsTheOutlineNotTheIdleSquare();
     stateCursorChangesNeverFlicker();
     scannerDecaySettingIsDrawn();
+    scannerPipsComeAndGoWhole();
+    scannerKeepsItsTimeAcrossTabs();
     compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();
