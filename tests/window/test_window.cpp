@@ -383,6 +383,35 @@ void textScaleLoadsClampsAndWarns() {
     CHECK(has(error, "text scale") && has(error, "/fake/tab-order.txt") && has(error, "Permission denied"));
 }
 
+// Hide mode's file (tab_order.h): nothing saved is hide mode on, the default (Glenn, 2026-11-30: "Make hide the
+// default."); the person's choice, off or on, comes back as saved; a bad or unreadable file warns and gives the
+// default; a failed save names the file and why.
+void hideModeIsKeptAndDefaultsOn() {
+    bool hide = false;
+    std::string error;
+    CHECK(formatHideMode(true) == "nexus hide mode 1\nhide\n" && formatHideMode(false) == "nexus hide mode 1\nshow\n");
+    for (const bool b : {false, true})
+        CHECK(parseHideMode(formatHideMode(b), &hide, &error) && hide == b);
+    CHECK(parseHideMode("nexus hide mode 1\nshow", &hide, &error) && !hide);     // no final line feed
+    CHECK(!parseHideMode("show\n", &hide, &error) && has(error, "first line") && hide);
+    CHECK(!parseHideMode("nexus hide mode 1\noff\n", &hide, &error) && has(error, "\"off\""));
+    CHECK(!parseHideMode(std::string("nexus hide mode 1\nshow\0\n", 24), &hide, &error) && has(error, "NUL"));
+    MemoryStore mem;
+    std::string warning;
+    CHECK(loadHideMode(mem.store(), &warning) && warning.empty());
+    CHECK(saveHideMode(mem.store(), false, &error) && mem.text == "nexus hide mode 1\nshow\n");
+    CHECK(!loadHideMode(mem.store(), &warning) && warning.empty());
+    CHECK(saveHideMode(mem.store(), true, &error) && loadHideMode(mem.store(), &warning) && warning.empty());
+    mem.text = "nexus hide mode 1\nmaybe\n";
+    CHECK(loadHideMode(mem.store(), &warning));
+    CHECK(has(warning, "/fake/tab-order.txt") && has(warning, "maybe") && has(warning, "deleting it resets"));
+    mem.readError = "it cannot be read";
+    CHECK(loadHideMode(mem.store(), &warning) && has(warning, "cannot be read"));
+    mem.writeError = "Permission denied";
+    CHECK(!saveHideMode(mem.store(), false, &error));
+    CHECK(has(error, "hide mode") && has(error, "/fake/tab-order.txt") && has(error, "Permission denied"));
+}
+
 // The terminal tabs' directories, in the order the tabs stand, among AIs and behind the sprint tab; a directory a
 // line cannot hold, or none, is the home directory.
 void terminalDirectoriesFollowTheStrip() {
@@ -646,6 +675,7 @@ int main() {
     selectedTerminalComesBackByPlace();
     textScaleTextRoundTrips();
     textScaleLoadsClampsAndWarns();
+    hideModeIsKeptAndDefaultsOn();
     selectedTabTextRoundTrips();
     selectedTabComesBackByIdentity();
     selectedTabFallsBackToTheSprintTab();

@@ -232,6 +232,9 @@ if(NEXUS_WINDOW)
     # The state cursor: Lost is the hollow outline in idle's place, never the idle square, and no change of state flickers.
     add_test(NAME window_functional_cursor_states COMMAND nexus_input_tests --cursor-states)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
+    # No AIs: the notice alone, in the whole window's middle (#212).
+    add_test(NAME window_functional_no_ais COMMAND nexus_input_tests --no-ais)
+    set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_ui_config COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")

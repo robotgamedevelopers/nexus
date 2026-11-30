@@ -393,11 +393,12 @@ elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
     if(FAULTY STREQUAL "turn" OR FAULTY STREQUAL "resume" OR FAULTY STREQUAL "queue" OR FAULTY STREQUAL "setting" OR
             FAULTY STREQUAL "account" OR FAULTY STREQUAL "activity" OR FAULTY STREQUAL "dir" OR
-            FAULTY STREQUAL "limit" OR FAULTY STREQUAL "remove" OR FAULTY STREQUAL "unknown")
+            FAULTY STREQUAL "limit" OR FAULTY STREQUAL "remove" OR FAULTY STREQUAL "unknown" OR
+            FAULTY STREQUAL "interrupt")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not turn, resume, queue, setting, account, activity, dir, "
-            "limit, remove or unknown")
+            "limit, remove, unknown or interrupt")
     endif()
     if(CHURN)
         list(APPEND walk_args "--ais-churn")

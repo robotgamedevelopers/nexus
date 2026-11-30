@@ -175,6 +175,25 @@ void get_continuation(Reader& r, Driver& d) {
     r = extension;
 }
 
+// Optional trailing tag: the AI was working when the driver was committed. Last in a SetDriver change (after the
+// continuation) and last in a session's snapshot frame (after the closed tag), so an older reader skips it as any
+// trailing extension and loses nothing before it. Absent, it was not working (every older record).
+constexpr std::uint8_t kWorking = 0xA6;
+
+void put_working(Writer& w, const Driver& d) {
+    if (d.working) {
+        w.u8(kWorking);
+    }
+}
+
+void get_working(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kWorking) {
+        d.working = true;
+        r = extension;
+    }
+}
+
 // Optional trailing tag. Older records and snapshots retain their named account as a pin.
 constexpr std::uint8_t kAutoAccount = 0xA2;
 
@@ -232,6 +251,7 @@ void put_change(Writer& w, const Change& c) {
         put_driver_tail(w, c.driver);
         put_session_account(w, c.driver);
         put_continuation(w, c.driver);
+        put_working(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -674,6 +694,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
             if (framed) {
                 get_session_account(in, c.driver);
                 get_continuation(in, c.driver);
+                get_working(in, c.driver);
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -763,6 +784,7 @@ Bytes Store::encode_snapshot() const {
         put_auto_account(frame, t.info);
         put_goal(frame, t.info);
         put_closed(frame, t.info);
+        put_working(frame, t.driver);   // last: an older reader skips it without losing the tags before it
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -849,6 +871,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             get_auto_account(in, t.info);
             get_goal(in, t.info);
             get_closed(in, t.info);
+            get_working(in, t.driver);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

@@ -141,6 +141,7 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     else if (op == "clear_composer") out.command = WindowCommand::ClearComposer;
     else if (op == "stop") out.command = WindowCommand::Stop;
     else if (op == "copy_message") out.command = WindowCommand::CopyMessage;
+    else if (op == "hide_mode") out.command = WindowCommand::HideMode;
     else return false;
     return true;
 }

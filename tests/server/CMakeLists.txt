@@ -104,7 +104,7 @@ add_dependencies(model_checks supervisor_walk supervisor_test secrets_test signi
 
 foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue shutdown restart continuation settings account place limit activity
-              holds_work wake signin steering)
+              holds_work wake interrupted signin steering)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -314,6 +314,16 @@ tlc_test(tlc_supervisor_witness_take_while_absent WSupTakeWhileAbsent WSupTakeWh
 # A start holding no AIs list that reads the AI as in it.
 tlc_test(tlc_supervisor_witness_unknown_listed WSupUnknownListed WSupUnknownListed.cfg action PROPERTY NoSendUnknown)
 
+# An AI working when the server stopped is told to go on, once per stop, and an idle one never
+# (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
+# the turn alone, a restore that keeps the mark, a driver's own exit that tells, a stop that clears the mark.
+tlc_test(tlc_resume_interrupted ResumeInterrupted ResumeInterrupted.cfg pass)
+tlc_test(tlc_resume_interrupted_witness_turn_only WResumeTurnOnly WResumeTurnOnly.cfg invariant PROPERTY Debt)
+tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeepsMark.cfg invariant PROPERTY Debt)
+tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
+         PROPERTY NeverIdleTold)
+tlc_test(tlc_resume_interrupted_witness_stop_clears WResumeStopClears WResumeStopClears.cfg invariant PROPERTY Debt)
+
 # Trace binding: the supervisor's random walks, each a behaviour of Supervisor.tla.
 foreach(seed 1 2 3 4 12)
     tlc_test(tlc_supervisor_trace_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SEED ${seed} STEPS 600)
@@ -350,6 +360,10 @@ tlc_test(tlc_supervisor_trace_faulty_limit_rejected SupervisorTrace SupervisorTr
 # rejected.
 tlc_test(tlc_supervisor_trace_faulty_activity_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY activity)
+# A restart that loses the working mark, and so does not tell an AI the stop interrupted to go on, is rejected. Seed 2's
+# walk restarts three times after a stop that cut a turn.
+tlc_test(tlc_supervisor_trace_faulty_interrupt_rejected SupervisorTrace SupervisorTrace.cfg invariant
+         PROPERTY TraceMatches SUPWALK SEED 2 STEPS 600 FAULTY interrupt)
 # A server whose supervisor is never told the AI was taken out of ais.json is rejected.
 tlc_test(tlc_supervisor_trace_faulty_remove_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY remove)

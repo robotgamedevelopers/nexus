@@ -2828,7 +2828,9 @@ bool within(const Harness& h, PrLayoutNode node, PrRect outer) {
     return true;
 }
 
-// No AIs: no tabs and no prompt; the transcript shows the notice (why there are none) and nothing else.
+// No AIs: no tabs and no prompt; the notice (why there are none) is a lone line in the whole window's middle, through
+// popupLayer like every popup (#212; owner, 2026-11-29: "IT IS NOT VERTICALLY CENTERED"), and the transcript shows
+// nothing else. Plant: put the notice back in the transcript's column, under the strip.
 void noAIsShowsTheNotice() {
     Harness h(std::vector<AIInfo>{});
     h.view.notice = "No AIs to show.\nnova-config listed no enabled AIs";
@@ -2836,14 +2838,26 @@ void noAIsShowsTheNotice() {
     h.frame();
     CHECK(h.tabs().empty());
     CHECK(h.view.prompt == kPrLayoutNodeNone);
-    std::vector<std::string> texts;
-    textsUnder(h, h.view.transcript, texts);
-    CHECK(texts.size() == 1 && texts[0] == h.view.notice);
-    std::vector<PrLayoutNode> e = h.entries();
-    CHECK(e.size() == 1);
-    PrRect port = h.bounds(h.view.transcript);
-    CHECK(e.size() == 1 && within(h, e[0], port));
-    CHECK(e.size() == 1 && h.height(e[0]) > style::kLinePitch);    // two lines
+    PrLayoutNode line = kPrLayoutNodeNone;
+    for (const auto& popup : h.view.popups)
+        if (popup.kind == "no_tabs") line = popup.card;
+    CHECK(line != kPrLayoutNodeNone);
+    if (line != kPrLayoutNodeNone) {
+        std::vector<std::string> texts;
+        textsUnder(h, line, texts);
+        CHECK(texts.size() == 1 && texts[0] == h.view.notice);
+        const PrRect b = h.bounds(line);
+        const float middle = (b.top + b.bottom) / 2;
+        if (std::fabs(middle - h.extent.y / 2) > 1)
+            std::fprintf(stderr, "  no_tabs line %g..%g, middle %g, window middle %g\n", double(b.top), double(b.bottom),
+                double(middle), double(h.extent.y / 2));
+        CHECK(std::fabs(middle - h.extent.y / 2) <= 1);
+        CHECK(b.left >= 0 && b.right <= h.extent.x);
+        CHECK(h.height(line) > style::kLinePitch);    // two lines
+    }
+    std::vector<std::string> under;
+    textsUnder(h, h.view.transcript, under);
+    CHECK(under.empty() && h.entries().empty());
     // Keys change nothing and nothing fails: a digit, Enter, a text key.
     h.commandDigit(1);
     h.enter();
@@ -3016,6 +3030,244 @@ void longUnbrokenTextWraps() {
     // It wrapped rather than shrank: each is several lines tall.
     CHECK(e.size() == 2 && h.height(e[0]) > 3 * style::kLinePitch);
     CHECK(e.size() == 2 && h.height(e[1]) > 3 * style::kLinePitch);
+}
+
+// Hide mode (docs/policy.md, "Hide mode"; Glenn, 2026-11-30: "implement a mode where I can toggle hide for all non-AI
+// responses", "Hide all the AI notes from other AIs"): it keeps the AI's own prose and the person's messages, and hides
+// tool lines (commands and their output), notices and bus messages (from another AI). Off, every kind stays.
+void hideModeKeepsOnlyProseKinds() {
+    for (const bool hide : {false, true}) {
+        CHECK(hideModeKeeps(EntryKind::AI, hide));
+        CHECK(hideModeKeeps(EntryKind::Person, hide));
+        CHECK(hideModeKeeps(EntryKind::Tool, hide) == !hide);
+        CHECK(hideModeKeeps(EntryKind::Notice, hide) == !hide);
+        CHECK(hideModeKeeps(EntryKind::Bus, hide) == !hide);
+    }
+}
+
+// A transcript of the kinds hide mode hides between the AI's prose and the person's messages: a command, a tool line,
+// a wake's notice and a card from another AI.
+void hideModeTranscript(Model& model, std::size_t tab) {
+    model.append(tab, Entry{EntryKind::Person, "Can you check the bench is up?"});
+    model.append(tab, Entry{EntryKind::AI, "Let me look at the bench."});
+    model.append(tab, Entry{EntryKind::Tool, "Bash: ssh -o ConnectTimeout=10 hetzner1 uptime"});
+    model.append(tab, Entry{EntryKind::Tool, "Read: /srv/bench/status.txt"});
+    model.append(tab, Entry{EntryKind::Notice, "The agent you started finished."});
+    model.append(tab, Entry{EntryKind::Bus, "sage\nCard 12 is yours: fix the flaky ring test."});
+    model.append(tab, Entry{EntryKind::AI, "The bench is up, with a load of 0.4."});
+    model.append(tab, Entry{EntryKind::Person, "Thanks."});
+}
+
+// Command-H (the policy's hide_mode command) toggles hide mode for every AI's tab at once, and says so for the window
+// to save. On, only the AI's prose and the person's messages show, and the AI's two texts either side of what is hidden
+// read as one reply: a paragraph's gap apart, no empty box between them. The AI's text keeps the one left edge and the
+// person's bubbles their right edge in both modes, and a double-click still quotes. Off again, everything shows as
+// before.
+void commandHTogglesHideMode() {
+    Harness h;
+    int saved = 0;
+    h.view.hideModeChanged = [&] { ++saved; };
+    hideModeTranscript(h.model, 0);
+    h.model.append(1, Entry{EntryKind::AI, "Emma's own words."});
+    h.model.append(1, Entry{EntryKind::Bus, "alex\nA note for Emma."});
+    h.frame();
+    h.frame();
+    const auto shows = [&](const char* text) { return h.hasText(h.window(), text); };
+    CHECK(!h.view.hideMode);
+    CHECK(h.entries().size() == 7);     // the two tool lines are one item
+    CHECK(shows("$ ssh -o ConnectTimeout=10 hetzner1 uptime"));
+    CHECK(shows("The agent you started finished."));
+    CHECK(shows("Card 12 is yours: fix the flaky ring test."));
+    const auto edge = [&](const char* text) { return h.bounds(h.findText(h.window(), text)); };
+    const PrRect firstAI = edge("Let me look at the bench."), person = edge("Thanks.");
+
+    h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+    h.frame();
+    CHECK(h.view.hideMode && saved == 1);
+    CHECK(h.entries().size() == 4);
+    CHECK(shows("Can you check the bench is up?") && shows("Let me look at the bench.") &&
+          shows("The bench is up, with a load of 0.4.") && shows("Thanks."));
+    CHECK(!shows("$ ssh -o ConnectTimeout=10 hetzner1 uptime"));
+    CHECK(!h.hasText(h.window(), "/srv/bench/status.txt") && !h.findTextStarting(h.window(), "/srv/bench"));
+    CHECK(!shows("The agent you started finished."));
+    CHECK(!shows("Card 12 is yours: fix the flaky ring test.") && !h.findTextStarting(h.window(), "message from"));
+    // One reply: the second text stands a paragraph's gap under the first, as the paragraphs of one message do.
+    const PrRect one = edge("Let me look at the bench."), two = edge("The bench is up, with a load of 0.4.");
+    const float paragraph = h.look.ui.line_pitch * h.look.ui.scale(h.look.textSteps);
+    const std::vector<PrLayoutNode> items = h.entries();
+    CHECK(items.size() == 4);
+    if (items.size() == 4) CHECK(near(h.bounds(items[2]).top - h.bounds(items[1]).bottom, paragraph));
+    CHECK(two.top > one.bottom && two.top - one.bottom < paragraph + h.look.ui.line_pitch);
+    // The same edges as with everything shown.
+    CHECK(near(one.left, firstAI.left) && near(two.left, firstAI.left));
+    CHECK(near(edge("Thanks.").right, person.right));
+    // The other AI's tab too: its card from another AI is hidden.
+    h.commandDigit(2);
+    h.frame();
+    CHECK(h.model.tab(h.model.active()).name == "emma");
+    CHECK(shows("Emma's own words.") && !shows("A note for Emma."));
+    h.commandDigit(1);
+    h.frame();
+    // A double-click quotes the AI's text in hide mode as in the other.
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto leaf = h.findText(h.window(), "The bench is up, with a load of 0.4.");
+    CHECK(leaf);
+    if (leaf) {
+        const auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.right - 4, (rect.top + rect.bottom) / 2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+        CHECK(h.model.tab(0).draft == "> The bench is up, with a load of 0.4.\n\n");
+    }
+
+    h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+    h.frame();
+    CHECK(!h.view.hideMode && saved == 2);
+    CHECK(h.entries().size() == 7);
+    CHECK(shows("$ ssh -o ConnectTimeout=10 hetzner1 uptime") && shows("The agent you started finished.") &&
+          shows("Card 12 is yours: fix the flaky ring test."));
+    CHECK(near(edge("Let me look at the bench.").left, firstAI.left));
+}
+
+// A view scrolled up keeps the entry at its top where it was when hide mode changes, either way, and nothing in view
+// moves in the frames after (the heights of what was not laid out in that mode are measured as it shows).
+void hideModeKeepsTheTopEntryInPlace() {
+    Harness h;
+    h.view.hideMode = true;
+    for (int i = 0; i < 60; ++i) {
+        h.model.append(0, Entry{EntryKind::AI, "Reply " + std::to_string(i) + ": a few words from the AI about it."});
+        h.model.append(0, Entry{EntryKind::Tool, "Bash: echo " + std::to_string(i)});
+        h.model.append(0, Entry{EntryKind::Tool, "Read: file" + std::to_string(i) + ".txt"});
+        h.model.append(0, Entry{EntryKind::Notice, "Notice " + std::to_string(i) + "."});
+        if (i % 4 == 0) h.model.append(0, Entry{EntryKind::Person, "Question " + std::to_string(i) + "?"});
+    }
+    h.frame();
+    h.frame();
+    const PrRect port = h.bounds(h.view.transcript);
+    const PrVec2 middle{(port.left + port.right) / 2, (port.top + port.bottom) / 2};
+    h.push(pointerEvent(PrAppEventKind_PointerMove, middle));
+    for (int step = 0; step < 6; ++step) {
+        h.push(scrollEvent(middle, PrVec2{0, -600}));
+        h.frame();
+    }
+    h.frame();
+    h.frame();
+    // The text of the item at the top of the view: the first that reaches below the view's top.
+    const auto topText = [&] {
+        for (PrLayoutNode n : h.entries()) {
+            const PrRect b = h.bounds(n);
+            if (b.bottom <= port.top || prLayoutNodeFirstChild(h.tree, n) == kPrLayoutNodeNone) continue;
+            for (int i = 0; i < 60; ++i) {
+                const std::string reply = "Reply " + std::to_string(i) + ": a few words from the AI about it.";
+                const std::string question = "Question " + std::to_string(i) + "?";
+                for (const auto& text : {reply, question})
+                    if (const auto leaf = h.findText(n, text)) return std::pair{text, h.bounds(leaf).top};
+            }
+            return std::pair{std::string(), 0.0f};
+        }
+        return std::pair{std::string(), 0.0f};
+    };
+    for (int change = 0; change < 4; ++change) {
+        const auto [text, top] = topText();
+        CHECK(!text.empty());
+        if (text.empty()) return;
+        h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+        CHECK(h.view.hideMode == (change % 2 == 1));
+        for (int still = 0; still < 6; ++still) {
+            const auto leaf = h.findText(h.window(), text);
+            CHECK(leaf);
+            if (!leaf) break;
+            const float now = h.bounds(leaf).top;
+            if (!near(now, top))
+                std::fprintf(stderr, "  change %d, frame %d: \"%s\" at %.1f, was %.1f\n", change, still, text.c_str(),
+                    double(now), double(top));
+            CHECK(near(now, top));
+            h.frame();
+        }
+    }
+}
+
+// The window's pixels in the transcript's rows, at 2x: what a still-frames check compares.
+std::vector<uint8_t> transcriptRows(OffscreenFrame& shot, View& view, PrVec2 extent) {
+    std::vector<uint8_t> bytes;
+    if (!shot.pixels(bytes, false)) return {};
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    const PrRect port = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
+    const auto rowBytes = std::size_t(extent.x * 2) * 4;
+    const auto from = std::size_t(std::max(port.top, 0.0f) * 2) * rowBytes;
+    const auto to = std::min(bytes.size(), std::size_t(port.bottom * 2) * rowBytes);
+    return from < to ? std::vector<uint8_t>(bytes.begin() + std::ptrdiff_t(from), bytes.begin() + std::ptrdiff_t(to))
+                     : std::vector<uint8_t>{};
+}
+
+// Hide mode changes without a flicker (Glenn is sensitive to it): drawn offscreen, the first frame after Command-H is
+// already the settled frame of the other mode, and the frames after it draw the transcript the same, at its end and
+// scrolled up, both ways. Off again, the transcript draws as it did before.
+void hideModeChangesWithoutFlicker() {
+    for (const bool scrolled : {false, true}) {
+        Harness h;
+        for (int i = 0; i < (scrolled ? 30 : 1); ++i)
+            hideModeTranscript(h.model, 0);
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+        const auto press = [&](PrAppKey key, PrAppKeyCode code, PrAppModifierFlags modifiers) {
+            for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)}) {
+                PrAppEvent e = keyEvent(kind, key, code, modifiers);
+                prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+            }
+            shot.frame();
+        };
+        for (int i = 0; i < 8; ++i) shot.frame();
+        if (scrolled) {
+            press(PrAppKey_PageUp, PrAppKeyCode_PageUp, 0);
+            press(PrAppKey_PageUp, PrAppKeyCode_PageUp, 0);
+            for (int i = 0; i < 90; ++i) shot.frame();     // the page's glide ends
+        }
+        const auto before = transcriptRows(shot, h.view, h.extent);
+        CHECK(!before.empty());
+        for (int change = 0; change < 2; ++change) {
+            press(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+            CHECK(h.view.hideMode == (change == 0));
+            const auto first = transcriptRows(shot, h.view, h.extent);
+            CHECK(!first.empty());
+            // On, it changed. Off again at the end, it is as it was; scrolled up, the top may now be the entry hide mode
+            // put there in place of a hidden one, so only its stillness is checked.
+            CHECK(change == 0 ? first != before : scrolled || first == before);
+            int moved = 0;
+            for (int still = 0; still < 6; ++still) {
+                shot.frame();
+                moved += transcriptRows(shot, h.view, h.extent) != first;
+            }
+            if (moved) std::fprintf(stderr, "  %s, change %d: %d of 6 frames after the first differ\n",
+                scrolled ? "scrolled up" : "at the end", change, moved);
+            CHECK(moved == 0);
+        }
+        CHECK(scrolled || transcriptRows(shot, h.view, h.extent) == before);
+    }
+}
+
+// `nexus_input_tests --hide-shot DIR`: one transcript (Glenn's messages, the AI's prose, commands and tool lines, a
+// wake's notice, a card from another AI) drawn at 2x with hide mode off and on, written to DIR/hide-off.png and
+// DIR/hide-on.png. Exits 1 if either could not be written.
+int hideShot(const char* dir) {
+    Harness h;
+    h.extent = h.view.extent = {1200, 900};
+    hideModeTranscript(h.model, 0);
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    int status = 0;
+    for (const bool hide : {false, true}) {
+        if (hide != h.view.hideMode) {
+            PrAppEvent e = keyEvent(PrAppEventKind_KeyDown, PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+            prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+        }
+        for (int i = 0; i < 8; ++i) shot.frame();
+        const std::string path = std::string(dir) + (hide ? "/hide-on.png" : "/hide-off.png");
+        if (!shot.write(path.c_str(), false)) status = 1;
+        else std::printf("%s: hide mode %s\n", path.c_str(), hide ? "on" : "off");
+    }
+    return status;
 }
 
 // Each tool call is one compact line: tool lines in a row stand together in one item of the column, each one line
@@ -5701,9 +5953,18 @@ int main(int argc, char** argv) {
 #ifdef NEXUS_TAKE_QUEUE_SHOT
     if (argc == 3 && std::string(argv[1]) == "--take-queue-shot") return takeQueueShot(argv[2]);
 #endif
+    if (argc == 3 && std::string(argv[1]) == "--hide-shot") return hideShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--hide") {
+        hideModeKeepsOnlyProseKinds();
+        commandHTogglesHideMode();
+        hideModeKeepsTheTopEntryInPlace();
+        hideModeChangesWithoutFlicker();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
         headerSeparatorIsOneUniformLine(argc == 3 ? argv[2] : nullptr);
         return failures ? 1 : 0;
@@ -6326,6 +6587,10 @@ int main(int argc, char** argv) {
     appendsFollowAtTheBottomAndHoldAViewScrolledUp(0);
     appendsFollowAtTheBottomAndHoldAViewScrolledUp(3);
     toolLinesAreOneCompactLine();
+    hideModeKeepsOnlyProseKinds();
+    commandHTogglesHideMode();
+    hideModeKeepsTheTopEntryInPlace();
+    hideModeChangesWithoutFlicker();
     growingTextShowsAfterTheTranscript();
     stateCursorUnderTheLastText();
     lostDrawsTheOutlineNotTheIdleSquare();

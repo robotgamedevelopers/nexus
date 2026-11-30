@@ -23,4 +23,12 @@ enum KeyForwardModifier : unsigned { kForwardShift = 1, kForwardControl = 2, kFo
 void* forwardCommandEscape(void* view, std::function<void(unsigned modifiers)> deliver);
 void stopForwarding(void* monitor);
 
+// macOS: Command-H for the window's view, hide mode's key (docs/policy.md, "Hide mode"; Glenn, 2026-11-30: "For example,
+// if I go cmd-h"). Prax's application menu (app_appkit_menu.mm applicationMenuItem, which nexus cannot change: Prax is
+// pinned) gives Hide the key equivalent Command-H, and AppKit asks the main menu for a key equivalent before the view
+// sees the key, so the press hid the whole app. releaseHideKey takes the key from every item of the main menu that
+// hides the app (the action hide:): Hide stays in the menu with no key, and Command-H goes on to the view, as every
+// other Command chord does. Hide Others keeps Command-Option-H. Returns how many items it changed.
+int releaseHideKey();
+
 } // namespace nexus

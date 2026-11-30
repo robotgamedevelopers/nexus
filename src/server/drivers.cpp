@@ -637,7 +637,7 @@ bool Drivers::start(Millis now) {
         const sync::StoredSession* stored = store_.find(id);
         sync::DriverState state = stored->driver;
         const ResolvedDriver r = resolve(id);
-        if (state.openTurn == 0 && state.waiting.empty() && state.continuationPrompt.empty() &&
+        if (state.openTurn == 0 && !state.working && state.waiting.empty() && state.continuationPrompt.empty() &&
             (stored->queue.empty() || !r.problem.empty() || !listed(id))) {
             // Nothing to run, or only queued prompts and no driver to give them (they stay queued, as they are): the
             // session shows idle, or down when its AI has no driver configured or is not in ais.json.

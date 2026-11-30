@@ -286,6 +286,7 @@ void keepHome(App& a, const std::string& home) {
     static TabOrderStore order;
     static TabOrderStore selection;
     static TabOrderStore scale;
+    static TabOrderStore hideStore;
     static TabOrderStore layoutStore;
     if (home.empty()) return;
     const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
@@ -294,6 +295,7 @@ void keepHome(App& a, const std::string& home) {
     order = writer.wrap(fileTabOrderStore());
     selection = writer.wrap(fileSelectedTabStore());
     scale = writer.wrap(fileTextScaleStore());
+    hideStore = writer.wrap(fileHideModeStore());
     layoutStore = writer.wrap(fileLayoutStore());
     std::string warning;
     std::vector<std::string> savedOrder = loadTabOrderNames(order, &warning);
@@ -345,6 +347,14 @@ void keepHome(App& a, const std::string& home) {
     a.view.scaled = [&a] {
         std::string why;
         if (!saveTextScale(scale, a.look.textSteps, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+    };
+    // Hide mode (docs/policy.md "Hide mode"): on unless the person last turned it off, each change saved.
+    warning.clear();
+    a.view.hideMode = loadHideMode(hideStore, &warning);
+    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+    a.view.hideModeChanged = [&a] {
+        std::string why;
+        if (!saveHideMode(hideStore, a.view.hideMode, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
     };
 }
 

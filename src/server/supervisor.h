@@ -79,6 +79,14 @@ constexpr int kMaxFailedStarts = 3;
 // hello; a judgement, not measured.
 constexpr Millis kLimitRefusalGrace = 1'000;
 
+// What the server writes, as the person's prompt, to an AI that was working when the server stopped (a stop, a crash or
+// a kill), once that server starts again, so the AI goes on by itself (Glenn, 2026-11-29: "write in \"The session was
+// interrupted. Please continue\" ... Only do it for AIs that were working at the time the nexus server stopped.").
+// Working is a turn open or background agents its driver reports (DriverState::working, durable with every step);
+// an AI that was idle gets nothing, and neither a driver's own restart nor a reload of the files writes it
+// (models/ResumeInterrupted.tla; Supervisor.tla Restarted).
+inline constexpr const char* kInterruptedPrompt = "The session was interrupted. Please continue";
+
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
 // MiB, and an entry stays far within the hub's text limit.
 constexpr std::size_t kReportBytes = 1024;
@@ -170,7 +178,10 @@ struct Output {
 class Supervisor {
 public:
     // The supervisor of a session whose durable state is `state`, as the server finds it when it starts: a turn left
-    // open by the server before is cut, and a waiting prompt starts a driver. `queue` is the session's queue as the
+    // open by the server before is cut, and a waiting prompt starts a driver. A session that was working when that
+    // server stopped (state.working, or a turn left open by a server from before the mark) is given
+    // kInterruptedPrompt first among its waiting prompts, shown as the person's entry, once: the same step clears
+    // the mark. Only the server's start constructs a supervisor over a working session (Drivers::start). `queue` is the session's queue as the
     // store holds it: with no turn open and nothing waiting, its oldest prompt is taken. What that takes is written to
     // `out`.
     Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue = {});
@@ -349,6 +360,7 @@ private:
     void cutWritten();
     void clearSteering();
     void clearContinuation();
+    void markWorking();
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});

@@ -181,6 +181,7 @@ constexpr std::string_view kTerminalWord = "terminal";
 
 // The first line of the text scale's file: what it is, and its format's version.
 constexpr std::string_view kTextScaleHeader = "nexus text scale 1";
+constexpr std::string_view kHideModeHeader = "nexus hide mode 1";
 
 // The most digits a saved number of steps, or a terminal's place, may have: far past any range, and short of
 // overflowing an int.
@@ -373,6 +374,10 @@ TabOrderStore fileSelectedTabStore() {
 
 TabOrderStore fileTextScaleStore() {
     return fileStoreNamed("text-scale.txt");
+}
+
+TabOrderStore fileHideModeStore() {
+    return fileStoreNamed("hide-mode.txt");
 }
 
 TabOrderStore fileTerminalsStore() {
@@ -596,6 +601,56 @@ bool saveTextScale(const TabOrderStore& store, int steps, std::string* error) {
     if (store.write(formatTextScale(steps), &why))
         return true;
     *error = "the text scale could not be saved to " + store.where + ": " + why;
+    return false;
+}
+
+std::string formatHideMode(bool hide) {
+    return std::string(kHideModeHeader) + '\n' + (hide ? "hide" : "show") + '\n';
+}
+
+bool parseHideMode(std::string_view text, bool* hide, std::string* error) {
+    *hide = true;
+    if (text.find('\0') != std::string_view::npos) {
+        *error = "it holds a NUL byte";
+        return false;
+    }
+    const std::size_t end = text.find('\n');
+    if (text.substr(0, end) != kHideModeHeader) {
+        *error = "its first line is not \"" + std::string(kHideModeHeader) + "\"";
+        return false;
+    }
+    std::string_view line = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
+    line = line.substr(0, line.find('\n'));
+    if (line != "hide" && line != "show") {
+        *error = "its second line \"" + std::string(line) + "\" is neither \"hide\" nor \"show\"";
+        return false;
+    }
+    *hide = line == "hide";
+    return true;
+}
+
+bool loadHideMode(const TabOrderStore& store, std::string* warning) {
+    warning->clear();
+    std::string text;
+    std::string error;
+    bool hide = true;
+    if (!store.read(&text, &error)) {
+        if (!error.empty())
+            *warning = "the saved hide mode " + store.where + " is not used: " + error + "; deleting it resets the mode";
+        return true;
+    }
+    if (!parseHideMode(text, &hide, &error)) {
+        *warning = "the saved hide mode " + store.where + " is not used: " + error + "; deleting it resets the mode";
+        return true;
+    }
+    return hide;
+}
+
+bool saveHideMode(const TabOrderStore& store, bool hide, std::string* error) {
+    std::string why;
+    if (store.write(formatHideMode(hide), &why))
+        return true;
+    *error = "the hide mode could not be saved to " + store.where + ": " + why;
     return false;
 }
 

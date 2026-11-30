@@ -128,5 +128,8 @@ LooseningKeepsTurn == L!LooseningKeepsTurn
 AbsentRunsNothing == L!AbsentRunsNothing
 AbsentStartsNothing == L!AbsentStartsNothing
 AbsentKeepsPrompts == L!AbsentKeepsPrompts
+ResumedOnRestart == L!ResumedOnRestart
+OneResumeAtATime == L!OneResumeAtATime
+MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
 
 =============================================================================
