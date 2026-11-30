@@ -243,6 +243,9 @@ if(NEXUS_WINDOW)
     # Session isolation: an error shows on the tab of the session it was written for, never on the tab that shows.
     add_test(NAME window_functional_problem_tab COMMAND nexus_input_tests --problem-tab)
     set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
+    # Compact work groups: the latest three lines, the popup on a click, a quote from it, and no flicker.
+    add_test(NAME window_functional_work_groups COMMAND nexus_input_tests --work)
+    set_tests_properties(window_functional_work_groups PROPERTIES LABELS functional TIMEOUT 30)
     # No AIs: the notice alone, in the whole window's middle (#212).
     add_test(NAME window_functional_no_ais COMMAND nexus_input_tests --no-ais)
     set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)

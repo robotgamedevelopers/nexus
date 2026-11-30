@@ -365,6 +365,8 @@ private:
     bool tapping_ = false;
     PrVec2 tapDown_{};
     PrLayoutNode pressedControl_ = kPrLayoutNodeNone;  // the transcript control (View::controls) a press began on
+    bool workPress_ = false;    // the press under way began on a work group (View::workNodes), which takes it
+
     std::size_t tapTab_ = ~std::size_t(0);      // the active tab's id when the prompt was dismissed
     PromptAttachments attachments_;
     struct LoadedAttachment {

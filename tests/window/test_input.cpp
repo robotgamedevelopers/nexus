@@ -1938,16 +1938,16 @@ void outputParagraphSelection() {
         CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
     };
     // A double-click quotes the paragraph (quoteSelectionIntoPrompt): an AI's as its Markdown source, the person's
-    // text and a tool line as they show; no output selection is left, and the prompt has the focus.
+    // text as it shows; no output selection is left, and the prompt has the focus. A work line takes its press for its
+    // group's popup, and quotes from there (aDoubleClickInTheWorkPopupQuotes).
     select("Second reply.");
     CHECK(h.model.tab(0).draft == "> Second reply.\n\n");
     CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
     select("Human text");
-    select("Work in progress");
-    CHECK(h.model.tab(0).draft == "> Second reply.\n\n> Human text\n\n> Work in progress\n\n");
+    CHECK(h.model.tab(0).draft == "> Second reply.\n\n> Human text\n\n");
     h.model.set_draft(0, "");
     h.view.prompted = ~std::size_t(0);
-    h.frame();
+    for (int i = 0; i < 90; ++i) h.frame();     // the prompt shrinks and the transcript's glide ends
     select("paragraph");
     CHECK(h.model.tab(0).draft == "> First paragraph.\n\n");
     CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt && h.hides == 0);
@@ -2542,8 +2542,9 @@ void toolLinesShowLinks() {
     h.model.append(0, Entry{EntryKind::AI, "Let me look."});
     h.model.append(0, Entry{EntryKind::Tool, "WebFetch: " + url});
     h.model.append(0, Entry{EntryKind::Tool, "Bash: curl -s https://a.example/x | diff - https://b.example/y"});
-    h.model.append(0, Entry{EntryKind::Tool, "WebSearch: prax markdown autolinks"});
     h.model.append(0, Entry{EntryKind::Tool, "WebFetch: " + longUrl});
+    h.model.append(0, Entry{EntryKind::AI, "Searching."});
+    h.model.append(0, Entry{EntryKind::Tool, "WebSearch: prax markdown autolinks"});
     h.model.append(0, Entry{EntryKind::AI, "Done."});
     for (int i = 0; i < 2; ++i) {
         h.view.windowApp.transcriptStyle.linkInk = green;
@@ -2568,6 +2569,7 @@ void toolLinesShowLinks() {
     CHECK(cut && !h.hasText(h.window(), "WebFetch: " + longUrl));
     if (cut) CHECK(prLayoutNodeText(h.tree, cut).size < longUrl.size());
     FrameHost host;
+    host.ui = h.ui;
     host.model = &h.model;
     host.view = &h.view;
     std::vector<std::string> opened;
@@ -2584,8 +2586,13 @@ void toolLinesShowLinks() {
     click(h.findText(h.window(), "https://b.example/y"));
     if (cut) click(cut);
     CHECK((opened == std::vector<std::string>{url, "https://b.example/y", longUrl}));
-    // Not a link: the line's other text opens nothing.
-    click(h.findText(h.window(), "WebSearch: prax markdown autolinks"));
+    // Not a link: the line's other text opens nothing; the press is its work group's, for the group's popup.
+    {
+        const auto b = h.bounds(h.findText(h.window(), "WebSearch: prax markdown autolinks"));
+        const PrVec2 at{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+        CHECK(!host.event(pointerEvent(PrAppEventKind_PointerDown, at)));
+        CHECK(!host.event(pointerEvent(PrAppEventKind_PointerUp, at)));
+    }
     CHECK(opened.size() == 3);
 }
 
@@ -3426,6 +3433,317 @@ int hideShot(const char* dir) {
         else std::printf("%s: hide mode %s\n", path.c_str(), hide ? "on" : "off");
     }
     return status;
+}
+
+// A turn with a long run of work: seven tool lines after the AI's words (and, `done`, its last words after them), the last
+// two longer than any column, for the compact work group's tests and its shot.
+void workGroupTranscript(Model& model, std::size_t tab, bool done = true) {
+    model.append(tab, Entry{EntryKind::Person, "Is the ring test still flaky?"});
+    model.append(tab, Entry{EntryKind::AI, "Let me run it a few times on the bench."});
+    model.append(tab, Entry{EntryKind::Tool, "Bash: ssh hetzner1 uptime"});
+    model.append(tab, Entry{EntryKind::Tool, "Read: /srv/bench/ring/README.md"});
+    model.append(tab, Entry{EntryKind::Tool, "Grep: kRingCapacity in src/"});
+    model.append(tab, Entry{EntryKind::Tool, "Bash: cmake --build build -j 8 --target ring_unit"});
+    model.append(tab, Entry{EntryKind::Tool, "Read: /srv/bench/ring/logs/run-0001.txt"});
+    model.append(tab, Entry{EntryKind::Tool, "Bash: for i in $(seq 1 200); do ./build/tests/ring_unit --gtest_filter=Ring.WrapsAtCapacity "
+        "--gtest_repeat=50 --gtest_break_on_failure || { echo failed on run $i; break; }; done 2>&1 | tail -n 40 | tee /srv/bench/ring/logs/repeat.txt"});
+    model.append(tab, Entry{EntryKind::Tool, "Read: /srv/bench/ring/logs/a-very-long-directory-name/that-keeps-going/and-going/"
+        "past-the-edge-of-any-column/so-that-it-has-to-be-cut-at-a-whole-character/éèêë-final-report.txt"});
+    if (done) model.append(tab, Entry{EntryKind::AI, "Ten thousand runs and no failure: the fix holds."});
+}
+
+// The first text leaf in `tree` under `node` that starts with `prefix`.
+PrLayoutNode textStarting(PrLayoutTree* tree, PrLayoutNode node, std::string_view prefix) {
+    if (node == kPrLayoutNodeNone) return kPrLayoutNodeNone;
+    if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+        const PrStringView t = prLayoutNodeText(tree, node);
+        return t.data && std::string_view(t.data, t.size).starts_with(prefix) ? node : kPrLayoutNodeNone;
+    }
+    for (PrLayoutNode n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+        if (const auto found = textStarting(tree, n, prefix)) return found;
+    return kPrLayoutNodeNone;
+}
+
+// `nexus_input_tests --work-shot DIR`: the work transcript drawn at 2x with every entry shown (hide mode off, as
+// Command-H shows it), to DIR/work-group.png; then a click on the work group and a frame, to DIR/work-popup.png.
+// Exits 1 if either could not be written.
+int workShot(const char* dir) {
+    Harness h;
+    h.extent = h.view.extent = {1200, 900};
+    workGroupTranscript(h.model, 0);
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 8; ++i) shot.frame();
+    int status = 0;
+    std::string path = std::string(dir) + "/work-group.png";
+    if (!shot.write(path.c_str(), false)) status = 1;
+    else std::printf("%s: the work group\n", path.c_str());
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    const auto line = textStarting(tree, prLayoutTreeRoot(tree), "$ for i");
+    const auto last = line ? line : textStarting(tree, prLayoutTreeRoot(tree), "/srv/bench/ring/logs/a-very");
+    if (last) {
+        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, last, PrLayoutCoordinates_Viewport));
+        const PrVec2 at{r.left + 20, (r.top + r.bottom) / 2};
+        for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
+            PrAppEvent e = pointerEvent(kind, at);
+            e.pointer.clicks = 1;
+            prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+            shot.frame();
+        }
+    } else {
+        std::fprintf(stderr, "no work line to click\n");
+        status = 1;
+    }
+    for (int i = 0; i < 8; ++i) shot.frame();
+    path = std::string(dir) + "/work-popup.png";
+    if (!shot.write(path.c_str(), false)) status = 1;
+    else std::printf("%s: after a click on the work group\n", path.c_str());
+    return status;
+}
+
+// The lines of a work group (its children in flow, the chevron left out), as the last layout placed them.
+std::vector<PrLayoutNode> workLinesIn(PrLayoutTree* tree, PrLayoutNode group) {
+    std::vector<PrLayoutNode> lines;
+    for (PrLayoutNode n = prLayoutNodeFirstChild(tree, group); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+        const auto record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, n));
+        if (prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]).position != PrLayoutPosition_Absolute)
+            lines.push_back(n);
+    }
+    return lines;
+}
+std::vector<PrLayoutNode> workLinesOf(const Harness& h, PrLayoutNode group) { return workLinesIn(h.tree, group); }
+
+// The text a line shows, its leaves joined.
+std::string lineText(const Harness& h, PrLayoutNode line) {
+    std::string text;
+    textNodes(h.tree, line, [&](PrLayoutNode leaf) {
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        text.append(raw.data, raw.size);
+    });
+    return text;
+}
+
+// A press and release of the primary button at `at`, one click.
+void click(Harness& h, PrVec2 at) {
+    for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
+        PrAppEvent e = pointerEvent(kind, at);
+        e.pointer.clicks = 1;
+        h.push(e);
+        h.frame();
+    }
+}
+
+// A compact work group (Glenn, 2026-11-30, roadmap work-preview-details): a run of seven tool lines shows only its
+// latest three (transcript_style.work_lines), each one line cut at the last whole character that fits, with no mark,
+// and the group stands only as tall as those three.
+void workGroupsShowTheLatestThreeLines() {
+    Harness h;
+    workGroupTranscript(h.model, 0);
+    h.frame();
+    h.frame();
+    CHECK(h.look.transcriptStyle.workLines == 3);
+    CHECK(h.view.workNodes.size() == 1);
+    if (h.view.workNodes.size() != 1) return;
+    const PrLayoutNode group = h.view.workNodes.front();
+    const auto lines = workLinesOf(h, group);
+    CHECK(lines.size() == 3);
+    if (lines.size() != 3) return;
+    CHECK(!h.hasText(h.window(), "$ ssh hetzner1 uptime"));
+    CHECK(!h.hasText(h.window(), "$ cmake --build build -j 8 --target ring_unit"));
+    const std::string loop = lineText(h, lines[1]);
+    CHECK(loop.starts_with("$ for i in $(seq 1 200);"));
+    // Cut, at a character's start, with no ellipsis.
+    CHECK(loop.size() < std::string_view("$ for i in $(seq 1 200); do ./build/tests/ring_unit --gtest_filter=").size() + 200);
+    CHECK(!loop.ends_with("…") && !loop.ends_with("..."));
+    for (const PrLayoutNode line : lines) {
+        const std::string text = lineText(h, line);
+        CHECK(!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) != 0xC0);   // never half a character
+        CHECK(near(h.height(line), style::kToolPitch));
+        CHECK(h.bounds(line).right <= h.bounds(group).right + 0.5f);
+    }
+    // The group's height: three lines, the gaps between them and its padding.
+    const auto& settings = h.look.transcriptStyle;
+    CHECK(near(h.height(group), 3 * style::kToolPitch + 2 * settings.toolGap + 2 * settings.captionPaddingY));
+    // The AI's one left edge: the group starts where the AI's words do.
+    const auto words = h.findText(h.window(), "Let me run it a few times on the bench.");
+    CHECK(words);
+    if (words) CHECK(near(h.bounds(group).left, h.bounds(words).left));
+}
+
+// A click on a work group opens its popup, 80% of the window's width and height and centred, with every line of the
+// group whole and wrapped; a line too long for one row takes several. Escape closes it and hides nothing; so do a press
+// outside it and a change of tab. The prompt under it takes no typing while it shows.
+void aClickOpensTheWorkPopup() {
+    Harness h;
+    workGroupTranscript(h.model, 0);
+    h.frame();
+    h.frame();
+    CHECK(!h.view.work.open());
+    const auto open = [&] {
+        CHECK(h.view.workNodes.size() == 1);
+        if (h.view.workNodes.empty()) return;
+        click(h, h.centre(h.view.workNodes.front()));
+        h.frame();
+    };
+    open();
+    CHECK(h.view.work.open());
+    const PrLayoutNode content = h.view.work.content;
+    CHECK(content != kPrLayoutNodeNone);
+    if (content == kPrLayoutNodeNone) return;
+    const PrRect box = h.bounds(content);
+    CHECK(near(box.right - box.left, 0.8f * h.extent.x));
+    CHECK(near(box.bottom - box.top, 0.8f * h.extent.y));
+    CHECK(near((box.left + box.right) / 2, h.extent.x / 2));
+    CHECK(near((box.top + box.bottom) / 2, h.extent.y / 2));
+    // Every line, whole: the first the group no longer shows, and the long loop in full, wrapped over several rows.
+    CHECK(h.hasText(content, "$ ssh hetzner1 uptime"));
+    const std::string loop = "$ for i in $(seq 1 200); do ./build/tests/ring_unit --gtest_filter=Ring.WrapsAtCapacity "
+        "--gtest_repeat=50 --gtest_break_on_failure || { echo failed on run $i; break; }; done 2>&1 | tail -n 40 | tee /srv/bench/ring/logs/repeat.txt";
+    const auto whole = h.findText(content, loop);
+    CHECK(whole);
+    if (whole) CHECK(h.height(whole) > 1.5f * style::kToolPitch);
+    CHECK(h.findTextStarting(content, "Read: /srv/bench/ring/logs/a-very-long-directory-name/"));
+    // Typing goes nowhere under it.
+    h.type("x");
+    CHECK(h.model.tab(0).draft.empty());
+    // Escape closes it, and hides nothing.
+    const int hides = h.hides;
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    h.frame();
+    CHECK(!h.view.work.open());
+    CHECK(h.view.work.content == kPrLayoutNodeNone);
+    CHECK(!h.hasText(h.window(), "$ ssh hetzner1 uptime"));
+    CHECK(h.hides == hides);
+    // Escape again, with nothing open, hides the overlay as before.
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(h.hides == hides + 1);
+    // A press outside it closes it.
+    open();
+    CHECK(h.view.work.open());
+    click(h, {4, h.extent.y - 4});
+    h.frame();
+    CHECK(!h.view.work.open());
+    // Another tab closes it.
+    open();
+    CHECK(h.view.work.open());
+    h.commandDigit(2);
+    h.frame();
+    CHECK(!h.view.work.open());
+    CHECK(!h.hasText(h.window(), "$ ssh hetzner1 uptime"));
+}
+
+// The popup holds the selection: a double-click on one of its lines quotes that line into the prompt and closes it;
+// the second press of the double-click that opened it quotes nothing.
+void aDoubleClickInTheWorkPopupQuotes() {
+    Harness h;
+    workGroupTranscript(h.model, 0);
+    h.frame();
+    h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto send = [&](PrAppEventKind kind, PrVec2 at, uint8_t clicks) {
+        PrAppEvent e = pointerEvent(kind, at);
+        e.pointer.clicks = clicks;
+        if (!host.event(e)) h.push(e);
+        h.frame();
+    };
+    CHECK(h.view.workNodes.size() == 1);
+    if (h.view.workNodes.empty()) return;
+    const PrVec2 at = h.centre(h.view.workNodes.front());
+    // A double-click on the group: the first click opens the popup, the second is not a quote.
+    send(PrAppEventKind_PointerDown, at, 1);
+    send(PrAppEventKind_PointerUp, at, 1);
+    h.frame();
+    CHECK(h.view.work.open());
+    send(PrAppEventKind_PointerDown, at, 2);
+    send(PrAppEventKind_PointerUp, at, 2);
+    CHECK(h.view.work.open());
+    CHECK(h.model.tab(0).draft.empty());
+    // A double-click on a line in it quotes the line whole.
+    const auto line = h.findText(h.view.work.content, "$ ssh hetzner1 uptime");
+    CHECK(line);
+    if (!line) return;
+    const PrRect r = h.bounds(line);
+    const PrVec2 on{r.left + 20, (r.top + r.bottom) / 2};
+    send(PrAppEventKind_PointerDown, on, 1);
+    send(PrAppEventKind_PointerUp, on, 1);
+    send(PrAppEventKind_PointerDown, on, 2);
+    send(PrAppEventKind_PointerUp, on, 2);
+    h.frame();
+    CHECK(h.model.tab(0).draft == "> $ ssh hetzner1 uptime\n\n");
+    CHECK(!h.view.work.open());
+}
+
+// No flicker (Glenn is sensitive to it): drawn offscreen, the first frame after the click is already the settled
+// popup and the frames after it draw the same; the first frame after Escape is the transcript as it was before; and a
+// group that grows a line draws its settled three lines at once, the frames after it the same.
+void workPopupNeverFlickers() {
+    Harness h;
+    workGroupTranscript(h.model, 0, false);     // still working: the next tool line joins the group
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    for (int i = 0; i < 8; ++i) shot.frame();
+    // The window's pixels at 2x in the rows of `node` (the transcript's, or the popup's): the prompt's cursor below
+    // breathes on its own, so the still frames are compared where the change is.
+    const auto rows = [&](PrLayoutNode node) {
+        std::vector<uint8_t> bytes;
+        if (!shot.pixels(bytes, false)) return std::vector<uint8_t>{};
+        const PrRect port = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+        const auto rowBytes = std::size_t(h.extent.x * 2) * 4;
+        const auto from = std::size_t(std::max(port.top, 0.0f) * 2) * rowBytes;
+        const auto to = std::min(bytes.size(), std::size_t(port.bottom * 2) * rowBytes);
+        return from < to ? std::vector<uint8_t>(bytes.begin() + std::ptrdiff_t(from), bytes.begin() + std::ptrdiff_t(to))
+                         : std::vector<uint8_t>{};
+    };
+    // The first frame after a change, and that the 6 after it draw `node`'s rows the same.
+    const auto still = [&](const char* what, const std::function<PrLayoutNode()>& node) {
+        const auto settled = rows(node());
+        CHECK(!settled.empty());
+        int moved = 0;
+        for (int i = 0; i < 6; ++i) {
+            shot.frame();
+            moved += rows(node()) != settled;
+        }
+        if (moved) std::fprintf(stderr, "  %s: %d of 6 frames after the first differ\n", what, moved);
+        CHECK(moved == 0);
+        return settled;
+    };
+    const auto transcript = [&] { return h.view.transcript; };
+    const auto before = rows(h.view.transcript);
+    CHECK(h.view.workNodes.size() == 1);
+    if (h.view.workNodes.empty()) return;
+    const PrRect group = prLayoutRectToPx(prLayoutNodeBounds(tree, h.view.workNodes.front(), PrLayoutCoordinates_Viewport));
+    for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
+        PrAppEvent e = pointerEvent(kind, {(group.left + group.right) / 2, (group.top + group.bottom) / 2});
+        e.pointer.clicks = 1;
+        prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+        shot.frame();
+    }
+    CHECK(h.view.work.open() && h.view.work.content != kPrLayoutNodeNone);
+    const auto popup = still("the popup opening", [&] { return h.view.work.content; });
+    CHECK(popup != before);
+    for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)}) {
+        PrAppEvent e = keyEvent(kind, PrAppKey_Escape, PrAppKeyCode_Escape, 0);
+        prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+    }
+    shot.frame();
+    CHECK(!h.view.work.open());
+    CHECK(still("the popup closing", transcript) == before);
+    // The group grows: its latest three lines, at once.
+    h.model.append(0, Entry{EntryKind::Tool, "Bash: git status"});
+    shot.frame();
+    CHECK(still("the group growing", transcript) != before);
+    CHECK(h.view.workNodes.size() == 1);
+    if (h.view.workNodes.size() == 1) {
+        const auto lines = workLinesIn(tree, h.view.workNodes.front());
+        CHECK(lines.size() == 3);
+        if (lines.size() == 3) {
+            std::string text;
+            textNodes(tree, lines[2], [&](PrLayoutNode leaf) { const auto raw = prLayoutNodeText(tree, leaf); text.append(raw.data, raw.size); });
+            CHECK(text == "$ git status");
+        }
+    }
 }
 
 // Each tool call is one compact line: tool lines in a row stand together in one item of the column, each one line
@@ -6322,6 +6640,14 @@ int main(int argc, char** argv) {
         markdownTablesFitANarrowWindow();
         return failures ? 1 : 0;
     }
+    if (argc == 3 && std::string(argv[1]) == "--work-shot") return workShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--work") {
+        workGroupsShowTheLatestThreeLines();
+        aClickOpensTheWorkPopup();
+        aDoubleClickInTheWorkPopupQuotes();
+        workPopupNeverFlickers();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
         commandHTogglesHideMode();
@@ -6962,6 +7288,10 @@ int main(int argc, char** argv) {
     appendsFollowAtTheBottomAndHoldAViewScrolledUp(0);
     appendsFollowAtTheBottomAndHoldAViewScrolledUp(3);
     toolLinesAreOneCompactLine();
+    workGroupsShowTheLatestThreeLines();
+    aClickOpensTheWorkPopup();
+    aDoubleClickInTheWorkPopupQuotes();
+    workPopupNeverFlickers();
     hideModeKeepsOnlyProseKinds();
     commandHTogglesHideMode();
     hideModeKeepsTheTopEntryInPlace();

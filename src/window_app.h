@@ -138,6 +138,8 @@ struct TranscriptStyle {
     bool toolChevron = false;
     float toolChevronSize = 16, toolChevronGap = 8;
     unsigned toolChevronInk = 0xd8d8d8;
+    float workLines = 3;                // a work group shows its latest this many lines (work_lines)
+    float workPopupPercent = 80;        // its popup's width and height, percent of the window's (work_popup_percent)
     unsigned sentOutlineInk = 0xffffff;
     bool showNotices = true;
     std::vector<std::string> hiddenNoticeFragments;

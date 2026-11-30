@@ -31,6 +31,14 @@ File tools use `#aa79dd`, with almost the same OKLCH lightness as shell orange `
 `tool_previews` maps tool names to compact labels. A label can end in `{filename}` for a path, `{selection}` for a tool lookup, or `{tail_file}` for the file watched by a tail command. A literal label omits arguments. Tools without a preview use `tool_prompts` for prefix replacement. `tool_inks` sets their colors. Work bubbles have a
 noninteractive top-left chevron; `tool_chevron` turns it off and the size, gap and ink fields style it.
 
+A run of work (tool lines in a row) is one compact work group that shows only its latest `transcript_style.work_lines`
+lines (3; 1 to 20), each one line cut at the last whole character that fits, with no ellipsis. Hide mode (Command-H)
+hides work groups altogether; this is how they show with it off. A click on a group, anywhere but a link in it, opens
+a popup centred over the window, `work_popup_percent` (80; 20 to 100) of its width and height, with every line of the
+group whole, wrapped and scrollable, in the group's fill and inks; it grows with the group. Its text selects and copies,
+and a double-click on a line quotes that line into the prompt and closes the popup. Escape, a press outside it or
+another tab closes it, and hides nothing.
+
 The active goal has its own pinned bubble below the held message and above the prompt. Its label, outline width,
 gap and height limits are in `transcript_style`. Its orange outline uses the cursor's pulse curve and HDR headroom.
 Both `/goal clear` and `/goal off` stop it; Command–Delete also clears the composer. See [goals](goals.md).

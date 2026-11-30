@@ -82,9 +82,9 @@ One robust way to put a new server and client in place, built on the takeover la
 |---|:---:|
 | Let an AI see a display or window the human chooses with Screen Recording permission (later) | ❌ |
 | Let an AI click and type in other apps with separate Accessibility permission and a human stop control (later) | ❌ |
-| Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ❌ |
+| Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ✅ |
 | Finish and publish v0.2.5 | ✅ |
-| Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup | ❌ |
+| Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; click for the complete wrapped, scrollable text in an 80-percent-width and height popup; Escape dismisses the popup | ✅ |
 | Pasting a copied AI selection inserts it as a quoted block followed by two newlines, and a quote shows distinctly in the editable prompt (Enter from an output selection and a double-click already quote it, and the sent bubble draws it) | ❌ |
 | Bus messages show whole under "message from <sender>", never folded (Glenn, 2026-11-29); the window no longer folds, and the server's FoldTable, SetFold action and SessionChange.folds are dead wire to remove with a wire version | ✅ |
 | Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed) | ✅ |
@@ -102,7 +102,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices | ✅ |
 | HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white (later) | ❌ |
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
-| complete | 45% |
+| complete | 63% |
 
 [Source data](roadmap.sexp)
 
@@ -260,7 +260,7 @@ Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | Watch 5. On a real paired watch: signed with the team, installed, and the owner's check and the microphone tried on the wrist (later) | ❌ |
 | Watch depth: live, not latched, wrist and lock state: nothing is spoken while locked, including cues and notices (NexusWatchApp.swift:16-20, Client.swift:94-120) (later) | ❌ |
 | Watch depth: a core timeout on Listening, so a voice turn that hears nothing ends (voice_turn.cpp:263) (later) | ❌ |
-| Watch depth: two prompts to the same AI lose the first reply: keep both (relay.cpp:483, 414-419) | ❌ |
+| Watch depth: two prompts to the same AI lose the first reply: keep both (relay.cpp:483, 414-419) | ✅ |
 | Watch depth: persist across restarts: the relay's events_ and awaits_ over a phone restart (relay.h:225,232); epoch_ and ack_ over a watch restart (relay.cpp:282-292); unapplied_ so lost prompts are told (nexus_watch.cpp:46) (later) | ❌ |
 | Watch depth: Mac relay host: a per-launch token and a Content-Type check on every request (watch/host/main.swift:134-171) (later) | ❌ |
 | Watch depth: a frame from another watch id must not reset state, nor be accepted while locked (relay.cpp:335-348) (later) | ❌ |
@@ -278,7 +278,7 @@ Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds (later) | ❌ |
 | Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) (later) | ❌ |
 | Bring Windows, iOS and watch back to per-pull-request CI and main pushes once Nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
-| complete | 16% |
+| complete | 20% |
 
 [Source data](roadmap.sexp)
 
