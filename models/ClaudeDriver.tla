@@ -52,10 +52,11 @@
 (*                                                                         *)
 (*   woke      the driver wrote a wake for such a turn and holds it for    *)
 (*             the next send                                               *)
-(*   own       the open turn runs that held turn: "wake" (the send the     *)
-(*             wake opened: that turn is all of it, and no prompt goes in) *)
-(*             or "first" (a send that crossed the wake: its prompt goes   *)
-(*             in once that turn ends), "none" otherwise                   *)
+(*   own       "first": the open turn, a send that crossed the wake,      *)
+(*             runs that held turn first, and its own prompt goes in once  *)
+(*             that turn ends; "none" otherwise. The send the wake opened  *)
+(*             is that turn and nothing more: it starts taken, and no      *)
+(*             prompt goes in, so it is any running turn from then on.     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC
 
@@ -110,7 +111,7 @@ TypeOK ==
     /\ asks \in 0..MaxAsk
     /\ asking \in 0..asks
     /\ bus \in BOOLEAN
-    /\ own \in {"none", "wake", "first"}
+    /\ own \in {"none", "first"}
     /\ own # "none" => open # 0
     /\ woke \in BOOLEAN
     /\ woke => open = 0 /\ intFor = 0 /\ phase # "checking"
@@ -293,7 +294,7 @@ SendOwn(n, w) ==
     /\ open' = n
     /\ last' = n
     /\ stage' = "taken"
-    /\ own' = IF w THEN "wake" ELSE "first"
+    /\ own' = IF w THEN "none" ELSE "first"
     /\ woke' = FALSE
     /\ carry' = pending
     /\ pending' = NoChanges
@@ -661,9 +662,6 @@ HasWake(s) == \E i \in 1..Len(s) : s[i].k = "wake"
 WakeGate ==
     [][HasWake(wrote') => /\ phase = "ready" /\ last # 0 /\ open = 0 /\ intFor = 0 /\ ~woke
                           /\ wrote' = <<W("wake", 0)>>]_vars
-
-\* The turn a wake opened is the harness's own: no prompt of the driver's goes into it.
-WakeTurnNoPrompt == own = "wake" => stage = "taken"
 
 \* Only the open ask's own secret answer settles it; an answer for any other ask (its turn stopped) changes nothing.
 SecretMatchesAsk ==

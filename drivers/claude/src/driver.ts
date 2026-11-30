@@ -128,7 +128,7 @@ export interface DriverState {
     asking: number;                     // the open ask-secret number, 0 for none
     asks: number;                       // the last ask-secret number minted
     bus: boolean;                       // the server echoed "native-bus" before the first send
-    own: 'none' | 'wake' | 'first';     // the open turn runs a turn Claude began itself (Turn.own)
+    own: 'none' | 'first';              // the open turn runs a turn Claude began itself, its prompt next (Turn.own)
     woke: boolean;                      // a wake was written, and Claude's own turn is held for the next send
 }
 
@@ -574,7 +574,7 @@ export class Driver {
             asking: this.asking?.ask ?? 0,
             asks: this.asks,
             bus: this.nativeBus,
-            own: t?.own ?? 'none',
+            own: t?.own === 'first' ? 'first' : 'none',
             woke: this.held !== undefined,
         };
     }

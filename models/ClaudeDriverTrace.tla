@@ -113,6 +113,5 @@ SettingsFromNextSend == D!SettingsFromNextSend
 StopEndsWhatRuns == D!StopEndsWhatRuns
 NoLatchedStop == D!NoLatchedStop
 WakeGate == D!WakeGate
-WakeTurnNoPrompt == D!WakeTurnNoPrompt
 
 =============================================================================
