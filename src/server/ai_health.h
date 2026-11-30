@@ -36,6 +36,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "accounts/registry.h"
@@ -66,7 +67,8 @@ struct Subject {
     bool defaultDir = false;        // cwd is the default home made for it (defaultHome): the server makes it
     std::string instanceMachine;    // its default instance's machine (empty: no instance)
     bool here = true;               // its default instance is on this machine (or it has none)
-    std::string account;            // the account a new session starts on: its default, else its first linked
+    std::string account;            // the account its sessions run on (World::sessions); with none, the account a new
+                                    // session starts on: its default, else its first linked
     std::string accountProvider;
     bool accountSignedIn = false;
     bool takesAccount = false;      // its driver line passes --account
@@ -83,6 +85,10 @@ struct World {
     DriverTable table;
     std::string tablePath;          // the drivers file's path, for the fixes
     std::set<std::string> signedIn;
+    // The open sessions, oldest first: each one's AI and the account it runs on. An AI with a session is judged by
+    // the account its sessions use (the newest one on a signed-in account, else its newest session's), not by its
+    // row's default, which a session moved off when that account was signed out.
+    std::vector<std::pair<std::string, std::string>> sessions;
     std::string machine;            // this server's machine (serverMachine)
     std::string hostName;
     std::string home;               // $HOME

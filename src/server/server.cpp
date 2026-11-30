@@ -1380,6 +1380,9 @@ void Server::healthScan(Millis now) {
         world.table = parseDriverTable("", paths_.home);
     }
     world.signedIn = hub_->signedIn();
+    for (const sync::SessionId id : store_.ids()) {
+        if (const auto* row = store_.find(id)) world.sessions.emplace_back(row->info.aiName, row->info.account);
+    }
     world.machine = machine_;
     world.hostName = host_;
     world.home = paths_.home;

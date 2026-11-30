@@ -319,6 +319,13 @@ std::vector<Subject> subjects(const World& w) {
         Subject s;
         s.name = ai.name;
         s.account = !ai.preferred.empty() ? ai.preferred : ai.accounts.empty() ? std::string() : ai.accounts.front();
+        std::string newest, newestIn;
+        for (const auto& [name, used] : w.sessions) {
+            if (name != ai.name || used.empty() || w.registry->account(used) == nullptr) continue;
+            newest = used;
+            if (w.signedIn.contains(used)) newestIn = used;
+        }
+        if (!newest.empty()) s.account = newestIn.empty() ? newest : newestIn;
         const accounts::Account* account = s.account.empty() ? nullptr : w.registry->account(s.account);
         s.accountProvider = account != nullptr ? account->provider : std::string();
         s.accountSignedIn = !s.account.empty() && w.signedIn.contains(s.account);
