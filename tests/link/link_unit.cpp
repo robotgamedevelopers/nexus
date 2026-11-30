@@ -107,6 +107,42 @@ void new_request_states_the_format() {
     CHECK(server::formatRefusalReply(hello, sync::Hello{9, 4}).empty());
 }
 
+// The address the window sends its UDP to goes last in the request, and the server binds the session on it alone; only
+// a numeric address is taken.
+void new_request_names_the_udp_address() {
+    server::Client c;
+    c.id = "window-1";
+    c.next = 12;
+    c.format = 4;
+    c.hasHello = true;
+    c.hello = sync::Hello{4, 1};
+    for (const char* address : {"127.0.0.1", "100.76.29.55", "fd7a:115c:a1e0::1", "::1"}) {
+        c.udp = address;
+        const std::string asked = server::newRequest(c);
+        CHECK(asked == "new window-1 12 format 4 hello " + sync::helloText(sync::Hello{4, 1}) + " udp " + address);
+        server::Client read;
+        CHECK(server::parseNewRequest(asked, &read));
+        CHECK(read.udp == address && read.format == 4 && read.hasHello && read.id == "window-1");
+    }
+    server::Client read;
+    CHECK(server::parseNewRequest("new udp 127.0.0.1", &read) && read.udp == "127.0.0.1" && read.format == 0);
+    CHECK(server::parseNewRequest("new", &read) && read.udp.empty());
+    for (const char* bad : {"new udp", "new udp studio", "new udp 127.0.0.1.5", "new udp fe80::1%en0",
+            "new udp 127.0.0.1 format 4", "new udp  127.0.0.1"}) {
+        CHECK(!server::parseNewRequest(bad, &read));
+    }
+    CHECK(udpAddressUsable("10.0.0.1") && udpAddressUsable("::") && !udpAddressUsable("") &&
+          !udpAddressUsable("localhost") && !udpAddressUsable("-1"));
+    // The bootstrap states it in nexus-server new's environment, after the rest.
+    Bootstrap b;
+    b.host = "studio";
+    b.stateFormat = 0;
+    b.askRunning = true;
+    b.udpAddress = "100.76.29.55";
+    CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_ASK_RUNNING=1",
+        "NEXUS_UDP_ADDRESS=100.76.29.55", "nexus-server", "new"}));
+}
+
 void connect_line_refusals() {
     const std::vector<std::string> bad = {
         "", "NEXUS CONNECT", "NEXUS CONNECT 60001", "MOSH CONNECT 60001 " + std::string(kKey),
@@ -325,6 +361,7 @@ struct Case {
 const Case kCases[] = {
     {"connect_line_roundtrip", connect_line_roundtrip},
     {"new_request_states_the_format", new_request_states_the_format},
+    {"new_request_names_the_udp_address", new_request_names_the_udp_address},
     {"connect_line_refusals", connect_line_refusals},
     {"remote_line_quotes_each_word", remote_line_quotes_each_word},
     {"bootstrap_command_shape", bootstrap_command_shape},

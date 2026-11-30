@@ -228,6 +228,16 @@ int nexusServerMain(int argc, char** argv) {
                     nexus::sync::kHelloVariable, helloWhy.c_str());
             }
         }
+        // The address the window sends its UDP to (link/bootstrap.h kUdpAddressVariable): the session is bound on it
+        // alone. One that is not a numeric address is said and left out: the session then binds every interface.
+        if (const char* udp = std::getenv(nexus::link::kUdpAddressVariable)) {
+            if (nexus::link::udpAddressUsable(udp)) {
+                client.udp = udp;
+            } else {
+                std::fprintf(stderr, "nexus-server: %s is not a numeric address; binding every interface\n",
+                    nexus::link::kUdpAddressVariable);
+            }
+        }
         // A window that has heard a server asks only a running one (link/bootstrap.h kAskRunningVariable): a server
         // stopped on purpose stays stopped, and a replacement build comes up by the service, never by a window's
         // reconnect.

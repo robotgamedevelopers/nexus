@@ -145,6 +145,7 @@ void ClientLink::run() {
         b.client = client;
         b.next = session ? session->firstUnacknowledged() : 1;
         b.askRunning = !redial.mayStart();
+        b.udpAddress = ip;      // the session's UDP is bound on the address this window sends to, and no other
         Connect connect;
         if (!bootstrap(b, run, &connect, problem)) {
             // The server's own refusal of this window's Hello (its ERROR line, through nexus-server new) is the same

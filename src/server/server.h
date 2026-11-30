@@ -62,6 +62,7 @@ struct Client {
     std::uint32_t format = 0;
     bool hasHello = false;
     sync::Hello hello;
+    std::string udp;        // the numeric address to bind the session's UDP on (link/bootstrap.h); empty: every one
 };
 
 // The window's Hello: the one it stated, else that of a window from before Hello, which speaks its stated format.
@@ -71,9 +72,10 @@ sync::Hello helloOf(const Client& client);
 bool validClientId(const std::string& id);
 
 // The control socket's request for a session: "new", or "new <client> <next>", then " format <n>" when the window
-// stated one, then " hello <hello>" (sync::helloText) when it stated a Hello. A server from before formats or before
-// Hello refuses a request with a word it does not know; `new` then asks again without the Hello, then without the
-// format, and prints that server's line, which states what that server speaks.
+// stated one, then " hello <hello>" (sync::helloText) when it stated a Hello, then " udp <address>" when it named the
+// address its UDP goes to. A server from before formats, Hello or the address refuses a request with a word it does not
+// know; `new` then asks again without the address, then without the Hello, then without the format, and prints that
+// server's line, which states what that server speaks.
 std::string newRequest(const Client& client);
 // Reads a request newRequest makes; false for any other line.
 bool parseNewRequest(const std::string& request, Client* out);

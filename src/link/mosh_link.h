@@ -25,19 +25,21 @@ std::uint64_t clockMs();
 // nexus-server's end of one client's session.
 class ServerSession {
 public:
-    // Binds a UDP port (mosh's range, 60001 to 60999, every interface) and makes the session's key. Throws
+    // Binds a UDP port (mosh's range, 60001 to 60999) on `address` (numeric; empty: every interface; one that is not
+    // this machine's: every interface, as mosh falls back) and makes the session's key. Throws
     // std::runtime_error, saying why, when no port can be bound. `applied` is the client's applied counter before this
     // session (the store's), and `next` the number the client's first action in this session has (its ClientSession's
     // `next`): a window reconnecting sends again, under their own numbers, the actions it has no acknowledgement for,
     // and those at or below `applied` are skipped. `format` is the state format the link agreed (sync/formats.h): every
     // diff to this client is written in it.
     ServerSession(const sync::Sessions& state, std::uint64_t applied = 0, std::uint64_t next = 1,
-                  std::uint32_t format = sync::kStateFormat);
+                  std::uint32_t format = sync::kStateFormat, const std::string& address = std::string());
     ~ServerSession();
     ServerSession(const ServerSession&) = delete;
     ServerSession& operator=(const ServerSession&) = delete;
 
     std::string port() const;
+    std::string address() const;    // the numeric address the port is bound on ("::" or "0.0.0.0": every interface)
     std::string key() const;    // for the one CONNECT line only: never logged or written anywhere
     std::vector<int> fds() const;
 

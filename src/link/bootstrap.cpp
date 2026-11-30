@@ -1,5 +1,6 @@
 #include "link/bootstrap.h"
 
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
 
@@ -169,6 +170,9 @@ Command bootstrapCommand(const Bootstrap& b) {
     if (b.askRunning) {
         variables.push_back(std::string(kAskRunningVariable) + "=1");
     }
+    if (!b.udpAddress.empty()) {
+        variables.push_back(std::string(kUdpAddressVariable) + "=" + b.udpAddress);
+    }
     std::vector<std::string> command;
     if (!variables.empty()) {
         command = {"env"};
@@ -190,6 +194,14 @@ Command bootstrapCommand(const Bootstrap& b) {
     c.arguments = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", b.host, line};
     c.shown = b.ssh + " " + b.host + " " + line;
     return c;
+}
+
+bool udpAddressUsable(std::string_view address) {
+    if (address.empty() || address.size() >= INET6_ADDRSTRLEN || address.find('%') != std::string_view::npos)
+        return false;
+    const std::string text(address);
+    unsigned char bytes[sizeof(in6_addr)];
+    return inet_pton(AF_INET, text.c_str(), bytes) == 1 || inet_pton(AF_INET6, text.c_str(), bytes) == 1;
 }
 
 bool sshHostUsable(std::string_view host, std::string* why) {
