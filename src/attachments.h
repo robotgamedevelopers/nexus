@@ -13,11 +13,20 @@
 // dropped when it comes), keeps what is ready (as the draft is kept), and begin() and finish() are refused until
 // unlock().
 //
+// The bytes staged are bounded from the start (budget): every paste reserves the most its load can bring as it is
+// listed, and one that would take what is reserved and held past the budget is listed failed at once, never read. A
+// reservation is held by the load, not the attachment: it ends when the load ends (finish, fail or release), whatever
+// became of the attachment meanwhile, because the load's bytes are in memory until then. What is held counts the
+// ready attachments, the reservations of every load not yet ended, and the attachments a send took that are still
+// uploading (until restore or uploaded).
+//
 // No threads and no clock: the frame thread calls every member. The walk tests/model/attachments_walk.cpp binds it to
 // the model by a trace.
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,12 +46,21 @@ struct Attachment {
 
 class PromptAttachments {
 public:
-    // A paste into `tab`: a loading attachment at the end of its list, and its id; 0 while locked (nothing listed).
-    std::uint64_t begin(std::size_t tab, std::string name);
+    explicit PromptAttachments(std::size_t budget = std::numeric_limits<std::size_t>::max()) : budget_(budget) {}
+
+    // A paste into `tab`: a loading attachment at the end of its list, reserving `reserve` bytes for its load, and its
+    // id; 0 while locked (nothing listed). One whose reservation would take staged() past the budget is listed failed
+    // at once, with `overBudget` as its error, and reserves nothing: its load never runs.
+    std::uint64_t begin(std::size_t tab, std::string name, std::size_t reserve = 0, std::string overBudget = {});
     // A load's end: the loading attachment `id` becomes ready with `bytes`, or failed with `why`. False, and nothing
     // changes, when `id` is not listed as loading (removed, cancelled by the lock, or already ended) or while locked.
+    // Either way the load's reservation ends.
     bool finish(std::uint64_t id, std::shared_ptr<const std::string> bytes);
     bool fail(std::uint64_t id, std::string why);
+    // A load ended with no result to give (its attachment gone, or the window locked): its reservation ends.
+    void release(std::uint64_t id) { reserved_.erase(id); }
+    // An upload's end: what a send took no longer held, sent (uploaded) or listed again (restore).
+    void uploaded(const std::vector<Attachment>& sent);
     // The person removes an attachment, in any state; a load still running for it ends unheard.
     bool remove(std::uint64_t id);
     // A send from `tab`: its ready attachments taken, in order; its loading and failed ones stay, in order.
@@ -67,10 +85,16 @@ public:
     bool readyIn(std::size_t tab) const;
     // The bytes every ready attachment holds, across tabs.
     std::size_t bytesHeld() const;
+    // What the budget counts: the ready attachments, every load's reservation, and what is uploading.
+    std::size_t staged() const;
+    bool isLoading(std::uint64_t id) const;
     const std::vector<Attachment>& all() const { return list_; }
     const Attachment* find(std::uint64_t id) const;
 
 private:
+    std::size_t budget_;
+    std::map<std::uint64_t, std::size_t> reserved_;     // each load not yet ended, by id: the most it can bring
+    std::size_t uploading_ = 0;                         // the bytes a send took, until its upload ends
     std::vector<Attachment> list_;
     std::uint64_t next_ = 1;
     bool locked_ = false;

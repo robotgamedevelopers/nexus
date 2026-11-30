@@ -6535,6 +6535,57 @@ void nothingStagedOnceLocked() {
     CHECK(loader.jobs.empty());
 }
 
+// A batch of files staged at once stays inside the 128 MiB budget from the start: each paste reserves its bytes as it
+// is listed, so one that would go over is listed failed at once, saying why, and is never read; at most four reads run
+// at a time, the rest waiting their turn; and what is ready, loading or still waiting all counts.
+void stagingStaysInsideTheBudget() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.frame();
+    const std::string big(kMaxAttachmentBytes, 'x');
+    for (int i = 0; i < 6; ++i)
+        CHECK(host.stageFile("big" + std::to_string(i) + ".bin", big));
+    auto states = [&] {
+        std::string out;
+        for (const auto* a : host.attachments().of(h.active().id))
+            out += a->state == AttachmentState::Loading ? 'L' : a->state == AttachmentState::Ready ? 'R' : 'F';
+        return out;
+    };
+    CHECK(states() == "LLLLFF");
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 6 && list[5]->error.find("128 MiB") != std::string::npos);
+    CHECK(loader.jobs.size() <= 4);
+    while (!loader.jobs.empty()) loader.run(host);
+    CHECK(states() == "RRRRFF");
+    // Room again once one is removed: the next paste is read.
+    host.removeAttachment(list[0]->id);
+    CHECK(host.stageFile("next.bin", big));
+    CHECK(states() == "RRRFFL" && loader.jobs.size() == 1);
+    loader.run(host);
+    CHECK(states() == "RRRFFR");
+
+    // Many small files: at most four reads at a time, each taking the next as it ends, every one read in the end.
+    Harness small;
+    FrameHost smallHost;
+    HandLoader smallLoader;
+    bareHost(small, smallHost, smallLoader);
+    small.frame();
+    for (int i = 0; i < 10; ++i)
+        CHECK(smallHost.stageFile("f" + std::to_string(i) + ".txt", "words"));
+    CHECK(smallLoader.jobs.size() == 4);
+    std::size_t most = 0;
+    while (!smallLoader.jobs.empty()) {
+        most = std::max(most, smallLoader.jobs.size());
+        smallLoader.run(smallHost);
+    }
+    CHECK(most == 4);
+    const auto done = smallHost.attachments().of(small.active().id);
+    CHECK(done.size() == 10 && std::all_of(done.begin(), done.end(),
+        [](const Attachment* a) { return a->state == AttachmentState::Ready; }));
+}
+
 // Enter and Command-Enter send the ready attachments with the text, each a line naming its path in incoming/ ahead of
 // it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
 // next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
@@ -8570,6 +8621,7 @@ int main(int argc, char** argv) {
     textKeysWorkWithCapsLock();
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
+    stagingStaysInsideTheBudget();
     pasteReturnsBeforeItsLoad();
     noPlusInThePrompt();
     typingDuringALoadKeepsTheDraft();

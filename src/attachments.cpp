@@ -5,12 +5,20 @@
 
 namespace nexus {
 
-std::uint64_t PromptAttachments::begin(std::size_t tab, std::string name) {
+std::uint64_t PromptAttachments::begin(std::size_t tab, std::string name, std::size_t reserve,
+                                       std::string overBudget) {
     if (locked_) return 0;
     Attachment a;
     a.id = next_++;
     a.tab = tab;
     a.name = std::move(name);
+    const std::size_t staging = staged();
+    if (staging > budget_ || reserve > budget_ - staging) {
+        a.state = AttachmentState::Failed;
+        a.error = std::move(overBudget);
+    } else {
+        reserved_[a.id] = reserve;
+    }
     list_.push_back(std::move(a));
     return list_.back().id;
 }
@@ -23,6 +31,7 @@ Attachment* loading(std::vector<Attachment>& list, std::uint64_t id) {
 }  // namespace
 
 bool PromptAttachments::finish(std::uint64_t id, std::shared_ptr<const std::string> bytes) {
+    release(id);
     Attachment* a = locked_ || !bytes ? nullptr : loading(list_, id);
     if (a == nullptr) return false;
     a->state = AttachmentState::Ready;
@@ -31,6 +40,7 @@ bool PromptAttachments::finish(std::uint64_t id, std::shared_ptr<const std::stri
 }
 
 bool PromptAttachments::fail(std::uint64_t id, std::string why) {
+    release(id);
     Attachment* a = locked_ ? nullptr : loading(list_, id);
     if (a == nullptr) return false;
     a->state = AttachmentState::Failed;
@@ -47,10 +57,18 @@ std::vector<Attachment> PromptAttachments::take(std::size_t tab) {
     for (auto& a : list_)
         (a.tab == tab && a.state == AttachmentState::Ready ? taken : kept).push_back(std::move(a));
     list_ = std::move(kept);
+    for (const auto& a : taken)
+        if (a.bytes) uploading_ += a.bytes->size();
     return taken;
 }
 
+void PromptAttachments::uploaded(const std::vector<Attachment>& sent) {
+    for (const auto& a : sent)
+        if (a.bytes) uploading_ -= std::min(uploading_, a.bytes->size());
+}
+
 void PromptAttachments::restore(std::vector<Attachment> sent) {
+    uploaded(sent);
     for (auto& a : sent) {
         if (a.state != AttachmentState::Ready || find(a.id) != nullptr) continue;
         const auto at = std::find_if(list_.begin(), list_.end(), [&](const Attachment& b) { return b.id > a.id; });
@@ -80,6 +98,17 @@ std::size_t PromptAttachments::bytesHeld() const {
     for (const auto& a : list_)
         if (a.bytes) total += a.bytes->size();
     return total;
+}
+
+std::size_t PromptAttachments::staged() const {
+    std::size_t total = bytesHeld() + uploading_;
+    for (const auto& [id, bytes] : reserved_) total += bytes;
+    return total;
+}
+
+bool PromptAttachments::isLoading(std::uint64_t id) const {
+    const Attachment* a = find(id);
+    return a != nullptr && a->state == AttachmentState::Loading;
 }
 
 const Attachment* PromptAttachments::find(std::uint64_t id) const {

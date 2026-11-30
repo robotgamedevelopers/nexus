@@ -95,6 +95,40 @@ void restoreKeepsPasteOrder() {
     CHECK(a.bytesHeld() == 2);
 }
 
+// The budget counts each load's reservation from its paste to its end, whatever became of its attachment, the ready
+// ones, and what a send took until its upload ends; a paste that would go past it is listed failed at once.
+void budgetCountsEveryByteHeld() {
+    PromptAttachments a(6);
+    const auto one = a.begin(1, "a.bin", 3, "over");
+    const auto two = a.begin(1, "b.bin", 3, "over");
+    CHECK(a.staged() == 6);
+    const auto three = a.begin(1, "c.bin", 1, "over");
+    CHECK(a.find(three)->state == AttachmentState::Failed && a.find(three)->error == "over");
+    CHECK(a.staged() == 6);
+    // A removed attachment's load still holds its bytes until it ends.
+    CHECK(a.remove(one));
+    CHECK(a.staged() == 6);
+    CHECK(!a.finish(one, std::make_shared<const std::string>(3, 'x')));
+    CHECK(a.staged() == 3);
+    CHECK(a.finish(two, std::make_shared<const std::string>(2, 'x')));
+    CHECK(a.staged() == 2);
+    // A send's bytes count until its upload ends; restored, they count as ready again.
+    auto sent = a.take(1);
+    CHECK(sent.size() == 1 && a.staged() == 2);
+    CHECK(a.begin(1, "d.bin", 5, "over") != 0 && a.all().back().state == AttachmentState::Failed);
+    a.restore(std::move(sent));
+    CHECK(a.staged() == 2);
+    sent = a.take(1);
+    a.uploaded(sent);
+    CHECK(a.staged() == 0);
+    // A load cancelled by the lock holds its reservation until it ends; release ends it with no result.
+    const auto four = a.begin(1, "e.bin", 4, "over");
+    a.lock();
+    CHECK(a.staged() == 4);
+    a.release(four);
+    CHECK(a.staged() == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -103,6 +137,7 @@ int main() {
     removedLoadEndsUnheard();
     lockStagesNothing();
     restoreKeepsPasteOrder();
+    budgetCountsEveryByteHeld();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

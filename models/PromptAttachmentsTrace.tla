@@ -19,9 +19,9 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, PromptAttachmentsTraceData
 
-CONSTANTS Tabs, MaxPaste
+CONSTANTS Tabs, MaxPaste, Sizes, Budget
 
-VARIABLES list, next, locked, inflight, uploading, delivered, gone, l
+VARIABLES list, next, locked, inflight, uploading, delivered, gone, sizes, l
 
 A == INSTANCE PromptAttachments
 
@@ -37,7 +37,7 @@ Matches(k) ==
 TraceMatches == Matches(l)
 
 Step(s) ==
-    CASE s.op = "paste"      -> A!Paste(s.tab)
+    CASE s.op = "paste"      -> A!Paste(s.tab, s.size)
       [] s.op = "refused"    -> A!PasteRefused
       [] s.op = "load"       -> A!Load(s.id, s.ok)
       [] s.op = "remove"     -> A!Remove(s.id)
@@ -48,7 +48,7 @@ Step(s) ==
       [] s.op = "uploadfail" -> A!UploadFail
       [] OTHER               -> FALSE
 
-traceVars == <<list, next, locked, inflight, uploading, delivered, gone, l>>
+traceVars == <<list, next, locked, inflight, uploading, delivered, gone, sizes, l>>
 
 TraceInit == l = 1 /\ A!Init
 
@@ -67,6 +67,7 @@ TypeOK == A!TypeOK
 OnlyReadySent == A!OnlyReadySent
 Conserved == A!Conserved
 InPasteOrder == A!InPasteOrder
+WithinBudget == A!WithinBudget
 StagesOnlyUnlocked == A!StagesOnlyUnlocked
 
 =============================================================================
