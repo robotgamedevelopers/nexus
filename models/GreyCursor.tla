@@ -4,7 +4,7 @@
 (* can trust the grey prompt literally means 'This AI is stopped and       *)
 (* waiting for input'"). One session's state cursor end to end: what the   *)
 (* server says the AI is doing (src/server/supervisor.cpp                  *)
-(* Supervisor::activity, red after an errored turn: Drivers::showOpen),    *)
+(* Supervisor::shownActivity: activity, red after an errored turn),      *)
 (* what the window holds of it over the link                              *)
 (* (src/sync/client.cpp cursorFrom), and how the window draws it           *)
 (* (src/cursor.cpp cursorLook, src/view.cpp).                              *)
@@ -57,8 +57,7 @@ TypeOK ==
 \* Stopped, with nothing pending: no turn open or about to begin, no prompt waiting, no interrupted work saved.
 Stopped == ~open /\ ~waiting /\ ~cont /\ ~limit /\ ~starting
 
-\* The activity the server shows (Supervisor::activity, with the red Drivers::showOpen gives a turn that ended in an
-\* error). "fixed": work held behind a model limit is down (red), restart or not.
+\* The activity the server shows (Supervisor::shownActivity: activity, with red for a turn that ended in an error). "fixed": work held behind a model limit is down (red), restart or not.
 \* "limit-idle": the server before it, which let that work fall through to idle once the error was forgotten.
 ActivityWith(mode, o, w, c, l, e, st) ==
     IF o \/ st \/ ((w \/ c) /\ ~l) THEN "busy"
@@ -147,13 +146,15 @@ Stop ==
        \/ ~cont /\ starting /\ waiting /\ waiting' \in BOOLEAN /\ UNCHANGED <<cont, limit, starting>>
     /\ UNCHANGED <<open, errored>> /\ UNCHANGED client
 
-\* The server restarts: the open turn is cut (and its saved work with it); what is durable stays; the error, kept in
-\* memory only, is forgotten; a driver may start for what waits.
+\* The server restarts: the open turn is cut (and its saved work with it), and the AI, at work when it stopped, is
+\* told to go on: a prompt of its own waits, first (Supervisor's constructor, kInterruptedPrompt); what is durable
+\* stays; the error, kept in memory only, is forgotten; a driver may start for what waits.
 Restart ==
     /\ errored' = FALSE
-    /\ IF open THEN open' = FALSE /\ cont' = FALSE /\ limit' = FALSE ELSE UNCHANGED <<open, cont, limit>>
-    /\ starting' \in IF (waiting \/ cont') /\ ~limit' THEN {FALSE, TRUE} ELSE {FALSE}
-    /\ UNCHANGED waiting /\ UNCHANGED client
+    /\ IF open THEN open' = FALSE /\ cont' = FALSE /\ limit' = FALSE /\ waiting' = TRUE
+               ELSE UNCHANGED <<open, cont, limit, waiting>>
+    /\ starting' \in IF (waiting' \/ cont') /\ ~limit' THEN {FALSE, TRUE} ELSE {FALSE}
+    /\ UNCHANGED client
 
 \* ---- The link and the window ----
 

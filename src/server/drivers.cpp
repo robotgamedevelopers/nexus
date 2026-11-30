@@ -1153,12 +1153,9 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 // cursor): in memory only, never in the store. True when either changed.
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered());
-    sync::Activity shown = t.sup.activity();
     // A failure is no transcript item, so the cursor says it: red while idle after a turn that ended in an error (the
     // other failures, a crash, no login, starts held, already show down: Supervisor::activity). The next turn clears it.
-    if (shown == sync::Activity::Idle && t.sup.turnErrored()) {
-        shown = sync::Activity::Down;
-    }
+    const sync::Activity shown = t.sup.shownActivity();
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     return open || activity;
 }

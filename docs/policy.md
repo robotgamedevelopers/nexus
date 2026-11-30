@@ -695,7 +695,8 @@ A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state l
 through a short gap and turns to the outline only once the link is lost. A change of state never flickers: the new look
 shows whole on the next frame, and Idle and Lost stand in the same place. `models/GreyCursor.tla` states it
 (`IdleMeansStopped`, `GreyMeansStopped`, `LostIsOutline`, `QuietKeepsBlue`), with reversed witnesses for the two ways
-it was broken (`WGreyLimitIdle`, `WGreyLostSolid`); `window_functional_cursor_states`, `model_unit` `cursor_looks`,
+it was broken (`WGreyLimitIdle`, `WGreyLostSolid`), and is bound to the code by `GreyCursorTrace.tla`
+(`grey_cursor_walk` drives the real supervisor, `cursorFrom` and `cursorLook`); `window_functional_cursor_states`, `model_unit` `cursor_looks`,
 `sync_unit` `cursor_from_the_servers_state` and `supervisor_unit_continuation` test it, and
 `nexus_input_tests --cursor-states-shot DIR` draws the four side by side.
 
