@@ -1,0 +1,929 @@
+{
+ "messages": [
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "availableCommands": [
+      {
+       "description": "Plan carefully before executing a task.",
+       "name": "plan"
+      },
+      {
+       "description": "Interview me to align on a plan.",
+       "name": "grill-me"
+      },
+      {
+       "description": "Reflect on recent successes or corrections to capture reusable skills or rules.",
+       "name": "learn"
+      }
+     ],
+     "sessionUpdate": "available_commands_update"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "size": 1000000,
+     "used": 0
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "size": 1000000,
+     "used": 15
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "args": {
+      "Prompt": "Run hostname with project_shell and report it.",
+      "Role": "Hostname Runner",
+      "TypeName": "nexus-worker"
+     },
+     "kind": "other",
+     "name": "invoke_subagent",
+     "rawInput": {
+      "Prompt": "Run hostname with project_shell and report it.",
+      "Role": "Hostname Runner",
+      "TypeName": "nexus-worker"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "in_progress",
+     "title": "Run invoke_subagent",
+     "toolCallId": "faaac60e-fde5-4dbe-acb5-49c43160563d"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "args": {
+      "Prompt": "Run hostname with project_shell and report it.",
+      "Role": "Hostname Runner",
+      "TypeName": "nexus-worker"
+     },
+     "kind": "other",
+     "name": "invoke_subagent",
+     "rawInput": {
+      "Prompt": "Run hostname with project_shell and report it.",
+      "Role": "Hostname Runner",
+      "TypeName": "nexus-worker"
+     },
+     "sessionUpdate": "tool_call_update",
+     "status": "completed",
+     "title": "Run invoke_subagent",
+     "toolCallId": "faaac60e-fde5-4dbe-acb5-49c43160563d"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "content": {
+      "text": "parent-reply-4",
+      "type": "text"
+     },
+     "sessionUpdate": "agent_message_chunk"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "sessionUpdate": "session_info_update",
+     "title": "Probe"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+    }
+   }
+  ],
+  [
+   "session/request_permission",
+   {
+    "options": [
+     {
+      "kind": "allow_once",
+      "name": "Allow",
+      "optionId": "allow"
+     },
+     {
+      "kind": "reject_once",
+      "name": "Deny",
+      "optionId": "deny"
+     }
+    ],
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "toolCall": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call",
+     "status": "pending",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call_update",
+     "status": "in_progress",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "args": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "kind": "execute",
+     "name": "call_mcp_tool",
+     "rawInput": {
+      "Arguments": {
+       "command": "hostname"
+      },
+      "ServerName": "nexus_project",
+      "ToolName": "project_shell"
+     },
+     "sessionUpdate": "tool_call_update",
+     "status": "failed",
+     "title": "MCP Tool project_shell",
+     "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+    }
+   }
+  ],
+  [
+   "session/update",
+   {
+    "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+    "update": {
+     "content": {
+      "text": "parent-reply-6",
+      "type": "text"
+     },
+     "sessionUpdate": "agent_message_chunk"
+    }
+   }
+  ]
+ ],
+ "model_requests": [
+  {
+   "contains": null,
+   "line": "GET /v1beta/models?pageSize=1000",
+   "request": "req-001.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1beta/models/fake:streamGenerateContent?alt=sse",
+   "request": "req-002.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1beta/models/fake:streamGenerateContent?alt=sse",
+   "request": "req-003.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1beta/models/fake:streamGenerateContent?alt=sse",
+   "request": "req-004.json"
+  },
+  {
+   "contains": null,
+   "line": "POST /v1beta/models/fake:streamGenerateContent?alt=sse",
+   "request": "req-005.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "parent-reply-4",
+    "Next turn"
+   ],
+   "line": "POST /v1beta/models/fake:streamGenerateContent?alt=sse",
+   "request": "req-006.json"
+  }
+ ],
+ "session": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+ "source": "antigravity 1.5.16 agy acp --agent nexus-project (invoke_subagent, manage_subagents, inheritCustomizations true) with a nexus-worker agent beside it and a fake nexus_project MCP server (mcpslow), against a scripted Gemini gateway (AGY_LLM_GATEWAY_URL, no Google login), fake HOME, keychain denied by sandbox-exec; the harness process kept alive after the turn (stdin open), the keepprobe client (bench/subagents-after/src/keepprobe on mini-m5) approving every permission once; the sub-agent's one project_shell call goes to a fake MCP server that sleeps 8 s before answering fakehost; the scripted model answers a sub-agent's last step SUBAGENT-RESULT-\u003cn\u003e and the parent parent-reply-\u003cn\u003e. messages: every message the harness sent with a method, in order; wire: every line both ways with ms since start and the client's marks; model_requests: what the fake model received, the markers each held and the input items that carry the sub-agent's result. Scenario: the parent invokes nexus-worker; 4 s after session/prompt, the worker's tool call running, the client sends session/cancel; 15 s after the prompt returns it sends session/prompt",
+ "wire": [
+  [
+   2,
+   "out",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "initialize",
+    "params": {
+     "clientCapabilities": {},
+     "protocolVersion": 1
+    }
+   }
+  ],
+  [
+   80,
+   "in",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+     "agentCapabilities": {
+      "_meta": {
+       "antigravity": {
+        "systemPrompt": {
+         "append": true
+        },
+        "tier": true
+       }
+      },
+      "auth": {
+       "logout": {}
+      },
+      "loadSession": true,
+      "load_session": true,
+      "promptCapabilities": {
+       "audio": false,
+       "embeddedContext": true,
+       "image": true
+      },
+      "sessionCapabilities": {
+       "additionalDirectories": {},
+       "close": {},
+       "list": {},
+       "load": {},
+       "resume": {}
+      },
+      "session_capabilities": {
+       "additionalDirectories": {},
+       "close": {},
+       "list": {},
+       "load": {},
+       "resume": {}
+      }
+     },
+     "agentInfo": {
+      "name": "Antigravity ACP Server",
+      "version": "1.5.16"
+     },
+     "authMethods": [
+      {
+       "description": "Log in with your Google account",
+       "id": "oauth-personal",
+       "name": "Log in with Google"
+      },
+      {
+       "description": "Log in with your Gemini Enterprise account",
+       "id": "oauth-business",
+       "name": "Log in with Gemini Enterprise"
+      },
+      {
+       "description": "Use an API key with Gemini Developer API",
+       "id": "gemini-api-key",
+       "name": "Gemini API key"
+      },
+      {
+       "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials",
+       "id": "agent-platform",
+       "name": "Gemini Enterprise Agent Platform"
+      }
+     ],
+     "protocolVersion": 1
+    }
+   }
+  ],
+  [
+   80,
+   "out",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "method": "session/new",
+    "params": {
+     "cwd": "/tmp/agy-fixture/room",
+     "mcpServers": [
+      {
+       "args": [],
+       "command": "/tmp/probe/bin/mcpslow",
+       "env": [],
+       "name": "nexus_project"
+      }
+     ]
+    }
+   }
+  ],
+  [
+   166,
+   "in",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "result": {
+     "configOptions": [
+      {
+       "category": "model",
+       "currentValue": "fake",
+       "id": "model",
+       "name": "Model",
+       "options": [
+        {
+         "name": "Fake",
+         "value": "fake"
+        }
+       ],
+       "type": "select"
+      },
+      {
+       "category": "mode",
+       "currentValue": "default",
+       "id": "mode",
+       "name": "Mode",
+       "options": [
+        {
+         "description": "Ask before edits and commands, per your permission settings.",
+         "name": "Default",
+         "value": "default"
+        },
+        {
+         "description": "Approve file edits in the workspace without asking.",
+         "name": "Accept edits",
+         "value": "accept-edits"
+        },
+        {
+         "description": "Plan carefully before executing a task.",
+         "name": "Plan",
+         "value": "plan"
+        }
+       ],
+       "type": "select"
+      }
+     ],
+     "models": {
+      "availableModels": [
+       {
+        "modelId": "fake",
+        "name": "Fake"
+       }
+      ],
+      "currentModelId": "fake"
+     },
+     "modes": {
+      "availableModes": [
+       {
+        "description": "Ask before edits and commands, per your permission settings.",
+        "id": "default",
+        "name": "Default"
+       },
+       {
+        "description": "Approve file edits in the workspace without asking.",
+        "id": "accept-edits",
+        "name": "Accept edits"
+       },
+       {
+        "description": "Plan carefully before executing a task.",
+        "id": "plan",
+        "name": "Plan"
+       }
+      ],
+      "currentModeId": "default"
+     },
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414"
+    }
+   }
+  ],
+  [
+   166,
+   "mark",
+   "turn1"
+  ],
+  [
+   166,
+   "out",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "session/prompt",
+    "params": {
+     "prompt": [
+      {
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "type": "text"
+      }
+     ],
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414"
+    }
+   }
+  ],
+  [
+   168,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "availableCommands": [
+       {
+        "description": "Plan carefully before executing a task.",
+        "name": "plan"
+       },
+       {
+        "description": "Interview me to align on a plan.",
+        "name": "grill-me"
+       },
+       {
+        "description": "Reflect on recent successes or corrections to capture reusable skills or rules.",
+        "name": "learn"
+       }
+      ],
+      "sessionUpdate": "available_commands_update"
+     }
+    }
+   }
+  ],
+  [
+   168,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "size": 1000000,
+      "used": 0
+     }
+    }
+   }
+  ],
+  [
+   178,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "sessionUpdate": "usage_update",
+      "size": 1000000,
+      "used": 15
+     }
+    }
+   }
+  ],
+  [
+   179,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "args": {
+       "Prompt": "Run hostname with project_shell and report it.",
+       "Role": "Hostname Runner",
+       "TypeName": "nexus-worker"
+      },
+      "kind": "other",
+      "name": "invoke_subagent",
+      "rawInput": {
+       "Prompt": "Run hostname with project_shell and report it.",
+       "Role": "Hostname Runner",
+       "TypeName": "nexus-worker"
+      },
+      "sessionUpdate": "tool_call",
+      "status": "in_progress",
+      "title": "Run invoke_subagent",
+      "toolCallId": "faaac60e-fde5-4dbe-acb5-49c43160563d"
+     }
+    }
+   }
+  ],
+  [
+   183,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "args": {
+       "Prompt": "Run hostname with project_shell and report it.",
+       "Role": "Hostname Runner",
+       "TypeName": "nexus-worker"
+      },
+      "kind": "other",
+      "name": "invoke_subagent",
+      "rawInput": {
+       "Prompt": "Run hostname with project_shell and report it.",
+       "Role": "Hostname Runner",
+       "TypeName": "nexus-worker"
+      },
+      "sessionUpdate": "tool_call_update",
+      "status": "completed",
+      "title": "Run invoke_subagent",
+      "toolCallId": "faaac60e-fde5-4dbe-acb5-49c43160563d"
+     }
+    }
+   }
+  ],
+  [
+   184,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "content": {
+       "text": "parent-reply-4",
+       "type": "text"
+      },
+      "sessionUpdate": "agent_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   1095,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "sessionUpdate": "session_info_update",
+      "title": "Probe"
+     }
+    }
+   }
+  ],
+  [
+   1096,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "args": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "kind": "execute",
+      "name": "call_mcp_tool",
+      "rawInput": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "sessionUpdate": "tool_call",
+      "status": "pending",
+      "title": "MCP Tool project_shell",
+      "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+     }
+    }
+   }
+  ],
+  [
+   1096,
+   "in",
+   {
+    "id": "1",
+    "jsonrpc": "2.0",
+    "method": "session/request_permission",
+    "params": {
+     "options": [
+      {
+       "kind": "allow_once",
+       "name": "Allow",
+       "optionId": "allow"
+      },
+      {
+       "kind": "reject_once",
+       "name": "Deny",
+       "optionId": "deny"
+      }
+     ],
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "toolCall": {
+      "args": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "kind": "execute",
+      "name": "call_mcp_tool",
+      "rawInput": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "sessionUpdate": "tool_call",
+      "status": "pending",
+      "title": "MCP Tool project_shell",
+      "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+     }
+    }
+   }
+  ],
+  [
+   1096,
+   "out",
+   {
+    "id": "1",
+    "jsonrpc": "2.0",
+    "result": {
+     "outcome": {
+      "optionId": "allow",
+      "outcome": "selected"
+     }
+    }
+   }
+  ],
+  [
+   1098,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "args": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "kind": "execute",
+      "name": "call_mcp_tool",
+      "rawInput": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "sessionUpdate": "tool_call_update",
+      "status": "in_progress",
+      "title": "MCP Tool project_shell",
+      "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+     }
+    }
+   }
+  ],
+  [
+   4168,
+   "mark",
+   "act-in-turn1 cancel"
+  ],
+  [
+   4168,
+   "out",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/cancel",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414"
+    }
+   }
+  ],
+  [
+   4173,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "args": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "kind": "execute",
+      "name": "call_mcp_tool",
+      "rawInput": {
+       "Arguments": {
+        "command": "hostname"
+       },
+       "ServerName": "nexus_project",
+       "ToolName": "project_shell"
+      },
+      "sessionUpdate": "tool_call_update",
+      "status": "failed",
+      "title": "MCP Tool project_shell",
+      "toolCallId": "21444723-7859-412d-a6e1-ed63b060a24d:7dda88da-833b-4732-94ef-bffef7dd7234"
+     }
+    }
+   }
+  ],
+  [
+   4173,
+   "in",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "result": {
+     "stopReason": "cancelled",
+     "usage": {
+      "cachedReadTokens": 0,
+      "cachedWriteTokens": 0,
+      "inputTokens": 20,
+      "outputTokens": 10,
+      "thoughtTokens": 0,
+      "totalTokens": 30
+     }
+    }
+   }
+  ],
+  [
+   4173,
+   "mark",
+   "turn1-ended"
+  ],
+  [
+   19175,
+   "mark",
+   "turn2"
+  ],
+  [
+   19175,
+   "out",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "method": "session/prompt",
+    "params": {
+     "prompt": [
+      {
+       "text": "Next turn: what did the sub-agent report?",
+       "type": "text"
+      }
+     ],
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414"
+    }
+   }
+  ],
+  [
+   19193,
+   "in",
+   {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+     "sessionId": "ef139c85-a79c-4d2d-a39a-5723e6867414",
+     "update": {
+      "content": {
+       "text": "parent-reply-6",
+       "type": "text"
+      },
+      "sessionUpdate": "agent_message_chunk"
+     }
+    }
+   }
+  ],
+  [
+   19195,
+   "in",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "result": {
+     "stopReason": "end_turn",
+     "usage": {
+      "cachedReadTokens": 0,
+      "cachedWriteTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "thoughtTokens": 0,
+      "totalTokens": 15
+     }
+    }
+   }
+  ],
+  [
+   19195,
+   "mark",
+   "turn2-ended"
+  ],
+  [
+   31197,
+   "mark",
+   "end"
+  ]
+ ]
+}
