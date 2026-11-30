@@ -433,7 +433,9 @@ Recover ==
        IN IF bad
           THEN /\ broken' = TRUE
                /\ pc' = "dead"
-               /\ UNCHANGED <<seq, dseq, hist, torn, wrong, found>>
+               \* the decision as the code reports it (Journal::Observer) before its checks refuse the disk
+               /\ found' = [k |-> k, s |-> S, cut |-> cut]
+               /\ UNCHANGED <<seq, dseq, hist, torn, wrong>>
           ELSE /\ seq' = k
                /\ dseq' = k
                /\ found' = [k |-> k, s |-> S, cut |-> cut]
