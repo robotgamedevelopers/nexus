@@ -1593,23 +1593,30 @@ void testTakeQueue() {
     std::string why;
     CHECK(hub.apply(sync::Action{1, sync::ActionKind::Ensure, 0, "ada", "", ""}, &why, "w"));
     const sync::SessionId id = 1;
-    CHECK(hub.apply(sync::Action{2, sync::ActionKind::TakeQueue, id, "", "", ""}, &why, "w"));
+    const auto take = [&](std::uint64_t num, const char* text = "") {
+        why.clear();
+        const bool ok = hub.apply(sync::Action{num, sync::ActionKind::TakeQueue, id, "", text, ""}, &why, "w");
+        if (!ok && !why.empty())
+            std::fprintf(stderr, "  take-queue %llu: %s\n", static_cast<unsigned long long>(num), why.c_str());
+        return ok;
+    };
+    CHECK(take(2));
     CHECK(responder.joins.empty() && store.applied("w") == 2);   // idle: counted, nothing taken
     responder.sup.prompt("go", now);
     responder.sup.message(Hello{1, "h"}, ++now);
     // The store holds the open turn as the server's run of the driver's output commits it.
     CHECK(store.commit(id, {sync::SessionChange{nullptr, {}, responder.sup.state()}}, "", 0, nullptr));
-    CHECK(hub.apply(sync::Action{3, sync::ActionKind::TakeQueue, id, "", "", ""}, &why, "w"));
+    CHECK(take(3));
     CHECK(responder.joins.empty() && responder.sup.phase() == Phase::Working);   // nothing queued: the turn runs on
     CHECK(hub.apply(sync::Action{4, sync::ActionKind::Queue, id, "", "first", ""}, &why, "w"));
     CHECK(hub.apply(sync::Action{5, sync::ActionKind::Queue, id, "", "second", ""}, &why, "w"));
-    CHECK(hub.apply(sync::Action{6, sync::ActionKind::TakeQueue, id, "", "", ""}, &why, "w"));
+    CHECK(take(6));
     CHECK(responder.joins == std::vector<std::string>{"\n\n"} && store.applied("w") == 6);
     CHECK(written(responder.last) == std::vector<ServerMessage>{Stop{1}});
     const Output o = responder.sup.message(stopped, ++now);
     CHECK(o.taken == 2 && sends(o, 2, "first\n\nsecond"));
     // A take-queue that carries text is refused and counted.
-    CHECK(!hub.apply(sync::Action{7, sync::ActionKind::TakeQueue, id, "", "text", ""}, &why, "w"));
+    CHECK(!take(7, "text"));
     CHECK(store.applied("w") == 7 && responder.joins.size() == 1);
 }
 

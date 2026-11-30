@@ -20,6 +20,12 @@ target_include_directories(supervisor_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.
 target_compile_options(supervisor_walk PRIVATE ${warnings})
 # The steering walk (tests/driver) goes with it: the nightly shard supervisor-rest builds supervisor_walk only.
 add_dependencies(supervisor_walk steering_walk)
+# The empty Enter's walk (models/TakeQueue.tla) goes with it, for the same shard.
+add_executable(take_queue_walk take_queue_walk.cpp)
+target_link_libraries(take_queue_walk PRIVATE nexus_supervisor)
+target_include_directories(take_queue_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
+target_compile_options(take_queue_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk take_queue_walk)
 
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
@@ -350,6 +356,27 @@ tlc_test(tlc_supervisor_trace_faulty_remove_rejected SupervisorTrace SupervisorT
 # A restart holding no AIs list that starts the supervisor with its AI in it is rejected.
 tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY unknown)
+
+# An empty Enter with prompts queued (models/TakeQueue.tla): the spec on four prompts and one driver exit, every
+# property; a reversed witness each for an Enter that drops the queue, one that opens the joined turn before the stopped
+# turn's done (two turns open), and a take after it that takes one prompt, not the queue; the code's walks
+# (take_queue_walk: the supervisor and the shipped server policy) checked against the spec, and a walk that reads the
+# Enter as a plain stop rejected.
+tlc_test(tlc_take_queue TakeQueue TakeQueue.cfg pass)
+foreach(witness Drop:invariant:QueuedOnceInOrder NoStop:invariant:OneTurn Single:action:JoinTakesAll)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 expect)
+    list(GET parts 2 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_take_queue_witness_${lower} TakeQueue witnesses/WTakeQueue${fault}.cfg ${expect} PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5)
+    tlc_test(tlc_take_queue_trace_seed_${seed} TakeQueueTrace TakeQueueTrace.cfg pass SIMPLEWALK take_queue_walk
+             DATA TakeQueueTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
