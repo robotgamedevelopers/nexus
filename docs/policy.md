@@ -306,7 +306,7 @@ To widen it for your machine, add a directory to `process_wall.work_roots` (read
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
 | Server `process_wall` | `home`, `ai_dirs` (each AI's directory on this machine), `temp` (TMPDIR as given and resolved, the login's temporary directory, `/tmp`, `/private/tmp`), `install` (this build's directory), `harness_state` (`~/.nexus/server/harness`) | `{read, write, harness}`, each a list of absolute directories: what every process the server starts may read and write (see "The process wall" below). The server drops what no policy may grant; a failing policy grants nothing. |
 | Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to offer on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. The server resumes only when the person selects an available option. |
-| Server `take_queue` | `turn_open` (a turn of the session is open) and `queued` (how many prompts its queue holds), as the server holds them when it applies an empty Enter | `{"join": text}` (at most 64 bytes) to stop the open turn and send every queued prompt, in order, as the next turn's one prompt joined by that text, or `None` to leave the AI as it is. Stock policy answers `None` unless a turn is open and something is queued, and joins with `take_queue.join`, a blank line by default. A failing or invalid answer takes nothing and is logged. |
+| Server `take_queue` | `turn_open` (a turn of the session is open) and `queued` (how many prompts its queue holds), as the server holds them when it applies an empty Enter | `{"join": text}` (at most 64 bytes) to give the AI every queued prompt, in order, joined by that text, as one message: into the open turn when its driver takes one there, else as the next turn's one prompt (the turn stopped first only when no child agent runs), or `None` to leave the AI as it is. Stock policy answers `None` unless a turn is open and something is queued, and joins with `take_queue.join`, a blank line by default. A failing or invalid answer takes nothing and is logged. |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.
 The server reads a bundle at the decision and reuses the compiled module while its contents are the same. The window reads and compiles updates off its frame thread. The
@@ -639,12 +639,21 @@ Any number of prompts may be queued for an AI, or wait for it while it works, of
 how many there are or how large they are together, only a single prompt past the 32 KiB text limit. They go to the AI
 in the order they were written.
 
-An empty Enter (the prompt empty or whitespace, nothing held to release) while the AI works with prompts queued stops
-what it is doing and reads the queue. The stock prompt handler returns the client-only operation `take_queue` when its
-`prompt_key` state has `busy`, `queued` above zero and `held` false; the window sends the server a `TakeQueue` action
-naming the session. The server asks its own policy (`take_queue`, in the events table above), stops the open turn as
-Command-Escape does, and when that turn ends sends every queued prompt, in order, as the next turn's one prompt, joined
-by a blank line. Idle, or with nothing queued, the empty Enter releases held messages as before.
+An empty Enter (the prompt empty or whitespace, nothing held to release) while the AI works with prompts queued wakes
+the AI's primary session with the queue, and never ends its sub-agents or background work. The stock prompt handler
+returns the client-only operation `take_queue` when its `prompt_key` state has `busy`, `queued` above zero and `held`
+false; the window sends the server a `TakeQueue` action naming the session. The server asks its own policy
+(`take_queue`, in the events table above), and gives the AI every queued prompt, in order, joined by a blank line, as one
+message:
+
+- into the running turn, when the AI's driver takes a message there (its hello names `steer`: Claude, Antigravity)
+  and no prompt waits ahead of the queue. The AI reads it at its next tool boundary, or right after its current model
+  call; nothing is stopped.
+- otherwise, as the next turn's one prompt when the turn ends. The turn is stopped first, as Command-Escape stops it,
+  only when no child agent runs; with child agents running it runs on to its own end, since a stop ends them (Claude
+  Code stops its background agents on an interrupt, and the rpc driver ends its harness with every tool it ran).
+
+Command-Escape stays a full stop. Idle, or with nothing queued, the empty Enter releases held messages as before.
 
 `/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
 `draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the

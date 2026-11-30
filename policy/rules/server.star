@@ -11,9 +11,11 @@ def decide(event, context, config):
         return config.get("attention", {}).get("long_turn_seconds", 120)
     if event == "take_queue":
         # Enter on an empty prompt while the AI works with prompts queued (Glenn, 2026-11-30: "stop what you are doing
-        # and read any queued up prompts that you aren't reading yet"): with a turn open and something queued, the turn
-        # stops as by Command-Escape and the next turn carries every queued prompt, in order, joined by the join text.
-        # None leaves the AI as it is: idle, or working with nothing queued.
+        # and read any queued up prompts that you aren't reading yet", and "just to wake up his primary session"): with
+        # a turn open and something queued, every queued prompt, in order, joined by the join text, goes to the AI as
+        # one message: into the running turn when its driver takes one there, else as the next turn's prompt, the turn
+        # stopped first only when no child agent runs (docs/policy.md). None leaves the AI as it is: idle, or working
+        # with nothing queued.
         if context["turn_open"] and context["queued"] > 0:
             return {"join": config.get("take_queue", {}).get("join", "\n\n")}
         return None

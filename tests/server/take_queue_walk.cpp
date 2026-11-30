@@ -3,21 +3,27 @@
 // writes the trace as TakeQueueTraceData.tla, for TLC to check against models/TakeQueue.tla (models/TakeQueueTrace.tla).
 // No processes, no clock, no sockets: the walk plays the person and the driver, and keeps the time itself.
 //
-//   take_queue_walk <seed> <steps> <out.tla> [--faulty-stop]
+//   take_queue_walk <seed> <steps> <out.tla> [--faulty-stop | --faulty-stop-agents]
 //
 // The steps it records, each with the supervisor's state after it (its phase, the open turn's prompts, the prompts
-// waiting and queued, by id, and whether the next take is joined):
+// waiting, queued and written into the turn, by id, whether the next take is joined, the driver's exits and child
+// agents, and whether it steers):
 //   send     the person sends the next prompt ("p1", "p2", ...)
 //   queue    the person queues the next prompt for later
 //   stop     the person presses Command-Escape with a turn working
 //   take     the person presses Enter on an empty prompt: the policy decides, the supervisor takes the queue
-//   done     the driver writes the open turn's done (stopped when a stop is out)
-//   exit     the driver exits (a turn open is cut)
-//   hello    a driver started for a waiting prompt says hello
+//   agent+   the driver reports one child agent more (child-agents)
+//   agent-   the driver reports one fewer
+//   done     the driver writes the open turn's done (stopped when a stop is out); a driver that steers first reports
+//            what was written into the turn as taken in, or leaves it in its queue (all or none), and settles
+//   exit     the driver exits (a turn open is cut, with what was written into it)
+//   hello    a driver started for a waiting prompt says hello, naming steer and settled or neither
 //
-// The fault, for the test that shows the check can fail:
-//   --faulty-stop    the empty Enter is a plain stop, as a server that read it as Command-Escape would leave it: the
-//                    queue then goes one prompt per turn, and the trace is not a behaviour of the spec
+// The faults, for the tests that show the check can fail:
+//   --faulty-stop         the empty Enter is a plain stop, as a server that read it as Command-Escape would leave it:
+//                         the queue then goes one prompt per turn, and the trace is not a behaviour of the spec
+//   --faulty-stop-agents  the empty Enter also stops the turn it leaves running, as the code of PRs #227 and #228 did
+//                         whatever ran (it ended Rowan's child agents, 2026-11-30)
 
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +47,9 @@ using namespace nexus::driver;
 
 constexpr std::size_t kPrompts = 60;
 constexpr std::size_t kMaxExits = 6;
+constexpr std::uint32_t kMaxAgents = 2;
+
+enum class Fault { None, Stop, StopAgents };
 
 [[noreturn]] void fail(const std::string& why) {
     std::fprintf(stderr, "take_queue_walk: %s\n", why.c_str());
@@ -78,7 +87,7 @@ std::string ids(const std::string& text, const std::string& join) {
 
 class Walk {
 public:
-    Walk(std::uint64_t seed, bool faulty) : rng_{seed}, faulty_(faulty), host_("server") {
+    Walk(std::uint64_t seed, Fault fault) : rng_{seed}, fault_(fault), host_("server") {
         Output first;
         sup_.emplace(config(), sync::DriverState{}, now_, &first);
     }
@@ -91,14 +100,17 @@ public:
         }
     }
 
-    bool fired() const { return fired_; }
+    // The walk did what its check is about: the empty Enter took the queue into a steering driver's turn, and left a
+    // turn running with child agents (the faulty walks: the fault fired).
+    bool fired() const { return fault_ == Fault::None ? steered_ && keptAgents_ : fired_; }
 
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         out << "---- MODULE TakeQueueTraceData ----\n"
-            << "\\* Written by tests/server/take_queue_walk.cpp, seed " << seed << (faulty_ ? ", --faulty-stop" : "")
+            << "\\* Written by tests/server/take_queue_walk.cpp, seed " << seed
+            << (fault_ == Fault::Stop ? ", --faulty-stop" : fault_ == Fault::StopAgents ? ", --faulty-stop-agents" : "")
             << ".\nEXTENDS Naturals, Sequences\nTracePrompts == " << kPrompts << "\nTraceMaxExits == " << kMaxExits
-            << "\nTrace == <<\n";
+            << "\nTraceMaxAgents == " << kMaxAgents << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
         out << ">>\n====\n";
         if (!out) fail("cannot write " + path);
@@ -106,12 +118,14 @@ public:
 
 private:
     std::vector<const char*> enabled() const {
-        std::vector<const char*> ops = {"take"};
+        std::vector<const char*> ops = {"take", "take"};
         const Phase p = sup_->phase();
-        if (next_ <= kPrompts) ops.insert(ops.end(), {"send", "queue", "queue"});
+        if (next_ <= kPrompts) ops.insert(ops.end(), {"send", "queue", "queue", "queue"});
         if (p == Phase::Working) ops.push_back("stop");
         if (p == Phase::Working || p == Phase::Stopping) ops.insert(ops.end(), {"done", "done"});
         if ((p == Phase::Idle || p == Phase::Working || p == Phase::Stopping) && exits_ < kMaxExits) ops.push_back("exit");
+        if ((p == Phase::Idle || p == Phase::Working || p == Phase::Stopping) && agents_ < kMaxAgents) ops.push_back("agent+");
+        if (agents_ > 0) ops.push_back("agent-");
         if (p == Phase::Starting) ops.push_back("hello");
         return ops;
     }
@@ -131,19 +145,45 @@ private:
             if (!why.empty()) fail("the server policy's take_queue failed: " + why);
             if (take) {
                 join_ = join;
-                fired_ = true;
-                if (faulty_) s.stop(now_);
-                else s.takeQueue(join, now_);
+                const bool working = s.phase() == Phase::Working;
+                const std::size_t into = s.written().size();
+                if (fault_ == Fault::Stop) {
+                    s.stop(now_);
+                    fired_ = true;
+                } else {
+                    s.takeQueue(join, now_);
+                    if (fault_ == Fault::StopAgents && s.phase() == Phase::Working) {
+                        s.stop(now_);
+                        fired_ = true;
+                    }
+                }
+                steered_ = steered_ || s.written().size() > into;
+                keptAgents_ = keptAgents_ || (working && agents_ > 0 && s.phase() == Phase::Working);
             }
+        } else if (op == "agent+" || op == "agent-") {
+            agents_ = op == "agent+" ? agents_ + 1 : agents_ - 1;
+            s.message(ChildAgents{agents_}, now_);
         } else if (op == "done") {
             const auto turn = s.state().openTurn;
-            s.message(Done{turn, s.phase() == Phase::Stopping ? Outcome::Stopped : Outcome::Ok, std::nullopt,
-                           std::nullopt}, now_);
+            const bool stopping = s.phase() == Phase::Stopping;
+            if (s.driverSteers()) {
+                std::vector<std::uint64_t> into;
+                for (const auto& w : s.written()) into.push_back(w.id);
+                if (!into.empty()) {
+                    s.message(Queue{turn, into, {}}, now_);
+                    if (rng_.below(2) == 0) s.message(Queue{turn, {}, {}}, now_);
+                }
+                s.message(Settled{turn, stopping}, now_);
+            }
+            s.message(Done{turn, stopping ? Outcome::Stopped : Outcome::Ok, std::nullopt, std::nullopt}, now_);
         } else if (op == "exit") {
             ++exits_;
+            agents_ = 0;
             s.exited("exited with status 1", now_);
         } else if (op == "hello") {
-            s.message(Hello{1, "h"}, now_);
+            const bool steers = rng_.below(2) == 0;
+            s.message(Hello{1, "h", steers ? std::vector<std::string>{"steer", "settled"} : std::vector<std::string>{}},
+                now_);
         }
         record(op);
     }
@@ -164,46 +204,58 @@ private:
             for (std::size_t i = 0; i < texts.size(); ++i) out += (i ? ", " : "") + ids(texts[i], join_);
             return out + ">>";
         };
+        std::vector<std::string> into;
+        for (const auto& w : s.written()) into.push_back(w.text);
+        const std::uint32_t agents = s.activeAgents() - (s.state().openTurn != 0 ? 1 : 0);
+        if (agents != agents_) fail("the supervisor counts " + std::to_string(agents) + " child agents, the walk " +
+                                    std::to_string(agents_));
         std::ostringstream r;
         r << "[op |-> \"" << op << "\", phase |-> \"" << phase << "\", turns |-> "
           << (s.state().openTurn != 0 ? "<<" + ids(s.openPrompt(), join_) + ">>" : std::string("<<>>"))
           << ", waiting |-> " << list(s.state().waiting) << ", queue |-> <<";
         for (std::size_t i = 0; i < s.queue().size(); ++i) r << (i ? ", " : "") << s.queue()[i].substr(1);
-        r << ">>, join |-> " << (s.joining() ? "TRUE" : "FALSE") << ", exits |-> " << exits_ << "]";
+        r << ">>, join |-> " << (s.joining() ? "TRUE" : "FALSE") << ", exits |-> " << exits_ << ", agents |-> "
+          << agents << ", steers |-> " << (s.driverSteers() ? "TRUE" : "FALSE") << ", into |-> " << list(into) << "]";
         trace_.push_back(r.str());
     }
 
     test::Rng rng_;
-    bool faulty_;
+    Fault fault_;
     policy::Host host_;
     Millis now_ = 1000;
     std::optional<Supervisor> sup_;
     std::size_t next_ = 1;
     std::size_t exits_ = 0;
+    std::uint32_t agents_ = 0;
     std::string join_;
     bool fired_ = false;
+    bool steered_ = false;
+    bool keptAgents_ = false;
     std::vector<std::string> trace_;
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4 || argc > 5 || (argc == 5 && std::strcmp(argv[4], "--faulty-stop") != 0)) {
-        std::fprintf(stderr, "usage: take_queue_walk <seed> <steps> <out.tla> [--faulty-stop]\n");
+    const bool faultArg = argc == 5 && (std::strcmp(argv[4], "--faulty-stop") == 0 ||
+                                        std::strcmp(argv[4], "--faulty-stop-agents") == 0);
+    if (argc < 4 || argc > 5 || (argc == 5 && !faultArg)) {
+        std::fprintf(stderr, "usage: take_queue_walk <seed> <steps> <out.tla> [--faulty-stop | --faulty-stop-agents]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
-    const bool faulty = argc == 5;
-    // A walk whose empty Enter never took the queue would pass the faulty check for the wrong reason: try the seed's
-    // next attempts until one does.
+    const Fault fault = argc < 5 ? Fault::None
+        : std::strcmp(argv[4], "--faulty-stop") == 0 ? Fault::Stop : Fault::StopAgents;
+    // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
+    // one does.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
-        Walk walk(seed * 1000 + attempt, faulty);
+        Walk walk(seed * 1000 + attempt, fault);
         walk.run(steps);
         if (walk.fired()) {
             walk.write(argv[3], seed);
             return 0;
         }
     }
-    fail("no walk from seed " + std::to_string(seed) + " took the queue in 1000 attempts");
+    fail("no walk from seed " + std::to_string(seed) + " did what its check is about in 1000 attempts");
 }

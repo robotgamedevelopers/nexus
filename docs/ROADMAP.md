@@ -89,7 +89,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Bus messages show whole under "message from <sender>", never folded (Glenn, 2026-11-29); the window no longer folds, and the server's FoldTable, SetFold action and SessionChange.folds are dead wire to remove with a wire version | ✅ |
 | Command-Shift-C copies the selected message or the newest reply as Markdown; no copy buttons (Glenn, 2026-11-29: removed) | ✅ |
 | Find bar: Command-F over the tab's transcript, next and previous (Enter, Shift-Enter, Command-G, Command-Shift-G), the count and the matches lit, Escape closes; client-side over the whole transcript, which the link backfills (models/FindCursor.tla) | ✅ |
-| Keep sub-agents across an empty Enter that takes the queue on the rpc harnesses (Codex, Antigravity, Grok, Muse): today it stops the turn as Command-Escape does, which ends their tools by design (driver protocol rule 7); the Claude driver keeps them (later) | ❌ |
+| An empty Enter that takes the queue wakes the AI's primary session and never ends its sub-agents: the queue goes into the running turn where the driver takes a message there (Claude, Antigravity); elsewhere the turn is stopped only when no child agent runs, and otherwise the queue goes at the turn's end | ✅ |
 | Make the Knight Rider afterglow stronger and decay more slowly; wire scanner_decay_seconds into the actual rendering | ✅ |
 | Add a subtle outline to the output panel, matching the prompt outline relative to its different interior color | ✅ |
 | Render Markdown tables with native Prax table layout, aligned columns, readable headers and preserved inline formatting and links | ✅ |
@@ -102,7 +102,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices | ✅ |
 | HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white (later) | ❌ |
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
-| complete | 68% |
+| complete | 72% |
 
 [Source data](roadmap.sexp)
 

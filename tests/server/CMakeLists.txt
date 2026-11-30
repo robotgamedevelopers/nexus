@@ -108,7 +108,7 @@ endif()
 add_dependencies(model_checks grey_cursor_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
 foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue take_queue shutdown restart continuation settings account place limit activity
+              hub_ai_removed queue take_queue take_queue_keeps_agents shutdown restart continuation settings account place limit activity
               holds_work wake interrupted signin steering)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -389,13 +389,16 @@ tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace Supervisor
 tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY recover)
 
-# An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts and two driver exits (25,167
-# states, 1 s), every property; a reversed witness each for an Enter that drops the queue, one that opens the joined
-# turn before the stopped turn's done (two turns open), and a take after it that takes one prompt, not the queue; the
-# code's walks (take_queue_walk: the supervisor and the shipped server policy) checked against the spec, and a walk
-# that reads the Enter as a plain stop rejected.
+# An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts, two driver exits and a child agent
+# at a time, with drivers that steer and drivers that do not, every property; a reversed witness each for an Enter that
+# drops the queue, one that opens the joined turn before the stopped turn's done (two turns open), a take after it that
+# takes one prompt, not the queue, and an Enter that stops the turn whatever runs (the code of PRs #227 and #228, which
+# ended Rowan's child agents: KeepsAgents); the code's walks (take_queue_walk: the supervisor and the shipped server
+# policy) checked against the spec, and a walk that reads the Enter as a plain stop, and one that also stops the turn it
+# leaves running, rejected.
 tlc_test(tlc_take_queue TakeQueue TakeQueue.cfg pass)
-foreach(witness Drop:invariant:QueuedOnceInOrder NoStop:invariant:OneTurn Single:action:JoinTakesAll)
+foreach(witness Drop:invariant:QueuedOnceInOrder NoStop:invariant:OneTurn Single:action:JoinTakesAll
+                StopAgents:invariant:KeepsAgents)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -407,8 +410,10 @@ foreach(seed 1 2 3 4 5)
     tlc_test(tlc_take_queue_trace_seed_${seed} TakeQueueTrace TakeQueueTrace.cfg pass SIMPLEWALK take_queue_walk
              DATA TakeQueueTraceData SEED ${seed} STEPS 600)
 endforeach()
-tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace.cfg invariant PROPERTY TraceMatches
+tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
          SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop)
+tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
+         SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop-agents)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
