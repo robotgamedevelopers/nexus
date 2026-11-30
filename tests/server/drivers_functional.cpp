@@ -2087,7 +2087,7 @@ int main(int argc, char** argv) {
             {
                 Server s(dir);
                 setUp(dir, fake, "count-starts " + dir + "/starts\n" + kHello + "send\non-start 1 emit {\"kind\":\"text\",\"delta\":\"a\"}\n"
-                    "on-start 1 hang\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+                    "on-start 1 hang\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
                 s.send("first");
                 CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
                 CHECK(s.driver().openTurn == 1);
@@ -2095,18 +2095,22 @@ int main(int argc, char** argv) {
             Server s(dir);
             CHECK(s.driver().openTurn == 0);
             const std::vector<std::string> t = s.transcript();
-            CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
+            // The cut turn is in the log, not the transcript (Glenn, 2026-11-29); the AI, working when the server
+            // died, is told to go on (kInterruptedPrompt), as turn 2.
+            CHECK((t == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt}));
             CHECK(s.activity() != sync::Activity::Down);     // a restart does not break the session
-            s.send("second");
             CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
-            CHECK(s.driver().nextTurn == 3);    // the second prompt was turn 2: the first's number is never reused
+            s.send("second");
+            CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 4; }, 10));
+            CHECK(s.driver().nextTurn == 4);    // the second prompt was turn 3: the first's number is never reused
             s.end();
             if (failures != 0) {
                 dump(s);
             }
         } else if (name == "restart_unconfigured") {
             // The server dies mid-turn with a prompt queued, and starts again with ada no longer configured: the turn
-            // is cut, and the queued prompt stays queued, with no driver started for it.
+            // is cut, the prompt that tells ada to go on waits, and the queued prompt stays queued, with no driver
+            // running for either.
             {
                 Server s(dir);
                 setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"a\"}\nhang\n");
@@ -2118,10 +2122,12 @@ int main(int argc, char** argv) {
             writeFile(dir + "/drivers", "");
             Server s(dir);
             CHECK(s.driver().openTurn == 0);
-            CHECK(s.driver().waiting.empty());
+            // The AI was working: it is told to go on, and that waits for a driver as any prompt does.
+            CHECK(s.driver().waiting == std::vector<std::string>{kInterruptedPrompt});
             CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"queued"});
             const std::vector<std::string> t = s.transcript();
-            CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
+            // The cut turn is in the log, not the transcript (Glenn, 2026-11-29).
+            CHECK((t == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt}));
             CHECK(s.drivers->pid(kAda) < 0);
             s.end();
             if (failures != 0) {
