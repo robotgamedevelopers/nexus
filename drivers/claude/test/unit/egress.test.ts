@@ -4,11 +4,13 @@
 // passed by hand: no network, no sockets, no clock.
 
 import assert from 'node:assert/strict';
+import type { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
 import { test } from 'node:test';
 
 import {
-    canonical, decide, Egress, httpRequest, isThisMachine, kMaxHead, reachedThisMachine, socksGreeting, socksRequest, type After, type Client, type Resolve,
+    canonical, decide, Egress, httpRequest, isMetadata, isThisMachine, kMaxHead, reachedThisMachine, socksGreeting, socksRequest, type After,
+    type Client, type Resolve,
 } from '../../src/egress.js';
 
 const kOwn = ['127.0.0.1', '::1', 'fe80::1%lo0', '192.0.2.22', '100.64.0.10', 'fd7a:115c:a1e0::1:2', 'fe80::200:5eff:fe00:5301%en0'];
@@ -171,4 +173,54 @@ void test('a connection whose two ends are one address reached this machine, wha
     assert.equal(reachedThisMachine('fd00::1', 'fd00:0:0:0:0:0:0:1'), true);
     assert.equal(reachedThisMachine('192.0.2.22', '198.51.100.7'), false);
     assert.equal(reachedThisMachine(undefined, '198.51.100.7'), true);
+});
+
+// A rented cloud machine serves its metadata and credentials at a link-local address (169.254.169.254 and its kin):
+// never reached, by a name or a number, in any spelling; the fleet's tailnet and the internet stay reachable.
+void test('link-local and cloud metadata addresses are never reached; the tailnet and the internet are', async () => {
+    for (const a of ['169.254.169.254', '::ffff:169.254.169.254', '169.254.0.1', 'fe80::1', 'FE80::a9fe:a9fe', 'febf::1',
+        'fd00:ec2::254', 'fd00:ec2:0:0:0:0:0:254', '100.100.100.200']) {
+        assert.ok(isMetadata(a), a);
+    }
+    for (const a of ['10.0.0.9', '100.64.0.10', '100.100.100.100', '140.82.112.3', 'fd7a:115c:a1e0::1', 'fec0::1', '2606:4700::1']) {
+        assert.ok(!isMetadata(a), a);
+    }
+    const at = (address: string): Resolve => () => Promise.resolve([address]);
+    assert.match((await decide('metadata.google.internal', at('169.254.169.254'), () => kOwn) as { refused: string }).refused,
+        /metadata\.google\.internal is link-local/);
+    assert.ok('refused' in await decide('169.254.169.254', at('169.254.169.254'), () => kOwn));
+    assert.deepEqual(await decide('github.com', at('140.82.112.3'), () => kOwn), { address: '140.82.112.3' });
+    // SOCKS answers it "not allowed by the ruleset", and nothing is connected.
+    let connected = 0;
+    const s = fakeClient();
+    const socks = new Egress(at('169.254.169.254'), () => kOwn, fakeAfter().after, 5000, () => {
+        connected += 1;
+        return new Duplex() as unknown as Socket;
+    });
+    socks.accept(s.client);
+    s.send(Buffer.from([5, 1, 0, 5, 1, 0, 1, 169, 254, 169, 254, 0, 80]));
+    await settle();
+    await settle();
+    assert.deepEqual([...Buffer.concat(s.written)].slice(0, 4), [5, 0, 5, 2]);
+    assert.equal(connected, 0);
+});
+
+// The client gives up while its connection is being opened: the connection is closed as it opens, never left open.
+void test('a connection opened for a client that has gone is closed', async () => {
+    for (const request of [Buffer.from('CONNECT host-a:443 HTTP/1.1\r\n\r\n'), Buffer.from([5, 1, 0, 5, 1, 0, 1, 10, 0, 0, 9, 1, 187])]) {
+        const upstream = Object.assign(new Duplex({ read() { /* nothing */ }, write(_c, _e, done) { done(); } }),
+            { localAddress: '10.0.0.1', remoteAddress: '10.0.0.9' });
+        const egress = new Egress(() => Promise.resolve(['10.0.0.9']), () => kOwn, fakeAfter().after, 5000,
+            () => upstream as unknown as Socket);
+        const c = fakeClient();
+        egress.accept(c.client);
+        c.send(request);
+        await settle();
+        await settle();
+        c.stream.destroy();
+        await settle();
+        upstream.emit('connect');
+        await settle();
+        assert.equal(upstream.destroyed, true, request.toString('latin1'));
+    }
 });

@@ -196,6 +196,29 @@ void test('the hook answers deny with the reason, and nothing for a call it lets
     assert.deepEqual(await hook({ ...base, tool_name: 'Read', tool_input: { file_path: 'notes.md' } }, 'u', { signal }), {});
 });
 
+// WebFetch runs in Claude's own process, outside the sandbox and the proxy: the hook judges its host as the proxy does,
+// so it reaches neither this machine nor a cloud machine's metadata service, and the internet as before.
+void test('a fetch reaches neither this machine nor a metadata service, and the internet as before', async () => {
+    const at: Record<string, string> = { 'github.com': '140.82.112.3', 'metadata.google.internal': '169.254.169.254',
+        localhost: '127.0.0.1' };
+    const resolveHost = (host: string): Promise<string[]> =>
+        host in at ? Promise.resolve([at[host] ?? '']) : Promise.resolve([host]);
+    const hook = wallHooks(wall, '/w', '/h', fs, undefined, resolveHost).PreToolUse?.[0]?.hooks[0];
+    assert.ok(hook !== undefined);
+    const base = { session_id: 's', transcript_path: '/t', cwd: '/w', hook_event_name: 'PreToolUse' as const, tool_use_id: 'u' };
+    const signal = new AbortController().signal;
+    const why = async (url: string): Promise<string | undefined> => {
+        const out = await hook({ ...base, tool_name: 'WebFetch', tool_input: { url, prompt: 'p' } }, 'u', { signal });
+        return (out as { hookSpecificOutput?: { permissionDecisionReason?: string } }).hookSpecificOutput?.permissionDecisionReason;
+    };
+    assert.match(await why('http://169.254.169.254/latest/meta-data/iam/') ?? '', /link-local/);
+    assert.match(await why('http://metadata.google.internal/computeMetadata/v1/') ?? '', /link-local/);
+    assert.match(await why('http://[fd00:ec2::254]/latest/') ?? '', /link-local/);
+    assert.match(await why('http://localhost:8080/') ?? '', /this machine/);
+    assert.match(await why('http://127.0.0.1:22/') ?? '', /this machine/);
+    assert.equal(await why('https://github.com/robotgamedevelopers'), undefined);
+});
+
 void test('a new Claude state directory takes only the person\'s settings and instructions from the login, never a transcript', () => {
     const home = join(scratch, 'home');
     const login = join(home, '.nexus/server/accounts/main');
