@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { logLine } from '../../src/tool-helper.js';
 
-test('a helper call logs its helper, action and exit, never an argument', () => {
+void test('a helper call logs its helper, action and exit, never an argument', () => {
     assert.equal(logLine('/srv/nexus-secrets', { action: 'exec', name: 'hunter2-job' }, 0), 'nexus-mcp: nexus-secrets exec exit 0');
     assert.equal(logLine('/srv/nexus-config', { action: 'machine set' }, 3), 'nexus-mcp: nexus-config machine set exit 3');
     assert.equal(logLine('/srv/h', { action: 'rm -rf /; $(x)' }, 'SIGTERM'), 'nexus-mcp: h - exit SIGTERM');

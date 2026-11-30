@@ -62,7 +62,7 @@ class PersonalPolicy(unittest.TestCase):
             (real / name).chmod(0o755)
         probe = root / "driver.py"
         probe.write_text("import json, os, sys\n"
-                         "print(json.dumps([os.environ, os.fdopen(int(sys.argv[-1])).read()]))\n")
+                         "print(json.dumps([dict(os.environ), os.fdopen(int(sys.argv[-1])).read()]))\n")
         env = {**os.environ, "PATH": f"{real}:/usr/bin:/bin"}
         for harness in ("claude", "codex", "antigravity", "grok", "muse"):
             with self.subTest(harness=harness):
