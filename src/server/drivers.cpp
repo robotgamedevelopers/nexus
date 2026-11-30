@@ -1463,15 +1463,19 @@ void Drivers::flushInput(Process& p, Millis now) {
             p.pending.erase(0, static_cast<std::size_t>(n));
         } else if (n < 0 && err == EINTR) {
             continue;
-        } else if (n < 0 && err == EAGAIN) {
+        } else if (n < 0 && err == EAGAIN && p.pending.size() <= options_.maxInput) {
             return;
         } else {
+            // A pipe that failed, or a driver that stopped reading with more than maxInput bytes waiting for it
+            // (kMaxDriverInput): taken as broken alike, so what waits for a driver is bounded.
+            const bool full = n < 0 && err == EAGAIN;
             p.pending.clear();
             host_->close(p.in);
             p.in = -1;
             if (!p.brokenSince) {
                 p.brokenSince = now;
-                p.broken = "input";
+                p.broken = full ? "input (it stopped reading it, with more than " + std::to_string(options_.maxInput) +
+                    " bytes waiting)" : "input";
             }
         }
     }

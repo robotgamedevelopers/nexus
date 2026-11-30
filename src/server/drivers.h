@@ -68,6 +68,11 @@ constexpr Millis kResolveMs = 1000;
 // short, while a driver streaming text is read far faster than a person reads it.
 constexpr std::size_t kReadChunk = 64 * 1024;
 
+// The most a driver that has stopped reading its input may have waiting for it before it is taken as broken, as one
+// whose input pipe fails (Drivers::flushInput): twice the most the protocol has written to it at once (a send, its
+// settings and kMaxQueued steers, each a line of at most kMaxLineBytes), so a driver that is only slow never meets it.
+constexpr std::size_t kMaxDriverInput = 2 * (driver::kMaxQueued + 2) * driver::kMaxLineBytes;
+
 class Drivers : public sync::Responder {
 public:
     // Process and pipe seam so tests and trace walks (tests/server/pass_walk.cpp) run Drivers over in-memory pipes
@@ -139,6 +144,7 @@ public:
         // the server; empty, every such send is refused.
         BusRelay::Runner busRun{};
         BusRelay::Spawn busSpawn{};     // a walk's or a test's: empty, std::async
+        std::size_t maxInput = kMaxDriverInput;  // kMaxDriverInput; smaller in the tests
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

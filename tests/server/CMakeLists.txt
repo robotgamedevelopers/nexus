@@ -1240,6 +1240,14 @@ foreach(group midturn refusals presentfirst relay)
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
+# A driver that stops reading its input (src/server/drivers.cpp flushInput): taken as broken past Options::maxInput
+# bytes waiting for it, in memory.
+add_executable(drivers_input_test drivers_input_test.cpp)
+target_link_libraries(drivers_input_test PRIVATE nexus_drivers nexus_durable)
+target_compile_options(drivers_input_test PRIVATE ${warnings})
+add_test(NAME drivers_unit_input_bound COMMAND drivers_input_test)
+set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
+
 # Install (src/server/install.h, docs/builds.md "Install", models/Install.tla):
 #   unit   install_test (install_unit_*): the `processes` answer, the service managers' text (systemctl show, launchctl
 #          print), the engine over fakes (a swap under the job; a server outside it drained, its supervisor ended only
