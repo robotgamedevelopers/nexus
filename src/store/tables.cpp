@@ -252,9 +252,9 @@ Status Tables::write_log_segment() {
     std::vector<std::pair<std::uint64_t, Bytes>> entries;
     for (const LogEntry& e : pending_) entries.emplace_back(e.seq, text_bytes(e.text));
     const std::uint64_t first = pending_.front().seq, last = pending_.back().seq;
-    // WriteSegment: the entries whole, durable, and named durably, before any snapshot can drop their records.
-    Status s = fs_.write_new(dir_ + "/" + log_segment_name(first, last), segment_bytes(entries));
-    if (s.is_ok()) s = fs_.sync_dir(dir_);
+    // WriteSegment: the entries whole and durable under a temporary name, then named, and the name made durable,
+    // before any snapshot can drop their records. A segment is never seen part-written: a name stands for its whole.
+    Status s = write_whole(log_segment_name(first, last), segment_bytes(entries));
     if (!s.is_ok()) {
         failed_ = true;
         return s;
@@ -263,6 +263,14 @@ Status Tables::write_log_segment() {
     segment_last_ = last;
     pending_.clear();
     return Status::ok();
+}
+
+Status Tables::write_whole(const std::string& name, std::span<const std::uint8_t> bytes) {
+    const std::string tmp = dir_ + "/tables-tmp." + name;
+    Status s = fs_.write_new(tmp, bytes);
+    if (s.is_ok()) s = fs_.rename(tmp, dir_ + "/" + name);
+    if (s.is_ok()) s = fs_.sync_dir(dir_);
+    return s;
 }
 
 Status Tables::compact() {
@@ -443,8 +451,7 @@ Status Tables::write_archive(const std::string& name, const std::vector<TableCha
     std::vector<std::pair<std::uint64_t, Bytes>> entries;
     std::uint64_t seq = 0;
     for (const TableChange& d : documents) entries.emplace_back(++seq, document_frame(d));
-    Status s = fs_.write_new(dir_ + "/" + kArchivePrefix + name, segment_bytes(entries));
-    if (s.is_ok()) s = fs_.sync_dir(dir_);
+    Status s = write_whole(kArchivePrefix + name, segment_bytes(entries));
     if (!s.is_ok()) return s;
     archives_.push_back(name);
     std::sort(archives_.begin(), archives_.end());

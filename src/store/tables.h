@@ -172,6 +172,7 @@ private:
     Bytes encode_snapshot() const;
     Status compact();
     Status write_log_segment();
+    Status write_whole(const std::string& name, std::span<const std::uint8_t> bytes);
     Status maybe_compact();
 
     Fs& fs_;
