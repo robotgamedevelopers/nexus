@@ -82,6 +82,11 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             continue;
         }
         const std::string where = "line " + std::to_string(number) + ": ";
+        if (w[0] == kOldAILine) table.oldNames.push_back(where + "`" + std::string(kOldAILine) + "` is `ai` now");
+        for (std::size_t i = 1; i < w.size(); ++i) {
+            if (w[i] == kOldAIPlaceholder) table.oldNames.push_back(where + "`" + w[i] + "` is `{ai}` now");
+            else if (w[i] == kOldAIDriver) table.oldNames.push_back(where + "`" + w[i] + "` is `ai-driver` now");
+        }
         if (w[0] == "driver" && w.size() >= 3) {
             table.drivers[w[1]] = std::vector<std::string>(w.begin() + 2, w.end());
         } else if (w[0] == "primary" && w.size() >= 4 && accounts::isProvider(w[1]) && accounts::isName(w[2]) &&
@@ -112,6 +117,14 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     }
     if (table.primary) table.primary->resume = resume;
     return table;
+}
+
+std::string oldNamesNotice(const DriverTable& table, const std::string& path) {
+    if (table.oldNames.empty()) return {};
+    std::string said = path + " uses names from before nexus called its AIs AIs, read for one release; rename them:";
+    for (const std::string& n : table.oldNames) said += " " + n + ";";
+    said.back() = '.';
+    return said;
 }
 
 ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, const std::string& path) {

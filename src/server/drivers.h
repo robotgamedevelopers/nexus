@@ -252,6 +252,7 @@ private:
         std::string json;
     };
     mutable std::map<std::string, CatalogCache> catalogs_;
+    mutable std::string oldNamesSaid_;   // the drivers file's old-name notice last logged (readDriverTable)
     const sync::SessionStore& store_;
     Options options_;
     Host* host_ = nullptr;

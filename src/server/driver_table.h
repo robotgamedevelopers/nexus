@@ -31,8 +31,8 @@ namespace nexus::sync { struct SessionInfo; }
 namespace nexus::server {
 
 // A drivers file written before the friend names became AI says `friend <name> ...` and `{friend}` (and
-// `nexus_policy friend-driver`): read as `ai`, `{ai}` and `ai-driver`, so an older file runs unchanged. The word stays
-// here only.
+// `nexus_policy friend-driver`): read as `ai`, `{ai}` and `ai-driver`, so an older file runs unchanged, and each is
+// named in DriverTable::oldNames for the server's log (oldNamesNotice), never read silently. The word stays here only.
 inline constexpr std::string_view kOldAILine = "friend";
 inline constexpr std::string_view kOldAIPlaceholder = "{friend}";
 inline constexpr std::string_view kOldAIDriver = "friend-driver";
@@ -54,7 +54,11 @@ struct DriverTable {
     std::map<std::string, std::vector<std::string>> signins;  // provider: trusted account enrollment program
     std::map<std::string, AI> ais;
     std::vector<std::string> errors;                           // "line <n>: <why>", one per line not understood
+    std::vector<std::string> oldNames;                         // "line <n>: `friend` is `ai` now", one per old name
 };
+
+// One line for the server's log naming every old name `table` read from `path`, or "" when it read none.
+std::string oldNamesNotice(const DriverTable& table, const std::string& path);
 
 // The table in `text`. `home` is the home directory, for an AI with no directory or one starting ~/.
 DriverTable parseDriverTable(std::string_view text, const std::string& home);

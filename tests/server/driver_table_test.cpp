@@ -52,6 +52,19 @@ void lines() {
     CHECK(older.errors.empty() && older.ais.at("cy").harness == "engine");
     const ResolvedDriver olderCy = resolveDriver(older, "cy", "/h/drivers");
     CHECK(olderCy.problem.empty() && (olderCy.command == std::vector<std::string>{"/program", "cy", "engine"}));
+    // ... and each old name is named for the log, never read silently.
+    const DriverTable launcher = parseDriverTable("driver claude /py -m nexus_policy friend-driver /p {friend} claude\n"
+                                                  "friend cy claude\nai dee claude\n", "/h");
+    CHECK((launcher.oldNames == std::vector<std::string>{"line 1: `friend-driver` is `ai-driver` now",
+                                                         "line 1: `{friend}` is `{ai}` now",
+                                                         "line 2: `friend` is `ai` now"}));
+    CHECK(oldNamesNotice(launcher, "/h/drivers") == "/h/drivers uses names from before nexus called its AIs AIs, read "
+          "for one release; rename them: line 1: `friend-driver` is `ai-driver` now; line 1: `{friend}` is `{ai}` now; "
+          "line 2: `friend` is `ai` now.");
+    CHECK(older.oldNames.size() == 2);
+    // The new names alone: nothing to say.
+    const DriverTable current = parseDriverTable("driver claude /py -m nexus_policy ai-driver /p {ai} claude\nai cy claude\n", "/h");
+    CHECK(current.oldNames.empty() && oldNamesNotice(current, "/h/drivers").empty());
 }
 
 void refusals() {
