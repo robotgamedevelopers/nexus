@@ -284,9 +284,25 @@ jobs:
       - name: Install the pinned packages
         working-directory: drivers/claude
         run: npm ci --omit=optional --no-audit --no-fund
+      # Two unit tests drive the packaged roadmap and reserve helpers (tools/roadmap, tools/reserve), named by
+      # NEXUS_TEST_ROADMAP and NEXUS_TEST_RESERVE; built here with the fleet's Go, as server-policy builds them, so they
+      # run on every pull request. node-tests.sh fails the run on any skipped test, a test file with no test, or no test.
       - name: Compile, lint and unit tests
         working-directory: drivers/claude
-        run: npm run check
+        shell: bash
+        run: |
+          set -euo pipefail
+          helpers=$(mktemp -d "$RUNNER_TEMP/nexus-helpers.XXXXXX")
+          trap 'rm -rf "$helpers"' EXIT
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          for helper in roadmap reserve; do
+            (cd "../../tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$helpers/nexus-$helper" .)
+          done
+          export NEXUS_TEST_ROADMAP="$helpers/nexus-roadmap" NEXUS_TEST_RESERVE="$helpers/nexus-reserve"
+          npm run build
+          npm run lint
+          bash ../../.github/node-tests.sh npm test
+          (cd ../.. && bash .github/node-tests.sh --selftest)
 
   # Linux: everything but the window, which Prax cannot run here yet (no lib/app backend for Linux, no system fonts in
   # lib/font; CMakeLists.txt NEXUS_WINDOW): the window's logic over Prax's lib/process (on a workaround for its link
