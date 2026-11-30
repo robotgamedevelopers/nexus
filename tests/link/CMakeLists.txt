@@ -99,3 +99,24 @@ target_compile_options(server_lock PRIVATE ${warnings})
 add_dependencies(server_lock nexus-server)
 add_test(NAME server_lock_functional COMMAND server_lock ${server} /tmp/nexus-lock-${build_hash})
 set_tests_properties(server_lock_functional PROPERTIES LABELS functional TIMEOUT 300)
+
+# The agents soak (agents_soak.cpp): the real nexus-server, five AIs on the soak driver (tests/driver/soak_driver.cpp)
+# and a headless window over the window's own link thread, driven from one seed through 45 minutes of prompts, queues,
+# empty Enters, Command-Escapes, late sub-agents, crashes, out of credits, server restarts and reconnects, checking the
+# state cursor and the transcript against AGENTS.md after every step. Seed 0 takes one from the clock and prints it; a
+# violation prints the seed that repeats it. No ssh: the window's bootstrap runs nexus-server new on this machine. Not
+# a unit test (real processes, sockets and time), so it runs in the nightly, which has no time limit.
+if(NOT WIN32)
+    add_executable(agents_soak agents_soak.cpp)
+    target_link_libraries(agents_soak PRIVATE nexus_link)
+    target_include_directories(agents_soak PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+    target_compile_options(agents_soak PRIVATE ${warnings})
+    add_dependencies(agents_soak nexus-server nexus_soak_driver)
+    add_test(NAME agents_soak COMMAND agents_soak ${server} $<TARGET_FILE:nexus_soak_driver> /tmp/nexus-soak-${build_hash}
+        0 2700)
+    # Its reversed witness: drivers that hide their sub-agents, which the soak must catch showing grey while they work.
+    add_test(NAME agents_soak_planted COMMAND agents_soak ${server} $<TARGET_FILE:nexus_soak_driver>
+        /tmp/nexus-soak-planted-${build_hash} 0 150 planted)
+    # Its own label: the nightly runs it in a job of its own (agents-soak), and the tier_nightly jobs leave it out.
+    set_tests_properties(agents_soak agents_soak_planted PROPERTIES LABELS soak)
+endif()
