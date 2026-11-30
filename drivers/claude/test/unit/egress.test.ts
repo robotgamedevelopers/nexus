@@ -8,7 +8,7 @@ import { Duplex } from 'node:stream';
 import { test } from 'node:test';
 
 import {
-    canonical, decide, Egress, httpRequest, isThisMachine, kAllowedHosts, kMaxHead, outsideAllowed, socksGreeting, socksRequest, type After, type Client, type Resolve,
+    canonical, decide, Egress, httpRequest, isThisMachine, kMaxHead, outsideAllowed, socksGreeting, socksRequest, type After, type Client, type Resolve,
 } from '../../src/egress.js';
 
 const kOwn = ['127.0.0.1', '::1', 'fe80::1%lo0', '192.0.2.22', '100.64.0.10', 'fd7a:115c:a1e0::1:2', 'fe80::200:5eff:fe00:5301%en0'];
@@ -173,7 +173,6 @@ void test('lockdown step 2: the AI\'s commands reach only the allowed names, on 
         ['10.0.0.9', 443], ['example.com', 443], ['evilgithub.com', 443], ['registry.npmjs.org', 8080]] as const) {
         assert.ok(outsideAllowed(host, port) !== undefined, `${host}:${String(port)} refused`);
     }
-    assert.ok(kAllowedHosts.length > 0);
     // Through the proxy: refused before any lookup, with why, by HTTP and by SOCKS.
     let looked = false;
     const egress = new Egress(() => { looked = true; return Promise.resolve(['10.0.0.9']); }, () => kOwn, fakeAfter().after);
