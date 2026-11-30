@@ -2380,19 +2380,27 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
 
-    // ada streams one long answer: 30 words, 150 ms apart (40, 100 ms apart, under the stale supervisor: 4 s, past its 1.5 s drain).
+    // ada streams one long answer: 30 words, 150 ms apart (40, 100 ms apart, under the stale supervisor), and holds it open
+    // halfway until the install has ended (go-on), so the turn is open at the swap however long the install takes.
     const std::string sent = dir + "/sent";
     const int wordCount = stale ? 40 : 30;
     const std::string lastWord = "w" + std::to_string(wordCount) + " ";
     std::string words;
-    for (int i = 1; i <= wordCount; ++i) words += "w" + std::to_string(i) + " ";
+    std::string firstHalf;
+    for (int i = 1; i <= wordCount; ++i) {
+        words += "w" + std::to_string(i) + " ";
+        if (i == wordCount / 2) firstHalf = words;
+    }
+    const std::string secondHalf = words.substr(firstHalf.size());
+    const std::string goOn = dir + "/go-on";
     constexpr std::uint64_t kStaleDrainMs = 1500;
     if (stale) ::setenv("NEXUS_DRAIN_MS", std::to_string(kStaleDrainMs).c_str(), 1);
     CHECK(writeFile(dir + "/ada.script",
         "option echo-input\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
-        "send\nrecord-send " + sent + "\nstream " + std::string(stale ? "100" : "150") + " \"" + words + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+        "send\nrecord-send " + sent + "\nstream " + std::string(stale ? "100" : "150") + " \"" + firstHalf + "\"\nawait-file " +
+        goOn + "\nstream " + std::string(stale ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + dir + "\n"));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
@@ -2505,6 +2513,8 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     installer.join();
+    // The install has ended: the turn goes on.
+    CHECK(writeFile(goOn, "go on\n"));
     for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
     for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
     if (stale) {
