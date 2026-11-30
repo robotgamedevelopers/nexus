@@ -17,6 +17,11 @@
 (* variable. A step the spec cannot take is a deadlock. The properties are *)
 (* checked on the code's own record first (the Code ones), so TLC names a  *)
 (* broken rule rather than the mismatch it also is, then on the trace.    *)
+(*                                                                         *)
+(* TraceHostile: the walk's gate takes any request (--faulty-stray); its  *)
+(* strays are SignIn's StrayForwards. SignInTraceHostile.cfg checks such  *)
+(* a trace without the gate's own rule, so the server's check of a        *)
+(* callback's state is what holds CallbackOnlyMatching.                   *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, SignInTraceData
 
@@ -72,6 +77,10 @@ MatchStore == file = Trace[l].file /\ held = Trace[l].held /\ disk = Trace[l].di
               taken = Trace[l].taken /\ lost = Trace[l].lost /\ restarts = Trace[l].restarts /\
               said = Trace[l].said
 
+\* A hostile gate's stray step (TraceHostile: the walk's gate takes any request), as SignIn's StrayForwards when the
+\* code's gate took it (the next record's messages grew) and as the correct gate's when it did not.
+HostileStray(c) == IF Trace[l + 1].up # up THEN S!StrayForwards(c) ELSE S!StrayCorrect(c)
+
 Step(r) ==
     CASE r.op = "need"       -> S!Need(r.a)
       [] r.op = "lose"       -> S!Lose(r.a)
@@ -94,7 +103,7 @@ Step(r) ==
       [] r.op = "open"       -> S!Open(r.c) /\ r.i \in opened'[r.c] \ opened[r.c]
       [] r.op = "redirect"   -> S!Redirect(r.c, r.i, r.ok)
       [] r.op = "cancel"     -> S!Cancel(r.c, r.i)
-      [] r.op = "stray"      -> S!Stray(r.c)
+      [] r.op = "stray"      -> IF TraceHostile THEN S!StrayWith(HostileStray, r.c) ELSE S!Stray(r.c)
       [] r.op = "disconnect" -> S!Disconnect(r.c)
       [] r.op = "connect"    -> S!Connect(r.c)
       [] OTHER               -> FALSE
