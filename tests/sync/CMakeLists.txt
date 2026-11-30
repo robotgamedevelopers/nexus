@@ -38,6 +38,13 @@ add_executable(formats_test formats_test.cpp)
 target_link_libraries(formats_test PRIVATE nexus_sync)
 target_compile_options(formats_test PRIVATE ${warnings})
 
+# A native service that fails (src/sync/hub.cpp): the session is told the service and its cause. Logic, and the packaged
+# server bundle with one service, written in the test's own directory.
+add_executable(native_service_test native_service_test.cpp)
+target_link_libraries(native_service_test PRIVATE nexus_sync)
+target_compile_options(native_service_test PRIVATE ${warnings})
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-service-test")
+
 # A queue of any length reaching a window over several frames (src/sync/pacer.h): logic only, through fake_mosh.h.
 add_executable(queue_frames_test queue_frames_test.cpp)
 target_link_libraries(queue_frames_test PRIVATE nexus_sync)
@@ -115,6 +122,9 @@ add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
 set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_native_service COMMAND native_service_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-service-test")
+set_tests_properties(sync_unit_native_service PROPERTIES LABELS unit TIMEOUT 30)
 # One test per case, so that each is well under a second and they run side by side.
 foreach(case ten_mib_to_a_fresh_window ten_mib_to_a_reconnecting_window older_window_gets_a_prefix_and_a_problem
         queue_runs_on_the_wire)
