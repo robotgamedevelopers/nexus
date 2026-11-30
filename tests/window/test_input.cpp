@@ -34,6 +34,10 @@
 #include "offscreen.h"
 #include "view.h"
 #include "bus_line.h"
+#ifdef NEXUS_TAKE_QUEUE_SHOT
+#include "policy/host.h"
+#include "server/supervisor.h"
+#endif
 
 namespace {
 
@@ -3322,6 +3326,77 @@ int alignShot(const char* dir) {
     return status;
 }
 
+#ifdef NEXUS_TAKE_QUEUE_SHOT
+// `nexus_input_tests --take-queue-shot DIR`: an empty Enter while the AI works with two prompts queued, end to end
+// through the window and the server's own state machine. The window (this harness, the shipped client policy) sends
+// the take-queue; the server's side is the real driver supervisor (src/server/supervisor.h) and the shipped server
+// policy's take_queue, as Hub::takeQueueAction asks it. The driver's answer to the stop (the stopped turn's done) is
+// played here, as no harness runs. The window then takes what the server did: the prompts it took leave the queue, and
+// the next turn's one prompt shows. Draws DIR/take-queue-before.png and DIR/take-queue-after.png at 2x (offscreen.h),
+// prints what each step did, and exits 1 unless the queue left as one prompt, in order, joined by a blank line.
+int takeQueueShot(const char* dir) {
+    namespace srv = nexus::server;
+    Harness h;
+    h.extent = h.view.extent = {900, 640};
+    srv::Config config;
+    config.name = "alex";
+    config.command = {"drv"};
+    config.cwd = "/w";
+    config.configured = "the shot";
+    config.limited = false;
+    srv::Output started;
+    srv::Supervisor sup(config, nexus::sync::DriverState{}, 1000, &started);
+    nexus::policy::Host server("server");
+    sup.prompt("Read the build log", 1001);
+    sup.message(nexus::driver::Hello{1, "h"}, 1002);
+    h.model.append(0, Entry{EntryKind::Person, "Read the build log"});
+    h.model.append(0, Entry{EntryKind::AI, "Reading it now: 4,000 lines, starting from the top."});
+    for (const char* prompt : {"Also check the CI run", "Then fix the first failure"}) {
+        sup.queued(prompt, 1003);
+        h.model.set_draft(0, prompt);
+        h.model.queue(0);
+    }
+    h.view.cursor = [&](std::size_t) {
+        return sup.phase() == srv::Phase::Idle ? CursorState::Idle : CursorState::Working;
+    };
+    int actions = 0;
+    h.view.takeQueue = [&] {
+        ++actions;
+        std::string join, why;
+        if (nexus::policy::takeQueue(server, {}, sup.state().openTurn != 0, sup.queue().size(), join, why))
+            sup.takeQueue(join, 1004);
+        if (!why.empty()) std::fprintf(stderr, "take_queue policy: %s\n", why.c_str());
+    };
+    const auto draw = [&](const char* name) {
+        h.frame();
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 6; ++i) shot.frame();
+        const std::string path = std::string(dir) + "/" + name;
+        const bool ok = shot.write(path.c_str(), false);
+        std::printf("%s: %s\n", ok ? "wrote" : "could not write", path.c_str());
+        return ok;
+    };
+    if (!draw("take-queue-before.png")) return 1;
+    std::printf("before: turn %llu open, %zu queued in the window, %zu on the server\n",
+        static_cast<unsigned long long>(sup.state().openTurn), h.active().queue.size(), sup.queue().size());
+    h.enter();
+    std::printf("empty Enter: %d take-queue action(s) sent; the server's turn is %s\n", actions,
+        sup.phase() == srv::Phase::Stopping ? "stopping" : "not stopping");
+    const auto done = sup.message(nexus::driver::Done{1, nexus::driver::Outcome::Stopped, std::nullopt, std::nullopt}, 1005);
+    for (std::size_t i = 0; i < done.taken; ++i) h.model.take_queued(0);
+    h.model.append(0, Entry{EntryKind::Person, sup.openPrompt()});
+    std::printf("stopped turn's done: %zu queued prompt(s) taken; turn %llu open with \"%s\"; %zu queued in the window\n",
+        done.taken, static_cast<unsigned long long>(sup.state().openTurn), shown(sup.openPrompt()).c_str(),
+        h.active().queue.size());
+    if (!draw("take-queue-after.png")) return 1;
+    const bool ok = actions == 1 && done.taken == 2 && sup.state().openTurn == 2 && sup.queue().empty() &&
+        h.active().queue.empty() && sup.openPrompt() == "Also check the CI run\n\nThen fix the first failure";
+    std::printf("%s\n", ok ? "ok: the queue left as one turn, in order, joined by a blank line" : "FAILED");
+    return ok ? 0 : 1;
+}
+#endif
+
 void sendingKeepsBubbleOnScannerRow() {
     Harness h;
     h.view.cursor = [](std::size_t) { return CursorState::Busy; };
@@ -5428,6 +5503,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
+#ifdef NEXUS_TAKE_QUEUE_SHOT
+    if (argc == 3 && std::string(argv[1]) == "--take-queue-shot") return takeQueueShot(argv[2]);
+#endif
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
