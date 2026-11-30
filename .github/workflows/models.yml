@@ -1,5 +1,6 @@
 # The model checks: the tests labelled `model` (the TLA+ specs, their reversed witnesses and the code's trace checks),
-# one job per shard of .github/model-shards.txt (a pull request runs the pr rows: every witness and trace check), on
+# one job per shard of .github/model-shards.txt or per pack of shards (.github/model-jobs.sh; a pull request runs the
+# pr rows: every witness and trace check), on
 # the fleet's Linux nexus-pr runners (amd-3 and intel, where Java and the pinned jar are the machine's; the nightly's
 # own runner group admits nightly.yml alone). ci.yml calls it on every
 # pull request and push to main (prime false: each job 2 minutes, and TLC's caps and ctest's timeouts as
@@ -58,36 +59,9 @@ jobs:
           PRIME: ${{ inputs.prime }}
         run: |
           set -euo pipefail
-          want=" $(printf '%s' "$WANT" | tr ',' ' ' | xargs) "
-          rows=""
-          names=" "
-          while read -r shard tier run node skip; do
-            case "$shard" in ''|'#'*) continue ;; esac
-            names="$names$shard "
-            case "$tier" in pr|nightly) ;; *) echo "::error::shard $shard's tier is '$tier', not pr or nightly"; exit 1 ;; esac
-            if [ "$want" != "  " ]; then
-              if [[ "$want" != *" $shard "* ]]; then continue; fi
-            elif [ "$PRIME" != true ] && [ "$tier" != pr ]; then
-              continue
-            fi
-            case "$run$skip" in *'"'*|*'\'*) echo "::error::shard $shard has a quote or backslash in its regexes"; exit 1 ;; esac
-            [ "$run" = - ] && run=""
-            [ "$skip" = - ] && skip=""
-            if [ "$node" = node ]; then node=true; else node=false; fi
-            rows="$rows${rows:+,}{\"shard\":\"$shard\",\"run\":\"$run\",\"skip\":\"$skip\",\"node\":$node}"
-          done < .github/model-shards.txt
-          for name in $want; do
-            if [[ "$names" != *" $name "* ]]; then
-              echo "::error::no shard $name in .github/model-shards.txt"
-              exit 1
-            fi
-          done
-          if [ -z "$rows" ]; then
-            echo "::error::no shard selected"
-            exit 1
-          fi
-          echo "matrix={\"include\":[$rows]}" >> "$GITHUB_OUTPUT"
-          echo "shards: $(printf '%s' "$rows" | grep -o '"shard":"[^"]*"' | cut -d'"' -f4 | xargs)"
+          matrix=$(bash .github/model-jobs.sh "$PRIME" "$WANT")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "jobs: $(printf '%s' "$matrix" | grep -o '"shard":"[^"]*"' | cut -d'"' -f4 | xargs)"
 
   # Every program the model tests run, built once for all the shards, in this runner's own build directory with the
   # machine's ccache (.github/actions/fleet-build: a change compiles only what it touches), then handed to the shards
@@ -249,14 +223,14 @@ jobs:
       - name: The programs the shard's tests run
         shell: bash
         env:
-          RUN: ${{ matrix.run }}
-          SKIP: ${{ matrix.skip }}
+          ROWS: ${{ matrix.rows }}
         run: |
           set -euo pipefail
           zstd -q -dc "$RUNNER_TEMP/model-programs/model-programs.tar.zst" | tar -C build -xf -
-          select=(-L '^model$')
-          if [ -n "$RUN" ]; then select+=(-R "$RUN"); fi
-          if [ -n "$SKIP" ]; then select+=(-E "$SKIP"); fi
+          # The job's tests by exact name: the union of its shards' rows (.github/model-select.sh).
+          names=$(bash .github/model-select.sh build "$ROWS")
+          echo "MODEL_TESTS=$names" >> "$GITHUB_ENV"
+          select=(-L '^model$' -R "$names")
           if [ -n "$(bash .github/build-tests.sh --list build "${select[@]}")" ]; then
             bash .github/build-tests.sh --pack "$RUNNER_TEMP/shard-check.tar" build "${select[@]}"
           else
@@ -266,12 +240,7 @@ jobs:
       # them as eight of its slots (PROCESSORS in tests/model/CMakeLists.txt).
       - name: Models and trace checks
         shell: bash
-        env:
-          RUN: ${{ matrix.run }}
-          SKIP: ${{ matrix.skip }}
         run: |
           set -euo pipefail
-          select=(-L '^model$')
-          if [ -n "$RUN" ]; then select+=(-R "$RUN"); fi
-          if [ -n "$SKIP" ]; then select+=(-E "$SKIP"); fi
+          select=(-L '^model$' -R "$MODEL_TESTS")
           bash .github/ctest.sh --test-dir build "${select[@]}" -j "$TEST_JOBS" --output-on-failure

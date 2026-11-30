@@ -1,5 +1,6 @@
 # The model shards: every test labelled `model` (TLA+ specs, reversed witnesses and the code's trace checks), split so
-# each shard's job fits 2 minutes (.github/workflows/models.yml runs one job per row). The largest instances (label
+# each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows: the pack lines at
+# the end, .github/model-jobs.sh). The largest instances (label
 # model_nightly) and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
 #
 # A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (every pull request and push to main, through ci.yml, and
@@ -133,3 +134,12 @@ session-life         pr       ^tlc_session_life_                             -  
 window-install       pr       ^tlc_install_                                  -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_)
+# Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
+# programs' download). Each pack's tests ran about 80 s or less on PR #350's run 46517313880 (the sum of its shards'
+# test steps, each run alone): handover-rest 55 + store-lock 30; watch-app 24 + claude-rest 23 + link-rest 19 +
+# signin-rest 15; accounts-rest 13 + journal 12 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 +
+# migration 11 + relay 10; and the last, thirteen shards of 2 to 9 s (64 s).
+pack models-handover-store   handover-rest store-lock
+pack models-apps             watch-app claude-rest link-rest signin-rest
+pack models-sync             accounts-rest journal signin-trace-1 signin-trace-2 placement-rest migration relay
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
