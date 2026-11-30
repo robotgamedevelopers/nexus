@@ -174,6 +174,11 @@ bool stopIn(const std::string& binary, const std::string& dir) {
         Command cat{"/bin/cat", {dir + "/server.log"}, "cat"};
         std::printf("--- server log, %s ---\n%s------------------\n", dir.c_str(), runCommand(cat, 5).out.c_str());
     }
+    // A placed build's files and folders are read-only (server/builds.h): made writable first, so rm can remove them.
+    if (access(dir.c_str(), F_OK) == 0) {
+        Command writable{"/bin/chmod", {"-R", "u+w", dir}, "chmod"};
+        runCommand(writable, 5);
+    }
     Command rm{"/bin/rm", {"-rf", dir}, "rm"};
     runCommand(rm, 5);
     return ok;
