@@ -222,8 +222,8 @@ add_dependencies(model_checks reply_images_test)
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
 # With PYWALK, it is a walk of the rpc driver, run under python3 from its directory, which needs nothing installed: the
-# wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py, writing DATA), and FAULTY one of its faults. Called
-# from tests/driver.
+# wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py or child_agents_walk.py, writing DATA), and
+# FAULTY one of its faults. Called from tests/driver.
 find_program(NEXUS_PYTHON3 python3)
 find_program(NEXUS_NODE node)
 find_program(NEXUS_GO_LOCAL go HINTS "$ENV{HOME}/sdk/bin")

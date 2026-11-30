@@ -224,15 +224,31 @@ steering_trace_test(tlc_supervisor_steering_trace_faulty_early_follow_rejected 4
 # A server that writes into a turn after reading its settled (Supervisor::into without its settled check).
 steering_trace_test(tlc_supervisor_steering_trace_faulty_write_settled_rejected 1 2000 write-settled invariant
                     TraceMatches)
-# The child agents an rpc driver counts for Codex (models/RpcChildAgents.tla, backends.CodexAgents): the spec per
-# commit, its wider instance nightly, and a reversed witness each for the driver before it, which wrote zero only when
-# the parent's turn completed, and which never saw Codex 0.16x's subAgentActivity starts. drivers/rpc/test_driver.py
-# (CodexAgentCount, test_codex_reports_*) holds the driver to the same behaviours.
+# The child agents an rpc driver counts (models/RpcChildAgents.tla, backends.CodexAgents, GrokAgents, MuseAgents,
+# AntigravityAgents): the spec per commit on a harness that reaps its host at every turn's end and on one that keeps
+# it for its agents (kept), its wider instance nightly, and a reversed witness each for the driver before it, which
+# wrote zero only when the parent's turn completed, and which never saw Codex 0.16x's subAgentActivity starts.
+# drivers/rpc/test_driver.py (CodexAgentCount, test_codex_reports_*) holds the driver to the same behaviours.
 tlc_test(tlc_rpc_child_agents RpcChildAgents RpcChildAgents.cfg pass)
+tlc_test(tlc_rpc_child_agents_kept RpcChildAgents RpcChildAgentsKept.cfg pass)
 tlc_test(tlc_rpc_child_agents_wide RpcChildAgents RpcChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
          PROPERTY ZeroWhenIdle)
 tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PROPERTY NeverUnder)
+# The binding: the rpc driver's own walk (drivers/rpc/child_agents_walk.py: serve, Turn and each harness's backend and
+# tracker over a fake harness, the server's rules for a send, a stop and the driver's exit, and the driver's crash),
+# each seed's trace checked against RpcChildAgents.tla (RpcChildAgentsTrace.tla): seed 1 walks Codex, 2 Grok, 3 Muse
+# and 4 Antigravity. And a fault each shown rejected: the driver that wrote zero only when the parent's turn completed
+# (zero-on-success) and the one that never saw an agent's start (blind).
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_rpc_child_agents_trace_seed_${seed} RpcChildAgentsTrace RpcChildAgentsTrace.cfg pass PYWALK
+             PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault zero-on-success blind)
+    tlc_test(tlc_rpc_child_agents_trace_faulty_${fault}_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 1 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped

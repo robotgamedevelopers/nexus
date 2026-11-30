@@ -1,143 +1,199 @@
 ---------------------------- MODULE RpcChildAgents ----------------------------
-\* The child agents an rpc driver (drivers/rpc, Codex) counts, and the count nexus-server holds for them
+\* The child agents an rpc driver (drivers/rpc) counts, and the count nexus-server holds for them
 \* (docs/driver-protocol.md, child-agents; Supervisor::childAgents_). The server shows one cell per active agent (the
-\* AI in its turn and each child), and its drain counts a session with an open turn or a count above zero as working
-\* (Supervisor::holdsWork, docs/builds.md Handover step 3).
+\* AI in its turn and each child), and its drain counts a session with an open turn, a count above zero or a busy
+\* harness as working (Supervisor::holdsWork, docs/builds.md Handover step 3).
 \*
-\* The harness (Codex's app server) runs one turn per driver turn: the driver starts it for the turn and reaps it
-\* when the turn ends, however it ends, and every agent it spawned ends with it. A spawned agent starts once and may
-\* be given work again after its turn ends. Codex reports each start and each new piece of work on the spawning
-\* thread (a subAgentActivity item, kind started or interacted) before the agent's work could be reported done; the
-\* report of an agent's end may never come. The harness's notifications reach the driver in order, and the driver's
-\* lines reach the server in order (the pipes). The driver can crash at any point; the harness and its agents end
-\* with it (its stdin closes), and the server resets the count when it sees the driver exit, then starts it again.
+\* The harness (Codex's app server, Grok, Muse, Antigravity) runs on a host the driver starts for a turn. A spawned
+\* agent starts once and may be given work again after its work ends. The harness reports each start and each new
+\* piece of work on the spawning session (Codex: a subAgentActivity item, kind started or interacted) before the
+\* agent's work could be reported done; the report of an agent's end may never come. The harness's notifications reach
+\* the driver in order, and the driver's lines reach the server in order (the pipes). The driver can crash at any
+\* point; the harness and its agents end with it (its stdin closes), and the server resets the count and busy when it
+\* sees the driver exit, then starts it again.
+\*
+\* How a turn ends (Turn.run's finally): a turn that fails, or is stopped, reaps the host, and every agent it spawned
+\* ends with it: the driver writes zero, then done. A turn that ends well reaps it too, unless the harness is one whose
+\* host outlives a turn while its sub-agents run (Keeps: Codex, Grok and Muse, backends.IDLE; Antigravity never) and
+\* the driver counts an agent, or holds results for the AI (Codex's Turn.results, not modelled here: a keep with a
+\* count of zero is allowed): then it keeps the host (docs/driver-protocol.md, "Waking the AI"; models/RpcWake.tla
+\* owns the wake itself). It writes busy before the done of the turn that keeps it, the count stays, and the driver
+\* reads the kept host (Turn.idle), counting each end, until the next turn runs on it or it ends (Release: the
+\* person's stop with no turn open, the harness closing, or the grace passing): zero, then busy false. The next turn
+\* on a kept host keeps its agents, its notifications not yet read, and the driver's count.
 \*
 \* Grok reports its sub-agents the same way (subagent_spawned, then subagent_finished, which may never come, on the
-\* parent's session; backends.GrokAgents), so this spec covers it too.
-\* Muse too: a subagent item on the root session whose controlStatus goes accepted or running (a start, or new work
-\* given by subagent_send_message), then resultReady or closed, which may never come (backends.MuseAgents).
-\* Antigravity too, with the end never reported: a completed invoke_subagent call on the parent's session starts
-\* one, and only the turn's end (or a kill_all) ends it (backends.AntigravityAgents).
+\* parent's session; backends.GrokAgents), Muse too: a subagent item on the root session whose controlStatus goes
+\* accepted or running (a start, or new work given by subagent_send_message), then resultReady or closed, which may
+\* never come (backends.MuseAgents). Antigravity too, with the end never reported: a completed invoke_subagent call on
+\* the parent's session starts one, and only the turn's end (or a kill_all) ends it (backends.AntigravityAgents).
 \*
-\* backends.CodexAgents is the driver's set (known), Turn.child_agents its report (written when the number changes),
-\* and Turn.run's finally its zero after the harness is reaped, written before the turn's done.
+\* backends.CodexAgents (and the others) is the driver's set (known), Turn.child_agents its report (written when the
+\* number changes), Turn.reaped its zero after the harness is reaped, written before the turn's done, and Turn.say_busy
+\* the busy line. Bound to the code by drivers/rpc/child_agents_walk.py (RpcChildAgentsTrace.tla).
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Agents, MaxTurn, MaxWork
+CONSTANTS Agents, MaxTurn, MaxWork, Keeps
 
 VARIABLES
     turns,      \* turns sent so far
     work,       \* times an agent was given work this turn (bounds the state space)
-    open,       \* the driver has a turn open, with its harness running
+    open,       \* the driver has a turn open (Turn.run runs)
+    host,       \* the harness's process runs: in a turn, or kept after one (Turn.host)
     running,    \* the agents with work running in the harness
     spawned,    \* the agents spawned this turn
     hq,         \* the harness's notifications to the driver, in order
     known,      \* the driver's running agents (backends.CodexAgents.running)
     reported,   \* the count the driver last wrote (Turn.children)
+    busy,       \* the driver's last busy line (Turn.busy)
     dq,         \* the driver's lines to the server, in order
     sOpen,      \* the server's open turn (Supervisor state_.openTurn != 0)
     sCount,     \* the server's count (Supervisor::childAgents_)
+    sBusy,      \* the server's busy (Supervisor::harnessBusy_)
     up          \* the driver process is alive
 
-vars == <<turns, work, open, running, spawned, hq, known, reported, dq, sOpen, sCount, up>>
+vars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up>>
 
 Init ==
-    /\ turns = 0 /\ work = 0 /\ open = FALSE /\ running = {} /\ spawned = {} /\ hq = <<>>
-    /\ known = {} /\ reported = 0 /\ dq = <<>> /\ sOpen = FALSE /\ sCount = 0 /\ up = TRUE
+    /\ turns = 0 /\ work = 0 /\ open = FALSE /\ host = FALSE /\ running = {} /\ spawned = {} /\ hq = <<>>
+    /\ known = {} /\ reported = 0 /\ busy = FALSE /\ dq = <<>> /\ sOpen = FALSE /\ sCount = 0 /\ sBusy = FALSE
+    /\ up = TRUE
+
+CountLine(n) == [kind |-> "count", n |-> n]
+BusyLine(b) == [kind |-> "busy", n |-> IF b THEN 1 ELSE 0]
+DoneLine == [kind |-> "done", n |-> 0]
+Done == [kind |-> "done", agent |-> ""]
 
 \* The driver writes the count when its number changes.
 Report(n) ==
-    IF n = reported THEN UNCHANGED <<reported, dq>> ELSE reported' = n /\ dq' = Append(dq, [kind |-> "count", n |-> n])
+    IF n = reported THEN UNCHANGED <<reported, dq>> ELSE reported' = n /\ dq' = Append(dq, CountLine(n))
 
-\* The server sends a prompt; the driver starts the harness for it.
+\* The busy line, when it changes (Turn.say_busy).
+BusyLines(b) == IF b = busy THEN <<>> ELSE <<BusyLine(b)>>
+
+\* The server sends a prompt; the driver starts the harness for it, or runs the turn on the host it kept (Turn.renew).
 Send ==
     /\ up /\ ~sOpen /\ ~open /\ dq = <<>> /\ turns < MaxTurn
-    /\ turns' = turns + 1 /\ work' = 0 /\ open' = TRUE /\ sOpen' = TRUE
-    /\ spawned' = {} /\ known' = {} /\ hq' = <<>>
-    /\ UNCHANGED <<running, reported, dq, sCount, up>>
+    /\ turns' = turns + 1 /\ work' = 0 /\ open' = TRUE /\ host' = TRUE /\ sOpen' = TRUE /\ spawned' = {}
+    /\ UNCHANGED <<running, hq, known, reported, busy, dq, sCount, sBusy, up>>
 
-\* The parent spawns an agent, or gives one whose work ended more work; Codex reports it on the parent's thread.
+\* The parent spawns an agent, or gives one whose work ended more work; the harness reports it on the parent's session.
 Start(a) ==
     /\ open /\ a \notin running /\ work < MaxWork
     /\ running' = running \cup {a} /\ spawned' = spawned \cup {a} /\ work' = work + 1
     /\ hq' = Append(hq, [kind |-> "start", agent |-> a])
-    /\ UNCHANGED <<turns, open, known, reported, dq, sOpen, sCount, up>>
+    /\ UNCHANGED <<turns, open, host, known, reported, busy, dq, sOpen, sCount, sBusy, up>>
 
-\* An agent's work ends; Codex may report it (completed, interrupted, its thread's turn/completed) or not.
+\* An agent's work ends, in a turn or on a kept host; the harness may report it (completed, interrupted, its thread's
+\* turn/completed) or not.
 Finish(a, told) ==
-    /\ open /\ a \in running
+    /\ host /\ a \in running
     /\ running' = running \ {a}
     /\ hq' = IF told THEN Append(hq, [kind |-> "end", agent |-> a]) ELSE hq
-    /\ UNCHANGED <<turns, work, open, spawned, known, reported, dq, sOpen, sCount, up>>
+    /\ UNCHANGED <<turns, work, open, host, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up>>
 
 \* The parent's turn completes (whatever its status), with agents still running or not.
 ParentDone ==
     /\ open /\ \A i \in DOMAIN hq : hq[i].kind # "done"
-    /\ hq' = Append(hq, [kind |-> "done"])
-    /\ UNCHANGED <<turns, work, open, running, spawned, known, reported, dq, sOpen, sCount, up>>
+    /\ hq' = Append(hq, Done)
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up>>
 
-\* How the driver ends a turn: it reaps the harness (every agent ends), then writes zero, then done.
-EndWith(zero) ==
-    /\ open' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {}
+\* Whether a turn that ends well may keep its host (Turn.run's keep): only a harness that keeps one, and then always
+\* while the driver counts an agent; with none counted, only for results it holds (Codex), which this model leaves open.
+KeepChoices == IF ~Keeps THEN {FALSE} ELSE IF reported > 0 THEN {TRUE} ELSE BOOLEAN
+
+\* The host is reaped, and every agent with it: the driver writes zero (unless `zero` is false: the fault), then busy
+\* false, then `last` (the turn's done, or nothing for a kept host's end).
+ReapWith(zero, last) ==
+    /\ host' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {} /\ busy' = FALSE
     /\ IF zero /\ reported # 0
-       THEN reported' = 0 /\ dq' = dq \o <<[kind |-> "count", n |-> 0], [kind |-> "done"]>>
-       ELSE UNCHANGED reported /\ dq' = Append(dq, [kind |-> "done"])
+       THEN reported' = 0 /\ dq' = dq \o <<CountLine(0)>> \o BusyLines(FALSE) \o last
+       ELSE UNCHANGED reported /\ dq' = dq \o BusyLines(FALSE) \o last
 
-\* The driver takes the harness's next notification.
-ReadWith(see, zero) ==
-    /\ up /\ open /\ hq # <<>>
+\* How the driver ends a turn: it keeps the host (busy, then done; the count stays), or reaps it (zero, busy false, done).
+EndWith(zero, keep) ==
+    /\ open' = FALSE
+    /\ IF keep
+       THEN /\ hq' = Tail(hq) /\ busy' = TRUE /\ dq' = dq \o BusyLines(TRUE) \o <<DoneLine>>
+            /\ UNCHANGED <<host, running, known, reported>>
+       ELSE ReapWith(zero, <<DoneLine>>)
+
+\* The driver takes the harness's next notification, in a turn or on a kept host (Turn.idle). Its turn's done ends the
+\* turn, keeping the host or not (`keep`, from KeepChoices).
+ReadWith(see, zero, keep) ==
+    /\ up /\ host /\ hq # <<>>
     /\ LET m == Head(hq) IN
-       IF m.kind = "done" THEN EndWith(zero)
+       IF m.kind = "done" THEN keep \in KeepChoices /\ EndWith(zero, keep)
        ELSE LET k == IF ~see THEN known
                      ELSE IF m.kind = "start" THEN known \cup {m.agent} ELSE known \ {m.agent}
-            IN /\ known' = k /\ hq' = Tail(hq) /\ Report(Cardinality(k)) /\ UNCHANGED <<open, running>>
-    /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, up>>
+            IN /\ known' = k /\ hq' = Tail(hq) /\ Report(Cardinality(k))
+               /\ UNCHANGED <<open, host, running, busy>>
+    /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up>>
 
-\* The turn ends another way: the harness fails, its RPC stream closes, or a stop cancels it.
+\* The turn ends another way: the harness fails, its RPC stream closes, or a stop cancels it. The host is reaped.
 FailWith(zero) ==
     /\ up /\ open
-    /\ EndWith(zero)
-    /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, up>>
+    /\ open' = FALSE /\ ReapWith(zero, <<DoneLine>>)
+    /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up>>
+
+\* A kept host ends with no turn open (Turn.release): the person's stop, the harness closing, or the grace passing
+\* with nothing on it. Zero, then busy false; no done, since no turn is open.
+Release ==
+    /\ up /\ host /\ ~open
+    /\ ReapWith(TRUE, <<>>)
+    /\ UNCHANGED <<turns, work, open, spawned, sOpen, sCount, sBusy, up>>
 
 \* The server reads the driver's next line.
 Serve ==
     /\ dq # <<>>
-    /\ IF Head(dq).kind = "count" THEN sCount' = Head(dq).n /\ UNCHANGED sOpen ELSE sOpen' = FALSE /\ UNCHANGED sCount
+    /\ LET l == Head(dq) IN
+       CASE l.kind = "count" -> sCount' = l.n /\ UNCHANGED <<sOpen, sBusy>>
+         [] l.kind = "busy"  -> sBusy' = (l.n = 1) /\ UNCHANGED <<sOpen, sCount>>
+         [] OTHER            -> sOpen' = FALSE /\ UNCHANGED <<sCount, sBusy>>
     /\ dq' = Tail(dq)
-    /\ UNCHANGED <<turns, work, open, running, spawned, hq, known, reported, up>>
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, up>>
 
 \* The driver crashes; the harness and its agents end with it. What it wrote before is still read.
 Crash ==
     /\ up
-    /\ up' = FALSE /\ open' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {} /\ reported' = 0
-    /\ UNCHANGED <<turns, work, spawned, dq, sOpen, sCount>>
+    /\ up' = FALSE /\ open' = FALSE /\ host' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {} /\ reported' = 0
+    /\ busy' = FALSE
+    /\ UNCHANGED <<turns, work, spawned, dq, sOpen, sCount, sBusy>>
 
-\* The server sees the exit (Supervisor::exited: the open turn is cut, the count reset) and starts the driver again.
+\* The server sees the exit (Supervisor::exited: the open turn is cut, the count and busy reset) and starts the driver
+\* again.
 Restart ==
     /\ ~up /\ dq = <<>>
-    /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0
-    /\ UNCHANGED <<turns, work, open, running, spawned, hq, known, reported, dq>>
+    /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq>>
 
 NextWith(see, zero) ==
-    \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart
+    \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
     \/ \E a \in Agents : Start(a) \/ \E told \in BOOLEAN : Finish(a, told)
-    \/ ReadWith(see, zero) \/ FailWith(zero)
+    \/ \E keep \in BOOLEAN : ReadWith(see, zero, keep)
+    \/ FailWith(zero)
 
 Fairness(see, zero) ==
-    /\ WF_vars(ParentDone) /\ WF_vars(ReadWith(see, zero)) /\ WF_vars(Serve) /\ WF_vars(Restart)
+    /\ WF_vars(ParentDone) /\ WF_vars(\E keep \in BOOLEAN : ReadWith(see, zero, keep)) /\ WF_vars(Serve)
+    /\ WF_vars(Restart)
 
 Spec == Init /\ [][NextWith(TRUE, TRUE)]_vars /\ Fairness(TRUE, TRUE)
 
+\* The spec's safety part, which a finite trace can meet (RpcChildAgentsTrace.tla).
+SafeSpec == Init /\ [][NextWith(TRUE, TRUE)]_vars
+
 TypeOK ==
-    /\ turns \in 0..MaxTurn /\ work \in 0..MaxWork /\ open \in BOOLEAN /\ up \in BOOLEAN /\ sOpen \in BOOLEAN
+    /\ turns \in 0..MaxTurn /\ work \in 0..MaxWork /\ open \in BOOLEAN /\ host \in BOOLEAN /\ up \in BOOLEAN
+    /\ sOpen \in BOOLEAN /\ busy \in BOOLEAN /\ sBusy \in BOOLEAN
     /\ running \subseteq Agents /\ spawned \subseteq Agents /\ known \subseteq Agents
     /\ reported \in 0..Cardinality(Agents) /\ sCount \in 0..Cardinality(Agents)
+    /\ open => host
 
 \* Notifications or lines still in flight.
 Quiet == hq = <<>> /\ dq = <<>>
 
 \* Drain never cuts an agent's work: while one runs, the server counts the session as working.
-DrainSafe == running # {} => sOpen \/ sCount > 0
+DrainSafe == running # {} => sOpen \/ sCount > 0 \/ sBusy
 
 \* The driver's count never drops below the agents running: it has every agent whose start it has read.
 NeverUnder == running \subseteq known \cup {hq[i].agent : i \in {j \in DOMAIN hq : hq[j].kind = "start"}}
@@ -145,19 +201,23 @@ NeverUnder == running \subseteq known \cup {hq[i].agent : i \in {j \in DOMAIN hq
 \* What the server shows, once the lines in flight are read, is at least the number of agents running.
 ShownCovers == Quiet => sCount >= Cardinality(running)
 
-\* A count never outlives its turn: once the server has the turn's done, or the driver's exit, it holds zero.
-ZeroWhenIdle == ~sOpen => sCount = 0
+\* A count never outlives its turn but on a host the server knows is kept: once the server has the turn's done, or
+\* the driver's exit, it holds zero unless the driver said busy.
+ZeroWhenIdle == ~sOpen /\ ~sBusy => sCount = 0
 
-\* And so it never stays above zero forever: every count is followed by zero.
-CountSettles == [](sCount > 0 => <>(sCount = 0))
+\* And so it never stays above zero forever: every count is followed by zero, or, where the harness keeps its host,
+\* by the turn's end on a host the server knows is kept (its agents may run as long as they like, and an end never
+\* reported holds the count until the person's stop ends the host).
+CountSettles == [](sCount > 0 => <>(sCount = 0 \/ (Keeps /\ ~sOpen /\ sBusy)))
 
 \* Deliberate faults, each a driver this model must reject. ZeroOnSuccess is the driver before this model: zero only
 \* when the parent's turn completed, none when the turn failed or was stopped. Blind is the driver before Codex's
 \* multi-agent v2 reports: it reads only collabAgentToolCall items, so it never sees an agent start.
 ZeroOnSuccessNext ==
-    \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart
+    \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
     \/ \E a \in Agents : Start(a) \/ \E told \in BOOLEAN : Finish(a, told)
-    \/ ReadWith(TRUE, TRUE) \/ FailWith(FALSE)
+    \/ \E keep \in BOOLEAN : ReadWith(TRUE, TRUE, keep)
+    \/ FailWith(FALSE)
 ZeroOnSuccessSpec == Init /\ [][ZeroOnSuccessNext]_vars /\ Fairness(TRUE, TRUE)
 BlindSpec == Init /\ [][NextWith(FALSE, TRUE)]_vars /\ Fairness(FALSE, TRUE)
 =============================================================================
