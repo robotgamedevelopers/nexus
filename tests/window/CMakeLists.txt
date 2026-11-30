@@ -250,6 +250,10 @@ if(NEXUS_WINDOW)
     # double-click on every kind of block.
     add_test(NAME window_functional_work_groups COMMAND nexus_input_tests --work)
     set_tests_properties(window_functional_work_groups PROPERTIES LABELS functional TIMEOUT 30)
+    # The prompt's quotes rendered: a bar and muted lines for the Markdown quote, one unit to Backspace, Delete, the
+    # arrows and a selection, the same bytes sent, several in the order added (Glenn, 2026-11-30).
+    add_test(NAME window_functional_prompt_quotes COMMAND nexus_input_tests --prompt-quotes)
+    set_tests_properties(window_functional_prompt_quotes PROPERTIES LABELS functional TIMEOUT 30)
     # No AIs: the notice alone, in the whole window's middle (#212).
     add_test(NAME window_functional_no_ais COMMAND nexus_input_tests --no-ais)
     set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)

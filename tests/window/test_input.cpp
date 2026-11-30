@@ -1747,7 +1747,8 @@ void quoteSelectionIntoPrompt() {
     };
     const auto settled = [&] {
         CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
-        CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == h.model.tab(0).draft.size());
+        // At the very end of what the prompt shows, under the quote (its `> ` marks rendered, not shown).
+        CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == showPrompt(h.model.tab(0).draft).text.size());
     };
     const auto sentBefore = h.model.tab(0).transcript.size();
     const auto top = offset();
@@ -3531,14 +3532,16 @@ void workGroupTranscript(Model& model, std::size_t tab, bool done = true) {
 }
 
 // The first text leaf in `tree` under `node` that starts with `prefix`.
-PrLayoutNode textStarting(PrLayoutTree* tree, PrLayoutNode node, std::string_view prefix) {
-    if (node == kPrLayoutNodeNone) return kPrLayoutNodeNone;
+// A text under `node` that starts with `prefix`, outside `skip` (the prompt, where a quote shows its lines).
+PrLayoutNode textStarting(PrLayoutTree* tree, PrLayoutNode node, std::string_view prefix,
+                          PrLayoutNode skip = kPrLayoutNodeNone) {
+    if (node == kPrLayoutNodeNone || node == skip) return kPrLayoutNodeNone;
     if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
         const PrStringView t = prLayoutNodeText(tree, node);
         return t.data && std::string_view(t.data, t.size).starts_with(prefix) ? node : kPrLayoutNodeNone;
     }
     for (PrLayoutNode n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
-        if (const auto found = textStarting(tree, n, prefix)) return found;
+        if (const auto found = textStarting(tree, n, prefix, skip)) return found;
     return kPrLayoutNodeNone;
 }
 
@@ -3716,17 +3719,242 @@ void aDoubleClickOnAWorkGroupDrawsNoPopup() {
         shot.frame();
         ++frame;
         // A frame that shows a line the group no longer shows (the first) is a popup's.
-        hidden += textStarting(tree, prLayoutTreeRoot(tree), "$ ssh hetzner1 uptime") != kPrLayoutNodeNone;
+        hidden += textStarting(tree, prLayoutTreeRoot(tree), "$ ssh hetzner1 uptime", h.view.prompt) != kPrLayoutNodeNone;
         if (frame <= 3) moved += rows() != before;     // up to the second press: the quote comes with it
     });
     for (int i = 0; i < 30; ++i) {
         shot.frame();
-        hidden += textStarting(tree, prLayoutTreeRoot(tree), "$ ssh hetzner1 uptime") != kPrLayoutNodeNone;
+        hidden += textStarting(tree, prLayoutTreeRoot(tree), "$ ssh hetzner1 uptime", h.view.prompt) != kPrLayoutNodeNone;
     }
     if (moved) std::fprintf(stderr, "  %d of the double-click's first 3 frames redrew the transcript\n", moved);
     CHECK(moved == 0);
     CHECK(hidden == 0);
     CHECK(h.model.tab(0).draft == workGroupQuote());
+}
+
+// The prompt's quotes, rendered (Glenn, 2026-11-30: "When I double click on text in output, instead of showing the
+// prompt as markdown raw, show it as an actual rendered quote in my prompt window.", "a rendered quote that is one unit
+// (can be deleted with del)", "can go left/right across it with cursor etc."). The draft keeps the Markdown sent
+// before; the prompt shows each quote as its lines with a bar beside them, and edits, arrows and selections treat it as
+// one unit (prompt_quotes.h). A harness with two of an AI's paragraphs to double-click.
+struct QuoteHarness {
+    Harness h;
+    FrameHost host;
+    std::string copied;
+    QuoteHarness() {
+        h.model.append(0, {EntryKind::AI, "First paragraph of words.\n\nSecond reply line."});
+        h.frame(); h.frame();
+        host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+        h.view.copy = [this](const std::string& s) { copied = s; return true; };
+    }
+    void doubleClick(const char* text) {
+        const auto leaf = h.findText(h.view.transcript, text);
+        CHECK(leaf);
+        if (!leaf) return;
+        const auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.right - 4, (rect.top + rect.bottom) / 2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e);
+        h.frame(); h.frame();
+    }
+    PrLayoutNode leaf() const { return textStarting(h.tree, h.view.prompt, ""); }
+    std::string shown() const {
+        const auto node = leaf();
+        if (!node) return {};
+        const auto t = prLayoutNodeText(h.tree, node);
+        std::string text(t.data, t.size);
+        // The area shows a space after a last line feed, and in an empty prompt, for the line's height.
+        if (text.ends_with("\n ") || text == " ") text.pop_back();
+        return text;
+    }
+    PrUiTextSelection selection() const { return prUiTextEditSelection(h.ui, h.view.prompt); }
+    uint32_t caret() const { return selection().caret; }
+    void key(PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) { h.key(k, code, modifiers); h.frame(); }
+    void left(PrAppModifierFlags m = 0) { key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, m); }
+    void right(PrAppModifierFlags m = 0) { key(PrAppKey_Right, PrAppKeyCode_ArrowRight, m); }
+    void backspace() { key(PrAppKey_Backspace, PrAppKeyCode_Backspace); }
+    void del() { key(PrAppKey_Delete, PrAppKeyCode_Delete); }
+};
+
+// A double-clicked paragraph shows in the prompt as a quote: its text without the `> ` marks, muted, a bar down its
+// left in the prompt's left padding, the text the person types under it in the prompt's own ink; the draft is the
+// Markdown quote it always was.
+void promptQuoteRendersAsAQuote() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
+    if (q.shown() != "First paragraph of words.\n") std::fprintf(stderr, "  prompt shows %s\n", shown(q.shown()).c_str());
+    CHECK(q.shown() == "First paragraph of words.\n");
+    CHECK(q.shown().find('>') == std::string::npos);
+    CHECK(h.view.promptQuoteBars.size() == 1);
+    const auto leaf = q.leaf();
+    CHECK(leaf);
+    if (h.view.promptQuoteBars.size() != 1 || !leaf) return;
+    const auto bar = h.bounds(h.view.promptQuoteBars[0]);
+    PrLayoutRect line{};
+    CHECK(prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, 25, PrLayoutCoordinates_Viewport, &line, 1) == 1);
+    const auto text = prLayoutRectToPx(line);
+    CHECK(bar.right <= text.left && bar.right - bar.left >= 1);
+    CHECK(bar.top <= text.top + 1 && bar.bottom >= text.bottom - 1);
+    CHECK(bar.left >= h.bounds(h.view.promptBox).left);
+    // The quoted text is muted: a highlight with an ink over all of it.
+    PrLayoutHighlight marks[16]{};
+    const auto count = std::min<uint32_t>(prLayoutNodeHighlights(h.tree, leaf, marks, 16), 16);
+    CHECK(std::any_of(marks, marks + count, [](const PrLayoutHighlight& m) {
+        return m.start == 0 && m.end == 25 && m.color != PrColor16{};
+    }));
+    // Typed text goes under it, in the prompt's ink; the quote stays one quote.
+    h.type("Why?");
+    h.frame();
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\nWhy?");
+    CHECK(q.shown() == "First paragraph of words.\nWhy?");
+    CHECK(h.view.promptQuoteBars.size() == 1);
+    const auto after = std::min<uint32_t>(prLayoutNodeHighlights(h.tree, q.leaf(), marks, 16), 16);
+    CHECK(std::none_of(marks, marks + after, [](const PrLayoutHighlight& m) { return m.end > 26; }));
+}
+
+// Backspace after a quote, or Delete before it, removes all of it at once, with the blank line it brought; nothing
+// else goes with it.
+void promptQuoteDeletesWhole() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    q.backspace();
+    CHECK(h.model.tab(0).draft.empty() && q.shown().empty() && h.view.promptQuoteBars.empty());
+    // Backspace at the start of the text under a quote takes the quote, and the text stays.
+    q.doubleClick("First paragraph of words.");
+    h.type("ok");
+    q.left(); q.left();
+    CHECK(q.caret() == 26);
+    q.backspace();
+    CHECK(h.model.tab(0).draft == "ok");
+    CHECK(q.shown() == "ok" && q.caret() == 0);
+    // Delete before a quote that follows text takes the quote and the blank line before it.
+    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    q.doubleClick("Second reply line.");
+    CHECK(h.model.tab(0).draft == "ok\n\n> Second reply line.\n\n");
+    CHECK(q.shown() == "ok\nSecond reply line.\n");
+    q.left();
+    CHECK(q.caret() == 2);
+    q.del();
+    CHECK(h.model.tab(0).draft == "ok");
+    CHECK(q.shown() == "ok" && q.caret() == 2);
+}
+
+// The arrows step over a quote as over one character, and a selection holds a quote whole or not at all; its copy is
+// the Markdown.
+void promptArrowsStepOverAQuote() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    h.type("ab");
+    CHECK(q.shown() == "First paragraph of words.\nab" && q.caret() == 28);
+    q.left(); q.left();
+    CHECK(q.caret() == 26);
+    q.left();
+    CHECK(q.caret() == 0);
+    q.right();
+    CHECK(q.caret() == 26);
+    q.right();
+    CHECK(q.caret() == 27);
+    // Shift-Left from inside the text: one character, then the whole quote, never part of it.
+    q.left(PrAppModifierFlag_Shift);
+    CHECK(q.selection().anchor == 27 && q.caret() == 26);
+    q.left(PrAppModifierFlag_Shift);
+    CHECK(q.selection().anchor == 27 && q.caret() == 0);
+    q.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand);
+    CHECK(q.copied == "> First paragraph of words.\n\na");
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\nab");
+    // Shift-Right back from the quote's start: the whole quote leaves the selection at once.
+    q.right(PrAppModifierFlag_Shift);
+    CHECK(q.selection().anchor == 27 && q.caret() == 26);
+    // A cut of a selection with the quote in it takes the quote whole, and its Markdown is what is on the clipboard.
+    q.left(PrAppModifierFlag_Shift);
+    q.key(PrAppKey('X'), PrAppKeyCode_KeyX, style::kCommand);
+    CHECK(q.copied == "> First paragraph of words.\n\na");
+    CHECK(h.model.tab(0).draft == "b" && q.shown() == "b" && q.caret() == 0);
+    // A paste of the Markdown puts the quote back, as a quote.
+    h.push(textEvent(PrAppEventKind_Paste, PrStringView{q.copied.data(), q.copied.size()}));
+    h.frame(); h.frame();
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\nab");
+    CHECK(q.shown() == "First paragraph of words.\nab");
+}
+
+// What is sent is what was sent before the quote was rendered: the same quote, taken the old way (the Markdown the
+// prompt held) and the new (a double-click, then the reply typed under it), goes as the same bytes.
+void promptQuoteSendsTheSameBytes() {
+    const std::string expected = "> First paragraph of words.\n\nWhy that one?";
+    std::string before, now;
+    {
+        QuoteHarness q;
+        q.h.model.set_draft(0, "> First paragraph of words.\n\nWhy that one?");
+        q.h.view.prompted = ~std::size_t(0);
+        q.h.frame();
+        q.h.enter(); q.h.enter();
+        CHECK(q.h.active().transcript.size() == 2);
+        if (q.h.active().transcript.size() == 2) before = q.h.active().transcript.back().text;
+    }
+    {
+        QuoteHarness q;
+        q.doubleClick("First paragraph of words.");
+        q.h.type("Why that one?");
+        q.h.enter(); q.h.enter();
+        CHECK(q.h.active().transcript.size() == 2);
+        if (q.h.active().transcript.size() == 2) now = q.h.active().transcript.back().text;
+    }
+    if (now != before) std::fprintf(stderr, "  old %s\n  new %s\n", shown(before).c_str(), shown(now).c_str());
+    CHECK(before == expected);
+    CHECK(now == before);
+}
+
+// Several quotes each stay their own unit, in the order they were added, each with its own bar.
+void promptQuotesKeepTheirOrder() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    q.doubleClick("Second reply line.");
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n> Second reply line.\n\n");
+    CHECK(q.shown() == "First paragraph of words.\nSecond reply line.\n");
+    CHECK(h.view.promptQuoteBars.size() == 2);
+    if (h.view.promptQuoteBars.size() == 2)
+        CHECK(h.bounds(h.view.promptQuoteBars[0]).bottom <= h.bounds(h.view.promptQuoteBars[1]).top + 1);
+    // Each is its own unit: from the end, Left stops between them, and Delete there takes the second alone.
+    q.left();
+    CHECK(q.caret() == 26);
+    q.left();
+    CHECK(q.caret() == 0);
+    q.right();
+    CHECK(q.caret() == 26);
+    q.del();
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
+    // Added again, it goes after the first: the order they were added in.
+    q.doubleClick("Second reply line.");
+    q.doubleClick("First paragraph of words.");
+    CHECK(h.model.tab(0).draft ==
+          "> First paragraph of words.\n\n> Second reply line.\n\n> First paragraph of words.\n\n");
+    CHECK(q.shown() == "First paragraph of words.\nSecond reply line.\nFirst paragraph of words.\n");
+    CHECK(h.view.promptQuoteBars.size() == 3);
+}
+
+// The prompt with one quote and the reply typed under it, and with two quotes, drawn offscreen at 2x
+// (`--prompt-quote-shot <one.png> <two.png>`).
+int promptQuoteShot(const char* one, const char* two) {
+    int failed = 0;
+    for (int shot = 0; shot < 2; ++shot) {
+        QuoteHarness q;
+        q.h.extent = q.h.view.extent = {900, 420};
+        q.h.frame(); q.h.frame();
+        q.doubleClick("First paragraph of words.");
+        if (shot == 0) q.h.type("Why that one, and not the second?");
+        else q.doubleClick("Second reply line.");
+        q.h.frame(); q.h.frame();
+        q.h.view.prompted = ~std::size_t(0);     // the shot's own prompt takes the caret at the end, as the window's did
+        OffscreenFrame frame(q.h.view, q.h.fonts, q.h.extent, 2, false);
+        for (int i = 0; i < 4; ++i) frame.frame();
+        failed += frame.write(shot == 0 ? one : two, false) ? 0 : 1;
+    }
+    return failed ? 1 : 0;
 }
 
 // A double-click quotes the block it lands on, whatever its kind (Glenn, 2026-11-30: "You double click on text in
@@ -6736,6 +6964,16 @@ void headerSeparatorIsOneUniformLine(const char* png) {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
+    if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
+    if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
+        promptQuoteRendersAsAQuote();
+        promptQuoteDeletesWhole();
+        promptArrowsStepOverAQuote();
+        promptQuoteSendsTheSameBytes();
+        promptQuotesKeepTheirOrder();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);

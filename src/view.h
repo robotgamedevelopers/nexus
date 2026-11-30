@@ -41,6 +41,7 @@
 #include "cursor.h"
 #include "hitch.h"
 #include "model.h"
+#include "prompt_quotes.h"
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
 #include "transcript_find.h"
@@ -324,6 +325,15 @@ struct View {
     // The prompt's Markdown placed in its text (chatSourceRuns), parsed again only when the text the prompt shows changes.
     std::string promptMarkdownText;
     std::vector<ChatSourceRun> promptRuns;
+    // The draft as the prompt shows it, its quotes rendered and each one unit (prompt_quotes.h), made again only when
+    // the draft changes (promptShownOf); the caret the prompt takes after an edit that changed more than the area did
+    // (a quote removed whole), in what shows; and the selection the prompt had at the end of the last round, which a
+    // move inside a quote is snapped from (snapPromptOffset).
+    PromptShown promptShown;
+    std::string promptShownDraft;
+    std::optional<std::uint32_t> promptShownCaret;
+    std::uint32_t promptAnchorBefore = 0, promptCaretBefore = 0;
+    std::vector<PrLayoutNode> promptQuoteBars;  // the bars drawn beside the prompt's quotes this round, in draft order
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
@@ -602,6 +612,8 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry);
 // prompt's caret when `atCaret` (Enter on an output selection), else at the draft's end (a double-click on a
 // transcript paragraph); the caret goes after the quote, the prompt takes the focus, and nothing is sent.
 void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
+// The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
+const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
 // The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A double tap held on the
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press

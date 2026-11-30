@@ -223,6 +223,13 @@ float promptPadY(float k, float height, float linePitch) {
 // the orange cursor "lines up vertically with the first pip in the knight rider bar always", and "the blue pip and
 // text needs to move left"). The prompt's border and its padding; the panel's outline is drawn inside its box and
 // takes no room.
+// Whether the prompt's text node shows `text`: the area adds a space after a last line feed, so that line has a
+// height.
+bool showsPrompt(std::string_view leaf, std::string_view text) {
+    return leaf == text || (leaf.size() == text.size() + 1 && leaf.starts_with(text) && leaf.back() == ' ' &&
+                            text.ends_with('\n'));
+}
+
 float leftEdgeInset(const Look& look, float k) {
     return look.ui.prompt_border_width + look.prompt.paddingX * k;
 }
@@ -1789,6 +1796,7 @@ struct Builder {
             prUiSetFocus(ui, kPrLayoutNodeNone);
         view.prompted = ~std::size_t(0);
         view.prompt = kPrLayoutNodeNone;
+        view.promptQuoteBars.clear();
         view.promptBox = kPrLayoutNodeNone;
     }
 
@@ -3686,7 +3694,7 @@ struct Builder {
         auto box = prLayoutBoxStyleDefault();
         box.position = PrLayoutPosition_Absolute;
         box.height = px(height);
-        const auto& draft = model.tab(model.active()).draft;
+        const std::string& draft = view.promptShown.text;     // what the prompt shows, its quotes rendered
         const bool afterText = !draft.empty() && selection.caret == draft.size() && draft.back() != '\n';
         const bool inserting = selection.caret < draft.size();
         const float ratio = std::max(1.f, prUiDisplay(ui).pixelRatio);
@@ -3711,6 +3719,64 @@ struct Builder {
         prLayoutTreeFrameElement(tree, parent, 0, prLayoutStyleIntern(tree, &record));
     }
 
+    // Each quote in the prompt rendered as a quote (prompt_quotes.h; Glenn, 2026-11-30): a bar down its left, in the
+    // prompt's left padding so the text keeps the one left edge, as tall as its lines as they wrap, in the ink and the
+    // width of a sent message's quote box (quoteBubble); its text is muted by promptMarkdown. Read off the last layout,
+    // as the caret is; a bar past the area's scrolled edges is cut to them.
+    void promptQuoteBars(PrLayoutNode parent, PrLayoutNode edit) {
+        const auto& shown = view.promptShown;
+        if (shown.quotes.empty()) return;
+        PrLayoutNode leaf = kPrLayoutNodeNone;
+        textNodes(tree, edit, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
+        if (!leaf) return;
+        const auto text = prLayoutNodeText(tree, leaf);
+        if (!showsPrompt(std::string_view(text.data, text.size), shown.text)) return;
+        const auto coords = PrLayoutCoordinates_Viewport;
+        const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, coords));
+        const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, coords));
+        if (field.right - field.left < 2 || field.bottom - field.top < 2) return;
+        const float width = std::max(1.f, quoteStyle().width * k());
+        const float left = field.left - origin.left - look.ui.prompt_border_width -
+            std::max(width, (look.prompt.paddingX * k() + width) / 2);
+        const auto ink = prColor16FromColor(rgb(look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill)));
+        uint64_t index = 0;
+        for (const auto& quote : shown.quotes) {
+            ++index;
+            PrLayoutRect boxes[64]{};
+            uint32_t count = quote.lineTo > quote.lineFrom ?
+                prLayoutNodeTextRangeBoxes(tree, leaf, uint32_t(quote.lineFrom), uint32_t(quote.lineTo), coords, boxes, 64) : 0;
+            if (count == 0 && !prLayoutNodeTextCaret(tree, leaf, uint32_t(quote.lineFrom), PrLayoutTextAffinity_Downstream,
+                                                     coords, &boxes[0])) continue;
+            count = std::clamp<uint32_t>(count, 1, 64);
+            float top = prLayoutRectToPx(boxes[0]).top, bottom = prLayoutRectToPx(boxes[0]).bottom;
+            for (uint32_t i = 1; i < count; ++i) {
+                top = std::min(top, prLayoutRectToPx(boxes[i]).top);
+                bottom = std::max(bottom, prLayoutRectToPx(boxes[i]).bottom);
+            }
+            top = std::max(top, field.top);
+            bottom = std::min(bottom, field.bottom);
+            if (bottom - top < 1) continue;
+            auto box = prLayoutBoxStyleDefault();
+            box.position = PrLayoutPosition_Absolute;
+            box.width = px(width);
+            box.height = px(bottom - top);
+            box.inset[PrRectSide_Left] = px(left);
+            box.inset[PrRectSide_Top] = px(top - origin.top - look.ui.prompt_border_width);
+            auto decoration = prLayoutDecorationStyleDefault();
+            decoration.background = ink;
+            radius(decoration, width / 2);
+            auto hit = prLayoutColorStyleDefault();
+            hit.pointerEvents = PrLayoutPointerEvents_None;
+            auto record = prLayoutStyleDefault();
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+            const auto bar = prLayoutTreeFrameElement(tree, parent, prHashString(sv("prompt-quote-bar"), index),
+                                                      prLayoutStyleIntern(tree, &record));
+            view.promptQuoteBars.push_back(bar);
+        }
+    }
+
     // The prompt's Markdown as the person's bubble will read it once it is sent: the bubble's parse (parseChatMarkdown,
     // placed in the text by chatSourceRuns) and the bubble's inks. Its links show in the link ink
     // (transcript_style.link_ink), its inline code on the code fill in the code ink, and the markup the bubble does
@@ -3723,13 +3789,18 @@ struct Builder {
     // The text is parsed again only when it changes, as the area shows it (with any marked text in it).
     void promptMarkdown(PrLayoutNode edit, PrColor selectionFill) {
         const auto& style = look.transcriptStyle;
-        if (!style.markdown || model.tab(model.active()).draft.empty()) return;
+        if (model.tab(model.active()).draft.empty()) return;
         PrLayoutNode leaf = kPrLayoutNodeNone;
         textNodes(tree, edit, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
         if (!leaf) return;
         const auto text = prLayoutNodeText(tree, leaf);
         const std::string_view shown(text.data, text.size);
-        if (shown != view.promptMarkdownText) {
+        // The quotes as the prompt shows them (prompt_quotes.h), while the area shows the draft's text as it is made
+        // (an input method's marked text in it moves the offsets: then the quotes keep the prompt's ink a moment).
+        const auto& quoted = view.promptShown;
+        const bool quotes = showsPrompt(shown, quoted.text) && !quoted.quotes.empty();
+        if (!style.markdown && !quotes) return;
+        if (style.markdown && shown != view.promptMarkdownText) {
             view.promptMarkdownText = shown;
             view.promptRuns = chatSourceRuns(shown, true);
         }
@@ -3754,15 +3825,28 @@ struct Builder {
         };
         size_t at = 0;
         const auto link = prColor16FromColor(rgb(style.linkInk.value_or(look.tabs.selectedFill)));
-        for (const auto& run : view.promptRuns) {
-            markupBetween(at, run.start);
-            at = std::max(at, run.end);
-            if (!run.href.empty()) add(run.start, run.end, link);
-            else if (run.inlineCode)
-                add(run.start, run.end, style.codeInk ? prColor16FromColor(rgb(*style.codeInk)) : PrColor16{},
-                    style.codeBackground ? prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
+        if (style.markdown) {
+            for (const auto& run : view.promptRuns) {
+                markupBetween(at, run.start);
+                at = std::max(at, run.end);
+                if (!run.href.empty()) add(run.start, run.end, link);
+                else if (run.inlineCode)
+                    add(run.start, run.end, style.codeInk ? prColor16FromColor(rgb(*style.codeInk)) : PrColor16{},
+                        style.codeBackground ? prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
+            }
+            markupBetween(at, shown.size());
         }
-        markupBetween(at, shown.size());
+        // A quote's text in the muted ink, the markup's, and nothing else over it: it is the quoted text, not the
+        // person's Markdown.
+        if (quotes) {
+            std::erase_if(highlights, [&](const PrLayoutHighlight& h) {
+                return std::any_of(quoted.quotes.begin(), quoted.quotes.end(), [&](const PromptQuote& q) {
+                    return h.start < q.shownTo && h.end > q.shownFrom;
+                });
+            });
+            for (const auto& q : quoted.quotes)
+                if (q.lineTo > q.lineFrom) add(q.lineFrom, q.lineTo, markup);
+        }
         if (highlights.empty()) return;
         // Setting the leaf's highlights replaces the selection the edit set on it this round (pr/ui_text_edit.h), so
         // it is set again over them, as the edit sets it: while the area has focus and the selection is not empty.
@@ -3836,11 +3920,31 @@ struct Builder {
         if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
             view.paste();
         }
+        // A copy or a cut of a selection that holds a quote is the draft's Markdown, the quote's `> ` lines whole; the
+        // cut takes the quote whole. Any other selection the area copies and cuts itself.
+        const auto& shown = promptShownOf(view, model.tab(active).draft);
+        if (!pickerInput && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
+                !prUiTextEditIsComposing(ui, view.prompt)) {
+            const auto at = prUiTextEditSelection(ui, view.prompt);
+            const std::size_t from = std::min(at.anchor, at.caret), to = std::max(at.anchor, at.caret);
+            if (shown.holdsQuote(from, to)) {
+                const auto& keys = view.windowApp.surface.keys;
+                const bool copy = uiKey(box, keys.copy);
+                const bool cut = !copy && uiKey(box, keys.cut);
+                if ((copy || cut) && view.copy(shown.draftText(model.tab(active).draft, from, to)) && cut) {
+                    std::string left = shown.text;
+                    left.erase(std::min(from, left.size()), to - from);
+                    auto edited = editPrompt(model.tab(active).draft, shown, left, from);
+                    model.set_draft(active, std::move(edited.draft));
+                    view.promptShownCaret = uint32_t(promptShownOf(view, model.tab(active).draft).toShown(edited.caret));
+                }
+            }
+        }
         view.promptRows = promptRows();
 
         PrKitTextArea area{};
         area.key = prHashString(PrStringView{"prompt", 6}, 0);
-        area.text = sv(model.tab(active).draft);
+        area.text = sv(promptShownOf(view, model.tab(active).draft).text);
         const PrKitTextAreaStyle promptText{PrKitTextRole(look.prompt.bold ? PrKitTextRole_Strong : PrKitTextRole_Body), PrKitTone_Secondary};
         area.styles = &promptText;
         area.styleCount = 1;
@@ -3894,18 +3998,55 @@ struct Builder {
         PrStringView changed{};
         const bool coming = view.cutComing;
         view.cutComing = false;     // the cut text, pushed for this frame, is in the area's events of its first round
+        // A caret an edit left for this round (a quote removed whole, so the area's text was replaced), once the area
+        // shows the new text.
+        if (view.promptShownCaret && !pickerInput) {
+            const auto at = std::min<uint32_t>(*view.promptShownCaret, uint32_t(view.promptShown.text.size()));
+            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{at, at});
+            view.promptShownCaret.reset();
+            view.promptAnchorBefore = view.promptCaretBefore = at;
+        }
+        bool edited = false;
         if (!pickerInput && prKitTextChanged(kit, edit, &changed)) {
+            // What the area changed in what shows, as a change of the draft: a quote it touched goes whole
+            // (prompt_quotes.h). A draft with no quote in it shows as it is, and takes the area's text as it is.
+            const PromptShown before = view.promptShown;
+            const auto selection = prUiTextEditSelection(ui, edit);
+            auto change = editPrompt(model.tab(active).draft, before, std::string_view(changed.data, changed.size),
+                                     selection.caret);
             // Text that came past the host's cut (pasted with no host, or typed into a selection the host had not yet
             // seen) is cut here.
-            const PrStringView kept = cutText(changed, kPromptBytes);
+            const PrStringView kept = cutText(PrStringView{change.draft.data(), change.draft.size()}, kPromptBytes);
+            const std::size_t given = change.draft.size();
             model.set_draft(active, std::string(kept.data, kept.size));
-            if (kept.size != changed.size) {
-                promptCut(view, changed.size, kept.size, false);
+            if (kept.size != given) {
+                promptCut(view, given, kept.size, false);
             }
+            const auto& now = promptShownOf(view, model.tab(active).draft);
+            const auto caret = uint32_t(now.toShown(std::min(change.caret, kept.size)));
+            if (now.text != std::string_view(changed.data, changed.size)) view.promptShownCaret = caret;
+            else if (caret != selection.caret || selection.anchor != selection.caret)
+                prUiTextEditSetSelection(ui, edit, PrUiTextSelection{caret, caret});
+            view.promptAnchorBefore = view.promptCaretBefore = caret;
+            edited = true;
+        }
+        // The caret and the ends of a selection step over a quote as over one character, and a selection holds a
+        // quote whole or not at all: an end a move left inside one goes to its far side (snapPromptOffset).
+        if (!pickerInput && !edited && !view.promptShownCaret && !prUiTextEditIsComposing(ui, edit)) {
+            const auto& now = promptShownOf(view, model.tab(active).draft);
+            const auto selection = prUiTextEditSelection(ui, edit);
+            const auto anchor = uint32_t(snapPromptOffset(now, view.promptAnchorBefore, selection.anchor));
+            const auto caret = uint32_t(snapPromptOffset(now, view.promptCaretBefore, selection.caret));
+            if (anchor != selection.anchor || caret != selection.caret)
+                prUiTextEditSetSelection(ui, edit, PrUiTextSelection{anchor, caret});
+            view.promptAnchorBefore = anchor;
+            view.promptCaretBefore = caret;
         }
         if (value != kPrLayoutNodeNone)
             ink(value, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
         promptMarkdown(edit, selectionFill);
+        view.promptQuoteBars.clear();
+        promptQuoteBars(box, edit);
         promptCaret(box, edit);
         // The line about cut text stands for the draft as the cut left it, and goes once that draft changes.
         if (!view.cut.empty() && view.cutTab == model.tab(active).id) {
@@ -3927,10 +4068,13 @@ struct Builder {
             view.prompted = ~std::size_t(0);
         } else if (view.prompted != model.tab(active).id) {
             view.prompted = model.tab(active).id;
-            uint32_t end = uint32_t(model.tab(active).draft.size());
-            if (view.promptCaret) end = std::min(end, *view.promptCaret);
+            const auto& now = promptShownOf(view, model.tab(active).draft);
+            uint32_t end = uint32_t(now.text.size());
+            if (view.promptCaret) end = std::min(end, uint32_t(now.toShown(*view.promptCaret)));
             view.promptCaret.reset();
+            view.promptShownCaret.reset();
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{end, end});
+            view.promptAnchorBefore = view.promptCaretBefore = end;
         }
     }
 
@@ -4070,6 +4214,7 @@ struct Builder {
     // hidden, and the terminals are serviced as hidden tabs, so that their shells and page keep running unseen.
     void lockScreen(PrLayoutNode parent) {
         view.prompt = kPrLayoutNodeNone;
+        view.promptQuoteBars.clear();
         view.promptBox = kPrLayoutNodeNone;
         view.transcript = kPrLayoutNodeNone;
         view.conversation = kPrLayoutNodeNone;
@@ -4684,7 +4829,8 @@ struct Builder {
                 if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI ||
                         !view.prompt || prUiFocus(ui) != view.prompt || prUiTextEditIsComposing(ui, view.prompt)) break;
                 auto selection = prUiTextEditSelection(ui, view.prompt);
-                selection.caret = key.type == "start" ? 0 : static_cast<uint32_t>(model.tab(model.active()).draft.size());
+                selection.caret = key.type == "start" ? 0 :
+                    static_cast<uint32_t>(promptShownOf(view, model.tab(model.active()).draft).text.size());
                 prUiTextEditSetSelection(ui, view.prompt, selection);
                 break;
             }
@@ -5203,8 +5349,9 @@ std::size_t promptRoom(const View& view, PrUi* ui) {
     std::size_t selected = 0;
     if (ui != nullptr && view.prompt != kPrLayoutNodeNone) {
         const PrUiTextSelection s = prUiTextEditSelection(ui, view.prompt);
-        const std::size_t from = std::min<std::size_t>(std::min(s.anchor, s.caret), used);
-        const std::size_t to = std::min<std::size_t>(std::max(s.anchor, s.caret), used);
+        const auto shown = showPrompt(model.tab(model.active()).draft);
+        const std::size_t from = std::min<std::size_t>(shown.toDraft(std::min(s.anchor, s.caret)), used);
+        const std::size_t to = std::min<std::size_t>(shown.toDraft(std::max(s.anchor, s.caret)), used);
         selected = to - from;
     }
     const std::size_t left = used - selected;
@@ -5267,6 +5414,14 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
     return result;
 }
 
+const PromptShown& promptShownOf(View& view, const std::string& draft) {
+    if (view.promptShown.texts.empty() || view.promptShownDraft != draft) {
+        view.promptShown = showPrompt(draft);
+        view.promptShownDraft = draft;
+    }
+    return view.promptShown;
+}
+
 void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) {
     Model& model = *view.model;
     if (!model.tab_count()) return;
@@ -5277,7 +5432,8 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) 
     std::size_t at = draft.size();
     if (atCaret && tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
             view.prompted == model.tab(active).id)
-        at = std::min<std::size_t>(prUiTextEditSelection(ui, view.prompt).caret, draft.size());
+        at = std::min<std::size_t>(promptShownOf(view, draft).toDraft(prUiTextEditSelection(ui, view.prompt).caret),
+                                   draft.size());
     auto quote = quoteForPrompt(text, std::string_view(draft).substr(0, at));
     view.promptDismissed = false;
     if (quote.empty()) return;

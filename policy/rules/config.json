@@ -456,6 +456,8 @@
     "submit": "Enter",
     "queue": "Command+Enter",
     "paste": "Command+V",
+    "copy": "Command+C",
+    "cut": "Command+X",
     "remove_attachment": "Backspace",
     "confirm": "Enter",
     "dismiss": "Escape",
