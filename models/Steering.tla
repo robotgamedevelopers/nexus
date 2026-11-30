@@ -26,10 +26,11 @@
 (*                                                                         *)
 (* No limit holds what waits for the AI: a message the person writes is   *)
 (* never refused for how many wait or their size (Glenn, 2026-11-30). The *)
-(* server writes at most MaxInTurn messages into one turn (the code's     *)
-(* kMaxQueued, src/driver/protocol.h); past that a steer or follow-up     *)
-(* waits for the next turn as a prompt. MaxIds alone keeps the check      *)
-(* finite.                                                                 *)
+(* open turn holds at most MaxInTurn messages the harness has not taken in *)
+(* (the code's kMaxQueued, src/driver/protocol.h): one taken in makes room *)
+(* for the next, so a long turn takes any number. Past that a steer or     *)
+(* follow-up waits for the next turn as a prompt. MaxIds alone keeps the   *)
+(* check finite.                                                           *)
 (*                                                                         *)
 (* Server state is one record s and driver state one record d, so that the *)
 (* server's eager step after each event (Adv: start a driver for a waiting *)
@@ -47,6 +48,8 @@
 (*   send-at-settled the server closes the turn at settled, not at done    *)
 (*   loop           the driver never takes a follow-up in, nor settles     *)
 (*   unbounded      the server writes into one turn past MaxInTurn         *)
+(*   lifetime       the server counts every message written into the turn  *)
+(*                  against MaxInTurn, taken in or not                     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -124,8 +127,11 @@ Close(st) ==
 
 NewId == Len(kinds) + 1
 
-\* Room in the open turn for one more message written into it (Supervisor::into, written_ against kMaxQueued).
-InTurn == Len(s.inflight) < MaxInTurn
+\* Written into the open turn and not taken in by the harness.
+Untaken(st) == {id \in Range(st.inflight) : ~Taken(st, id)}
+
+\* Room in the open turn for one more message written into it (Supervisor::into, untaken() against kMaxQueued).
+InTurn == IF Fault = "lifetime" THEN Len(s.inflight) < MaxInTurn ELSE Cardinality(Untaken(s)) < MaxInTurn
 
 \* The person's message waits as a prompt, however many wait already: never refused.
 Wait == Set(Adv([s EXCEPT !.waiting = Append(@, NewId)], d, s2d, d2s))
@@ -301,8 +307,13 @@ NeverLost == \A id \in 1..Len(kinds) :
     \/ id \in Range(hlog) \/ id \in Range(s.waiting) \/ id \in Range(s.inflight) \/ id \in s.cut
     \/ (id = s.prompt /\ s.turn # 0)
 
-\* The server never writes more than MaxInTurn messages into one turn.
-InTurnFits == Len(s.inflight) <= MaxInTurn
+\* The open turn never holds more than MaxInTurn messages the harness has not taken in.
+InTurnFits == Cardinality(Untaken(s)) <= MaxInTurn
+
+\* A steer or follow-up goes into the open turn whenever the turn has room: what bounds it is how many the harness has
+\* not taken in, never how many were written into the turn.
+RoomTakesIt == [][(Len(kinds') = Len(kinds) + 1 /\ kinds'[Len(kinds')] \in Kinds /\ CanSteer(kinds'[Len(kinds')])
+                   /\ Cardinality(Untaken(s)) < MaxInTurn) => Len(kinds') \in Range(s'.inflight)]_vars
 
 \* Cut only when the driver is gone: never lost while it lives.
 CutOnlyOnExit == [][s'.cut # s.cut => ~d.alive]_vars

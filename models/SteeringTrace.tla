@@ -69,4 +69,5 @@ ServerKeptRules == M!ServerKeptRules
 CutOnlyOnExit == M!CutOnlyOnExit
 FollowAtRunEnd == M!FollowAtRunEnd
 SettleEmpty == M!SettleEmpty
+RoomTakesIt == M!RoomTakesIt
 =============================================================================

@@ -393,6 +393,7 @@ public:
     const std::vector<Written>& written() const { return written_; }
     const driver::Queue& reported() const { return reported_; }
     bool taken(std::uint64_t id) const;
+    std::size_t untaken() const;      // written into the open turn and not yet taken in by the harness
     const std::set<std::uint64_t>& everReported() const { return everReported_; }
     bool settledTurn() const { return settled_; }
     bool driverSteers() const { return driverSteers_; }

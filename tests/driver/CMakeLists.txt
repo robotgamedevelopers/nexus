@@ -147,7 +147,7 @@ tlc_test(tlc_supervisor_steering_wide_rest Steering SteeringWideRest.cfg pass WO
 foreach(witness Twice:invariant:AtMostOnce Drop:invariant:NeverLost EarlyFollow:action:FollowAtRunEnd
                 Silent:invariant:ViewMatches Unnamed:invariant:NamedOnly Stale:invariant:AtMostOnce
                 SettleEarly:action:SettleEmpty SendAtSettled:invariant:DriverKeptRules Unbounded:invariant:InTurnFits
-                Loop:liveness:)
+                Lifetime:action:RoomTakesIt Loop:liveness:)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
