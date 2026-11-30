@@ -235,6 +235,12 @@ the person's message waits as the next prompt.
   second `settled`, anything of the turn but its `done` after `settled`, and a `done` before `settled` are the
   driver's: the server ends it.
 
+The rpc driver (drivers/rpc) names `"steer"` and `"settled"` for Antigravity, whose ACP has no way to take input
+into a turn: it gives every steer waiting to the AI with the next result of a tool the driver serves itself (the
+project shell, the bus, cairn, reserve and the other `nexus_project` tools), framed as messages that arrived meanwhile,
+and reports the queue empty. A turn with no such boundary before its end settles with them still queued, and the
+server makes them the next turn's prompt (models/TurnStop.tla Deliver, NotHeldAtBoundary, DeliveredOnce).
+
 These came into version 1 as kinds an older reader skips (rule 8), offered only to a driver that names them, so the
 version stays 1: an older driver never names them and is never written them, and an older server skips the `queue`
 and `settled` of a newer driver, whose `done` still closes each turn. `models/Steering.tla` is the model, bound to the

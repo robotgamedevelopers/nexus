@@ -18,6 +18,13 @@ from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_
 from .backends import BACKENDS, Failure, turn_quota, usage_limit
 
 LIMIT = 1 << 20
+# The harnesses whose driver takes a message into a turn that runs (docs/driver-protocol.md "Steering a turn"): it goes
+# to the AI with the next result of a tool the driver serves (project_tools inbox). The others name no "steer", and
+# the server keeps such a message for the next turn.
+STEERS = {"antigravity"}
+ARRIVED = ("Messages arrived for you while you were working, each once; the header of a message from another AI "
+           "names it, and the rest are from the person. Read them now, answer or change course as they ask at a "
+           "natural point, then carry on.\n\n")
 SESSION_ID = re.compile(r"(?!-)[!-~]{1,256}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 
@@ -175,6 +182,24 @@ class Turn:
         self.abandoned = False
         self.mail = {}
         self.children = 0
+        self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
+        self.settled = False
+
+    def queue_report(self):
+        emit("queue", turn=self.number, steer=[i for i, _ in self.steers], follow_up=[])
+
+    def take_steer(self, ident, text):
+        self.steers.append((ident, text))
+        self.queue_report()
+
+    def inbox(self):
+        """The messages waiting for the AI, framed, now taken in; None when there are none or the turn settled."""
+        if not self.steers or self.settled:
+            return None
+        texts = [text for _, text in self.steers]
+        self.steers = []
+        self.queue_report()
+        return ARRIVED + "\n\n---\n\n".join(texts)
 
     async def send_mail(self, args):
         def result(message, failed=False):
@@ -290,6 +315,7 @@ class Turn:
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None),
+                    inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -391,6 +417,11 @@ class Turn:
                 # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
                 self.child_agents(0)
                 self.end()
+                if self.harness in STEERS:
+                    # The queue is final: what it still holds was never given the AI, and the server keeps it for
+                    # the next turn. Nothing of the turn but its done follows.
+                    self.settled = True
+                    emit("settled", turn=self.number, aborted=outcome == "stopped")
                 emit("done", turn=self.number, outcome=outcome)
         return fatal
 
@@ -416,6 +447,7 @@ async def serve(args):
     active = None
     turn = None
     last = 0
+    last_steer = 0
     invalid_turn = {}
     try:
         while True:
@@ -452,6 +484,17 @@ async def serve(args):
             elif kind == "stop":
                 if turn_number(msg) == last and active:
                     active.cancel()
+            elif kind == "steer":
+                n, ident, text = turn_number(msg), msg.get("id"), msg.get("text")
+                if (args.harness not in STEERS or type(ident) is not int or ident <= last_steer or n > last
+                        or not isinstance(text, str)):
+                    raise ValueError("Unexpected steer.")
+                last_steer = ident
+                # One for a turn already ended or settled crossed its end on the way: ignored, answered by nothing.
+                if active and turn and n == turn.number and not turn.settled:
+                    turn.take_steer(ident, text)
+            elif kind == "follow-up":
+                raise ValueError("This driver takes no follow-up.")
             elif kind == "bus-result" and turn:
                 pending = turn.mail.get(msg.get("nonce"))
                 if pending and not pending.done() and all(isinstance(msg.get(k), str) for k in ("receipt", "error")):
@@ -520,7 +563,10 @@ def main():
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
     supports_limit = getattr(provider, "SUPPORTS_LIMIT", False)
-    emit("hello", protocol=1, harness=harness, features=["native-bus", "limit"] if supports_limit else ["native-bus"])
+    features = ["native-bus", "limit"] if supports_limit else ["native-bus"]
+    if harness in STEERS:
+        features += ["steer", "settled"]
+    emit("hello", protocol=1, harness=harness, features=features)
     parser = argparse.ArgumentParser(exit_on_error=False, allow_abbrev=False)
     parser.add_argument("harness", choices=BACKENDS)
     parser.add_argument("--binary", required=True)

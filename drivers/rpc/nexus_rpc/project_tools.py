@@ -334,7 +334,7 @@ async def shell(wall, root, scratch, command, setup=None):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
@@ -413,6 +413,13 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         else:
                             reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
                         if "error" not in reply:
+                            # A tool boundary the driver serves: the messages that came into the turn meanwhile go
+                            # to the AI with this result, each once (inbox, Turn.inbox; models/TurnStop.tla Deliver).
+                            if (method == "tools/call" and inbox and isinstance(result, dict)
+                                    and isinstance(result.get("content"), list)):
+                                arrived = inbox()
+                                if arrived:
+                                    result = {**result, "content": [*result["content"], {"type": "text", "text": arrived}]}
                             reply["result"] = result
                     except (KeyError, TypeError, OSError, ValueError, TimeoutError):
                         reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}

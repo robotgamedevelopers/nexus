@@ -388,6 +388,34 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(!stopTurnTarget(s.store, "", &id, &why));
 }
 
+// A prompt the person sends while the turn runs goes into it, as a steer, to a driver whose hello named steer: the
+// AI reads it at its next tool boundary instead of after the whole turn (Glenn and Emma, 2026-11-29). One the driver
+// never took in, here because the turn was stopped first, is the next turn's prompt: nothing is lost.
+void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        // Turn 1: the steer is taken (queued) but never reaches a boundary before the stop.
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-steer\nawait-steer\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
+        // Turn 2: the message the stop left untaken is its prompt; a second message goes in at a tool boundary.
+        "send\nawait-steer\nboundary\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
+    s.send("look at the log first");
+    CHECK(s.driver().waiting.empty());              // written into the turn, not waiting for the next
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
+    // Stopped before any boundary: the message is the next turn's prompt, once.
+    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2; }, 10));
+    s.send("and tell me what you find");
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
+    const auto t = s.transcript();
+    CHECK(std::count(t.begin(), t.end(), "P look at the log first") == 1);
+    CHECK(std::count(t.begin(), t.end(), "P and tell me what you find") == 1);
+    CHECK(std::find(t.begin(), t.end(), "N Stopped.") != t.end());
+    CHECK(s.driver().waiting.empty());              // taken in at the boundary: not kept for another turn
+}
+
 // The AI's text growing shows as the tab's open entry, in memory only; a prompt queued meanwhile waits for the
 // turn's end (here a stop), then goes to the driver as the next turn; one queued with the AI idle goes at once.
 void queue(Server& s, const std::string& dir, const std::string& fake) {
@@ -2055,7 +2083,7 @@ int main(int argc, char** argv) {
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
-                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"account", account},
+                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
                 {"sign_in", signIn}, {"no_credential", noCredential},
                 {"usage_limit", usageLimit}, {"continuation", continuation}, {"bus_continuation", busContinuation},

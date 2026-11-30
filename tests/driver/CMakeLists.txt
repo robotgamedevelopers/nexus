@@ -165,7 +165,8 @@ endforeach()
 # the harness's output the tool holds (pipeheld), and a stop that discards the queued prompts, which only /clear may.
 tlc_test(tlc_turn_stop TurnStop TurnStop.cfg pass)
 foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsTools PipeHeld:invariant:StopIsClean
-                StopDropsQueue:action:StopKeepsQueue)
+                StopDropsQueue:action:StopKeepsQueue HeldToEnd:invariant:NotHeldAtBoundary
+                LosesOnStop:invariant:DeliveredOnce)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
