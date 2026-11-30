@@ -6,7 +6,9 @@ import type {VaultContext} from './vault.js';
 export const kRegistryDescription = "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, " +
     'models and rented machines, and its history. Give nova-config\'s arguments in args, e.g. ["machine", "list", "--json"], ' +
     '["rented", "set", "box", "--return_by", "2026-12-01T00:00:00Z"] or ["history", "--max", "20"]; ["help"] lists every ' +
-    "verb. Writes are recorded under your name. The output and exit status are nova-config's own.";
+    "verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show, friend watch. A write (add, set, " +
+    'remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and ' +
+    "--output are set by Nexus. The output and exit status are nova-config's own.";
 
 /** nova-config inside Nexus, through the account's secrets helper (tools/secrets/registry.go). */
 export function registryTool(getContext: () => VaultContext | undefined) {
