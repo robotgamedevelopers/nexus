@@ -98,6 +98,7 @@ process as a crash does. Placed builds carry test evidence; this is a broken bui
 | `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | per commit | pass: 153,698 distinct states, 92 s on 4 workers |
 | `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
 | `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | per commit | pass: 18,723 distinct states, 8 s on 4 workers |
+| `HandoverAgentUnread.cfg` | as `HandoverAgent.cfg`, with the launch agent's running supervisor unable to read build 2 (`SupReads = {1, 3}`): a handover to 2 is refused before anything changes; `ServingOrRestarting`, `StartServes` | per commit | pass |
 | `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
 | `HandoverSwap.cfg` | as `Handover.cfg` with builds 1 and 2 taking a swap (`Swaps`), 2 broken (it crashes once exec'd), 3 tested but older (drained to): `SwapKeepsWork`, `PromptOnce`, `NothingAsPerson`, `NoOrphanDriver` with the rest | per commit | pass: 39,399 distinct states, 31 s on 4 workers |
 | `HandoverSwapCutResume.cfg` | as `HandoverCutResume.cfg` with the swap: cut anywhere, `resume` recovers (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 2,660 distinct states, 7 s on 4 workers |
@@ -133,6 +134,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HInterruptSwaps` | the code before 2026-11-30: `handover <build> --interrupt` asks the running server to swap, so the override rests on the running build reading the target | `InterruptNeverSwaps` | 134 |
 | `HSwapPresentFirst` | the image swapped to tells a session present before it adopts (the primary conversation, at its start): with a prompt queued, a supervisor made then cuts the open turn and starts a second driver, which the adoption leaves running | `NoOrphanDriver` | 138 |
 | `HSwapRefusedEnds` | an image swapped to that cannot replay the store closes the lock descriptor it was handed; the build gone back to cannot take the record and ends with every driver and the turn they hold | `NeverCutsWork` | 141 |
+| `HStarterUnread` | the code before 2026-11-30: a handover to a build the launch agent's running supervisor cannot read goes on; it stops the old server and hands the start to that supervisor, which halts on the target, and nothing serves | `ServingOrRestarting` | 47 |
 | `HHoldLockStartSwap` | the 2026-11-28 deadlock on the swap's failure path: the swap to broken 2 crashes, and the start of 2 through the launch agent is awaited holding the lock | `StartServes` | 67 |
 
 ## The code bound to the model

@@ -113,6 +113,7 @@ enum class Fault {
     SwapResends,
     SwapAsPerson,
     InterruptSwaps,  // a handover with --interrupt asks a swap (the code before 2026-11-30; interrupt_swaps)
+    StarterUnread,   // a handover goes on when the launch agent's supervisor cannot read the target (before 2026-11-30)
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.
@@ -165,6 +166,15 @@ public:
         (void)hash;
         (void)why;
         return SwapReply::UnknownRequest;
+    }
+    // Whether the supervisor that will start `hash` (the launch agent's, when a start is handed to one) can read it:
+    // its own build's `builds verify <hash>` passes. False, with why, when it cannot: an older supervisor finds a newer
+    // build damaged and halts, and nothing serves (Handover.tla Inspect, witness HStarterUnread). A port with no such
+    // supervisor says yes.
+    virtual bool starterReads(const std::string& hash, std::string* why) {
+        (void)hash;
+        (void)why;
+        return true;
     }
     // Whether the process `pid` still runs: a swapping server's, while its socket is away for the exec.
     virtual bool alive(pid_t pid) {

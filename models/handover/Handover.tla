@@ -88,6 +88,7 @@ CONSTANTS
     MaxStops,     \* the person's `nexus-server stop` (PersonStop): an intentional stop, which writes supervise/stopped
     Swaps,        \* subset of Builds that take a swap: a server of one swaps, and one exec'd adopts what it is handed
                   \* (the `server-swap` format in docs/builds.md); {} is every build before the swap
+    SupReads,     \* subset of Builds the launch agent's running supervisor can read (Builds: all; with Agent only)
     Bug           \* "none", or one reversed witness's break
 
 LegacyBuild == 9
@@ -104,11 +105,12 @@ ASSUME Initial \in (Tested \ Broken)
 ASSUME StartSrv \in {0, Initial, LegacyBuild}
 ASSUME Agent \in BOOLEAN /\ Sup \notin Actors
 ASSUME Swaps \subseteq Builds
+ASSUME SupReads \subseteq Builds
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
-                "interrupt_swaps", "swap_present_first", "swap_refused_ends"}
+                "interrupt_swaps", "swap_present_first", "swap_refused_ends", "starter_unread"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -348,7 +350,10 @@ Inspect(a) ==
                 valid == want \in Builds /\ (want \in Tested \/ Bug = "allow_untested")
                 already == (cur = want /\ srv.b = want /\ ~srv.draining)
                 prevChoice == IF cur # want THEN cur ELSE 0
-            IN IF ~valid \/ already
+                \* The supervisor that will start the target (the launch agent's) cannot read it: refused before
+                \* anything changes (the studio, 2026-11-30: an older supervisor found the target damaged and halted).
+                unread == Agent /\ want \notin SupReads /\ Bug # "starter_unread"
+            IN IF ~valid \/ already \/ unread
                THEN /\ pc' = [pc EXCEPT ![a] = "unlock"]
                     /\ didOwn' = [didOwn EXCEPT ![a] = TRUE]
                     /\ UNCHANGED <<rtgt, rprev>>
@@ -359,6 +364,7 @@ Inspect(a) ==
     \* A fresh `handover <t>` of a build that swaps the checks clears supervise/stopped (noteHandoverBegin).
     /\ stopMark' = IF IsTo(verb[a]) /\ ~(HasState /\ ~(Bug = "overwrite_prev" /\ IsTo(verb[a])))
                       /\ tgt[a] \in Builds /\ (tgt[a] \in Tested \/ Bug = "allow_untested")
+                      /\ ~(Agent /\ tgt[a] \notin SupReads /\ Bug # "starter_unread")
                       /\ Bug # "in_memory_only"
                    THEN "none" ELSE stopMark
     /\ UNCHANGED <<verb, tgt, wf, lock, cur, prev, HDisk, srv, Counts, stops, asPerson, orphan>>
@@ -552,10 +558,12 @@ Await(a) ==
 \* What the supervisor wants to run: an unfinished `handover/state` whatever supervise/stopped says, or, with no
 \* server running, `current` unless the person stopped it (supervise_state.h stopHolds). `stop_marks` puts back the
 \* supervisor before 2026-11-29, for which the marker held over everything (it exited `stopped`).
+\* One that cannot read `current` (SupReads) halts on it: it wants nothing.
 SupWants ==
-    IF Bug = "stop_marks"
-    THEN stopMark = "none" /\ (HasState \/ srv.b = 0)
-    ELSE HasState \/ (srv.b = 0 /\ stopMark = "none")
+    /\ cur \in SupReads
+    /\ IF Bug = "stop_marks"
+       THEN stopMark = "none" /\ (HasState \/ srv.b = 0)
+       ELSE HasState \/ (srv.b = 0 /\ stopMark = "none")
 
 SupStart ==
     /\ Agent

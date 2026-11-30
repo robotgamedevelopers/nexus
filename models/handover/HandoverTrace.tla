@@ -39,6 +39,7 @@ S == INSTANCE Handover WITH
     Agent <- TAgent,
     MaxStops <- 0,
     Swaps <- TSwaps,
+    SupReads <- TSupReads,
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
