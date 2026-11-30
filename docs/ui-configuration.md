@@ -128,6 +128,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `person_bubble_max_percent` | `66.666667` |
 | `desktop_person_viewport_percent` | `50` |
 | `plus_size` | `36.4` |
+| `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
+| `attachment_stamp_offset` | `14` (how far each stamp lies from the one beneath) |
+| `attachment_stamp_stack` | `4` (how many stamps show in the pile; a count says how many lie beneath) |
 | `column_inset` | `16.8` |
 | `tool_size` | `21.84` |
 | `tool_pitch` | `28.392` |
@@ -329,19 +332,21 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
 | `find_none` | `"No matches"` |
 | `find_previous` / `find_next` | `"↑"` / `"↓"` (the find bar's buttons) |
-| `attachment_loading` | `"{name} · loading… ×"` |
-| `attachment_ready` | `"{name} · {size} ×"` |
-| `attachment_failed` | `"{name} · failed: {reason} ×"` |
+| `attachment_more` | `"+{count}"` (stamps beneath the pile's visible ones) |
+| `attachment_failed` | `"Attachment failed: {reason}"` |
 | `attachment_read_failed` | `"Could not read {file}: {reason}"` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, a file chosen with the prompt's plus, and a
-file dropped on the window each become an attachment: a chip in a strip above the prompt's text, in paste order,
-showing `attachment_loading` at once while its bytes are read, converted and checked off the frame thread, then
-`attachment_ready` (`{size}` its size) or `attachment_failed` (`{reason}` what went wrong). The draft below is never
+file dropped on the window each become an attachment: a stamp in one small bubble above the prompt's text, in paste
+order, lying over the one before it like a pile of files (up to `attachment_stamp_stack` show, `attachment_more` counts
+the rest). An image is a postage-stamp thumbnail; any other file is an abstract document glyph; one still loading is a
+dotted glyph, drawn at once while its bytes are read, converted and checked off the frame thread; a failed one is a
+warning glyph, with `attachment_failed` (`{reason}` what went wrong) in a line under the bubble. No name and no size is
+shown. The draft below is never
 touched, so typing goes on during a load. Enter and Command-Enter send the ready attachments, each as a line naming its
 path in the AI's `incoming/` ahead of the text; a loading one is not sent and stays above the now-empty prompt for the
-next message, as does a failed one until removed. Clicking a chip removes it; so does `ui_keys.remove_attachment` with
-the caret at the start of the prompt and nothing selected (the last chip). Nothing is attached while the window is
+next message, as does a failed one until removed. Clicking a stamp removes it; so does `ui_keys.remove_attachment` with
+the caret at the start of the prompt and nothing selected (the newest stamp). Nothing is attached while the window is
 locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 ## Reading the transcript
