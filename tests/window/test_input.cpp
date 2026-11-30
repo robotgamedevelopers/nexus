@@ -4826,7 +4826,7 @@ int scannerFrames(int argc, char** argv) {
     const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
     Harness h;
     h.extent = h.view.extent = extent;
-    h.look.transcriptStyle.scannerInk = ink;
+    h.view.windowApp.transcriptStyle.scannerInk = ink; // as the ui_style config gives it (window_app.cpp)
     h.model.append(0, Entry{EntryKind::AI, "Working with eight agents."});
     h.view.cursor = [](std::size_t) { return CursorState::Working; };
     h.view.activeAgents = [](std::size_t) { return 8u; };
