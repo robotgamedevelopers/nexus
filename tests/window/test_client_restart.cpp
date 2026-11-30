@@ -2,6 +2,7 @@
 // back once, the new window's arguments and descriptor, and the handshake's decisions over fake ports. Logic only: no
 // process, socket, lock, file or clock; time is an argument.
 
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -50,6 +51,14 @@ void stateFile() {
                             "nexus restart 1\noverlay hidden\nwindow 1 a b 3 4\n",
                             "nexus restart 1\noverlay hidden\nsurprise\n",
                             "nexus restart 1\noverlay hidden"}) {
+        why.clear();
+        CHECK(!parseRestartState(bad, &back, &why) && !why.empty() && back == before);
+    }
+    // A draft's size as large as a size can be (or one short of it) is refused, never wrapped round to a small one:
+    // SIZE_MAX + 1 is 0, which read the byte before the draft and took the rest of the file as its text.
+    for (std::size_t huge : {SIZE_MAX, SIZE_MAX - 1}) {
+        const std::string bad =
+            "nexus restart 1\noverlay hidden\ndraft alex " + std::to_string(huge) + "\ndraft bob 1\ny\n";
         why.clear();
         CHECK(!parseRestartState(bad, &back, &why) && !why.empty() && back == before);
     }

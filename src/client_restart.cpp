@@ -105,7 +105,7 @@ bool parseRestartState(std::string_view text, RestartState* state, std::string* 
             continue;
         }
         std::size_t bytes = 0;
-        if (w.size() != 3 || w[0] != "draft" || w[1].empty() || !number(w[2], &bytes) || text.size() < bytes + 1 ||
+        if (w.size() != 3 || w[0] != "draft" || w[1].empty() || !number(w[2], &bytes) || bytes >= text.size() ||
                 text[bytes] != '\n') {
             *error = "a malformed line: " + std::string(line.substr(0, 80));
             return false;
