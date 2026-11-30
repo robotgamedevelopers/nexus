@@ -408,6 +408,11 @@ int main(int argc, char** argv) {
                         server::supervision::noteIntentionalStop(dir);
                         sendAll(cfd, "OK\n");
                         stopping = true;
+                    } else if (req == "handover-stop" && !legacy) {
+                        // As server.cpp: a handover's stop leaves supervise/stopped alone and exits 75.
+                        sendAll(cfd, "OK\n");
+                        stopping = true;
+                        drained = true;
                     } else if (req == "crash") {
                         sendAll(cfd, "OK\n");
                         crashed = true;

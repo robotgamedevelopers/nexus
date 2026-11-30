@@ -75,6 +75,30 @@ std::string trimTrailingSlash(std::string s) {
     return s;
 }
 
+// Appends one line to server.log (`nexus-server: supervise: <text>`), best effort.
+void appendServerLog(const std::string& logPath, const std::string& text) {
+    if (std::FILE* f = std::fopen(logPath.c_str(), "a")) {
+        std::fprintf(f, "nexus-server: supervise: %s\n", text.c_str());
+        std::fclose(f);
+    }
+}
+
+// A supervisor ending without a server serving says why in server.log: stopped (supervise/stopped), halted, refused,
+// or failed.
+void logOutcome(const std::string& logPath, const Result& r) {
+    for (const std::string& line : r.out) {
+        if (line == "stopped") {
+            appendServerLog(logPath, "not starting a server: it was stopped (supervise/stopped, `nexus-server stop`); "
+                                     "`nexus-server supervise --start` or a handover starts it again");
+        } else if (line.rfind("a handover is unfinished", 0) == 0) {
+            appendServerLog(logPath, line);
+        }
+    }
+    for (const std::string& line : r.err) {
+        appendServerLog(logPath, line);
+    }
+}
+
 std::string xmlEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -514,6 +538,7 @@ public:
 
         std::string spawnWhy;
         if (!spawnDirect(&spawnWhy)) {
+            appendServerLog(logPath_, spawnWhy);
             hasExited_ = true;
             exitedBuild_ = expectedBuild;
             lastExit_ = 1;
@@ -988,6 +1013,36 @@ struct SupervisorLoop::Run {
         return Status::ok();
     }
 
+    // `<server dir>/handover/state` is present: a handover asked for a server and has not finished.
+    bool handoverUnfinished() {
+        const std::string& sd = sup.superviseDir_;
+        const std::size_t slash = sd.rfind('/');
+        const std::string path =
+            (slash == std::string::npos ? std::string() : sd.substr(0, slash + 1)) + handover::kHandoverDir + "/" +
+            handover::kStateFile;
+        store::Bytes raw;
+        return sup.fs_.read_all(path, raw).is_ok();
+    }
+
+    // Whether supervise/stopped keeps this supervisor from starting a server: never while a handover is unfinished,
+    // whose start overrides it (stopHolds; Handover.tla SupStart). The fault puts back the code before 2026-11-30.
+    bool stopHoldsNow(bool stopped) {
+        if (fault(Fault::StopRestarts)) {
+            return false;
+        }
+        return stopped && (fault(Fault::StopOverHandover) || stopHolds(stopped, handoverUnfinished()));
+    }
+
+    // An unfinished handover's start overrides an earlier stop: clear the marker, say so, and go on.
+    Status yieldStopToHandover(SuperviseState* disk) {
+        if (!disk->stopped || fault(Fault::StopOverHandover) || !handoverUnfinished()) {
+            return Status::ok();
+        }
+        r.out.push_back("a handover is unfinished (handover/state): resuming it, whatever the earlier stop said");
+        disk->stopped = false;
+        return noteHandoverStart(sup.fs_, sup.superviseDir_);
+    }
+
     Status readDisk(SuperviseState* out) {
         return loadEffectiveState(sup.fs_, sup.superviseDir_, out);
     }
@@ -1125,7 +1180,13 @@ struct SupervisorLoop::Run {
                 const bool pickedCur =
                     !cur.empty() && (sup.handoverGate_.hasExplicitPick(cur) || disk.picked == cur);
 
-                if (disk.stopped && !fault(Fault::StopRestarts)) {
+                s = yieldStopToHandover(&disk);
+                if (!s.is_ok()) {
+                    outcome = s;
+                    next = Step::Unlock;
+                    break;
+                }
+                if (stopHoldsNow(disk.stopped)) {
                     stoppedOutcome = true;
                     markStopped(true);
                     r.out.push_back("stopped");
@@ -1157,6 +1218,18 @@ struct SupervisorLoop::Run {
                     pause(sup.options_.poll_ms);
                     break;
                 }
+                {
+                    SuperviseState before;
+                    s = readDisk(&before);
+                    if (s.is_ok()) {
+                        s = yieldStopToHandover(&before);
+                    }
+                    if (!s.is_ok()) {
+                        outcome = s;
+                        next = Step::Unlock;
+                        break;
+                    }
+                }
                 s = sup.handoverGate_.resumeIfNeeded(false);
                 if (s.code() == Status::Code::Busy) {
                     pause(sup.options_.poll_ms);
@@ -1183,7 +1256,7 @@ struct SupervisorLoop::Run {
                     next = Step::Unlock;
                     break;
                 }
-                if (diskNow.stopped && !fault(Fault::StopRestarts)) {
+                if (stopHoldsNow(diskNow.stopped)) {
                     stoppedOutcome = true;
                     markStopped(true);
                     r.out.push_back("stopped");
@@ -1338,7 +1411,7 @@ struct SupervisorLoop::Run {
                     break;
                 }
                 if (sup.handoverGate_.isLockedByOther() || curNow != sbuild ||
-                    (diskNow.stopped && !fault(Fault::StopRestarts))) {
+                    stopHoldsNow(diskNow.stopped)) {
                     next = Step::Check;
                     break;
                 }
@@ -1418,7 +1491,14 @@ struct SupervisorLoop::Run {
 
             case Step::Reap: {
                 at("reap");
-                const int code = sup.child_.consumeExit();
+                int code = sup.child_.consumeExit();
+                // A server that ends 0 while a handover holds its lock or is unfinished was stopped by that handover (an
+                // older server's `stop`): not an intentional stop of the service, so it restarts as a drained one does
+                // (Supervision.tla UserStop needs the handover lock free; Handover.tla HInterruptMarksStopped).
+                if (code == 0 && !fault(Fault::StopOverHandover) &&
+                    (sup.handoverGate_.isLockedByOther() || handoverUnfinished())) {
+                    code = kDrainExit;
+                }
                 if (code == 0) {
                     if (fault(Fault::StopRestarts)) {
                         s = persistDisk(sbuild, 0, sshunned, false, false);
@@ -1961,7 +2041,11 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         const launch::Launcher launcher(runOpts.launch ? *runOpts.launch : launch::defaultSeam(home));
         if (const std::optional<std::string> label = launcher.agentToStart(serverDir, launcher.seam().home)) {
             const std::string sdir = trimTrailingSlash(serverDir) + "/" + kSuperviseDir;
-            if (hasStoppedMarker(*fs, sdir) && !runOpts.clear_stopped_on_start) {
+            const std::string hstate = trimTrailingSlash(serverDir) + "/" + handover::kHandoverDir + "/" + handover::kStateFile;
+            store::Bytes hraw;
+            const bool unfinished = fs->read_all(hstate, hraw).is_ok();
+            if (hasStoppedMarker(*fs, sdir) && !runOpts.clear_stopped_on_start &&
+                stopHolds(true, unfinished)) {
                 r.out.push_back("stopped by `nexus-server stop`; `nexus-server supervise --start` starts it through "
                                 "its launch agent " + *label);
                 r.exit = kExitOk;
@@ -2001,7 +2085,11 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     if (statusOnly) {
         return loop.status(r);
     }
-    return loop.run(r);
+    const int rc = loop.run(r);
+    // What kept the supervisor from serving goes to server.log too, beside the servers' own lines: the agent's
+    // stdout is elsewhere, and a start that never came must say why where the person looks (nothing fails silently).
+    logOutcome(trimTrailingSlash(serverDir) + "/server.log", r);
+    return rc;
 }
 
 } // namespace nexus::server::supervision

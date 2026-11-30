@@ -2,7 +2,7 @@
 // directory is $NEXUS_FAKE_LAUNCHD (a test's own; this program is never installed):
 //   fake_launchd -convert json -o - <file>   as plutil: prints <file> (the test writes the plist as JSON)
 //   fake_launchd print gui/<uid>/<label>     as launchctl: exit 0 when <state>/loaded names <label>
-//   fake_launchd kickstart -k gui/<uid>/<label>
+//   fake_launchd kickstart [-k] gui/<uid>/<label>
 //                                            as launchctl: appends the call to <state>/calls, then starts
 //                                            `<state>/program serve --dir <state>/dir` in a session of its own, its
 //                                            output to <dir>/server.log, and exits 0 without waiting, as launchd does
@@ -61,10 +61,10 @@ int main(int argc, char** argv) {
         }
         return 113;   // launchctl's "Could not find service"
     }
-    if (a.size() == 3 && a[0] == "kickstart" && a[1] == "-k") {
+    if ((a.size() == 3 && a[0] == "kickstart" && a[1] == "-k") || (a.size() == 2 && a[0] == "kickstart")) {
         {
             std::ofstream calls(state + "/calls", std::ios::app);
-            calls << "kickstart -k " << a[2] << "\n";
+            calls << (a.size() == 3 ? "kickstart -k " : "kickstart ") << a.back() << "\n";
         }
         std::string program = firstLine(state + "/program");
         std::string dir = firstLine(state + "/dir");

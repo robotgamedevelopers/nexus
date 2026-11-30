@@ -268,11 +268,15 @@ void caseDrainDeadlineAndLegacy(const fs::path& work, const std::string& serverD
         builds::Result br;
         CHECK(b.active(&cur, &prev, br) == builds::kExitOk && cur == b1);
     }
-    // The operator's --interrupt: the same wait, then B1 is stopped and B2 serves.
+    // The operator's --interrupt: the same wait, then B1 is stopped (`handover-stop`) and B2 serves, and the stop
+    // leaves no supervise/stopped behind, so a supervisor would start B2 (the studio, 2026-11-29).
+    fs::create_directories(fs::path(serverDir) / "supervise");
+    fs::permissions(fs::path(serverDir) / "supervise", fs::perms(0700));
     {
         Result r;
         CHECK(command(serverDir, {b2, "--interrupt"}, {}, r) == kExitOk);
     }
+    CHECK(!fs::exists(fs::path(serverDir) / "supervise/stopped"));
     ::unsetenv(kDrainLimitVariable);
     CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b2);
 

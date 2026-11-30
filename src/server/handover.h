@@ -57,6 +57,9 @@ constexpr std::uint64_t kPollMs = 20;
 // The most a run that handed its start to the launch agent waits for the agent's supervisor to finish it: the
 // supervisor's own wait for the lock, the target's start, and a rollback's start.
 constexpr std::uint64_t kAgentWaitMs = kLockWaitMs + 2 * kStartMs + 30'000;
+// How long `--interrupt` lets a draining server reach a quiet point by itself before it stops the work: the operator's
+// override cuts at once, not after the drain's 10-minute deadline.
+constexpr std::uint64_t kInterruptGraceMs = 10'000;
 
 inline const char* const kHandoverDir = "handover";
 inline const char* const kStateFile = "state";
@@ -99,6 +102,8 @@ enum class Fault {
     AgentsIgnored,   // the walk's server counts only the open turn (Drivers::busy before no-interrupt)
     DeferStops,      // a handover without --interrupt stops a server whose drain was withdrawn
     HoldLockStart,   // a start the launch agent took is awaited under the handover lock (the code before 2026-11-29)
+    StopMarks,       // the code before 2026-11-30: a handover's stop leaves supervise/stopped (the server's `stop` writes it),
+                     // nothing clears it before the start, and the supervisor honours it over an unfinished handover
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.
@@ -151,6 +156,7 @@ struct Options {
     std::uint64_t drain_wait_ms = kDrainWaitMs;
     std::uint64_t agent_wait_ms = kAgentWaitMs;
     std::uint64_t poll_ms = kPollMs;
+    std::uint64_t interrupt_grace_ms = kInterruptGraceMs;
     std::string test_fs_type;
     bool test_locks_ignored = false;
     bool lock_already_held = false;

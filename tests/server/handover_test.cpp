@@ -3,6 +3,7 @@
 
 #include "server/drain.h"
 #include "server/handover.h"
+#include "server/supervise_state.h"
 #include "store/fs.h"
 
 #include <algorithm>
@@ -807,12 +808,18 @@ struct AgentPort final : ServerPort {
     FakeServer& srv;
     int kicks = 0;
     bool kicked = false;
+    store::MemFs* markOnStop = nullptr;   // set: the server's `stop` writes supervise/stopped (a server before 2026-11-30)
 
     explicit AgentPort(FakeServer& s) : srv(s) {}
 
     store::Status probe(ServerSeen* out) override { return srv.probe(out); }
     DrainReply requestDrain(std::string* why) override { return srv.requestDrain(why); }
-    store::Status stop() override { return srv.stop(); }
+    store::Status stop() override {
+        if (markOnStop != nullptr) {
+            CHECK(supervision::writeStoppedMarker(*markOnStop, "supervise").is_ok());
+        }
+        return srv.stop();
+    }
     StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
                          std::string* why) override {
         if (!kicked) {
@@ -846,8 +853,12 @@ struct AgentRig {
     std::unique_ptr<Handover> sup;
     std::unique_ptr<Handover> cli;
 
-    explicit AgentRig(Fault fault = Fault::None) {
+    bool stopMarks = false;   // the supervisor before 2026-11-30: supervise/stopped held over an unfinished handover
+
+    explicit AgentRig(Fault fault = Fault::None) : stopMarks(fault == Fault::StopMarks) {
+        CHECK(fs.private_dir("supervise").is_ok());
         Options so;
+        so.fault = stopMarks ? fault : Fault::None;
         so.now_ms = [this] { return now; };
         so.sleep_ms = [this](std::uint64_t ms) { now += ms; };
         so.lock_wait_ms = 0;
@@ -882,8 +893,17 @@ struct AgentRig {
         if (!supAlive || inSup || !handoverLockFree()) {
             return;
         }
-        if (!fs.has("handover/state") && !srv.down) {
+        // supervise/stopped holds only with no handover unfinished (supervise_state.h stopHolds), and an unfinished
+        // handover clears it (yieldStopToHandover). The supervisor before 2026-11-30 exited `stopped` on the marker.
+        const bool hasState = fs.has("handover/state");
+        const bool marked = fs.has("supervise/stopped");
+        const bool wants = stopMarks ? (!marked && (hasState || srv.down))
+                                     : ((hasState || srv.down) && !supervision::stopHolds(marked, hasState));
+        if (!wants) {
             return;
+        }
+        if (marked && hasState && !stopMarks) {
+            CHECK(supervision::noteHandoverStart(fs, "supervise").is_ok());
         }
         inSup = true;
         Result r;
@@ -1019,6 +1039,66 @@ void testAgent() {
         CHECK(g.port.kicks == 1);
         CHECK(g.pl.cur == kB1 && !g.srv.down && g.srv.build == kB1);
         CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 7. `handover kB2 --interrupt` while a turn runs that would outlast the drain, with a server whose `stop` writes
+    //    supervise/stopped (8379317, the studio's 2026-11-29 19:55 handover): the command stops it once the interrupt's
+    //    grace passes (not at the drain's deadline), its start clears the marker, and the supervisor starts kB2.
+    {
+        AgentRig g;
+        g.port.markOnStop = &g.fs;
+        g.srv.drainLimitMs = kDrainMs;
+        g.srv.turnOpen = true;
+        const std::uint64_t before = g.now;
+        Result r;
+        CHECK(g.cli->to(kB2, r, true) == kExitOk);
+        CHECK(g.srv.stopCalls == 1 && g.srv.withdrawals == 0);
+        CHECK(g.now - before < kDrainMs);
+        CHECK(g.supRuns >= 1);
+        CHECK(!g.srv.down && g.srv.build == kB2 && g.pl.cur == kB2);
+        CHECK(!g.fs.has("supervise/stopped"));
+        CHECK(!g.fs.has("handover/state"));
+    }
+
+    // 8. Reversed (Fault::StopMarks, the code before 2026-11-30): the marker the stop wrote stays, the supervisor the
+    //    start is handed to exits `stopped` without starting anything, the command gives up, and no build serves.
+    {
+        AgentRig g(Fault::StopMarks);
+        g.port.markOnStop = &g.fs;
+        g.srv.drainLimitMs = kDrainMs;
+        g.srv.turnOpen = true;
+        Result r;
+        CHECK(g.cli->to(kB2, r, true) == kExitFailed);
+        CHECK(g.supRuns == 0);
+        CHECK(g.srv.down);
+        CHECK(g.fs.has("supervise/stopped"));
+        CHECK(g.stateStage() == "starting");
+        CHECK(!r.err.empty() && r.err.back().find("supervise/stopped is set") != std::string::npos);
+    }
+
+    // 9. The person's `nexus-server stop` left supervise/stopped, and a handover is unfinished (`starting`, its
+    //    command cut): the supervisor resumes it anyway and clears the marker; with no handover unfinished the stop
+    //    holds and nothing starts.
+    {
+        AgentRig g;
+        CHECK(g.fs.private_dir("handover").is_ok());
+        const std::string text = formatState(StateRecord{kB2, kB1, Stage::Starting});
+        CHECK(g.fs.write_new("handover/state", std::span<const std::uint8_t>(
+                                                   reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
+                  .is_ok());
+        CHECK(supervision::writeStoppedMarker(g.fs, "supervise").is_ok());
+        g.pl.cur = kB2;
+        g.pl.prev = kB1;
+        g.srv.down = true;
+        g.srv.build.clear();
+        g.supervise();
+        CHECK(g.supRuns == 1 && !g.srv.down && g.srv.build == kB2);
+        CHECK(!g.fs.has("supervise/stopped") && !g.fs.has("handover/state"));
+
+        CHECK(g.srv.stop().is_ok());
+        CHECK(supervision::writeStoppedMarker(g.fs, "supervise").is_ok());
+        g.supervise();
+        CHECK(g.supRuns == 1 && g.srv.down);
     }
 }
 

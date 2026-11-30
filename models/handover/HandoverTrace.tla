@@ -19,7 +19,7 @@ EXTENDS Integers, Sequences, FiniteSets, TLC, HandoverTraceData
 
 VARIABLES
     pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-    hf, hfd, hdir, hdirD, hpend, srv, failed, ops, crashes, deaths, turns, l
+    hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, l
 
 Unbounded == 1000000
 
@@ -35,6 +35,7 @@ S == INSTANCE Handover WITH
     MaxDeaths <- Unbounded,
     MaxTurns <- Unbounded,
     Agent <- TAgent,
+    MaxStops <- 0,
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -57,6 +58,7 @@ Matches(k) ==
            /\ S!StateRec.stage = r.stStage)
     /\ Cardinality({n \in DOMAIN hdir : n.k = "t"}) = r.left
     /\ srv = r.srv
+    /\ (stopMark # "none") = r.stopped
 
 TraceMatches == Matches(l)
 TraceUnfinished == l < Len(Trace)
@@ -86,6 +88,7 @@ Step(r) ==
       [] r.op = "sclear"     -> S!SyncClear(r.p)
       [] r.op = "unlock"     -> S!Unlock(r.p)
       [] r.op = "await"      -> S!Await(r.p)
+      [] r.op = "await_giveup" -> S!AwaitGiveUp(r.p)
       [] r.op = "sup_start"  -> S!SupStart
       [] r.op = "turn_open"  -> S!TurnOpen
       [] r.op = "turn_end"   -> S!TurnEnd
@@ -99,7 +102,7 @@ Step(r) ==
       [] OTHER               -> FALSE
 
 traceVars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-               hf, hfd, hdir, hdirD, hpend, srv, failed, ops, crashes, deaths, turns, l>>
+               hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops, l>>
 
 TraceInit == l = 1 /\ S!Init /\ TraceMatches
 
@@ -122,5 +125,6 @@ IdleCurrentWorks == S!IdleCurrentWorks
 DrainCutsOnlyLate == S!DrainCutsOnlyLate
 StopOnlyLegacy == S!StopOnlyLegacy
 NeverCutsWork == S!NeverCutsWork
+ServingOrRestarting == S!ServingOrRestarting
 
 =============================================================================

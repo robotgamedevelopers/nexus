@@ -300,13 +300,16 @@ and inspects `handover/state` first:
    running when the 10-minute drain deadline passes is not cut. The server withdraws the drain, says so in its log,
    and serves on; the handover then switches `builds/active` back to the build still serving, clears
    `handover/state`, and exits `6` (deferred), with nothing stopped. `nexus-server handover <hash> --interrupt` is the
-   operator's override: it waits the same way, then stops the server and the work it kept. A server from before
+   operator's override: it gives a draining server 10 s to reach a quiet point by itself, then stops it and the work it
+   kept with `handover-stop`, which exits `75` and leaves no `supervise/stopped` (a server from before `handover-stop`
+   is sent `stop`, and every start clears the marker that leaves). A server from before
    `drain` is stopped with `stop`. A server from before the quiet point (one that counts only open turns and exits at
    its deadline) still does that: the first handover away from it can end background agents.
 4. **`starting`**: starts `<server dir>/current/bin/nexus-server serve --dir <server dir>` and waits up to 30 s for
    `status` to answer `SERVING` with `build <target>`. Where a launchd agent in the person's gui domain runs
    `nexus-server serve` or `supervise` for this server directory (any plist in `~/Library/LaunchAgents`, whatever its
-   label, loaded in `gui/<uid>`), the server is started by that agent, `launchctl kickstart -k gui/<uid>/<label>`,
+   label, loaded in `gui/<uid>`), the server is started by that agent (`launchctl kickstart gui/<uid>/<label>` for a `supervise` job, which a
+   `-k` would kill along with a server that was slow to answer; `kickstart -k` for a `serve` job),
    never forked from the session that ran `handover`: from ssh or a room's shell that is a Background session, whose
    login keychain is locked, so a server forked there gives every AI a session where gh and keychain reads fail, and
    the agent then starts again every `ThrottleInterval` and exits because the socket is held
@@ -330,7 +333,10 @@ and inspects `handover/state` first:
    The `handover` that runs is the binary invoked, usually the build handing over (`current/bin`). A build from before
    this fix holds the lock: hand over to the first build with it by running that build's own binary,
    `<server dir>/builds/<hash>/bin/nexus-server handover <hash>`.
-5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
+   A start clears `supervise/stopped` and a supervisor never honours it while `handover/state` is unfinished:
+   until 2026-11-29 `--interrupt` stopped the old server with `stop`, which wrote the marker, so the supervisor the
+   start was handed to exited `stopped` and launchd, seeing a clean exit, started nothing (`ServingOrRestarting` and
+   the `HInterruptMarksStopped` witness in `models/handover/Handover.tla`).5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
    ended, `rolling-back` is synced to `handover/state`, `builds/active` is switched back to `previous`, `previous` is
    started until it answers `SERVING`, and `handover/state` is removed and synced.
 
@@ -386,7 +392,8 @@ The serving process also runs the selected Nova services for this machine. Use
 
 A `supervise` (with or without `--start`) run anywhere but as the job of the launch agent that runs this server (above,
 under Handover's `starting`) starts no server of its own: it clears `supervise/stopped` for `--start` (with neither,
-a stopped server stays stopped), runs `launchctl kickstart -k gui/<uid>/<label>`, says so, and exits `0`.
+a stopped server stays stopped), runs `launchctl kickstart gui/<uid>/<label>`, says so, and exits `0`. While `handover/state` is unfinished it
+kicks the agent even with `supervise/stopped` set.
 
 At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `supervise/`'s own descriptor:
 
@@ -400,7 +407,10 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 3. **Intentional stop (`exit 0`) vs OS shutdown (`SIGTERM`)**: `nexus-server stop` creates the atomic marker
    `supervise/stopped` before `serve` exits `0`, so background `supervise/state` writes never clobber an intentional
    stop, the supervisor exits `0`, and any subsequent restart stays stopped until `nexus-server supervise --start` or
-   `nexus-server handover <hash>` clears `supervise/stopped`. `SIGTERM` or `SIGINT` sent to `supervise` during OS
+   `nexus-server handover <hash>` clears `supervise/stopped`. The marker yields to an unfinished `handover/state`: the
+   supervisor clears it and resumes the handover, and an `exit 0` while a handover holds the lock or has a state
+   counts as a drain (a handover's stop), never a person's stop. Every outcome a supervisor reports (stopped, failed,
+   a spawn failure) is also appended to `<server dir>/server.log`, so a server that did not start says why there. `SIGTERM` or `SIGINT` sent to `supervise` during OS
    shutdown stops `serve` cleanly and exits `0` without setting `supervise/stopped`, so the next boot starts `current`.
 4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 75`) `2` times
    (`kDefaultMaxCrashesBeforeRollback`) after starting and an unshunned `previous` build exists in `builds/active`, the

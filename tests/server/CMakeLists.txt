@@ -600,6 +600,8 @@ if(NOT WIN32)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
     handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
+    # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
+    handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80)
 
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
@@ -631,6 +633,8 @@ if(NOT WIN32)
                       PROPERTY NeverCutsWork)
     handover_tlc_test(tlc_handover_witness_hold_lock_start witnesses/HHoldLockStart.cfg Handover temporal
                       PROPERTY StartServes)
+    handover_tlc_test(tlc_handover_witness_interrupt_marks_stopped witnesses/HInterruptMarksStopped.cfg Handover
+                      invariant PROPERTY ServingOrRestarting)
 
     foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
@@ -651,6 +655,8 @@ if(NOT WIN32)
     endforeach()
     handover_tlc_test(tlc_handover_trace_hold-lock-start_rejected HandoverTrace.cfg HandoverTrace pass
                       WALK 1 600 --agent --fault hold-lock-start)
+    handover_tlc_test(tlc_handover_trace_stop-marks_rejected HandoverTrace.cfg HandoverTrace pass
+                      WALK STOPSEED 600 --agent --fault stop-marks)
 endif()
 
 # Supervision (src/server/supervision.h, src/server/supervise_state.h, docs/builds.md, models/supervision):
@@ -668,7 +674,7 @@ endif()
 add_executable(supervision_test supervision_test.cpp)
 target_link_libraries(supervision_test PRIVATE nexus_supervision)
 target_compile_options(supervision_test PRIVATE ${warnings})
-foreach(group state units lifecycle rollback dual_fail crash)
+foreach(group state units lifecycle handover_stop rollback dual_fail crash)
     add_test(NAME supervision_unit_${group} COMMAND supervision_test ${group})
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
