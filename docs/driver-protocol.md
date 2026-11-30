@@ -258,6 +258,18 @@ project shell, the bus, cairn, reserve and the other `nexus_project` tools), fra
 and reports the queue empty. A turn with no such boundary before its end settles with them still queued, and the
 server makes them the next turn's prompt (models/TurnStop.tla Deliver, NotHeldAtBoundary, DeliveredOnce).
 
+The Claude driver names `"steer"` and `"settled"`: it pushes each steer into the query at once, as a user message with
+a uuid, once the turn's own prompt is in. Claude Code takes it in at the next tool boundary, folded into the running
+turn ("The user sent a new message while you were working"), or, with none left, runs it right after the turn's
+result as a second run of the same turn; it says which with a `command_lifecycle` `started` for that uuid, and the
+driver then reports the queue without it. A result that leaves a steer read but not taken in does not close the turn:
+the run Claude starts for it is part of the turn, and the turn's `done` follows that run's result. Nothing is stopped
+for a steer, so background agents and shells run on (fixtures/claude-2.1.322-steer-fold.jsonl,
+-steer-boundary.jsonl). At the `done` the queue is final: a steer the query never read is taken back and stays in the
+queue, so the server gives it back; one it read is taken, since Claude runs it next even after an interrupt (its
+receipt lists it as `still_queued`), as a turn of its own that wakes the AI. A stop still interrupts the turn, and
+Claude Code ends its background agents on an interrupt (fixtures/claude-2.1.322-interrupt-agent.jsonl).
+
 These came into version 1 as kinds an older reader skips (rule 8), offered only to a driver that names them, so the
 version stays 1: an older driver never names them and is never written them, and an older server skips the `queue`
 and `settled` of a newer driver, whose `done` still closes each turn. `models/Steering.tla` is the model, bound to the
