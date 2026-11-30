@@ -107,7 +107,9 @@ def login_path(shell=None, home=None, timeout=10):
     env = {"HOME": home, "PATH": SYSTEM_PATH, "LANG": "en_US.UTF-8", "USER": entry.pw_name,
            "LOGNAME": entry.pw_name, "SHELL": shell}
     try:
-        out = subprocess.run([shell, "-c", f'printf "\\n%s%s" {_MARK} "$PATH"'], env=env, cwd=home,
+        # Started in /, never in the home directory: nothing nexus starts works in it (docs/policy.md, "The process
+        # wall"); the shell still reads its own start-up files by HOME.
+        out = subprocess.run([shell, "-c", f'printf "\\n%s%s" {_MARK} "$PATH"'], env=env, cwd="/",
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              timeout=timeout, start_new_session=True, check=False).stdout
     except (OSError, subprocess.SubprocessError):

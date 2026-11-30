@@ -580,7 +580,7 @@ jobs:
         where: [wsl2]
         # The unlimited runs each in a job of its own: on WSL2 under load one run took 52 s, two past the cap. The two
         # limited runs share one: each took seconds on macOS (2026-11-15); WSL2 under load is the one to watch.
-        run: [whole-wall, without-the-hook, "limited,limited-nohook"]
+        run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 30
     steps:
@@ -1188,7 +1188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [whole-wall, without-the-hook, "limited,limited-nohook"]
+        run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1458,7 +1458,7 @@ jobs:
         where: [ubuntu]
         # The unlimited runs each in a job of its own: on WSL2 under load one run took 52 s, two past the cap. The two
         # limited runs share one: each took seconds on macOS (2026-11-15); WSL2 under load is the one to watch.
-        run: [whole-wall, without-the-hook, "limited,limited-nohook"]
+        run: [whole-wall, without-the-hook, "limited,limited-nohook", process-wall]
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

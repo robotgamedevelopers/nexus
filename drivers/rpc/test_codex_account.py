@@ -62,6 +62,30 @@ class Accounts(unittest.TestCase):
                 self.assertIn(json.dumps(str(Path(tmp).resolve() / store)) + '="none"', profile)
             self.assertIn('"/srv/s"="none"', profile)
 
+    def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
+        # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to
+        # nexus-server. Codex's profile named ":root" read for every AI not limited; now the wall's reads only.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            home = Path(tmp).resolve()
+            cwd, work, music = home / "NexusWorkspaces/stella", home / "NexusWorkspaces", home / "Music"
+            for path in (cwd, music):
+                path.mkdir(parents=True)
+            (home / ".gitconfig").write_text("[user]\n")
+            with mock.patch.dict(os.environ, {"HOME": tmp, "NEXUS_WALL_READ": f"/usr:{work}:{home}:/"}):
+                for limited in (False, True):
+                    command = chat_command("/codex", home / "acct", str(cwd), limited=limited)
+                    profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+                    with self.subTest(limited=limited):
+                        self.assertNotIn('":root"', profile)
+                        self.assertIn('":minimal"="read"', profile)
+                        self.assertNotIn(json.dumps(str(music)), profile)
+                        # The home directory and the root are never read whole, whatever the wall says.
+                        self.assertNotIn(json.dumps(str(home)) + "=", profile)
+                        self.assertNotIn('"/"=', profile)
+                        self.assertEqual(json.dumps(str(work)) + '="read"' in profile, not limited)
+                        self.assertEqual('"/usr"="read"' in profile, not limited)
+                        self.assertEqual(json.dumps(str(home / ".gitconfig")) + '="read"' in profile, not limited)
+
     def test_admin_has_full_access_and_no_profile(self):
         command = chat_command("/codex", Path("/h"), "/w", admin=True)
         settings = command[command.index("--stdio") + 1:]
@@ -211,6 +235,10 @@ class Accounts(unittest.TestCase):
         patch = mock.patch("nexus_rpc.codex_account.user_temp_dir", return_value=None)
         patch.start()
         self.addCleanup(patch.stop)
+        # The process wall names the workspace only: a sibling outside it is read by no AI (docs/policy.md).
+        wall = mock.patch.dict(os.environ, {"NEXUS_WALL_READ": str(self.cwd)})
+        wall.start()
+        self.addCleanup(wall.stop)
         for limited in (False, True):
             env = process_env("codex", self.home)
             command = chat_command(BINARY, self.home, self.cwd, keep_out=[keep_out], limited=limited, write_dirs=[str(cache)])
@@ -229,11 +257,8 @@ class Accounts(unittest.TestCase):
                         capture_output=True,
                         timeout=10,
                     )
-                    if path == sibling and not limited:
-                        self.assertEqual(res.returncode, 0)
-                    else:
-                        self.assertNotEqual(res.returncode, 0)
-                        self.assertIn(b"Operation not permitted", res.stderr)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn(b"Operation not permitted", res.stderr)
             res = subprocess.run(
                 [BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/usr/bin/touch", "ok"],
                 cwd=self.cwd,

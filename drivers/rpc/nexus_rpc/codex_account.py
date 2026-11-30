@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .account_runtime import EnrollmentRefused
+from .account_runtime import EnrollmentRefused, nova_stand_ins
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -42,6 +42,17 @@ def user_temp_dir():
 # The person's credential stores under HOME no AI but the admin reads: the Claude driver's kCredentialStores
 # (drivers/claude/src/wall.ts) less Library/Keychains, which this profile names already.
 CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets")
+
+
+# Under HOME, single files a shell and git read at every start (the Claude driver's kLimitedReadsUnderHome).
+HOME_SETTINGS = (".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes", ".profile",
+                 ".bash_profile", ".bashrc", ".zshrc", ".zshenv", ".zprofile", ".inputrc")
+
+
+def wall_reads(env=None):
+    """The process wall's read list the server gave this driver (NEXUS_WALL_READ, colon-joined), resolved."""
+    env = os.environ if env is None else env
+    return [Path(p).resolve() for p in env.get("NEXUS_WALL_READ", "").split(":") if os.path.isabs(p) and p != "/"]
 
 
 def secrets_paths(env=None):
@@ -113,7 +124,23 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         resolved.add(path.resolve())
     if any(any(c in str(path) for c in "*?[]") for path in resolved):
         raise ValueError("Codex cannot represent wildcard characters in a private directory name.")
-    access = {":minimal" if limited else ":root": "read", ":workspace_roots": "write"}
+    # The process wall (docs/policy.md "The process wall"): an AI that is not limited reads what the server's wall
+    # names (the AIs' work directories, the temporary ones, the system's roots and this build), never the whole disk:
+    # a command walking the home directory put up macOS's Music and Photos prompts (2026-11-30).
+    access = {":minimal": "read", ":workspace_roots": "write"}
+    if not limited:
+        for path in wall_reads():
+            if path.is_dir() and not any(c in str(path) for c in "*?[]") and not any(
+                    path.is_relative_to(p) or p.is_relative_to(path) for p in resolved):
+                access[str(path)] = "read"
+        # The nova-* stand-ins first on its PATH (account_runtime.process_env), and the person's git and shell
+        # settings, single files, without which git and a shell start differently.
+        stand_ins = nova_stand_ins()
+        if stand_ins:
+            access[str(Path(stand_ins).resolve())] = "read"
+        for name in HOME_SETTINGS:
+            if (operator / name).is_file():
+                access[str((operator / name).resolve())] = "read"
     for item in write_dirs:
         path = Path(item).resolve(strict=True)
         if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
