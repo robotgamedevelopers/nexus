@@ -1,0 +1,2717 @@
+{
+ "messages": [
+  [
+   "session/approvalModeChanged",
+   {
+    "clientName": "nexus",
+    "commandId": "01a22d44-6e80-7d82-9bc9-6a166c285eea",
+    "mode": "promptUnmatched",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "source": "approvalReconfigure",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-6f02-79d1-b670-6bc18707e6d3",
+      "sequence": 7
+     },
+     "last": {
+      "id": "01a22d44-6f02-79d1-b670-6bc18707e6d3",
+      "sequence": 7
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:1"
+   }
+  ],
+  [
+   "session/started",
+   {
+    "session": {
+     "activeTurnId": null,
+     "approvalMode": {
+      "lastCommandId": null,
+      "mode": "promptUnmatched",
+      "source": "startup"
+     },
+     "createdAt": "2026-11-30T16:23:09.293801Z",
+     "createdByClient": {
+      "name": "nexus",
+      "version": "1"
+     },
+     "forkedFrom": null,
+     "kind": "root",
+     "modelId": "fake",
+     "path": "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/session.jsonl",
+     "permissionState": {
+      "axes": {
+       "approval": "onRequest",
+       "filesystem": "sandboxed",
+       "network": "restricted",
+       "reviewer": "human"
+      },
+      "profileId": null,
+      "reviewerAttached": true,
+      "reviewerAuthority": "human"
+     },
+     "providerId": "meta",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sideFrom": null,
+     "status": "idle",
+     "turnCount": 0,
+     "updatedAt": "2026-11-30T16:23:09.314432Z",
+     "workspaceRoot": "/tmp/muse-fixture/room"
+    }
+   }
+  ],
+  [
+   "session/statusChanged",
+   {
+    "permissionState": {
+     "axes": {
+      "approval": "onRequest",
+      "filesystem": "sandboxed",
+      "network": "restricted",
+      "reviewer": "human"
+     },
+     "profileId": null,
+     "reviewerAttached": true,
+     "reviewerAuthority": "human"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "status": "running",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:2"
+   }
+  ],
+  [
+   "turn/started",
+   {
+    "commandId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+      "sequence": 26
+     },
+     "last": {
+      "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+      "sequence": 26
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:2"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "item": {
+     "commandId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "itemId": "27ab57d5-65c3-41ac-9deb-742b43a56e15",
+     "kind": "userMessage",
+     "recordedAt": "2026-11-30T16:23:09.65431Z",
+     "revision": 1,
+     "status": "completed",
+     "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+      "sequence": 26
+     },
+     "last": {
+      "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+      "sequence": 26
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:3"
+   }
+  ],
+  [
+   "session/nameChanged",
+   {
+    "name": "rust-antares",
+    "nameOrigin": "automatic",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-70a1-7123-95ec-a50d9373a8d4",
+      "sequence": 40
+     },
+     "last": {
+      "id": "01a22d44-70a1-7123-95ec-a50d9373a8d4",
+      "sequence": 40
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:4"
+   }
+  ],
+  [
+   "turn/modelAttemptStarted",
+   {
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-70de-7ee3-a094-72f95bfe6326",
+      "sequence": 50
+     },
+     "last": {
+      "id": "01a22d44-70de-7ee3-a094-72f95bfe6326",
+      "sequence": 50
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:5"
+   }
+  ],
+  [
+   "session/tokenUsage",
+   {
+    "cumulative": {
+     "outputTokens": 5,
+     "promptTokens": 10,
+     "totalTokens": 15
+    },
+    "durationMs": 30,
+    "finishReason": "tool_calls",
+    "modelId": "fake",
+    "promptTokens": 10,
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7106-7b50-ad55-ef5e13a27160",
+      "sequence": 54
+     },
+     "last": {
+      "id": "01a22d44-7106-7b50-ad55-ef5e13a27160",
+      "sequence": 54
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "totalTokens": 15,
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "usage": {
+     "cacheReadTokens": 0,
+     "cacheWriteTokens": 0,
+     "cachedTokens": 0,
+     "inputTokens": 10,
+     "outputTokens": 5,
+     "reasoningTokens": 0
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:6"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "args": "{\"command_id\":\"spawn-1\",\"role\":\"worker\",\"task_name\":\"hostname\",\"objective\":\"Run hostname with project_shell and report it.\"}",
+     "callId": "call_2",
+     "itemId": "01a22d44-7122-7413-b8bb-f51685341344",
+     "kind": "toolCall",
+     "recordedAt": "2026-11-30T16:23:09.89773Z",
+     "revision": 1,
+     "status": "inProgress",
+     "tool": "subagent_spawn",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-711d-72e1-b2ad-fcb8ee3693f2",
+      "sequence": 56
+     },
+     "last": {
+      "id": "01a22d44-7149-7183-9ab0-7ee65ff30089",
+      "sequence": 61
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:7"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "agentPath": "main/hostname/1",
+     "controlStatus": "accepted",
+     "depth": 1,
+     "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+     "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+     "kind": "subagent",
+     "objective": "Run hostname with project_shell and report it.",
+     "recordedAt": "2026-11-30T16:23:09.928023Z",
+     "revision": 1,
+     "role": "worker",
+     "status": "inProgress",
+     "subagentId": "subagent-1",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "workspacePlacement": "shared"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "last": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:8"
+   }
+  ],
+  [
+   "item/updated",
+   {
+    "item": {
+     "agentPath": "main/hostname/1",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "controlStatus": "running",
+     "depth": 1,
+     "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+     "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+     "kind": "subagent",
+     "objective": "Run hostname with project_shell and report it.",
+     "recordedAt": "2026-11-30T16:23:10.064192Z",
+     "revision": 2,
+     "role": "worker",
+     "status": "inProgress",
+     "subagentId": "subagent-1",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "workspacePlacement": "shared"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "last": {
+      "id": "01a22d44-71f0-79f1-9caa-e26c7fa7474a",
+      "sequence": 72
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:9"
+   }
+  ],
+  [
+   "item/updated",
+   {
+    "item": {
+     "agentPath": "main/hostname/1",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "controlStatus": "running",
+     "depth": 1,
+     "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+     "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+     "kind": "subagent",
+     "objective": "Run hostname with project_shell and report it.",
+     "recordedAt": "2026-11-30T16:23:10.069206Z",
+     "revision": 3,
+     "role": "worker",
+     "status": "inProgress",
+     "subagentId": "subagent-1",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "workspacePlacement": "shared"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "last": {
+      "id": "01a22d44-71f5-7480-aee0-e17a1938ee71",
+      "sequence": 73
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:10"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "item": {
+     "args": "{\"command_id\":\"spawn-1\",\"role\":\"worker\",\"task_name\":\"hostname\",\"objective\":\"Run hostname with project_shell and report it.\"}",
+     "callId": "call_2",
+     "itemId": "01a22d44-7122-7413-b8bb-f51685341344",
+     "kind": "toolCall",
+     "recordedAt": "2026-11-30T16:23:10.222302Z",
+     "revision": 2,
+     "status": "completed",
+     "tool": "subagent_spawn",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "visibleOutput": "{\"status\":\"accepted\",\"subagent_id\":\"subagent-1\",\"agent_path\":\"main/hostname/1\",\"task_ref\":\"task/01a22d44-7163-70a2-8d88-2d14fef01697#0\",\"advisories\":[{\"code\":\"work_stop_activation_unavailable\",\"message\":\"Work Stop activation unavailable: no authenticated Agent Tree authority for a record-derived runtime until #29453\"}]}"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-711d-72e1-b2ad-fcb8ee3693f2",
+      "sequence": 56
+     },
+     "last": {
+      "id": "01a22d44-728e-70c0-a822-6eff5bef09f7",
+      "sequence": 76
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:11"
+   }
+  ],
+  [
+   "turn/modelAttemptStarted",
+   {
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-72e6-7202-9344-cea4d6f9b01f",
+      "sequence": 87
+     },
+     "last": {
+      "id": "01a22d44-72e6-7202-9344-cea4d6f9b01f",
+      "sequence": 87
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:12"
+   }
+  ],
+  [
+   "session/tokenUsage",
+   {
+    "cumulative": {
+     "outputTokens": 10,
+     "promptTokens": 20,
+     "totalTokens": 30
+    },
+    "durationMs": 63,
+    "finishReason": "tool_calls",
+    "modelId": "fake",
+    "promptTokens": 10,
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-732f-7470-8dad-7a2304002cd0",
+      "sequence": 91
+     },
+     "last": {
+      "id": "01a22d44-732f-7470-8dad-7a2304002cd0",
+      "sequence": 91
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "totalTokens": 15,
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "usage": {
+     "cacheReadTokens": 0,
+     "cacheWriteTokens": 0,
+     "cachedTokens": 0,
+     "inputTokens": 10,
+     "outputTokens": 5,
+     "reasoningTokens": 0
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:13"
+   }
+  ],
+  [
+   "approval/request",
+   {
+    "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "availableChoices": [
+     {
+      "choiceId": "allow_once",
+      "decision": "approved",
+      "label": "Allow once",
+      "scope": "once"
+     },
+     {
+      "choiceId": "allow_session",
+      "decision": "approvedForSession",
+      "label": "Allow for this session",
+      "rulePreview": "tool `mcp__nexus__project_shell`",
+      "scope": "session"
+     },
+     {
+      "choiceId": "allow_local_mcp_tool",
+      "decision": "approvedPolicyAmendment",
+      "label": "Always allow this MCP tool",
+      "rulePreview": "tool `mcp__nexus__project_shell`",
+      "scope": "localPersistent"
+     },
+     {
+      "acceptsFeedback": true,
+      "choiceId": "abort",
+      "decision": "abort",
+      "label": "Reject",
+      "scope": "once"
+     }
+    ],
+    "currentRequirementId": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "sourceIndex": 0
+    },
+    "itemId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "judgeEscalated": false,
+    "protectedWrite": false,
+    "rawArgs": "{\"command\":\"hostname\"}",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+      "sequence": 1
+     },
+     "last": {
+      "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+      "sequence": 1
+     },
+     "stream": {
+      "id": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "kind": "session"
+     }
+    },
+    "subagentOrigin": {
+     "childRunId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "subagentId": "subagent-1"
+    },
+    "subject": {
+     "kind": "tool",
+     "toolName": "mcp__nexus__project_shell"
+    },
+    "taskId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "toolCallId": "call_3",
+    "toolName": "mcp__nexus__project_shell",
+    "turnId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+    "viewCursor": "v10:01a22d44-71a8-7e13-b16e-71183e2c20fb:1"
+   }
+  ],
+  [
+   "approval/requested",
+   {
+    "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "availableChoices": [
+     {
+      "choiceId": "allow_once",
+      "decision": "approved",
+      "label": "Allow once",
+      "scope": "once"
+     },
+     {
+      "choiceId": "allow_session",
+      "decision": "approvedForSession",
+      "label": "Allow for this session",
+      "rulePreview": "tool `mcp__nexus__project_shell`",
+      "scope": "session"
+     },
+     {
+      "choiceId": "allow_local_mcp_tool",
+      "decision": "approvedPolicyAmendment",
+      "label": "Always allow this MCP tool",
+      "rulePreview": "tool `mcp__nexus__project_shell`",
+      "scope": "localPersistent"
+     },
+     {
+      "acceptsFeedback": true,
+      "choiceId": "abort",
+      "decision": "abort",
+      "label": "Reject",
+      "scope": "once"
+     }
+    ],
+    "currentRequirementId": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "sourceIndex": 0
+    },
+    "itemId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "judgeEscalated": false,
+    "protectedWrite": false,
+    "rawArgs": "{\"command\":\"hostname\"}",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+      "sequence": 1
+     },
+     "last": {
+      "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+      "sequence": 1
+     },
+     "stream": {
+      "id": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "kind": "session"
+     }
+    },
+    "subagentOrigin": {
+     "childRunId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "subagentId": "subagent-1"
+    },
+    "subject": {
+     "kind": "tool",
+     "toolName": "mcp__nexus__project_shell"
+    },
+    "taskId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "toolCallId": "call_3",
+    "toolName": "mcp__nexus__project_shell",
+    "turnId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+    "viewCursor": "v10:01a22d44-71a8-7e13-b16e-71183e2c20fb:1"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "args": "{\"command_id\":\"wait-1\",\"subagent_id\":\"subagent-1\",\"wait_for\":\"result_ready\",\"timeout_ms\":60000}",
+     "callId": "call_4",
+     "itemId": "01a22d44-7378-7ca0-8e15-45883b199c55",
+     "kind": "toolCall",
+     "recordedAt": "2026-11-30T16:23:10.512198Z",
+     "revision": 1,
+     "status": "inProgress",
+     "tool": "subagent_wait",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7371-7f73-ad90-5a39b062bfaf",
+      "sequence": 93
+     },
+     "last": {
+      "id": "01a22d44-73b0-76c3-976d-3cd97091c583",
+      "sequence": 99
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:14"
+   }
+  ],
+  [
+   "approval/resolved",
+   {
+    "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "decidedAt": "2026-11-30T16:23:10.568463Z",
+    "decidedByCommandId": "01a22d44-73a0-7c1a-970b-1ed40435f2b2",
+    "decision": "approved",
+    "itemId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+    "policyResult": "allow",
+    "resolvedBy": "user",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-73e8-74e3-89f1-c8ac27e95c23",
+      "sequence": 3
+     },
+     "last": {
+      "id": "01a22d44-73e8-74e3-89f1-c8ac27e95c23",
+      "sequence": 3
+     },
+     "stream": {
+      "id": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "kind": "session"
+     }
+    },
+    "stageEvidence": [],
+    "subagentOrigin": {
+     "childRunId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "subagentId": "subagent-1"
+    },
+    "turnId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+    "viewCursor": "v10:01a22d44-71a8-7e13-b16e-71183e2c20fb:2"
+   }
+  ],
+  [
+   "item/updated",
+   {
+    "item": {
+     "agentPath": "main/hostname/1",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "controlStatus": "running",
+     "depth": 1,
+     "durationMs": 8617,
+     "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+     "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+     "kind": "subagent",
+     "objective": "Run hostname with project_shell and report it.",
+     "recordedAt": "2026-11-30T16:23:18.767392Z",
+     "revision": 4,
+     "role": "worker",
+     "status": "inProgress",
+     "subagentId": "subagent-1",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "cachedTokens": 0,
+      "inputTokens": 20,
+      "outputTokens": 10,
+      "reasoningTokens": 0
+     },
+     "workspacePlacement": "shared"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "last": {
+      "id": "01a22d44-93ef-7850-a010-c58dd6da5402",
+      "sequence": 106
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:15"
+   }
+  ],
+  [
+   "item/updated",
+   {
+    "item": {
+     "agentPath": "main/hostname/1",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "controlStatus": "resultReady",
+     "depth": 1,
+     "durationMs": 8617,
+     "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+     "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+     "kind": "subagent",
+     "objective": "Run hostname with project_shell and report it.",
+     "recordedAt": "2026-11-30T16:23:18.816434Z",
+     "result": {
+      "artifactRefs": [],
+      "evidenceRefs": [
+       "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl"
+      ],
+      "summary": "SUBAGENT-RESULT-5",
+      "text": "SUBAGENT-RESULT-5"
+     },
+     "revision": 5,
+     "role": "worker",
+     "status": "inProgress",
+     "subagentId": "subagent-1",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "cachedTokens": 0,
+      "inputTokens": 20,
+      "outputTokens": 10,
+      "reasoningTokens": 0
+     },
+     "workspacePlacement": "shared"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "last": {
+      "id": "01a22d44-9420-7df0-9377-65e94c4b992c",
+      "sequence": 107
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:16"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "item": {
+     "fallbackText": "Subagent result · subagent-1 · completed",
+     "itemId": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+     "kind": "subagentResult",
+     "recordedAt": "2026-11-30T16:23:18.916637Z",
+     "resultStatus": "completed",
+     "revision": 1,
+     "status": "completed",
+     "subagentId": "subagent-1",
+     "text": "SUBAGENT-RESULT-5",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+      "sequence": 109
+     },
+     "last": {
+      "id": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+      "sequence": 109
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:17"
+   }
+  ],
+  [
+   "item/updated",
+   {
+    "item": {
+     "agentPath": "main/hostname/1",
+     "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "controlStatus": "resultReady",
+     "depth": 1,
+     "durationMs": 8617,
+     "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+     "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+     "kind": "subagent",
+     "objective": "Run hostname with project_shell and report it.",
+     "recordedAt": "2026-11-30T16:23:18.916637Z",
+     "result": {
+      "artifactRefs": [],
+      "drained": true,
+      "evidenceRefs": [
+       "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl"
+      ],
+      "summary": "SUBAGENT-RESULT-5",
+      "text": "SUBAGENT-RESULT-5"
+     },
+     "revision": 6,
+     "role": "worker",
+     "status": "inProgress",
+     "subagentId": "subagent-1",
+     "terminalRowAfterItemId": "01a22d44-7378-7ca0-8e15-45883b199c55",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "cachedTokens": 0,
+      "inputTokens": 20,
+      "outputTokens": 10,
+      "reasoningTokens": 0
+     },
+     "workspacePlacement": "shared"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+      "sequence": 63
+     },
+     "last": {
+      "id": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+      "sequence": 109
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:18"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "item": {
+     "args": "{\"command_id\":\"wait-1\",\"subagent_id\":\"subagent-1\",\"wait_for\":\"result_ready\",\"timeout_ms\":60000}",
+     "callId": "call_4",
+     "itemId": "01a22d44-7378-7ca0-8e15-45883b199c55",
+     "kind": "toolCall",
+     "recordedAt": "2026-11-30T16:23:18.931767Z",
+     "revision": 2,
+     "status": "completed",
+     "tool": "subagent_wait",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "visibleOutput": "{\"status\":\"ready\",\"subagent_id\":\"subagent-1\",\"task_ref\":\"task/01a22d44-7163-70a2-8d88-2d14fef01697#5\",\"summary\":\"SUBAGENT-RESULT-5\",\"workspace\":{\"placement\":\"shared\",\"setup\":\"active\",\"parent_changes\":\"not_recorded\"},\"evidence_refs\":[\"/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl\"]}"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-7371-7f73-ad90-5a39b062bfaf",
+      "sequence": 93
+     },
+     "last": {
+      "id": "01a22d44-9493-75b3-924d-a28dd5c7c387",
+      "sequence": 112
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:19"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "item": {
+     "commandId": "01a22d44-7fa7-7e45-b891-1ed1af903129",
+     "itemId": "84205d46-8f73-5e43-b10c-7bf97af44e97",
+     "kind": "userMessage",
+     "recordedAt": "2026-11-30T16:23:18.949415Z",
+     "revision": 1,
+     "status": "completed",
+     "steered": true,
+     "text": "STEERED-QUEUE: q1 then q2",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-94a5-7962-aebc-585e572ab450",
+      "sequence": 115
+     },
+     "last": {
+      "id": "01a22d44-94a5-7962-aebc-585e572ab450",
+      "sequence": 115
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:20"
+   }
+  ],
+  [
+   "turn/modelAttemptStarted",
+   {
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-94d4-7162-af67-bde92ee54187",
+      "sequence": 123
+     },
+     "last": {
+      "id": "01a22d44-94d4-7162-af67-bde92ee54187",
+      "sequence": 123
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:21"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "itemId": "7e9df48e-5643-49f6-ba54-a151942f3e7b",
+     "kind": "agentMessage",
+     "messagePhase": "finalAnswer",
+     "revision": 1,
+     "status": "inProgress",
+     "text": "",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:21.1"
+   }
+  ],
+  [
+   "item/delta",
+   {
+    "delta": "parent-reply-6",
+    "field": "text",
+    "itemId": "7e9df48e-5643-49f6-ba54-a151942f3e7b",
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:21.2"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "item": {
+     "itemId": "7e9df48e-5643-49f6-ba54-a151942f3e7b",
+     "kind": "agentMessage",
+     "messagePhase": "finalAnswer",
+     "recordedAt": "2026-11-30T16:23:19.013031Z",
+     "revision": 2,
+     "status": "completed",
+     "text": "parent-reply-6",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-94e5-7092-aede-ecbc61f120e3",
+      "sequence": 125
+     },
+     "last": {
+      "id": "01a22d44-94e5-7092-aede-ecbc61f120e3",
+      "sequence": 125
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:22"
+   }
+  ],
+  [
+   "session/tokenUsage",
+   {
+    "cumulative": {
+     "outputTokens": 15,
+     "promptTokens": 30,
+     "totalTokens": 45
+    },
+    "durationMs": 31,
+    "modelId": "fake",
+    "promptTokens": 10,
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-94f8-76d2-823f-8510cd2021d1",
+      "sequence": 128
+     },
+     "last": {
+      "id": "01a22d44-94f8-76d2-823f-8510cd2021d1",
+      "sequence": 128
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "totalTokens": 15,
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "usage": {
+     "cacheReadTokens": 0,
+     "cacheWriteTokens": 0,
+     "cachedTokens": 0,
+     "inputTokens": 10,
+     "outputTokens": 5,
+     "reasoningTokens": 0
+    },
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:23"
+   }
+  ],
+  [
+   "session/statusChanged",
+   {
+    "permissionState": {
+     "axes": {
+      "approval": "onRequest",
+      "filesystem": "sandboxed",
+      "network": "restricted",
+      "reviewer": "human"
+     },
+     "profileId": null,
+     "reviewerAttached": true,
+     "reviewerAuthority": "human"
+    },
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "status": "idle",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:24"
+   }
+  ],
+  [
+   "turn/completed",
+   {
+    "durationMs": 9396,
+    "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+    "sourceRange": {
+     "first": {
+      "id": "01a22d44-9508-7e51-845c-3b0ca732e6c1",
+      "sequence": 131
+     },
+     "last": {
+      "id": "01a22d44-9508-7e51-845c-3b0ca732e6c1",
+      "sequence": 131
+     },
+     "stream": {
+      "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "kind": "session"
+     }
+    },
+    "terminal": "completed",
+    "timeToFirstTokenMs": 9360,
+    "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+    "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:24"
+   }
+  ]
+ ],
+ "model_requests": [
+  {
+   "contains": null,
+   "line": "GET /muse-code/models",
+   "request": "req-001.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-002.json"
+  },
+  {
+   "contains": null,
+   "line": "POST /v1/responses",
+   "request": "req-003.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-004.json"
+  },
+  {
+   "contains": [
+    "fakehost"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-005.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "SUBAGENT-RESULT-5"
+   ],
+   "items_with_subagent_result": [
+    {
+     "call_id": "call_4",
+     "output": "{\"status\":\"ready\",\"subagent_id\":\"subagent-1\",\"task_ref\":\"task/01a22d44-7163-70a2-8d88-2d14fef01697#5\",\"summary\":\"SUBAGENT-RESULT-5\",\"workspace\":{\"placement\":\"shared\",\"setup\":\"active\",\"parent_changes\":\"not_recorded\"},\"evidence_refs\":[\"/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl\"]}",
+     "type": "function_call_output"
+    }
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-006.json"
+  }
+ ],
+ "session": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+ "source": "muse 1.4.25 serve --trust-workspace --provider meta, run.subagent_delegation_mode auto, the built-in tools but the sub-agent ones excluded, session MCP nexus (mcpslow), against a scripted Meta Responses API (fakeresp), fake HOME, TBH_CREDENTIAL_BACKEND=file; the harness process kept alive after the turn (stdin open), the steerprobe client (bench/subagents-after/src/steerprobe on mini-m5: keepprobe with a turn/steer action) approving every permission once; the sub-agent's one project_shell call goes to a fake MCP server that sleeps 8 s before answering fakehost; the scripted model answers a sub-agent's last step SUBAGENT-RESULT-\u003cn\u003e and the parent parent-reply-\u003cn\u003e. messages: every message the harness sent with a method, in order; wire: every line both ways with ms since start and the client's marks; model_requests: what the fake model received, the markers each held and the input items that carry the sub-agent's result. Scenario: the root spawns a worker and calls subagent_wait; 4 s into the turn, the worker running, the client sends turn/steer naming the running turn with the text STEERED-QUEUE: q1 then q2; then only reads",
+ "wire": [
+  [
+   4,
+   "out",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "initialize",
+    "params": {
+     "capabilities": {
+      "experimentalApi": true,
+      "requestedCapabilities": [
+       "sessionMcp"
+      ]
+     },
+     "clientInfo": {
+      "name": "nexus",
+      "version": "1"
+     }
+    }
+   }
+  ],
+  [
+   703,
+   "in",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+     "experimentalApi": true,
+     "grantedCapabilities": [
+      "sessionMcp"
+     ],
+     "museHome": "/tmp/muse-fixture/.local/share/muse",
+     "platformFamily": "unix",
+     "platformOs": "macos",
+     "sandboxAvailability": "available",
+     "schema": {
+      "compatibilityEpoch": 0,
+      "experimentalFingerprint": "sha256:47a1c9ffd261dc7b0ca216aff5864e1b5bd33a52a7d9c4bc1897e4e3f3d98753",
+      "fingerprint": "sha256:6bf518067b065a503ea7d4f081a44fc056b532cf4b362a1894024863b25fb2aa",
+      "version": 1
+     },
+     "serverInfo": {
+      "name": "muse",
+      "version": "1.4.25"
+     },
+     "sessionDurability": "durable",
+     "userAgent": "muse-build/1.4.25 (serve; macos-aarch64; build 277a7fe7b7a0138f86e86ee242b96cdde25dfe2b)"
+    }
+   }
+  ],
+  [
+   703,
+   "out",
+   {
+    "jsonrpc": "2.0",
+    "method": "initialized",
+    "params": {}
+   }
+  ],
+  [
+   703,
+   "out",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "method": "session/start",
+    "params": {
+     "approvalMode": "promptUnmatched",
+     "commandId": "01a22d44-6e80-7d82-9bc9-6a166c285eea",
+     "config": {
+      "mcpServers": {
+       "nexus": {
+        "args": [],
+        "command": "/tmp/probe/bin/mcpslow",
+        "framing": "lineDelimitedJson",
+        "transport": "stdio"
+       }
+      }
+     },
+     "workspaceRoot": "/tmp/muse-fixture/room"
+    }
+   }
+  ],
+  [
+   914,
+   "in",
+   {
+    "emittedAtMs": 1796055789365,
+    "jsonrpc": "2.0",
+    "method": "session/approvalModeChanged",
+    "params": {
+     "clientName": "nexus",
+     "commandId": "01a22d44-6e80-7d82-9bc9-6a166c285eea",
+     "mode": "promptUnmatched",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "source": "approvalReconfigure",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-6f02-79d1-b670-6bc18707e6d3",
+       "sequence": 7
+      },
+      "last": {
+       "id": "01a22d44-6f02-79d1-b670-6bc18707e6d3",
+       "sequence": 7
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:1"
+    }
+   }
+  ],
+  [
+   1079,
+   "in",
+   {
+    "emittedAtMs": 1796055789559,
+    "jsonrpc": "2.0",
+    "method": "session/started",
+    "params": {
+     "session": {
+      "activeTurnId": null,
+      "approvalMode": {
+       "lastCommandId": null,
+       "mode": "promptUnmatched",
+       "source": "startup"
+      },
+      "createdAt": "2026-11-30T16:23:09.293801Z",
+      "createdByClient": {
+       "name": "nexus",
+       "version": "1"
+      },
+      "forkedFrom": null,
+      "kind": "root",
+      "modelId": "fake",
+      "path": "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/session.jsonl",
+      "permissionState": {
+       "axes": {
+        "approval": "onRequest",
+        "filesystem": "sandboxed",
+        "network": "restricted",
+        "reviewer": "human"
+       },
+       "profileId": null,
+       "reviewerAttached": true,
+       "reviewerAuthority": "human"
+      },
+      "providerId": "meta",
+      "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "sideFrom": null,
+      "status": "idle",
+      "turnCount": 0,
+      "updatedAt": "2026-11-30T16:23:09.314432Z",
+      "workspaceRoot": "/tmp/muse-fixture/room"
+     }
+    }
+   }
+  ],
+  [
+   1082,
+   "in",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "result": {
+     "session": {
+      "activeTurnId": null,
+      "approvalMode": {
+       "lastCommandId": null,
+       "mode": "promptUnmatched",
+       "source": "startup"
+      },
+      "createdAt": "2026-11-30T16:23:09.293801Z",
+      "createdByClient": {
+       "name": "nexus",
+       "version": "1"
+      },
+      "forkedFrom": null,
+      "kind": "root",
+      "modelId": "fake",
+      "path": "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/session.jsonl",
+      "permissionState": {
+       "axes": {
+        "approval": "onRequest",
+        "filesystem": "sandboxed",
+        "network": "restricted",
+        "reviewer": "human"
+       },
+       "profileId": null,
+       "reviewerAttached": true,
+       "reviewerAuthority": "human"
+      },
+      "providerId": "meta",
+      "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+      "sideFrom": null,
+      "status": "idle",
+      "turnCount": 0,
+      "updatedAt": "2026-11-30T16:23:09.314432Z",
+      "workspaceRoot": "/tmp/muse-fixture/room"
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:1"
+    }
+   }
+  ],
+  [
+   1089,
+   "out",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "view/subscribe",
+    "params": {
+     "after": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:1",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e"
+    }
+   }
+  ],
+  [
+   1090,
+   "in",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "result": {
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:1"
+    }
+   }
+  ],
+  [
+   1092,
+   "mark",
+   "turn1"
+  ],
+  [
+   1092,
+   "out",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "method": "turn/start",
+    "params": {
+     "commandId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "input": [
+      {
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "type": "text"
+      }
+     ],
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e"
+    }
+   }
+  ],
+  [
+   1170,
+   "in",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "result": {
+     "commandId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "disposition": "started",
+     "startedNewTurn": true,
+     "status": "accepted",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    }
+   }
+  ],
+  [
+   1181,
+   "in",
+   {
+    "emittedAtMs": 1796055789660,
+    "jsonrpc": "2.0",
+    "method": "session/statusChanged",
+    "params": {
+     "permissionState": {
+      "axes": {
+       "approval": "onRequest",
+       "filesystem": "sandboxed",
+       "network": "restricted",
+       "reviewer": "human"
+      },
+      "profileId": null,
+      "reviewerAttached": true,
+      "reviewerAuthority": "human"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "status": "running",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:2"
+    }
+   }
+  ],
+  [
+   1183,
+   "in",
+   {
+    "emittedAtMs": 1796055789661,
+    "jsonrpc": "2.0",
+    "method": "turn/started",
+    "params": {
+     "commandId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+       "sequence": 26
+      },
+      "last": {
+       "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+       "sequence": 26
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:2"
+    }
+   }
+  ],
+  [
+   1183,
+   "in",
+   {
+    "emittedAtMs": 1796055789661,
+    "jsonrpc": "2.0",
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "commandId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "itemId": "27ab57d5-65c3-41ac-9deb-742b43a56e15",
+      "kind": "userMessage",
+      "recordedAt": "2026-11-30T16:23:09.65431Z",
+      "revision": 1,
+      "status": "completed",
+      "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+       "sequence": 26
+      },
+      "last": {
+       "id": "01a22d44-7056-71f0-96ce-2d235c164972",
+       "sequence": 26
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:3"
+    }
+   }
+  ],
+  [
+   1251,
+   "in",
+   {
+    "emittedAtMs": 1796055789732,
+    "jsonrpc": "2.0",
+    "method": "session/nameChanged",
+    "params": {
+     "name": "rust-antares",
+     "nameOrigin": "automatic",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-70a1-7123-95ec-a50d9373a8d4",
+       "sequence": 40
+      },
+      "last": {
+       "id": "01a22d44-70a1-7123-95ec-a50d9373a8d4",
+       "sequence": 40
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:4"
+    }
+   }
+  ],
+  [
+   1316,
+   "in",
+   {
+    "emittedAtMs": 1796055789797,
+    "jsonrpc": "2.0",
+    "method": "turn/modelAttemptStarted",
+    "params": {
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-70de-7ee3-a094-72f95bfe6326",
+       "sequence": 50
+      },
+      "last": {
+       "id": "01a22d44-70de-7ee3-a094-72f95bfe6326",
+       "sequence": 50
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:5"
+    }
+   }
+  ],
+  [
+   1357,
+   "in",
+   {
+    "emittedAtMs": 1796055789838,
+    "jsonrpc": "2.0",
+    "method": "session/tokenUsage",
+    "params": {
+     "cumulative": {
+      "outputTokens": 5,
+      "promptTokens": 10,
+      "totalTokens": 15
+     },
+     "durationMs": 30,
+     "finishReason": "tool_calls",
+     "modelId": "fake",
+     "promptTokens": 10,
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7106-7b50-ad55-ef5e13a27160",
+       "sequence": 54
+      },
+      "last": {
+       "id": "01a22d44-7106-7b50-ad55-ef5e13a27160",
+       "sequence": 54
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "totalTokens": 15,
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "cachedTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningTokens": 0
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:6"
+    }
+   }
+  ],
+  [
+   1426,
+   "in",
+   {
+    "emittedAtMs": 1796055789907,
+    "jsonrpc": "2.0",
+    "method": "item/started",
+    "params": {
+     "item": {
+      "args": "{\"command_id\":\"spawn-1\",\"role\":\"worker\",\"task_name\":\"hostname\",\"objective\":\"Run hostname with project_shell and report it.\"}",
+      "callId": "call_2",
+      "itemId": "01a22d44-7122-7413-b8bb-f51685341344",
+      "kind": "toolCall",
+      "recordedAt": "2026-11-30T16:23:09.89773Z",
+      "revision": 1,
+      "status": "inProgress",
+      "tool": "subagent_spawn",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-711d-72e1-b2ad-fcb8ee3693f2",
+       "sequence": 56
+      },
+      "last": {
+       "id": "01a22d44-7149-7183-9ab0-7ee65ff30089",
+       "sequence": 61
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:7"
+    }
+   }
+  ],
+  [
+   1456,
+   "in",
+   {
+    "emittedAtMs": 1796055789937,
+    "jsonrpc": "2.0",
+    "method": "item/started",
+    "params": {
+     "item": {
+      "agentPath": "main/hostname/1",
+      "controlStatus": "accepted",
+      "depth": 1,
+      "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+      "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+      "kind": "subagent",
+      "objective": "Run hostname with project_shell and report it.",
+      "recordedAt": "2026-11-30T16:23:09.928023Z",
+      "revision": 1,
+      "role": "worker",
+      "status": "inProgress",
+      "subagentId": "subagent-1",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "workspacePlacement": "shared"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "last": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:8"
+    }
+   }
+  ],
+  [
+   1588,
+   "in",
+   {
+    "emittedAtMs": 1796055790069,
+    "jsonrpc": "2.0",
+    "method": "item/updated",
+    "params": {
+     "item": {
+      "agentPath": "main/hostname/1",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "controlStatus": "running",
+      "depth": 1,
+      "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+      "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+      "kind": "subagent",
+      "objective": "Run hostname with project_shell and report it.",
+      "recordedAt": "2026-11-30T16:23:10.064192Z",
+      "revision": 2,
+      "role": "worker",
+      "status": "inProgress",
+      "subagentId": "subagent-1",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "workspacePlacement": "shared"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "last": {
+       "id": "01a22d44-71f0-79f1-9caa-e26c7fa7474a",
+       "sequence": 72
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:9"
+    }
+   }
+  ],
+  [
+   1594,
+   "in",
+   {
+    "emittedAtMs": 1796055790075,
+    "jsonrpc": "2.0",
+    "method": "item/updated",
+    "params": {
+     "item": {
+      "agentPath": "main/hostname/1",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "controlStatus": "running",
+      "depth": 1,
+      "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+      "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+      "kind": "subagent",
+      "objective": "Run hostname with project_shell and report it.",
+      "recordedAt": "2026-11-30T16:23:10.069206Z",
+      "revision": 3,
+      "role": "worker",
+      "status": "inProgress",
+      "subagentId": "subagent-1",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "workspacePlacement": "shared"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "last": {
+       "id": "01a22d44-71f5-7480-aee0-e17a1938ee71",
+       "sequence": 73
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:10"
+    }
+   }
+  ],
+  [
+   1750,
+   "in",
+   {
+    "emittedAtMs": 1796055790230,
+    "jsonrpc": "2.0",
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "args": "{\"command_id\":\"spawn-1\",\"role\":\"worker\",\"task_name\":\"hostname\",\"objective\":\"Run hostname with project_shell and report it.\"}",
+      "callId": "call_2",
+      "itemId": "01a22d44-7122-7413-b8bb-f51685341344",
+      "kind": "toolCall",
+      "recordedAt": "2026-11-30T16:23:10.222302Z",
+      "revision": 2,
+      "status": "completed",
+      "tool": "subagent_spawn",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "visibleOutput": "{\"status\":\"accepted\",\"subagent_id\":\"subagent-1\",\"agent_path\":\"main/hostname/1\",\"task_ref\":\"task/01a22d44-7163-70a2-8d88-2d14fef01697#0\",\"advisories\":[{\"code\":\"work_stop_activation_unavailable\",\"message\":\"Work Stop activation unavailable: no authenticated Agent Tree authority for a record-derived runtime until #29453\"}]}"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-711d-72e1-b2ad-fcb8ee3693f2",
+       "sequence": 56
+      },
+      "last": {
+       "id": "01a22d44-728e-70c0-a822-6eff5bef09f7",
+       "sequence": 76
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:11"
+    }
+   }
+  ],
+  [
+   1835,
+   "in",
+   {
+    "emittedAtMs": 1796055790316,
+    "jsonrpc": "2.0",
+    "method": "turn/modelAttemptStarted",
+    "params": {
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-72e6-7202-9344-cea4d6f9b01f",
+       "sequence": 87
+      },
+      "last": {
+       "id": "01a22d44-72e6-7202-9344-cea4d6f9b01f",
+       "sequence": 87
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:12"
+    }
+   }
+  ],
+  [
+   1909,
+   "in",
+   {
+    "emittedAtMs": 1796055790390,
+    "jsonrpc": "2.0",
+    "method": "session/tokenUsage",
+    "params": {
+     "cumulative": {
+      "outputTokens": 10,
+      "promptTokens": 20,
+      "totalTokens": 30
+     },
+     "durationMs": 63,
+     "finishReason": "tool_calls",
+     "modelId": "fake",
+     "promptTokens": 10,
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-732f-7470-8dad-7a2304002cd0",
+       "sequence": 91
+      },
+      "last": {
+       "id": "01a22d44-732f-7470-8dad-7a2304002cd0",
+       "sequence": 91
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "totalTokens": 15,
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "cachedTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningTokens": 0
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:13"
+    }
+   }
+  ],
+  [
+   2010,
+   "in",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "approval/request",
+    "params": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "availableChoices": [
+      {
+       "choiceId": "allow_once",
+       "decision": "approved",
+       "label": "Allow once",
+       "scope": "once"
+      },
+      {
+       "choiceId": "allow_session",
+       "decision": "approvedForSession",
+       "label": "Allow for this session",
+       "rulePreview": "tool `mcp__nexus__project_shell`",
+       "scope": "session"
+      },
+      {
+       "choiceId": "allow_local_mcp_tool",
+       "decision": "approvedPolicyAmendment",
+       "label": "Always allow this MCP tool",
+       "rulePreview": "tool `mcp__nexus__project_shell`",
+       "scope": "localPersistent"
+      },
+      {
+       "acceptsFeedback": true,
+       "choiceId": "abort",
+       "decision": "abort",
+       "label": "Reject",
+       "scope": "once"
+      }
+     ],
+     "currentRequirementId": {
+      "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+      "sourceIndex": 0
+     },
+     "itemId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "judgeEscalated": false,
+     "protectedWrite": false,
+     "rawArgs": "{\"command\":\"hostname\"}",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+       "sequence": 1
+      },
+      "last": {
+       "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+       "sequence": 1
+      },
+      "stream": {
+       "id": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+       "kind": "session"
+      }
+     },
+     "subagentOrigin": {
+      "childRunId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "subagentId": "subagent-1"
+     },
+     "subject": {
+      "kind": "tool",
+      "toolName": "mcp__nexus__project_shell"
+     },
+     "taskId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "toolCallId": "call_3",
+     "toolName": "mcp__nexus__project_shell",
+     "turnId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "viewCursor": "v10:01a22d44-71a8-7e13-b16e-71183e2c20fb:1"
+    }
+   }
+  ],
+  [
+   2012,
+   "in",
+   {
+    "emittedAtMs": 1796055790491,
+    "jsonrpc": "2.0",
+    "method": "approval/requested",
+    "params": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "availableChoices": [
+      {
+       "choiceId": "allow_once",
+       "decision": "approved",
+       "label": "Allow once",
+       "scope": "once"
+      },
+      {
+       "choiceId": "allow_session",
+       "decision": "approvedForSession",
+       "label": "Allow for this session",
+       "rulePreview": "tool `mcp__nexus__project_shell`",
+       "scope": "session"
+      },
+      {
+       "choiceId": "allow_local_mcp_tool",
+       "decision": "approvedPolicyAmendment",
+       "label": "Always allow this MCP tool",
+       "rulePreview": "tool `mcp__nexus__project_shell`",
+       "scope": "localPersistent"
+      },
+      {
+       "acceptsFeedback": true,
+       "choiceId": "abort",
+       "decision": "abort",
+       "label": "Reject",
+       "scope": "once"
+      }
+     ],
+     "currentRequirementId": {
+      "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+      "sourceIndex": 0
+     },
+     "itemId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "judgeEscalated": false,
+     "protectedWrite": false,
+     "rawArgs": "{\"command\":\"hostname\"}",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+       "sequence": 1
+      },
+      "last": {
+       "id": "01a22d44-738c-7572-8c4b-a3c8fbff4caf",
+       "sequence": 1
+      },
+      "stream": {
+       "id": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+       "kind": "session"
+      }
+     },
+     "subagentOrigin": {
+      "childRunId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "subagentId": "subagent-1"
+     },
+     "subject": {
+      "kind": "tool",
+      "toolName": "mcp__nexus__project_shell"
+     },
+     "taskId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "toolCallId": "call_3",
+     "toolName": "mcp__nexus__project_shell",
+     "turnId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "viewCursor": "v10:01a22d44-71a8-7e13-b16e-71183e2c20fb:1"
+    }
+   }
+  ],
+  [
+   2015,
+   "out",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {}
+   }
+  ],
+  [
+   2015,
+   "out",
+   {
+    "id": "decide-01a22d44-73a0-77bd-9e04-e19a0d8d048c",
+    "jsonrpc": "2.0",
+    "method": "approval/decide",
+    "params": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "choiceId": "allow_once",
+     "commandId": "01a22d44-73a0-7c1a-970b-1ed40435f2b2",
+     "requirementId": {
+      "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+      "sourceIndex": 0
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e"
+    }
+   }
+  ],
+  [
+   2038,
+   "in",
+   {
+    "emittedAtMs": 1796055790519,
+    "jsonrpc": "2.0",
+    "method": "item/started",
+    "params": {
+     "item": {
+      "args": "{\"command_id\":\"wait-1\",\"subagent_id\":\"subagent-1\",\"wait_for\":\"result_ready\",\"timeout_ms\":60000}",
+      "callId": "call_4",
+      "itemId": "01a22d44-7378-7ca0-8e15-45883b199c55",
+      "kind": "toolCall",
+      "recordedAt": "2026-11-30T16:23:10.512198Z",
+      "revision": 1,
+      "status": "inProgress",
+      "tool": "subagent_wait",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7371-7f73-ad90-5a39b062bfaf",
+       "sequence": 93
+      },
+      "last": {
+       "id": "01a22d44-73b0-76c3-976d-3cd97091c583",
+       "sequence": 99
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:14"
+    }
+   }
+  ],
+  [
+   2094,
+   "in",
+   {
+    "emittedAtMs": 1796055790574,
+    "jsonrpc": "2.0",
+    "method": "approval/resolved",
+    "params": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "decidedAt": "2026-11-30T16:23:10.568463Z",
+     "decidedByCommandId": "01a22d44-73a0-7c1a-970b-1ed40435f2b2",
+     "decision": "approved",
+     "itemId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "policyResult": "allow",
+     "resolvedBy": "user",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-73e8-74e3-89f1-c8ac27e95c23",
+       "sequence": 3
+      },
+      "last": {
+       "id": "01a22d44-73e8-74e3-89f1-c8ac27e95c23",
+       "sequence": 3
+      },
+      "stream": {
+       "id": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+       "kind": "session"
+      }
+     },
+     "stageEvidence": [],
+     "subagentOrigin": {
+      "childRunId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "subagentId": "subagent-1"
+     },
+     "turnId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+     "viewCursor": "v10:01a22d44-71a8-7e13-b16e-71183e2c20fb:2"
+    }
+   }
+  ],
+  [
+   2152,
+   "in",
+   {
+    "id": "decide-01a22d44-73a0-77bd-9e04-e19a0d8d048c",
+    "jsonrpc": "2.0",
+    "result": {
+     "approvalId": "01a22d44-734c-7a63-b4db-867daf6b33f1",
+     "commandId": "01a22d44-73a0-7c1a-970b-1ed40435f2b2",
+     "status": "accepted",
+     "terminal": true
+    }
+   }
+  ],
+  [
+   5094,
+   "mark",
+   "act-in-turn1 steer"
+  ],
+  [
+   5094,
+   "out",
+   {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "method": "turn/steer",
+    "params": {
+     "commandId": "01a22d44-7fa7-7e45-b891-1ed1af903129",
+     "expectedTurnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "input": [
+      {
+       "text": "STEERED-QUEUE: q1 then q2",
+       "type": "text"
+      }
+     ],
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e"
+    }
+   }
+  ],
+  [
+   5136,
+   "in",
+   {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "result": {
+     "commandId": "01a22d44-7fa7-7e45-b891-1ed1af903129",
+     "status": "accepted",
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+    }
+   }
+  ],
+  [
+   10292,
+   "in",
+   {
+    "emittedAtMs": 1796055798772,
+    "jsonrpc": "2.0",
+    "method": "item/updated",
+    "params": {
+     "item": {
+      "agentPath": "main/hostname/1",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "controlStatus": "running",
+      "depth": 1,
+      "durationMs": 8617,
+      "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+      "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+      "kind": "subagent",
+      "objective": "Run hostname with project_shell and report it.",
+      "recordedAt": "2026-11-30T16:23:18.767392Z",
+      "revision": 4,
+      "role": "worker",
+      "status": "inProgress",
+      "subagentId": "subagent-1",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "usage": {
+       "cacheReadTokens": 0,
+       "cacheWriteTokens": 0,
+       "cachedTokens": 0,
+       "inputTokens": 20,
+       "outputTokens": 10,
+       "reasoningTokens": 0
+      },
+      "workspacePlacement": "shared"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "last": {
+       "id": "01a22d44-93ef-7850-a010-c58dd6da5402",
+       "sequence": 106
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:15"
+    }
+   }
+  ],
+  [
+   10340,
+   "in",
+   {
+    "emittedAtMs": 1796055798820,
+    "jsonrpc": "2.0",
+    "method": "item/updated",
+    "params": {
+     "item": {
+      "agentPath": "main/hostname/1",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "controlStatus": "resultReady",
+      "depth": 1,
+      "durationMs": 8617,
+      "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+      "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+      "kind": "subagent",
+      "objective": "Run hostname with project_shell and report it.",
+      "recordedAt": "2026-11-30T16:23:18.816434Z",
+      "result": {
+       "artifactRefs": [],
+       "evidenceRefs": [
+        "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl"
+       ],
+       "summary": "SUBAGENT-RESULT-5",
+       "text": "SUBAGENT-RESULT-5"
+      },
+      "revision": 5,
+      "role": "worker",
+      "status": "inProgress",
+      "subagentId": "subagent-1",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "usage": {
+       "cacheReadTokens": 0,
+       "cacheWriteTokens": 0,
+       "cachedTokens": 0,
+       "inputTokens": 20,
+       "outputTokens": 10,
+       "reasoningTokens": 0
+      },
+      "workspacePlacement": "shared"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "last": {
+       "id": "01a22d44-9420-7df0-9377-65e94c4b992c",
+       "sequence": 107
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:16"
+    }
+   }
+  ],
+  [
+   10440,
+   "in",
+   {
+    "emittedAtMs": 1796055798921,
+    "jsonrpc": "2.0",
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "fallbackText": "Subagent result · subagent-1 · completed",
+      "itemId": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+      "kind": "subagentResult",
+      "recordedAt": "2026-11-30T16:23:18.916637Z",
+      "resultStatus": "completed",
+      "revision": 1,
+      "status": "completed",
+      "subagentId": "subagent-1",
+      "text": "SUBAGENT-RESULT-5",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+       "sequence": 109
+      },
+      "last": {
+       "id": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+       "sequence": 109
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:17"
+    }
+   }
+  ],
+  [
+   10440,
+   "in",
+   {
+    "emittedAtMs": 1796055798921,
+    "jsonrpc": "2.0",
+    "method": "item/updated",
+    "params": {
+     "item": {
+      "agentPath": "main/hostname/1",
+      "childSessionId": "01a22d44-71a8-7e13-b16e-71183e2c20fb",
+      "controlStatus": "resultReady",
+      "depth": 1,
+      "durationMs": 8617,
+      "fallbackText": "Subagent: Run hostname with project_shell and report it.",
+      "itemId": "01a22d44-7163-70a2-8d88-2d14fef01697",
+      "kind": "subagent",
+      "objective": "Run hostname with project_shell and report it.",
+      "recordedAt": "2026-11-30T16:23:18.916637Z",
+      "result": {
+       "artifactRefs": [],
+       "drained": true,
+       "evidenceRefs": [
+        "/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl"
+       ],
+       "summary": "SUBAGENT-RESULT-5",
+       "text": "SUBAGENT-RESULT-5"
+      },
+      "revision": 6,
+      "role": "worker",
+      "status": "inProgress",
+      "subagentId": "subagent-1",
+      "terminalRowAfterItemId": "01a22d44-7378-7ca0-8e15-45883b199c55",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "usage": {
+       "cacheReadTokens": 0,
+       "cacheWriteTokens": 0,
+       "cachedTokens": 0,
+       "inputTokens": 20,
+       "outputTokens": 10,
+       "reasoningTokens": 0
+      },
+      "workspacePlacement": "shared"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7168-7152-9e2b-f03a50d74e3f",
+       "sequence": 63
+      },
+      "last": {
+       "id": "01a22d44-9484-7800-8c0e-a81bf9f146e1",
+       "sequence": 109
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:18"
+    }
+   }
+  ],
+  [
+   10455,
+   "in",
+   {
+    "emittedAtMs": 1796055798935,
+    "jsonrpc": "2.0",
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "args": "{\"command_id\":\"wait-1\",\"subagent_id\":\"subagent-1\",\"wait_for\":\"result_ready\",\"timeout_ms\":60000}",
+      "callId": "call_4",
+      "itemId": "01a22d44-7378-7ca0-8e15-45883b199c55",
+      "kind": "toolCall",
+      "recordedAt": "2026-11-30T16:23:18.931767Z",
+      "revision": 2,
+      "status": "completed",
+      "tool": "subagent_wait",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+      "visibleOutput": "{\"status\":\"ready\",\"subagent_id\":\"subagent-1\",\"task_ref\":\"task/01a22d44-7163-70a2-8d88-2d14fef01697#5\",\"summary\":\"SUBAGENT-RESULT-5\",\"workspace\":{\"placement\":\"shared\",\"setup\":\"active\",\"parent_changes\":\"not_recorded\"},\"evidence_refs\":[\"/tmp/muse-fixture/.local/share/muse/sessions/2026/11/30/01a22d44-6ea2-7b62-b372-fe4330c6262e/subagent/01a22d44-71a8-7e13-b16e-71183e2c20fb/session.jsonl\"]}"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-7371-7f73-ad90-5a39b062bfaf",
+       "sequence": 93
+      },
+      "last": {
+       "id": "01a22d44-9493-75b3-924d-a28dd5c7c387",
+       "sequence": 112
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:19"
+    }
+   }
+  ],
+  [
+   10475,
+   "in",
+   {
+    "emittedAtMs": 1796055798956,
+    "jsonrpc": "2.0",
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "commandId": "01a22d44-7fa7-7e45-b891-1ed1af903129",
+      "itemId": "84205d46-8f73-5e43-b10c-7bf97af44e97",
+      "kind": "userMessage",
+      "recordedAt": "2026-11-30T16:23:18.949415Z",
+      "revision": 1,
+      "status": "completed",
+      "steered": true,
+      "text": "STEERED-QUEUE: q1 then q2",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-94a5-7962-aebc-585e572ab450",
+       "sequence": 115
+      },
+      "last": {
+       "id": "01a22d44-94a5-7962-aebc-585e572ab450",
+       "sequence": 115
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:20"
+    }
+   }
+  ],
+  [
+   10522,
+   "in",
+   {
+    "emittedAtMs": 1796055799002,
+    "jsonrpc": "2.0",
+    "method": "turn/modelAttemptStarted",
+    "params": {
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-94d4-7162-af67-bde92ee54187",
+       "sequence": 123
+      },
+      "last": {
+       "id": "01a22d44-94d4-7162-af67-bde92ee54187",
+       "sequence": 123
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:21"
+    }
+   }
+  ],
+  [
+   10532,
+   "in",
+   {
+    "emittedAtMs": 1796055799012,
+    "jsonrpc": "2.0",
+    "method": "item/started",
+    "params": {
+     "item": {
+      "itemId": "7e9df48e-5643-49f6-ba54-a151942f3e7b",
+      "kind": "agentMessage",
+      "messagePhase": "finalAnswer",
+      "revision": 1,
+      "status": "inProgress",
+      "text": "",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:21.1"
+    }
+   }
+  ],
+  [
+   10534,
+   "in",
+   {
+    "emittedAtMs": 1796055799012,
+    "jsonrpc": "2.0",
+    "method": "item/delta",
+    "params": {
+     "delta": "parent-reply-6",
+     "field": "text",
+     "itemId": "7e9df48e-5643-49f6-ba54-a151942f3e7b",
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:21.2"
+    }
+   }
+  ],
+  [
+   10539,
+   "in",
+   {
+    "emittedAtMs": 1796055799019,
+    "jsonrpc": "2.0",
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "itemId": "7e9df48e-5643-49f6-ba54-a151942f3e7b",
+      "kind": "agentMessage",
+      "messagePhase": "finalAnswer",
+      "recordedAt": "2026-11-30T16:23:19.013031Z",
+      "revision": 2,
+      "status": "completed",
+      "text": "parent-reply-6",
+      "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-94e5-7092-aede-ecbc61f120e3",
+       "sequence": 125
+      },
+      "last": {
+       "id": "01a22d44-94e5-7092-aede-ecbc61f120e3",
+       "sequence": 125
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:22"
+    }
+   }
+  ],
+  [
+   10556,
+   "in",
+   {
+    "emittedAtMs": 1796055799036,
+    "jsonrpc": "2.0",
+    "method": "session/tokenUsage",
+    "params": {
+     "cumulative": {
+      "outputTokens": 15,
+      "promptTokens": 30,
+      "totalTokens": 45
+     },
+     "durationMs": 31,
+     "modelId": "fake",
+     "promptTokens": 10,
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-94f8-76d2-823f-8510cd2021d1",
+       "sequence": 128
+      },
+      "last": {
+       "id": "01a22d44-94f8-76d2-823f-8510cd2021d1",
+       "sequence": 128
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "totalTokens": 15,
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "cachedTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningTokens": 0
+     },
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:23"
+    }
+   }
+  ],
+  [
+   10578,
+   "in",
+   {
+    "emittedAtMs": 1796055799056,
+    "jsonrpc": "2.0",
+    "method": "session/statusChanged",
+    "params": {
+     "permissionState": {
+      "axes": {
+       "approval": "onRequest",
+       "filesystem": "sandboxed",
+       "network": "restricted",
+       "reviewer": "human"
+      },
+      "profileId": null,
+      "reviewerAttached": true,
+      "reviewerAuthority": "human"
+     },
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "status": "idle",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:24"
+    }
+   }
+  ],
+  [
+   10579,
+   "in",
+   {
+    "emittedAtMs": 1796055799059,
+    "jsonrpc": "2.0",
+    "method": "turn/completed",
+    "params": {
+     "durationMs": 9396,
+     "sessionId": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+     "sourceRange": {
+      "first": {
+       "id": "01a22d44-9508-7e51-845c-3b0ca732e6c1",
+       "sequence": 131
+      },
+      "last": {
+       "id": "01a22d44-9508-7e51-845c-3b0ca732e6c1",
+       "sequence": 131
+      },
+      "stream": {
+       "id": "01a22d44-6ea2-7b62-b372-fe4330c6262e",
+       "kind": "session"
+      }
+     },
+     "terminal": "completed",
+     "timeToFirstTokenMs": 9360,
+     "turnId": "01a22d44-7005-7cf7-9b01-01f9f4bbffdf",
+     "viewCursor": "v10:01a22d44-6ea2-7b62-b372-fe4330c6262e:24"
+    }
+   }
+  ],
+  [
+   10579,
+   "mark",
+   "turn1-ended"
+  ],
+  [
+   25582,
+   "mark",
+   "end"
+  ]
+ ]
+}
