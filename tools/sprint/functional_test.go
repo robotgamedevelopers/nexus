@@ -187,6 +187,7 @@ func (s *scratch) setUp() {
 	}
 	s.sh("psql", admin, "-v", "ON_ERROR_STOP=1", "-q", "-f", schema)
 	s.sh("psql", admin, "-v", "ON_ERROR_STOP=1", "-q", "-c", `GRANT USAGE ON SCHEMA config TO nova_sprint; GRANT SELECT ON ALL TABLES IN SCHEMA config TO nova_sprint;
+		INSERT INTO config.machines (name, "user", roles, cores, os, arch) VALUES ('scratch', 'scratch', 'bench', 1, 'linux', 'amd64');
 		INSERT INTO config.friends (name, harness, model, width, tiers, enabled) VALUES ('stella', 'claude', 'm-stella', 1, 'flash,frontier,heavy,pro', true)`)
 
 	// The helper runs nova-sprint as the server's sprint service would: here with no secrets prefix, the scratch
@@ -238,7 +239,7 @@ func (s *scratch) coordinator() {
 // run is `nova-sprint run`, the chooser that deals, over the scratch store.
 func (s *scratch) run() {
 	cmd := exec.Command(s.tools["nova-sprint"], "run", "--listen", fmt.Sprintf("127.0.0.1:%d", freePort(s.t)))
-	cmd.Env, cmd.Dir = s.env, s.dir
+	cmd.Env, cmd.Dir = append(append([]string{}, s.env...), "NOVA_SPRINT_MACHINE=scratch"), s.dir
 	log, err := os.Create(filepath.Join(s.dir, "run.log"))
 	if err != nil {
 		s.t.Fatal(err)
