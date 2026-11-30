@@ -338,6 +338,44 @@ void desk() {
     CHECK(d.stateOf(12) == sync::SecretState::Dropped && d.holding().empty() && !d.retryAt());
     CHECK(d.stateOf(13) == sync::SecretState::Refused);
     CHECK(!d.stateOf(99));
+    // A login retired (the account now requires verified sign-in): an open request is refused, cancelled; a held value
+    // is discarded, not written; each is said in its session and the log, its asker answered unless told "timeout"
+    // already, and no value is in any of it.
+    {
+        sync::SecretDesk r;
+        Keeper kr;
+        const std::uint64_t t = 100 + sync::kSecretDeadlineMs;
+        r.ask(3, asker(2, 3), "a3", kToken, "", true, 100);
+        r.expire(t);
+        CHECK(r.stateOf(3) == sync::SecretState::Expired);
+        r.ask(1, asker(1, 1), "a1", kToken, "", true, t);
+        r.ask(2, asker(1, 2), "a2", kToken, "", true, t);
+        r.ask(4, asker(2, 4), "a4", kToken, "", true, t);
+        kr.fail = true;
+        r.answer(2, sync::SecretValue(kValue), kr, t);
+        r.answer(3, sync::SecretValue(kOther), kr, t + 1);
+        kr.fail = false;
+        CHECK(r.stateOf(2) == sync::SecretState::Holding && r.stateOf(3) == sync::SecretState::Holding);
+        auto said = [&](const sync::SecretEffects& x, std::uint64_t id, const char* event) {
+            bool clean = true;
+            for (const auto& n : x.notes) clean = clean && !leaks(n.text);
+            for (const auto& l : x.log) clean = clean && !leaks(l.line());
+            return clean && x.notes.size() == 1 && x.notes[0].id == id && x.notes[0].what == "refused" &&
+                holds(x.notes[0].text, "requires verified sign-in") && x.log.size() == 1 && x.log[0].id == id &&
+                x.log[0].event == event && holds(x.log[0].detail, "requires verified sign-in");
+        };
+        e = r.retireLogin("a1", kToken);
+        CHECK(said(e, 1, "cancelled") && e.replies.size() == 1 && e.replies[0].reason == sync::reason::kCancelled);
+        CHECK(r.stateOf(1) == sync::SecretState::Refused && e.changed);
+        e = r.retireLogin("a2", kToken);
+        CHECK(said(e, 2, "discarded") && e.replies.size() == 1 && e.replies[0].id == 2 && !e.replies[0].stored);
+        CHECK(!e.notes.empty() && holds(e.notes[0].text, "arrived was not stored"));
+        CHECK(r.stateOf(2) == sync::SecretState::Refused && r.holding().size() == 1);
+        e = r.retireLogin("a3", kToken);
+        CHECK(said(e, 3, "discarded") && e.replies.empty());
+        CHECK(r.stateOf(3) == sync::SecretState::Refused && r.holding().empty() && !r.retryAt());
+        CHECK(kr.writes == 0 && kr.files.empty() && r.isOpen(4));
+    }
     // It remembers the most recent ended requests only.
     for (std::uint64_t id = 100; id < 100 + sync::SecretDesk::kKeptEnded + 10; ++id) {
         d.ask(id, asker(0, 0), "a1", kToken, "", false, 5000);

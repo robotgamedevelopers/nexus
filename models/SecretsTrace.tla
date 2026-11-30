@@ -24,7 +24,7 @@
 EXTENDS Integers, Sequences, TLC, SecretsTraceData
 
 VARIABLES next, req, conn, view, dialog, done, up, file, stores, replies, transcript, log, restarts, disk, failures,
-          held, taken, lost, l
+          held, taken, lost, retired, l
 
 S == INSTANCE Secrets WITH Clients <- TraceClients, OldClients <- TraceOldClients, Accounts <- TraceAccounts,
                            Askers <- TraceAskers, Values <- TraceValues, MaxRequests <- TraceMaxRequests,
@@ -53,6 +53,7 @@ Matches(k) ==
     /\ held = r.held
     /\ taken = r.taken
     /\ lost = r.lost
+    /\ retired = r.retired
 
 TraceMatches == Matches(l)
 
@@ -70,10 +71,11 @@ Step(r) ==
       [] r.op = "retry"      -> S!Retry(r.id) \/ S!RetryFails(r.id)
       [] r.op = "diskfail"   -> S!DiskFails
       [] r.op = "diskheal"   -> S!DiskHeals
+      [] r.op = "retire"     -> S!Retire(r.acct)
       [] OTHER               -> FALSE
 
 traceVars == <<next, req, conn, view, dialog, done, up, file, stores, replies, transcript, log, restarts, disk,
-              failures, held, taken, lost, l>>
+              failures, held, taken, lost, retired, l>>
 
 TraceInit == l = 1 /\ S!Init
 
@@ -131,5 +133,6 @@ StoredOnlyDurable == S!StoredOnlyDurable
 HeldOnlyWhileHolding == S!HeldOnlyWhileHolding
 NoMalformedStored == S!NoMalformedStored
 HeldOnlyStored == S!HeldOnlyStored
+RetiredIsSaid == S!RetiredIsSaid
 
 =============================================================================

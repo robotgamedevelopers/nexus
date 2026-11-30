@@ -159,8 +159,8 @@ struct SecretNote {
 };
 
 // A line of server.log: the request id, the account, what happened (one word: "asked", "stored", "holding", "late",
-// "lost", "dropped", or a refusal's reason) and, for some, more words (the filesystem's error for "holding"). Never a
-// value.
+// "lost", "dropped", "discarded", or a refusal's reason) and, for some, more words (the filesystem's error for
+// "holding"). Never a value.
 struct SecretLog {
     std::uint64_t id = 0;
     std::string account;
@@ -253,7 +253,10 @@ public:
     // The server is ending: every open request is dropped, unanswered (its asker ends with the server), and every held
     // value is lost, logged "lost" (the one way a value that arrived is not stored). Expired requests are forgotten.
     SecretEffects drop();
-    // A registry change retired this account's paste-based login, including late answers and held retries.
+    // A registry change retired this account's paste-based login (it now requires verified sign-in): each open request
+    // for `what` is refused, cancelled, and each held value is discarded, not written, its asker answered refused
+    // unless told already; every one is said in its session (the account's sessions for a captured login) and in the
+    // log ("cancelled", "discarded"), never dropped unsaid (models/Secrets.tla Retire). An expired one is forgotten.
     SecretEffects retireLogin(const std::string& account, const std::string& what);
     // When expire() next has something to do.
     std::optional<std::uint64_t> deadline() const;

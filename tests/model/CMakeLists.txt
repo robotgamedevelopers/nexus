@@ -804,6 +804,7 @@ tlc_test(tlc_secrets_witness_stored_before_durable WSecStoredBeforeDurable WSecS
 tlc_test(tlc_secrets_witness_malformed_stored WSecMalformedStored WSecMalformedStored.cfg invariant
          PROPERTY NoMalformedStored)
 tlc_test(tlc_secrets_witness_held_never_retried WSecHeldNeverRetried WSecHeldNeverRetried.cfg liveness)
+tlc_test(tlc_secrets_witness_retire_silent WSecRetireSilent WSecRetireSilent.cfg action PROPERTY RetiredIsSaid)
 
 # The Tailscale shim's node lifecycle (src/tailscale/lifecycle, models/Tailscale.tla): the spec on its small instance,
 # every property (its environment comes to rest once every node is closed, hence NODEADLOCK); each reversed witness
