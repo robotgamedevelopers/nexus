@@ -27,14 +27,17 @@
 // reply streaming after tool lines, idle, then down; with a state dir it writes each state there for `nexus --state`),
 // held (a prompt sent while the drivers are held for a batch is written only once they are released), secret_ask (a
 // driver's ask for a secret, refused with no window to take it, then pasted, stored and answered), secret_sign_in
-// (an account with no login asked for by nexus itself, and the waiting prompt answered once it is pasted), and
+// (an account with no login asked for by nexus itself, and the waiting prompt answered once it is pasted), build_held
+// (a driver holds the build its server was started from for as long as it lives, after the server has let go), and
 // secret_leak_witness (the reversed witness of the leak scan: the value set in this process's environment must be found).
 
 #if defined(__APPLE__)
 #include <libproc.h>
 #endif
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -188,7 +191,8 @@ struct Server {
 
     // `recoveries`: how many recoveries of a broken session the drivers run in a window (0, off, unless a case
     // tests them: turn_error_recovers).
-    explicit Server(const std::string& dir, bool secrets = false, bool registry = true, int recoveries = 0) {
+    explicit Server(const std::string& dir, bool secrets = false, bool registry = true, int recoveries = 0,
+                    int buildHold = -1) {
         std::string why;
         if (!store.open(*fs, dir + "/store", &why)) {
             std::fprintf(stderr, "drivers_functional: %s\n", why.c_str());
@@ -200,6 +204,7 @@ struct Server {
         options.logged = [this](const std::string& line) { logged.push_back(line); };
         options.maxRecoveries = recoveries;
         options.recoveryBackoff = {50, 100, 200};
+        options.buildHold = buildHold;
         drivers = std::make_unique<Drivers>(store, std::move(options));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
         drivers->attach(*hub);
@@ -2405,7 +2410,38 @@ int main(int argc, char** argv) {
     const int before = children();
     CHECK(before == 0);
     {
-        if (name == "restart") {
+        if (name == "build_held") {
+            // The server's hold on its build (builds::BuildHold: the folder's lock, shared) is handed to each driver
+            // it starts, so a driver keeps its build from being pruned for as long as it lives, after the server has
+            // let go of it, as across a swap to another build. Prune takes the folder's lock exclusive.
+            const std::string folder = dir + "/build";
+            std::filesystem::create_directories(folder);
+            const auto takeable = [&] {
+                const int f = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                const bool ok = f >= 0 && ::flock(f, LOCK_EX | LOCK_NB) == 0;
+                if (f >= 0) ::close(f);
+                return ok;
+            };
+            const int held = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            CHECK(held >= 0 && ::flock(held, LOCK_SH | LOCK_NB) == 0);
+            Server s(dir, false, true, 0, held);
+            setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+            s.send("hi");
+            CHECK(s.serveUntil([&] { return idle(s) && s.drivers->pid(kAda) > 0; }, 10));
+            const pid_t driver = s.drivers->pid(kAda);
+            ::close(held);              // the server lets go of the build
+            CHECK(!takeable());         // its driver still holds it
+            std::string why;
+            CHECK(s.hub->apply(s.action(sync::ActionKind::Close, ""), &why));
+            CHECK(s.serveUntil([&] { return s.drivers->pid(kAda) < 0; }, 10));
+            CHECK(::kill(driver, 0) != 0 && errno == ESRCH);
+            CHECK(takeable());          // the driver gone, nothing holds it
+            s.end();
+            if (failures != 0) {
+                dump(s);
+            }
+        } else if (name == "restart") {
+
             // The server dies mid-turn (its drivers killed, nothing ended in order) and starts again on the store.
             {
                 Server s(dir);

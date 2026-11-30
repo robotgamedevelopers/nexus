@@ -129,6 +129,9 @@ A running server finds its build from its own resolved path (`builds/<hash>/Nexu
 `builds/<hash>/bin/nexus`, or in a build from before the one program `builds/<hash>/bin/nexus-server`), holds that folder's
 lock shared for its life, and answers `status` with it: `nexus-server status` prints `SERVING` and `build <hash>` (or
 `build none`, a program outside the placed builds, such as a build tree).
+Each driver the server starts inherits that hold as descriptor 3, so a build stays held while any driver started from
+it lives, also after the server has swapped to another build and adopted the driver: prune and remove keep it until
+the last such driver ends.
 
 ## The manifest and the hash
 
