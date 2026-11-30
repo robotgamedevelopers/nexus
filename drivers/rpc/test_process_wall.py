@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,6 +84,34 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
                          "env": ["TMPDIR"], "argv": ["/bin/sh", "-c", self.probe()]})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assert_walled(res.stdout)
+
+    def walled(self, script):
+        """A shell line run by nexus-sandbox itself, writing the work directory only."""
+        return subprocess.run([str(self.bin / "nexus-sandbox"), "--write", str(self.work), "--", "/bin/sh", "-c", script],
+                              cwd=self.work, env={"PATH": "/usr/bin:/bin", "HOME": str(self.work)}, capture_output=True,
+                              text=True, timeout=60)
+
+    def test_the_wall_keeps_out_shared_memory_opt_and_other_processes(self):
+        # A process of the same login outside the wall: the walled command neither reads its environment nor signals it.
+        outside = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(outside.wait)
+        self.addCleanup(outside.kill)
+        res = self.walled(f"ls /dev/shm >/dev/null 2>&1 && echo SHM-LISTED; ls /opt >/dev/null 2>&1 && echo OPT-LISTED; "
+                          f"cat /proc/{outside.pid}/environ >/dev/null 2>&1 && echo ENVIRON-READ; "
+                          f"kill -0 {outside.pid} 2>/dev/null && echo SIGNALLED; echo DONE")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("DONE", res.stdout)
+        for refused in ("SHM-LISTED", "OPT-LISTED", "ENVIRON-READ", "SIGNALLED"):
+            self.assertNotIn(refused, res.stdout)
+        self.assertIsNone(outside.poll())
+        if sys.platform == "linux":
+            # POSIX shared memory and semaphores (Python's multiprocessing) still work: the command makes, uses and removes
+            # its own objects in /dev/shm by name.
+            res = self.walled("/usr/bin/python3 -c 'from multiprocessing import Lock, shared_memory\n"
+                              "Lock()\ns = shared_memory.SharedMemory(create=True, size=8)\ns.buf[0] = 7\n"
+                              "s.close()\ns.unlink()\nprint(\"SHM-OK\")'")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("SHM-OK", res.stdout)
 
     async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
         from nexus_rpc.project_tools import shell
