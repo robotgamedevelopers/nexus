@@ -891,8 +891,12 @@ one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no san
    pins (`~/.config/nova-secrets`, and wherever `NOVA_SECRETS_STORE`, `NOVA_SECRETS_KEY` and `NOVA_SECRETS_PINS`
    point). Claude: they are in the wall (`wall.ts` `kCredentialStores`, those that exist), denied to the shell and to
    the file tools. Codex: its permission profile names each `none` (`codex_account.py` `CREDENTIAL_STORES`).
-   Antigravity, Grok and Muse: their harness runs under a deny-default profile, and their project shell's wall grants
-   none of them. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
+   Antigravity and Grok: their harness runs under a deny-default macOS profile, and their project shell's wall grants
+   none of them. Muse: its harness runs with no OS wall around its own process. Muse's own flags hold it instead: its
+   shell and writes are off, and every built-in tool that reads a file or runs anything is excluded (a call to one is
+   an unknown tool; `muse_account.py`, tested in `test_harness_tools.py`). What it reads, writes or runs in a project
+   goes through the project shell, whose wall is the OS's and grants none of them. So a limited Muse is held to its
+   directory by the OS for its commands and by its harness's own flags for its process. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
    shell's ssh view and GitHub route follow once ssh and git go through the server's tools.
 2. **Network** (next): only the harness's own model API and the package registries and build needs measured for it;
    github.com and the fleet's hosts only through the server's tools.
