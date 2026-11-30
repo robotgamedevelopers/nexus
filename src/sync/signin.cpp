@@ -739,6 +739,16 @@ std::optional<std::uint64_t> SignInDesk::deadline() const {
     return out;
 }
 
+bool SignInDesk::running() const {
+    for (const auto& [account, f] : flows_) {
+        (void)account;
+        if (signInRunning(f.state)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::uint64_t SignInDesk::dueAt(const Flow& f) {
     // A flow whose callback went to its listener is exchanging the code for the login: it gets a short grace past its
     // deadline before its process is told to end, so that a login a moment from being printed is not cut off.

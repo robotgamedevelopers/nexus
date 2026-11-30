@@ -765,10 +765,13 @@ SwapPoint Server::swapPoint() const {
     std::string why;
     if (!drivers_->swappable(&why)) p.drivers = why;
     p.secretOpen = hub_->secretDeadline().has_value();
-    p.signInRunning = hub_->signInDeadline().has_value();
+    p.secretHeld = hub_->secretRetryAt().has_value();
+    p.signInRunning = hub_->signInProcessRuns();
     p.usageRunning = pendingUsage_.valid();
     p.stopsQueued = !controlStops_.empty();
     p.lockHeld = store_.lockDescriptor() >= 0;
+    p.pushRunning = config_ && config_->pushRunning();
+    p.stopping = stopping_ || gStop;
     return p;
 }
 

@@ -244,6 +244,8 @@ public:
     std::vector<SignInOffer> offersFor(const std::string& opener) const;
     // When expire() next has something to do.
     std::optional<std::uint64_t> deadline() const;
+    // Some flow's process runs (signInRunning), a flow being cancelled included, which deadline() leaves out.
+    bool running() const;
 
     static constexpr std::size_t kKeptEnded = 256;
 

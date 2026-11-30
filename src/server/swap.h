@@ -40,12 +40,16 @@ bool swapTarget(const std::string& serverDir, const std::string& runningBuild, c
 struct SwapPoint {
     std::string drivers;        // Drivers::swappable's why: empty at a swap point for the drivers
     bool secretOpen = false;    // a secret request is open (its asker waits on the dialog)
-    bool signInRunning = false; // a sign-in's process runs
+    bool secretHeld = false;    // a pasted value is held, its file not written yet (one chance: never dropped)
+    bool signInRunning = false; // a sign-in's process runs, one being cancelled included
     bool usageRunning = false;  // a usage refresh's command runs on a thread of this process
     bool stopsQueued = false;   // a `stop-turn` taken and not yet applied
     bool lockHeld = true;       // the store's lock is held on a descriptor that can be handed on
+    bool pushRunning = false;   // a config push's child runs (the record does not carry it)
+    bool stopping = false;      // a stop was taken (`stop`, a handover's stop, a signal): the server ends
 };
-// Why this is not a swap point (empty when it is).
+// Why this is not a swap point (empty when it is). Nothing the server holds that the exec would drop is ever
+// dropped by it, and a stop is never overridden by it (models/SwapPoint.tla ExecDropsNothing, StopWins).
 std::string swapPointRefusal(const SwapPoint& point);
 
 enum class SwapVerdict {

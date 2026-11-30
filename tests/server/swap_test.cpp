@@ -94,6 +94,17 @@ void testDecisions() {
     p = at;
     p.lockHeld = false;
     CHECK(contains(swapPointRefusal(p), "lock"));
+    // What the exec would drop or override (models/SwapPoint.tla): a pasted value held for its file, a config push
+    // running, and a stop taken in the same round.
+    p = at;
+    p.secretHeld = true;
+    CHECK(contains(swapPointRefusal(p), "held"));
+    p = at;
+    p.pushRunning = true;
+    CHECK(contains(swapPointRefusal(p), "push"));
+    p = at;
+    p.stopping = true;
+    CHECK(contains(swapPointRefusal(p), "stopping"));
 
     // swapVerdict(asked, late, atPoint): every combination; a swap point wins over a deadline passed.
     for (const bool late : {false, true})

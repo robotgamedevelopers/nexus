@@ -549,6 +549,8 @@ public:
     // Every running flow past its deadline expires; when that is next due.
     void expireSignIns();
     std::optional<std::uint64_t> signInDeadline() const { return signIns_.deadline(); }
+    // A flow's process runs (one being cancelled included).
+    bool signInProcessRuns() const { return signIns_.running(); }
     // The server is ending: every flow is dropped and its process ended.
     void dropSignIns();
     // The state for the link of the window whose claim token is `opener`: state() with the URL of each flow that
