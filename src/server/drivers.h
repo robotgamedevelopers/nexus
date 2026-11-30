@@ -105,6 +105,10 @@ public:
                                                    // gives it through its held server directory, so a directory moved
                                                    // aside keeps its file); `table` by name when empty
         Host* host = nullptr;           // null: PosixHost
+        // Recovery of a broken session (Supervisor's Config, kMaxRecoveries): 0 recoveries turns it off.
+        int maxRecoveries = kMaxRecoveries;
+        Millis recoveryWindow = kRecoveryWindow;
+        std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
         std::function<bool(std::string* text, std::string* problem)> readTable{};
         bool quiet = false;
         std::string verifiedHelper{};

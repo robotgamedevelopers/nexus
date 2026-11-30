@@ -37,7 +37,7 @@
 #               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
 #   SUPWALK     optional, in place of WALK: tests/server's supervisor_walk; it is run first and writes
 #               SupervisorTraceData.tla into WORK, with SEED and STEPS, FAULTY one of turn, resume, queue,
-#               limit, setting, account, activity, dir, remove or unknown (both with CHURN), and CHURN ON for the
+#               limit, setting, account, activity, dir, interrupt, recover, remove or unknown (both with CHURN), and CHURN ON for the
 #               AI taken out of ais.json and put back (supervisor_walk --ais-churn)
 #   DRIVERWALK  optional, in place of WALK: the Claude driver's walk (drivers/claude/dist/test/walk.js), run under
 #               NODE; it is run first and writes ClaudeDriverTraceData.tla into WORK, with SEED and STEPS, and FAULTY
@@ -394,11 +394,11 @@ elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     if(FAULTY STREQUAL "turn" OR FAULTY STREQUAL "resume" OR FAULTY STREQUAL "queue" OR FAULTY STREQUAL "setting" OR
             FAULTY STREQUAL "account" OR FAULTY STREQUAL "activity" OR FAULTY STREQUAL "dir" OR
             FAULTY STREQUAL "limit" OR FAULTY STREQUAL "remove" OR FAULTY STREQUAL "unknown" OR
-            FAULTY STREQUAL "interrupt")
+            FAULTY STREQUAL "interrupt" OR FAULTY STREQUAL "recover")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not turn, resume, queue, setting, account, activity, dir, "
-            "limit, remove, unknown or interrupt")
+            "limit, remove, unknown, interrupt or recover")
     endif()
     if(CHURN)
         list(APPEND walk_args "--ais-churn")

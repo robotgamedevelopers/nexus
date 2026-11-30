@@ -50,6 +50,9 @@ Config config() {
     c.maxWaitingBytes = 64;
     c.maxEntryBytes = 10;
     c.limited = false;      // the tests of the limit set it; a Config is limited by default (testLimit)
+    c.maxRecoveries = 0;    // the recover group turns recovery on (testRecover); the others test their own rule
+    c.recoveryWindow = 1000;
+    c.recoveryBackoff = {10, 30, 120};
     return c;
 }
 
@@ -1941,6 +1944,169 @@ void testInterrupted() {
     CHECK((resumed.state().waiting == std::vector<std::string>{resume, "second"}));
 }
 
+// ---- recover: a session that breaks while the server runs recovers by itself, and shows red only after repeats ----
+
+// A supervisor with recovery on, whose driver said hello, reported harness session "h-1", and holds turn 1 open.
+Supervisor recovering(const std::string& prompt = "build it") {
+    Config c = config();
+    c.maxRecoveries = 2;
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt(prompt, kStart);
+    s.message(Hello{1, "h"}, kStart + 1);
+    s.message(Session{"h-1"}, kStart + 1);
+    CHECK(s.phase() == Phase::Working && s.state().session == "h-1");
+    return s;
+}
+
+// The turn open ends in an error of its harness's, as Stella's did (2026-11-30): the error, then the done.
+Output harnessFails(Supervisor& s, Millis now) {
+    const std::uint64_t open = s.state().openTurn;
+    s.message(Error{"The harness failed to start or returned an invalid or late RPC response.", "", open,
+        ErrorCode::Harness}, now);
+    return s.message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now);
+}
+
+bool argvHas(const Command& c, const std::string& a, const std::string& b) {
+    for (std::size_t i = 0; i + 1 < c.argv.size(); ++i) {
+        if (c.argv[i] == a && c.argv[i + 1] == b) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void testRecover() {
+    const std::string resume = kInterruptedPrompt;
+
+    // Stella's case: the turn's harness fails. Busy, not red: a recovery is owed, at the first backoff.
+    Supervisor s = recovering();
+    Output o = harnessFails(s, kStart + 2);
+    CHECK(s.phase() == Phase::Idle && s.turnErrored() && s.owed() && s.owedWork());
+    CHECK(s.activity() == sync::Activity::Busy);
+    CHECK(s.recoveryDue() == kStart + 12 && s.deadline() == kStart + 12 && !s.phaseDeadline());
+    // A millisecond before: nothing.
+    o = s.tick(kStart + 11);
+    CHECK(o.effects.empty() && o.commands.empty() && !o.durable && s.owed());
+    // At it: the AI is told to go on, as the person's prompt, and the idle driver is ended (quietly, never a failed
+    // start) so a fresh one resumes the harness session.
+    o = s.tick(kStart + 12);
+    CHECK(whats(o) == std::vector<What>{What::Prompt} && o.effects[0].text == resume && o.durable);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && s.phase() == Phase::Ending && s.retiring());
+    CHECK(!s.owed() && s.recoveries() == 1 && s.state().waiting == std::vector<std::string>{resume});
+    CHECK(s.activity() == sync::Activity::Busy);
+    o = s.exited("exited with status 0", kStart + 13);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && argvHas(o.commands[0], "--resume", "h-1"));
+    CHECK(s.failedStarts() == 0);
+    o = s.message(Hello{1, "h"}, kStart + 14);
+    CHECK(sends(o, 2, resume) && s.phase() == Phase::Working && !s.turnErrored());
+    CHECK(s.activity() == sync::Activity::Busy);
+    // It answers: the AI is idle, and once the window passes with the AI well, the count is forgotten.
+    o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 15);
+    CHECK(s.activity() == sync::Activity::Idle && s.recoveries() == 1);
+    CHECK(s.forgetDue() == kStart + 12 + 1000 && s.deadline() == kStart + 1012);
+    o = s.tick(kStart + 1011);
+    CHECK(s.recoveries() == 1);
+    o = s.tick(kStart + 1012);
+    CHECK(s.recoveries() == 0 && !s.deadline() && o.effects.empty() && o.commands.empty());
+
+    // A harness that keeps failing: each failure is owed a recovery, at a longer backoff, until the window's
+    // recoveries are spent; the next failure shows red, and stays red until the person's next prompt.
+    Supervisor r = recovering();
+    harnessFails(r, kStart + 2);
+    CHECK(r.recoveryDue() == kStart + 12);
+    r.tick(kStart + 12);
+    r.exited("exited with status 0", kStart + 13);
+    r.message(Hello{1, "h"}, kStart + 14);
+    harnessFails(r, kStart + 15);
+    CHECK(r.owed() && r.recoveryDue() == kStart + 45 && r.activity() == sync::Activity::Busy);
+    r.tick(kStart + 45);
+    r.exited("exited with status 0", kStart + 46);
+    r.message(Hello{1, "h"}, kStart + 47);
+    CHECK(r.state().openTurn == 3 && r.recoveries() == 2);
+    harnessFails(r, kStart + 48);
+    CHECK(!r.owed() && r.turnErrored() && r.activity() == sync::Activity::Down);
+    CHECK(!r.recoveryDue() && !r.forgetDue() && !r.deadline());
+    o = r.tick(kStart + 5000);
+    CHECK(o.effects.empty() && o.commands.empty() && r.activity() == sync::Activity::Down);
+    o = r.prompt("try again", kStart + 5001);
+    CHECK(sends(o, 4, "try again") && r.activity() == sync::Activity::Busy);
+
+    // A driver that crashes with a turn open: the turn is cut, and the recovery starts a driver for the prompt.
+    Supervisor c = recovering();
+    o = c.exited("was killed by signal 9", kStart + 2);
+    CHECK(c.phase() == Phase::None && c.owed() && c.owedWork() && c.activity() == sync::Activity::Busy);
+    CHECK(o.commands.empty());
+    o = c.tick(kStart + 12);
+    CHECK(whats(o) == std::vector<What>{What::Prompt} && kinds(o) == std::vector<Kind>{Kind::Start});
+    CHECK(argvHas(o.commands[0], "--resume", "h-1"));
+    o = c.message(Hello{1, "h"}, kStart + 13);
+    CHECK(sends(o, 2, resume));
+
+    // A driver that crashes while idle: nothing to go on with; the red is cleared, and nothing starts until a prompt.
+    Supervisor i = recovering();
+    i.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    i.exited("exited with status 1", kStart + 3);
+    CHECK(i.crashed() && i.owed() && !i.owedWork() && i.activity() == sync::Activity::Busy);
+    o = i.tick(kStart + 13);
+    CHECK(o.effects.empty() && o.commands.empty() && !i.crashed() && i.activity() == sync::Activity::Idle);
+    CHECK(i.recoveries() == 1);
+
+    // A turn the person stopped that ends in an error: the red is cleared; the AI is not told to go on.
+    Supervisor st = recovering();
+    st.stop(kStart + 2);
+    st.message(Error{"it failed", "", 1, ErrorCode::Harness}, kStart + 3);
+    st.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+    CHECK(st.owed() && !st.owedWork());
+    o = st.tick(kStart + 13);
+    CHECK(o.effects.empty() && o.commands.empty() && !st.turnErrored() && st.activity() == sync::Activity::Idle);
+
+    // The person's prompt while a recovery is owed is the turn that settles it: no prompt of the server's after it.
+    Supervisor p = recovering();
+    harnessFails(p, kStart + 2);
+    o = p.prompt("next", kStart + 3);
+    CHECK(sends(o, 2, "next") && !p.owed() && !p.recoveryDue());
+
+    // A missing login: red while starting is held back, the recovery waiting for the sign-in, which recovers the
+    // session by itself. A usage limit has its own path: no recovery. Nor any once the server stops.
+    Supervisor n = recovering();
+    n.message(Error{"not signed in", "sign in", 1, ErrorCode::NoCredential}, kStart + 2);
+    n.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(n.held() && n.owed() && n.activity() == sync::Activity::Down && !n.recoveryDue());
+    n.exited("exited with status 0", kStart + 3);
+    o = n.signedIn(kStart + 4);
+    CHECK(n.activity() == sync::Activity::Busy && n.recoveryDue() == kStart + 12);
+    o = n.tick(kStart + 12);
+    CHECK(whats(o) == std::vector<What>{What::Prompt} && kinds(o) == std::vector<Kind>{Kind::Start});
+    Supervisor u = recovering();
+    u.message(Error{"limit reached", "", 1, ErrorCode::UsageLimit}, kStart + 2);
+    u.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(!u.owed() && u.activity() == sync::Activity::Down);
+    Supervisor d = recovering();
+    harnessFails(d, kStart + 2);
+    d.shutdown(kStart + 3);
+    CHECK(!d.owed() && !d.recoveryDue());
+
+    // Failed starts held back: red, as the hold says, until the person's next prompt, which goes on as a turn.
+    Supervisor h = recovering();
+    harnessFails(h, kStart + 2);
+    h.tick(kStart + 12);
+    h.exited("exited with status 0", kStart + 13);     // retired: not a failed start
+    for (int k = 0; k < 3; ++k) {
+        h.exited("exited with status 1", kStart + 14 + k);  // each start fails before its hello
+    }
+    CHECK(h.held() && h.activity() == sync::Activity::Down && !h.recoveryDue());
+    o = h.prompt("again", kStart + 20);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && h.activity() == sync::Activity::Busy);
+    o = h.message(Hello{1, "h"}, kStart + 21);
+    CHECK(sends(o, 2, resume) && !h.owed());
+
+    // Turned off (no recoveries allowed), a failure shows red at once, as before.
+    Supervisor off = working("build it");
+    harnessFails(off, kStart + 2);
+    CHECK(!off.owed() && off.activity() == sync::Activity::Down);
+}
+
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
 void testContinuation() {
     Config c = config();
@@ -2314,6 +2480,7 @@ const Group kGroups[] = {
     {"shutdown", testShutdown},
     {"restart", testRestart},
     {"interrupted", testInterrupted},
+    {"recover", testRecover},
     {"continuation", testContinuation},
     {"settings", testSettings},
     {"account", testAccount},

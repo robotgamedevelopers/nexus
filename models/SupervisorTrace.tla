@@ -8,7 +8,9 @@
 (* SupervisorTraceData.tla beside this module. It defines the instance     *)
 (* (TracePrompts, TraceMaxWaiting, TraceMaxFailedStarts, TraceMaxRestarts, *)
 (* TraceModels, TraceEfforts, TraceAccounts, TraceDirs, TraceMaxSwitches, *)
-(* TraceMaxRemovals, TraceSessions) and Trace: one record per step.        *)
+(* TraceMaxRemovals, TraceSessions, TraceMaxRecoveries, TraceMaxRecovered *)
+(* (one past the walk's recoveries, so never the bound)) and Trace: one    *)
+(* record per step.                                                        *)
 (* Trace[1] is the start                                                   *)
 (* (op "init"); each later record is the event the code was given (op,    *)
 (* and for a message its kind, turn and value), and after it the code's    *)
@@ -31,14 +33,15 @@ L == INSTANCE Supervisor WITH Prompts <- TracePrompts, MaxWaiting <- TraceMaxWai
                               MaxFailedStarts <- TraceMaxFailedStarts, MaxRestarts <- TraceMaxRestarts,
                               Sessions <- TraceSessions, Models <- TraceModels, Efforts <- TraceEfforts,
                               Accounts <- TraceAccounts, Dirs <- TraceDirs,
-                              MaxSwitches <- TraceMaxSwitches, MaxRemovals <- TraceMaxRemovals
+                              MaxSwitches <- TraceMaxSwitches, MaxRemovals <- TraceMaxRemovals,
+                              MaxRecoveries <- TraceMaxRecoveries, MaxRecovered <- TraceMaxRecovered
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
 Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "session", "gathered", "finished",
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
-           "absent", "refusing"}
+           "absent", "refusing", "errored", "owe", "owework", "rec"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -72,6 +75,8 @@ Step(r) ==
       [] r.op = "back"     -> L!AddBack
       [] r.op = "restart-unknown" -> L!RestartUnknown
       [] r.op = "learn"    -> L!Learn(r.v = "in")
+      [] r.op = "recover"  -> L!Recover
+      [] r.op = "later"    -> L!Forget
       [] OTHER             -> FALSE
 
 traceVars == <<s, sent, restarts, switches, l>>
@@ -131,5 +136,7 @@ AbsentKeepsPrompts == L!AbsentKeepsPrompts
 ResumedOnRestart == L!ResumedOnRestart
 OneResumeAtATime == L!OneResumeAtATime
 MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
+RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
+RecoveryOnlyForWork == L!RecoveryOnlyForWork
 
 =============================================================================

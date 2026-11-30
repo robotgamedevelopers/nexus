@@ -180,7 +180,9 @@ struct Server {
     std::set<pid_t> pids;               // every driver seen running
     std::uint64_t num = 1;
 
-    explicit Server(const std::string& dir, bool secrets = false, bool registry = true) {
+    // `recoveries`: how many recoveries of a broken session the drivers run in a window (0, off, unless a case
+    // tests them: turn_error_recovers).
+    explicit Server(const std::string& dir, bool secrets = false, bool registry = true, int recoveries = 0) {
         std::string why;
         if (!store.open(*fs, dir + "/store", &why)) {
             std::fprintf(stderr, "drivers_functional: %s\n", why.c_str());
@@ -188,6 +190,8 @@ struct Server {
         }
         Drivers::Options options{dir + "/drivers", dir, kTiming, now, kHost, {}, secrets};
         options.logged = [this](const std::string& line) { logged.push_back(line); };
+        options.maxRecoveries = recoveries;
+        options.recoveryBackoff = {50, 100, 200};
         drivers = std::make_unique<Drivers>(store, std::move(options));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
         drivers->attach(*hub);
@@ -729,6 +733,30 @@ void turnError(Server& s, const std::string& dir, const std::string& fake) {
     for (const std::string& line : s.transcript()) {
         CHECK(line.rfind("N ", 0) != 0);
     }
+}
+
+// The same error with recovery on (Supervisor kMaxRecoveries; Stella's resume, 2026-11-30): never red. After the
+// backoff the idle driver is ended, a fresh one resumes the harness session, and the AI is told to go on as the
+// person's prompt; that turn answers, and the AI is idle.
+void turnErrorRecovers(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/args\n" + kHello +
+        "emit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
+        "send\nrecord-send " + dir + "/sends\n"
+        "on-start 1 emit {\"kind\":\"error\",\"turn\":1,\"cause\":\"the harness failed the turn\",\"fix\":\"retry\","
+        "\"code\":\"harness\"}\n"
+        "on-start 1 emit {\"kind\":\"done\",\"outcome\":\"error\"}\n"
+        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"going on\"}\non-start 2 emit {\"kind\":\"text-end\"}\n"
+        "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    s.send("first");
+    CHECK(s.serveUntil([&] { return s.sup().owed(); }, 10));
+    CHECK(s.activity() == sync::Activity::Busy);                         // owed a recovery: not red
+    CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == 3; }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", std::string("P ") + kInterruptedPrompt,
+        "F going on"}));
+    CHECK(s.activity() == sync::Activity::Idle && s.sup().recoveries() == 1 && s.sup().failedStarts() == 0);
+    CHECK(readFile(dir + "/starts") == "2\n");
+    CHECK(readFile(dir + "/args").find("resume=s-1") != std::string::npos);
+    CHECK(readFile(dir + "/sends").find(std::string("send 2:\n") + kInterruptedPrompt) != std::string::npos);
 }
 
 // The primary conversation uses the installation's neutral driver, account and workspace.
@@ -2095,6 +2123,13 @@ int main(int argc, char** argv) {
             const std::vector<std::string> t = s.transcript();
             CHECK(t.size() == 1);     // the cut turn is in the log, not the transcript (Glenn, 2026-11-29)
             CHECK(s.drivers->pid(kAda) < 0);
+            s.end();
+            if (failures != 0) {
+                dump(s);
+            }
+        } else if (name == "turn_error_recovers") {
+            Server s(dir, false, true, kMaxRecoveries);
+            turnErrorRecovers(s, dir, fake);
             s.end();
             if (failures != 0) {
                 dump(s);

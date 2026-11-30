@@ -99,6 +99,23 @@
 (* entry, and clears the mark in the same step: one prompt per stop, only *)
 (* for an AI that was working, never for a driver's own exit. Its prompt  *)
 (* ids are Resumes, one per restart (the restart's number, negated).     *)
+(*                                                                         *)
+(* A session that breaks while the server runs recovers by itself         *)
+(* (src/server/supervisor.h kMaxRecoveries). A driver that fails (Abandon: *)
+(* it exits, breaks the protocol or misses a deadline) or a turn that ends *)
+(* in an error the driver reported (errored, at Close) is owed a recovery  *)
+(* (owe; owework when the AI was working), unless the server is stopping  *)
+(* or the window's recoveries are spent (rec, at most MaxRecoveries). A    *)
+(* recovery owed shows busy, never down. Recover is the backoff passing:   *)
+(* with no driver or an idle one, and starting not held back, the failure  *)
+(* shown is cleared; working, the AI is also told to go on (the server's   *)
+(* prompt, first among the waiting prompts, shown as the person's entry)   *)
+(* and an idle driver is ended quietly, so that a fresh one resumes the    *)
+(* harness session. A turn that opens settles what is owed. Forget is the *)
+(* window passing with the AI well: rec goes back to 0. rcs counts the     *)
+(* recoveries of a behaviour (MaxRecovered bounds them, for TLC); their     *)
+(* prompt ids are Recovers. In memory only: a restart starts with none     *)
+(* owed. Recovering is TRUE; the witness WSupBrokenStays replaces it.      *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -113,9 +130,11 @@ CONSTANTS
     Accounts,         \* the accounts the person may choose ("" is the default)
     Dirs,             \* the directories the session's instance may move to ("" is where it starts)
     MaxSwitches,      \* how many times the person changes the setting, the account or the place, in all
-    MaxRemovals       \* how many times the session's AI is taken out of ais.json
+    MaxRemovals,      \* how many times the session's AI is taken out of ais.json
+    MaxRecoveries,    \* recoveries of a broken session within one window (the code's kMaxRecoveries); 0, none
+    MaxRecovered      \* recoveries in a behaviour, in all (a bound for TLC; the code has none)
 
-ASSUME MaxWaiting >= 1 /\ MaxFailedStarts >= 1
+ASSUME MaxWaiting >= 1 /\ MaxFailedStarts >= 1 /\ MaxRecoveries \in Nat /\ MaxRecovered \in Nat
 
 VARIABLES
     s,          \* the supervisor, with its ghosts
@@ -139,6 +158,10 @@ E(k, t, p) == [k |-> k, t |-> t, p |-> p]
 \* The server's own prompts, each "The session was interrupted. Please continue": the one restart r writes is -r.
 Resumes == {0 - r : r \in 1 .. MaxRestarts}
 ResumeOf(r) == 0 - r
+\* The same prompt written by the recovery numbered k (rcs): after every restart's.
+Recovers == {0 - (MaxRestarts + k) : k \in 1 .. MaxRecovered}
+RecoverOf(k) == 0 - (MaxRestarts + k)
+ServerPrompts == Resumes \cup Recovers
 
 Init ==
     /\ sent = 0
@@ -147,11 +170,11 @@ Init ==
     /\ s = [phase |-> "none", stage |-> "none", open |-> 0, prompt |-> 0, next |-> 1, waiting |-> <<>>,
             queue |-> <<>>, session |-> "", gathered |-> FALSE, finished |-> FALSE, failed |-> 0, blocked |-> FALSE,
             nocred |-> FALSE, down |-> FALSE, crashed |-> FALSE, procs |-> 0, written |-> <<>>, stops |-> <<>>,
-            fate |-> [p \in (1 .. Prompts) \cup Resumes |-> "unsent"], fx |-> <<>>, resumed |-> "", asked |-> FALSE, signin |-> FALSE,
+            fate |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> "unsent"], fx |-> <<>>, resumed |-> "", asked |-> FALSE, signin |-> FALSE,
             setting |-> Default, told |-> Default, account |-> "", drv |-> "", retiring |-> FALSE,
             unconf |-> FALSE, dir |-> "", here |-> TRUE, ddir |-> "", sdir |-> "", owner |-> "", summary |-> FALSE,
             lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE,
-            mark |-> FALSE]
+            mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -168,10 +191,20 @@ Flush(x) == IF x.gathered THEN [Fx(x, E("F", x.open, 0)) EXCEPT !.gathered = FAL
 \* The open turn ends without its done: a notice that it was cut short. The prompt is never written again.
 CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open = 0, !.prompt = 0]
 
+\* Whether a session that breaks recovers by itself: TRUE; the witness WSupBrokenStays replaces it with FALSE.
+Recovering == TRUE
+
+\* A failure that leaves the session broken owes a recovery (w: the AI was working), unless the server is stopping or
+\* the window's recoveries are spent (Supervisor::owe).
+Owe(x, w) ==
+    IF Recovering /\ ~x.down /\ x.rec < MaxRecoveries /\ x.rcs < MaxRecovered
+    THEN [x EXCEPT !.owe = TRUE, !.owework = @ \/ w]
+    ELSE x
+
 \* The driver is gone or going: the text gathered, a notice of why, and the open turn cut. It failed (crashed): the
-\* AI shows down until a driver says hello again (Activity).
+\* AI shows down until a driver says hello again (Activity), or a recovery is owed for it.
 Abandon(x) ==
-    LET y == [Fx(Flush(x), E("N", 0, 0)) EXCEPT !.crashed = TRUE, !.refusing = FALSE] IN
+    LET y == Owe([Fx(Flush(x), E("N", 0, 0)) EXCEPT !.crashed = TRUE, !.refusing = FALSE], x.phase = "working") IN
     IF y.open # 0 THEN CutOpen(y) ELSE y
 
 \* End the driver with no turn open: close its input; TERM and KILL follow on deadlines.
@@ -180,11 +213,13 @@ QuietEnd(x) == [x EXCEPT !.phase = "ending", !.stage = "closed", !.refusing = FA
 \* End the driver: abandon it and close its input.
 End(x) == QuietEnd(Abandon(x))
 
-\* The open turn's done. A driver that said it has no credential exits next: it is ended, never given a prompt.
+\* The open turn's done. A driver that said it has no credential exits next: it is ended, never given a prompt. A turn
+\* with an error of its own owes a recovery: told to go on if it was working, not if it was stopped.
 Close(x) ==
     LET y == [x EXCEPT !.fate[x.prompt] = "answered", !.open = 0, !.prompt = 0, !.phase = "idle",
                        !.finished = TRUE, !.failed = 0]
-    IN IF x.nocred THEN QuietEnd(y) ELSE y
+        z == IF x.errored THEN Owe(y, x.phase = "working") ELSE y
+    IN IF x.nocred THEN QuietEnd(z) ELSE z
 
 \* Write the oldest waiting prompt to an idle driver as the next turn. V(x) is what the driver runs it with: what it
 \* was told, with each non-empty field of the settings line written first (none when nothing differs).
@@ -193,7 +228,8 @@ WriteNextWith(V(_), x) ==
     THEN LET p == Head(x.waiting) IN
          [x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = Tail(x.waiting),
                    !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary]), !.fate[p] = "open",
-                   !.phase = "working", !.told = V(x), !.summary = FALSE]
+                   !.phase = "working", !.told = V(x), !.summary = FALSE, !.errored = FALSE, !.owe = FALSE,
+                   !.owework = FALSE]
     ELSE x
 Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
@@ -281,7 +317,8 @@ ReceiveWith(x, m, Txt(_, _)) ==
       [] m.kind = "credential" -> IF m.v = "subscription" THEN x ELSE [End(x) EXCEPT !.blocked = TRUE]
       [] m.kind = "session"    -> [x EXCEPT !.session = m.v, !.sdir = x.ddir, !.owner = x.drv]
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
-                                                 ELSE IF m.t = x.open THEN Fx(x, E("E", m.t, 0)) ELSE x)
+                                                 ELSE IF m.t = x.open THEN [Fx(x, E("E", m.t, 0)) EXCEPT !.errored = TRUE]
+                                                 ELSE x)
       [] m.kind = "text"       -> Txt(x, m)
       [] m.t # x.open          -> End(x)
       [] m.kind = "text-end"   -> Flush(x)
@@ -403,7 +440,7 @@ Timeout == TimeoutWith(End, End)
 Shutdown ==
     /\ ~s.down
     /\ Keep
-    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0] IN
+    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0, !.owe = FALSE, !.owework = FALSE] IN
             CASE x.phase \in {"none", "ending"} -> x
               [] x.open # 0                     -> End(x)
               [] OTHER                          -> QuietEnd(x)
@@ -429,7 +466,8 @@ Restarted(x) ==
     LET y == Resumed(IF x.open # 0 THEN CutOpen(x) ELSE x, Interrupted(x), ResumeOf(restarts + 1)) IN
     [y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE, !.finished = FALSE, !.failed = 0,
               !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "", !.told = Default,
-              !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE]
+              !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
+              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0]
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -551,6 +589,32 @@ AddBackA(A(_)) ==
     /\ s' = A([Fresh EXCEPT !.absent = FALSE])
 AddBack == AddBackA(Advance)
 
+\* The recovery owed, its backoff passed (Supervisor::recover): with no driver or an idle one, starting not held back,
+\* the server running, the instance here, the AI in ais.json and a driver configured. The failure shown is cleared.
+\* Working, the AI is also told to go on: the server's prompt for this recovery first among the waiting prompts (unless
+\* the server's prompt is there already), shown as the person's entry, and an idle driver ended quietly, never counted
+\* as a failed start, so that a fresh one resumes the harness session.
+Recovered(x, w) ==
+    IF w
+    THEN LET r == RecoverOf(x.rcs)
+             y == IF x.waiting # <<>> /\ Head(x.waiting) \in ServerPrompts THEN x
+                  ELSE [Fx(x, E("P", 0, r)) EXCEPT !.waiting = <<r>> \o @, !.fate[r] = "waiting"]
+         IN IF y.phase = "idle" THEN [QuietEnd(y) EXCEPT !.retiring = TRUE] ELSE y
+    ELSE x
+Recover ==
+    /\ s.owe
+    /\ s.phase \in {"none", "idle"}
+    /\ ~s.blocked /\ ~s.down /\ s.here /\ ~s.absent /\ ~s.unconf
+    /\ Keep
+    /\ s' = Advance(Recovered([Fresh EXCEPT !.owe = FALSE, !.owework = FALSE, !.rec = @ + 1, !.rcs = @ + 1,
+                                            !.crashed = FALSE, !.errored = FALSE], s.owework))
+
+\* The window of the recoveries run passes, with nothing owed and the AI well: they are forgotten.
+Forget ==
+    /\ s.rec > 0 /\ ~s.owe /\ ~s.crashed /\ ~s.errored
+    /\ Keep
+    /\ s' = [Fresh EXCEPT !.rec = 0]
+
 \* Every step but the change of limit, with Rf and Ab for the removal and the return: the removal's witness gives its
 \* own removal through this.
 NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
@@ -572,6 +636,8 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ Ab
     \/ RestartUnknown
     \/ \E v \in BOOLEAN : Learn(v)
+    \/ Recover
+    \/ Forget
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -605,11 +671,11 @@ NextTake(Tk(_)) == NextAdvance(LAMBDA x : AdvanceWith(Tk, x))
 
 Next == NextWith(Prompt, Message, Exit, Timeout, Restart)
 
-\* The fairness the liveness needs: deadlines pass, KILL ends a driver, and a person whose AI's turn never ends
-\* stops it (there is no deadline on a working turn, by design).
+\* The fairness the liveness needs: deadlines pass, KILL ends a driver, a person whose AI's turn never ends stops it
+\* (there is no deadline on a working turn, by design), and a recovery's backoff passes.
 ExitKilled == s.phase = "ending" /\ s.stage = "killed" /\ Exit
 StopWorking == Working(s) /\ Stop
-Spec == Init /\ [][Next]_vars /\ WF_vars(Timeout) /\ WF_vars(StopWorking) /\ WF_vars(ExitKilled)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Timeout) /\ WF_vars(StopWorking) /\ WF_vars(ExitKilled) /\ WF_vars(Recover)
 \* The spec without fairness, which a finite trace of the code (SupervisorTrace.tla) is checked against.
 SafetySpec == Init /\ [][Next]_vars
 
@@ -650,6 +716,10 @@ TypeOK ==
     /\ s.refusing \in BOOLEAN
     /\ s.refusing => s.phase = "starting" /\ s.dlim
     /\ s.mark \in BOOLEAN
+    /\ s.errored \in BOOLEAN /\ s.owe \in BOOLEAN /\ s.owework \in BOOLEAN
+    /\ s.owework => s.owe
+    /\ s.rec \in 0 .. MaxRecoveries /\ s.rcs \in 0 .. MaxRecovered
+    /\ s.owe => ~s.down
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -677,7 +747,7 @@ QueueSound ==
 
 \* A prompt waits only while the driver cannot take it, and no more than the bound wait.
 WaitingSound ==
-    /\ Len(s.waiting) <= MaxWaiting + (IF s.waiting # <<>> /\ Head(s.waiting) \in Resumes THEN 1 ELSE 0)
+    /\ Len(s.waiting) <= MaxWaiting + (IF s.waiting # <<>> /\ Head(s.waiting) \in ServerPrompts THEN 1 ELSE 0)
     /\ s.phase = "idle" => s.waiting = <<>>
     /\ \A i \in 1 .. Len(s.waiting) : s.fate[s.waiting[i]] = "waiting"
 
@@ -814,8 +884,9 @@ SummaryCarried ==
 \* binds the code's to this one at every step (SupervisorTrace.tla).
 ActivityOf(x) ==
     IF x.blocked THEN "down"
-    ELSE IF x.open # 0 \/ (x.waiting # <<>> /\ x.here /\ ~x.absent) \/ x.phase = "starting" THEN "busy"
-    ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) THEN "down"
+    ELSE IF x.open # 0 \/ (x.waiting # <<>> /\ x.here /\ ~x.absent) \/ x.phase = "starting" \/
+            (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
+    ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
     ELSE "idle"
 
 \* Idle (steady dark blue) is "waiting for the person": nothing runs, nothing waits, and nothing queued will be taken
@@ -916,10 +987,30 @@ ResumedOnRestart ==
             /\ ~s'.mark
        /\ restarts' = restarts => \A q \in Resumes : s'.fate[q] = "unsent" => s.fate[q] = "unsent"]_vars
 
-\* Each of the server's prompts is written at most once (AtMostOnce), and at most one waits or runs at a time.
+\* Each of the server's prompts is written at most once (AtMostOnce), and at most one waits or runs at a time: a
+\* restart's or a recovery's.
 OneResumeAtATime ==
-    Cardinality({q \in Resumes : s.fate[q] \in {"waiting", "open"}}) <= 1
+    Cardinality({q \in ServerPrompts : s.fate[q] \in {"waiting", "open"}}) <= 1
 
 \* The mark is only ever held while the server stops or after it stopped: a server that runs reads the work itself.
 MarkOnlyWhenStopped == s.mark => s.down
+
+----------------------------------------------------------------------------
+\* A broken session recovers by itself.
+
+\* Red only after repeats: the AI shows down for a failure (a crash, a turn's error) only once the window's
+\* recoveries are spent (or, for TLC, the behaviour's). Every other down says why itself: starting held back, no driver
+\* configured, the instance elsewhere, the AI out of ais.json, the server stopping.
+RedOnlyAfterRepeatsWith(A(_)) ==
+    A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down =>
+        s.rec >= MaxRecoveries \/ s.rcs >= MaxRecovered
+RedOnlyAfterRepeats == RedOnlyAfterRepeatsWith(ActivityOf)
+
+\* A recovery owed runs, or is settled by a turn that opens, unless what keeps it is the person's or the server's: the
+\* hold on starting, the AI out of ais.json or elsewhere, no driver configured, the server stopping.
+RecoveryRuns == s.owe ~> (~s.owe \/ s.blocked \/ s.absent \/ ~s.here \/ s.unconf \/ s.down)
+
+\* The server's prompt of a recovery is written only by a recovery owed for work: a Recover step of one owed so.
+RecoveryOnlyForWork ==
+    [][\A q \in Recovers : s.fate[q] = "unsent" /\ s'.fate[q] # "unsent" => s.owe /\ s.owework /\ s'.rcs = s.rcs + 1]_vars
 =============================================================================

@@ -9,6 +9,9 @@ NoSignIns == FALSE
 \* For an instance whose changes are not changes of the limit (`LimitChanges <- NoLimitChanges` in its config).
 NoLimitChanges == FALSE
 
+\* For the witness of a session that breaks and stays broken (`Recovering <- NoRecovering`: WSupBrokenStays.cfg).
+NoRecovering == FALSE
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

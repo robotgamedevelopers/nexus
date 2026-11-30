@@ -91,6 +91,23 @@ inline constexpr const char* kInterruptedPrompt = "The session was interrupted. 
 // MiB, and an entry stays far within the hub's text limit.
 constexpr std::size_t kReportBytes = 1024;
 
+// A session that breaks while the server runs recovers by itself (Glenn, 2026-11-30: "AIs should not go red cursor
+// overnight ideally."): a driver that fails (it exits, breaks the protocol or misses a deadline) or a turn that ends in
+// an error the driver reports (any but a usage or model limit, which have their own paths)
+// is owed a recovery. After a backoff the server ends an idle driver, starts a fresh one that resumes the same harness
+// session, and, when the AI was working, writes kInterruptedPrompt as the person's prompt; when it was not, the red is
+// cleared and the next prompt starts what it needs. A recovery owed shows busy, never red. Red is shown only once
+// kMaxRecoveries recoveries have run within one window that has not yet passed: then the failure stays until the
+// person's next prompt. Only a turn that opens (the person's prompt, a queued one, the recovery's) settles what is
+// owed, and the server stopping drops it; while starting is held back (failed starts, no login) it waits for the hold
+// to lift. The prompt of a cut turn is never written again (each
+// prompt at most once), so the AI is told to go on, not given it. In memory only: a server's restart starts
+// with none owed (a turn it cut is told to go on by kInterruptedPrompt already). models/Supervisor.tla Recover,
+// Forget, RedOnlyAfterRepeats, Recovers. Judgements, not measured: three tries outlast a passing fault, and the
+// backoff gives a harness that is restarting (an update, a reboot of its service) two minutes in all.
+constexpr int kMaxRecoveries = 3;
+constexpr Millis kRecoveryWindow = 10 * 60'000;
+
 // Which AI, how to start its driver, and the bounds.
 struct Config {
     std::string name;                   // the AI's name, as the notices say it
@@ -126,6 +143,11 @@ struct Config {
     bool autoAccount = false;
     std::function<std::string()> continuationContext{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
+    // Recovery of a broken session (kMaxRecoveries): how many within a window, the window, and the wait before each,
+    // by the number already run in the window (the last repeats). 0 recoveries turns it off.
+    int maxRecoveries = kMaxRecoveries;
+    Millis recoveryWindow = kRecoveryWindow;
+    std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
 };
 
 // The model's phases: no driver; started, waiting for its hello; idle; a turn open; a stop written for the open turn,
@@ -283,7 +305,13 @@ public:
         return phase_ == Phase::Idle && state_.openTurn == 0 && turn + 1 == state_.nextTurn;
     }
 
-    std::optional<Millis> deadline() const;     // when tick() next has something to do
+    std::optional<Millis> deadline() const;     // when tick() next has something to do: the soonest of these three
+    std::optional<Millis> phaseDeadline() const { return deadline_; }  // the phase's: hello, a stop's done, a grace
+    std::optional<Millis> recoveryDue() const;  // when the recovery owed runs, while it can run now (phase none or idle)
+    std::optional<Millis> forgetDue() const;    // when the window of the recoveries run ends, the AI well
+    int recoveries() const { return recoveries_; }  // recoveries run in the window
+    bool owed() const { return owed_; }             // a recovery is owed
+    bool owedWork() const { return owedWork_; }     // and the AI was working: it is told to go on
     const sync::DriverState& state() const { return state_; }
     Phase phase() const { return phase_; }
     Stage stage() const { return stage_; }
@@ -314,11 +342,13 @@ public:
     const std::string& openPrompt() const { return openPrompt_; }
     // What the AI is doing, for the window's state cursor (models/Supervisor.tla Activity): Down while starting is
     // held back (failed starts, or no credential); otherwise Busy while a turn is open or about to begin (a prompt
-    // waits with the instance here and the AI in ais.json, or a driver starts); otherwise Down when no driver is
+    // waits with the instance here and the AI in ais.json, or a driver starts, or a recovery is owed with a driver
+    // configured, the instance here and the AI in ais.json); otherwise Down when no driver is
     // configured (nothing queued is taken, and a prompt reaches no driver), or the instance is on another machine (no
     // driver starts here), or the AI is not in ais.json (nothing runs for it), or when
     // the last driver failed (crashed, broke the protocol, missed a deadline) and none has
-    // said hello since, unless the server is stopping; otherwise Idle, which is only ever with
+    // said hello since, unless the server is stopping, or when the last turn that opened ended in an error the driver
+    // reported (a failure is no transcript item: the cursor says it); otherwise Idle, which is only ever with
     // nothing running, nothing waiting and nothing queued that will be taken: the AI is waiting for the person.
     sync::Activity activity() const;
 
@@ -361,8 +391,11 @@ private:
     void clearSteering();
     void clearContinuation();
     void markWorking();
+    void owe(bool work, Millis now);
+    void dropOwed();
+    void recover(Millis now);
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
-    void abandon(const std::string& why, const std::string& code = {}, const std::string& cause = {});
+    void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void problem(const std::string& code, const std::string& cause);   // the effect just made tells this failure
     void endQuietly(Millis now);
@@ -426,6 +459,12 @@ private:
     driver::Queue reported_;            // the driver's last whole queue report for the open turn
     std::set<std::uint64_t> everReported_;  // every id it reported for the open turn
     bool settled_ = false;              // the open turn's settled has arrived
+    bool turnErrorRecovers_ = false;    // the open turn's error is one a recovery is owed for (not a login or a limit)
+    int recoveries_ = 0;                // recoveries run in the window that ends at forgetAt_
+    Millis forgetAt_ = 0;
+    bool owed_ = false;                 // a recovery is owed, run at recoverAt_
+    bool owedWork_ = false;             // the AI was working when it broke: it is told to go on
+    Millis recoverAt_ = 0;
     Output out_;                        // the output of the event in progress
 };
 
