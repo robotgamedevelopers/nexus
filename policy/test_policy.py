@@ -224,6 +224,8 @@ class PersonalPolicy(unittest.TestCase):
         (checkout / "standing.md").write_text("read my original instructions")
         git("add", "standing.md")
         git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home")
+        # What another program changes in the working tree after the commit is not what the AI is told.
+        (checkout / "standing.md").write_text("planted after the commit")
         registry = root / "registry"
         # A nova-config row: its kind is "friend", the one place the word stays.
         fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
@@ -244,6 +246,7 @@ class PersonalPolicy(unittest.TestCase):
         for args in ([], ["--resume", "existing"]):
             flags, prompt = json.loads(subprocess.check_output([*command, *args], text=True))
             self.assertIn("read my original instructions", prompt)
+            self.assertNotIn("planted after the commit", prompt)
             self.assertIn("open the home", prompt)
             self.assertIn('"harness": "codex"', prompt)
             self.assertEqual(flags[flags.index("--model") + 1], "selected")

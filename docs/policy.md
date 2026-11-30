@@ -306,7 +306,11 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 - Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
   shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
-- `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person.
+- `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
+  AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
+  run as the person. A write directory that holds one (the work root, when the admin works under it) becomes read
+  only for the other AIs, whose own directories in it stay writable as their own entries; the temporary directories
+  stay writable. A launcher reads an AI's standing instructions from the commit it checked, never the working tree.
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.

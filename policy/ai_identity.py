@@ -3,7 +3,6 @@ import errno
 import hashlib
 import json
 import os
-import stat
 from pathlib import Path
 import re
 import subprocess
@@ -53,26 +52,13 @@ def readable_home(name, home):
         raise HomeUnreadable(home, error, f"{name}'s home folder ({home}) can't be read") from None
 
 
-def read_home_file(home, filename):
-    # Open every component beneath the home without following links, including the last.
-    directory = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
-    parts = filename.split("/")
-    try:
-        for part in parts[:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(fd, "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError(f"{filename} must be a regular home file with one link")
-            data = file.read(MAX_CONTEXT + 1)
-    finally:
-        os.close(directory)
-    if len(data) > MAX_CONTEXT:
+def committed_home_file(git, revision, filename):
+    """The file as committed at revision, never the working tree's copy, which the AI can change (and a link or a
+    rename in it could point anywhere) after the commit was checked."""
+    blob = f"{revision}:{filename}"
+    if int(output([*git, "cat-file", "-s", blob]).decode().strip()) > MAX_CONTEXT:
         raise ValueError(f"{filename} exceeds the startup context limit")
-    return data.decode("utf-8")
+    return output([*git, "cat-file", "blob", blob]).decode("utf-8")
 
 
 def registry_items(config, *arguments):
@@ -201,7 +187,7 @@ def resolve(config, name, harness=None):
         entry = output([*git, "ls-tree", "-z", revision, "--", filename])
         if not entry.startswith((b"100644 blob ", b"100755 blob ")):
             raise ValueError(f"{name}: {filename} is not a committed regular file")
-        contents = read_home_file(home, filename)
+        contents = committed_home_file(git, revision, filename)
         if not contents.strip() or "\x00" in contents:
             raise ValueError(f"{name}: {filename} must contain UTF-8 text")
         pieces.append(f"# {filename}\n\n{contents}")

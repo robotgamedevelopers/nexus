@@ -478,11 +478,20 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     const DriverTable table = readDriverTable(problem);
     for (const auto& [name, ai] : table.ais)
         if (!ai.cwd.empty()) context.aiDirs.push_back(ai.cwd);
+    // The admin AI's directories on this machine (ais.json "admin"): no other AI's wall writes them.
+    std::vector<std::string> adminDirs;
     if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr)
-        for (const auto& ai : registry->ais)
+        for (const auto& ai : registry->ais) {
+            if (ai.admin) {
+                const auto row = table.ais.find(ai.name);
+                if (row != table.ais.end() && !row->second.cwd.empty()) adminDirs.push_back(row->second.cwd);
+            }
             for (const auto& in : ai.instances)
-                if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName))
+                if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName)) {
                     context.aiDirs.push_back(in.dir);
+                    if (ai.admin) adminDirs.push_back(in.dir);
+                }
+        }
     context.temp = wallTemp(std::getenv("TMPDIR"));
     if (!options_.sandbox.empty()) context.install.push_back(std::filesystem::path(options_.sandbox).parent_path().parent_path().string());
     if (!options_.home.empty()) context.harnessState.push_back(options_.home + "/.nexus/server/harness");
@@ -492,6 +501,7 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     else why = "no hub is attached";
     if (!why.empty()) std::fprintf(stderr, "nexus-server: the process wall is empty (nothing is granted): %s\n", why.c_str());
     wall = policy::limitedWall(wall, argv, context.temp);
+    wall = policy::adminKeptOut(wall, argv, adminDirs, context.temp, context.home);
     return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write)};
 }
