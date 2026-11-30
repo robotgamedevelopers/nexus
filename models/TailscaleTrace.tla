@@ -53,6 +53,7 @@ Do(r) ==
       [] r.op = "TsStarting"         -> TsStarting(r.n)
       [] r.op = "TsRunning"          -> TsRunning(r.n)
       [] r.op = "TsNetMap"           -> TsNetMap(r.n)
+      [] r.op = "TsStaleMap"         -> TsStaleMap(r.n)
       [] r.op = "TsPollClosed"       -> TsPollClosed(r.n)
       [] r.op = "TsExpire"           -> TsExpire(r.n)
       [] r.op = "TsExpiredState"     -> TsExpiredState(r.n)

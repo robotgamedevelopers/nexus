@@ -120,6 +120,16 @@ type Event struct {
 	Kind Kind
 	Text string
 	Flag bool
+	// Epoch is the login an observation of tsnet's was made under (Node.Epoch when the shim read it). The shim reads
+	// tsnet's notifications and status on goroutines of its own, so one made before the host's new login can reach
+	// Step after it: Step drops an observation whose Epoch is not the node's. The host's calls (Start, Close, Login)
+	// carry none.
+	Epoch uint64
+}
+
+// observes is whether an event of kind k is an observation of tsnet's, not one of the host's calls.
+func observes(k Kind) bool {
+	return k != Start && k != Close && k != Login
 }
 
 // Node is what the shim holds for a node: the facts the events left, and the state derived from them.
@@ -135,6 +145,8 @@ type Node struct {
 	// Gen counts the changes of Phase, Reason, Text, URL or ControlDown: a host that saw generation g has seen
 	// everything up to it.
 	Gen uint64
+	// Epoch counts the host's logins (Login): the observations Step takes carry the current one.
+	Epoch uint64
 
 	// The facts.
 	Started     bool
@@ -157,6 +169,7 @@ var Faults struct {
 	ClosedKeepsPhase  bool // a close leaves the state as it was
 	TableIgnores      bool // Table.Reserve claims a directory another node holds
 	PollClosedIgnored bool // the map poll closing leaves the node shown as reaching control
+	StaleApplied      bool // an observation from an earlier login is applied as a current one
 }
 
 // Step is the node after e. It never fails: an event that makes no sense in a state changes nothing it should not.
@@ -165,14 +178,21 @@ func Step(n Node, e Event) Node {
 		// A closed node is stopped for good: nothing tsnet still reports changes it.
 		return n
 	}
+	if observes(e.Kind) && e.Epoch != n.Epoch && !Faults.StaleApplied {
+		// Seen under an earlier login: what it says is about that login (a map it applied, a URL or a refusal it
+		// gave), not this one.
+		return n
+	}
 	switch e.Kind {
 	case Start:
-		n = Node{Started: true, Backend: "NoState", Gen: n.Gen}
+		n = Node{Started: true, Backend: "NoState", Gen: n.Gen, Epoch: n.Epoch}
 	case Close:
 		n.Closed = true
 		n.PendingURL = ""
 	case Login:
-		// A new login: the old URL and refusal are gone, and the peer map must come again.
+		// A new login: the old URL and refusal are gone, and the peer map must come again, from a map tsnet applies
+		// under this login (Epoch).
+		n.Epoch++
 		n.PendingURL = ""
 		n.Refusal, n.RefusalText = ReasonNone, ""
 		n.Peers = false

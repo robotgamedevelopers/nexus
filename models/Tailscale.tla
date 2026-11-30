@@ -29,7 +29,13 @@
 (*   control      goes down and comes back (MaxOutages times), expires a   *)
 (*                node's key (MaxExpiries times), refuses a login          *)
 (*                (MaxRefusals times), or asks a node to wait;             *)
-(*   the person   approves a sign-in URL the host shows.                   *)
+(*   the person   approves a sign-in URL the host shows;                   *)
+(*   the shim     reads tsnet's notifications and status on goroutines of  *)
+(*                its own, so an observation made before the host's new   *)
+(*                login (a network map tsnet applied just before) can      *)
+(*                reach the node after it: each carries the login it was   *)
+(*                made under (lifecycle.Event.Epoch), and Step drops one   *)
+(*                from an earlier login (TsStaleMap).                      *)
 (* What a state directory keeps across nodes: whether it is enrolled (its  *)
 (* keys accepted by control) and whether its key has expired.              *)
 (*                                                                         *)
@@ -50,7 +56,7 @@ CONSTANTS
     Broken         \* the witnesses' faults, a subset of Faults
 
 Faults == {"ready-without-peers", "url-kept", "closed-runs", "table-ignores", "no-relogin", "poll-ignored",
-           "cert-ignored"}
+           "cert-ignored", "stale-applied"}
 ASSUME Broken \subseteq Faults /\ StartKeys \subseteq BOOLEAN /\ StartCerts \subseteq BOOLEAN
 
 Nodes == 1..N
@@ -75,13 +81,18 @@ Facts == [started : BOOLEAN, closed : BOOLEAN, backend : Backends, pend : BOOLEA
 
 \* An event (lifecycle.Event): k its kind; s a backend state; has whether a URL is given; cls the class of control's
 \* message (err: a refusal or "ratelimit"; logged: "certificate" or "network"); flag for poll (TRUE: a network map
-\* received and applied; FALSE: the map poll closed) and self (the key expired).
-Ev(k, s, has, cls, flag) == [k |-> k, s |-> s, has |-> has, cls |-> cls, flag |-> flag]
+\* received and applied; FALSE: the map poll closed) and self (the key expired); old: an observation of tsnet's made
+\* under an earlier login than the node's latest (its Epoch below the node's).
+Ev(k, s, has, cls, flag) == [k |-> k, s |-> s, has |-> has, cls |-> cls, flag |-> flag, old |-> FALSE]
+Old(e) == [e EXCEPT !.old = TRUE]
 Kinds == {"start", "close", "login", "backend", "url", "finished", "err", "logged", "poll", "self"}
+\* The host's calls; every other kind is an observation of tsnet's.
+HostKinds == {"start", "close", "login"}
 
 \* lifecycle.Step.
 Step(r, e) ==
     IF r.closed THEN r
+    ELSE IF e.old /\ e.k \notin HostKinds /\ "stale-applied" \notin Broken THEN r
     ELSE CASE e.k = "start"    -> [Fresh EXCEPT !.started = TRUE]
            [] e.k = "close"    -> [r EXCEPT !.closed = TRUE, !.pend = FALSE]
            [] e.k = "login"    -> [r EXCEPT !.pend = FALSE, !.refusal = "none", !.peers = FALSE]
@@ -141,10 +152,15 @@ VARIABLES
     wantURL,   \* [Nodes -> BOOLEAN]: a login is asked for (tsnet at start, or the host's Login), not yet answered
     approved,  \* [Nodes -> BOOLEAN]: the person approved the URL shown
     ctl,       \* "up" or "down"
-    outages, expiries, refusals
+    outages, expiries, refusals,
+    staleMap,  \* [Nodes -> BOOLEAN]: an observation of a network map made before the host's latest login is on its way
+    mapSince   \* [Nodes -> BOOLEAN]: a network map came and was applied since the node's start or latest login
 
 vars == <<node, dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries,
-          refusals>>
+          refusals, staleMap, mapSince>>
+
+\* The shim's own two, unchanged.
+KeepShim == UNCHANGED <<staleMap, mapSince>>
 
 TypeOK ==
     /\ node \in [Nodes -> Facts]
@@ -155,6 +171,7 @@ TypeOK ==
     /\ wantURL \in [Nodes -> BOOLEAN] /\ approved \in [Nodes -> BOOLEAN]
     /\ ctl \in {"up", "down"}
     /\ outages \in 0..MaxOutages /\ expiries \in 0..MaxExpiries /\ refusals \in 0..MaxRefusals
+    /\ staleMap \in [Nodes -> BOOLEAN] /\ mapSince \in [Nodes -> BOOLEAN]
 
 Init ==
     /\ node = [n \in Nodes |-> Fresh]
@@ -164,6 +181,7 @@ Init ==
     /\ keyed = [n \in Nodes |-> FALSE] /\ badCert = [n \in Nodes |-> FALSE]
     /\ wantURL = [n \in Nodes |-> FALSE] /\ approved = [n \in Nodes |-> FALSE]
     /\ ctl = "up" /\ outages = 0 /\ expiries = 0 /\ refusals = 0
+    /\ staleMap = [n \in Nodes |-> FALSE] /\ mapSince = [n \in Nodes |-> FALSE]
 
 Live(n) == node[n].started /\ ~node[n].closed
 Dir(n) == dirOf[n]
@@ -187,6 +205,7 @@ HostStart(n, d, k, c) ==
     /\ badCert' = [badCert EXCEPT ![n] = c]
     /\ wantURL' = [wantURL EXCEPT ![n] = ~k]
     /\ approved' = [approved EXCEPT ![n] = FALSE]
+    /\ staleMap' = [staleMap EXCEPT ![n] = FALSE] /\ mapSince' = [mapSince EXCEPT ![n] = FALSE]
     /\ UNCHANGED <<enrolled, keyDead, ctl, outages, expiries, refusals>>
 
 HostClose(n) ==
@@ -194,8 +213,10 @@ HostClose(n) ==
     /\ Apply(n, Ev("close", "", FALSE, "", FALSE))
     /\ holder' = [holder EXCEPT ![Dir(n)] = IF @ = n THEN NoNode ELSE @]
     /\ UNCHANGED <<dirOf, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries, refusals>>
+    /\ KeepShim
 
-\* The host asks for a new login (nts_login) when there is nothing to sign in with.
+\* The host asks for a new login (nts_login) when there is nothing to sign in with. A map tsnet applied under the
+\* login before may still be on its way to the node (staleMap).
 Stuck(n) ==
     \/ Phase(node[n]) \in {"expired", "failed"}
     \/ Phase(node[n]) = "needs-login" /\ ~Shown(node[n]) /\ Reason(node[n]) # "machine-approval"
@@ -204,6 +225,7 @@ HostLogin(n) ==
     /\ Live(n) /\ Stuck(n)
     /\ Apply(n, Ev("login", "", FALSE, "", FALSE))
     /\ wantURL' = [wantURL EXCEPT ![n] = "no-relogin" \notin Broken]
+    /\ staleMap' = [staleMap EXCEPT ![n] = @ \/ mapSince[n]] /\ mapSince' = [mapSince EXCEPT ![n] = FALSE]
     /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, approved, ctl, outages, expiries, refusals>>
 
 ------------------------------------------------------------------------------
@@ -216,7 +238,7 @@ Reach(n) == ctl = "up" /\ (~badCert[n] \/ "cert-ignored" \in Broken)
 
 \* Everything but the node's facts unchanged.
 Keep == UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries,
-                    refusals>>
+                    refusals, staleMap, mapSince>>
 
 \* A node with no accepted keys needs a login (tsnet decides it from its own state, without control).
 TsNeedsLogin(n) ==
@@ -229,12 +251,14 @@ TsURL(n) ==
     /\ Apply(n, Ev("url", "", TRUE, "", FALSE))
     /\ wantURL' = [wantURL EXCEPT ![n] = FALSE]
     /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, approved, ctl, outages, expiries, refusals>>
+    /\ KeepShim
 
 Approve(n) ==
     /\ Live(n) /\ Shown(node[n]) /\ ~approved[n]
     /\ approved' = [approved EXCEPT ![n] = TRUE]
     /\ UNCHANGED <<node, dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, ctl, outages, expiries,
                    refusals>>
+    /\ KeepShim
 
 TsFinished(n) ==
     /\ Live(n) /\ Reach(n) /\ approved[n]
@@ -243,6 +267,7 @@ TsFinished(n) ==
     /\ keyDead' = [keyDead EXCEPT ![Dir(n)] = FALSE]
     /\ approved' = [approved EXCEPT ![n] = FALSE]
     /\ UNCHANGED <<dirOf, holder, keyed, badCert, wantURL, ctl, outages, expiries, refusals>>
+    /\ KeepShim
 
 \* Control accepts the auth key of a node on a directory it has not enrolled: with tsnet's login-finished message
 \* (TsKeyAccepted) or without one (TsKeyAcceptedQuiet).
@@ -254,12 +279,14 @@ TsKeyAccepted(n) ==
     /\ Apply(n, Ev("finished", "", FALSE, "", FALSE))
     /\ enrolled' = [enrolled EXCEPT ![Dir(n)] = TRUE]
     /\ UNCHANGED <<dirOf, holder, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries, refusals>>
+    /\ KeepShim
 
 TsKeyAcceptedQuiet(n) ==
     /\ KeyAcceptable(n)
     /\ enrolled' = [enrolled EXCEPT ![Dir(n)] = TRUE]
     /\ UNCHANGED <<node, dirOf, holder, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries,
                    refusals>>
+    /\ KeepShim
 
 \* An enrolled node brings its tunnel up from its own state: by way of starting, or (a restart, an accepted key)
 \* straight to running.
@@ -278,7 +305,18 @@ TsNetMap(n) ==
     /\ Live(n) /\ Reach(n) /\ Enrolled(n) /\ node[n].backend \in {"NoState", "Starting", "Running"}
     /\ ~node[n].peers \/ node[n].down
     /\ Apply(n, Ev("poll", "", FALSE, "", TRUE))
-    /\ Keep
+    /\ mapSince' = [mapSince EXCEPT ![n] = TRUE]
+    /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries,
+                   refusals, staleMap>>
+
+\* A map tsnet applied under the login before reaches the node after the host's new login: Step drops it, since it
+\* carries the earlier login.
+TsStaleMap(n) ==
+    /\ Live(n) /\ staleMap[n]
+    /\ Apply(n, Old(Ev("poll", "", FALSE, "", TRUE)))
+    /\ staleMap' = [staleMap EXCEPT ![n] = FALSE]
+    /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries,
+                   refusals, mapSince>>
 
 \* The map poll closes while control is down.
 TsPollClosed(n) ==
@@ -293,6 +331,7 @@ TsExpire(n) ==
     /\ keyDead' = [keyDead EXCEPT ![Dir(n)] = TRUE]
     /\ Apply(n, Ev("self", "", FALSE, "", TRUE))
     /\ UNCHANGED <<dirOf, holder, enrolled, keyed, badCert, wantURL, approved, ctl, outages, refusals>>
+    /\ KeepShim
 
 TsExpiredState(n) ==
     /\ Live(n) /\ keyDead[Dir(n)] /\ node[n].backend \in {"NoState", "Starting", "Running"}
@@ -307,6 +346,7 @@ TsRefuse(n, cls) ==
     /\ refusals' = refusals + 1
     /\ Apply(n, Ev("err", "", FALSE, cls, FALSE))
     /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries>>
+    /\ KeepShim
 
 \* Control asks a node that registers to wait (a rate limit): reachable, but not answering yet. Counted with the
 \* refusals.
@@ -316,6 +356,7 @@ TsRateLimited(n) ==
     /\ refusals' = refusals + 1
     /\ Apply(n, Ev("err", "", FALSE, "ratelimit", FALSE))
     /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries>>
+    /\ KeepShim
 
 \* While control is down, tsnet logs the error it gets.
 TsLogDown(n) ==
@@ -334,15 +375,18 @@ CtlDown ==
     /\ ctl = "up" /\ outages < MaxOutages
     /\ ctl' = "down" /\ outages' = outages + 1
     /\ UNCHANGED <<node, dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, expiries, refusals>>
+    /\ KeepShim
 
 CtlUp ==
     /\ ctl = "down" /\ ctl' = "up"
     /\ UNCHANGED <<node, dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, outages, expiries,
                    refusals>>
+    /\ KeepShim
 
 Env(n) ==
     \/ TsNeedsLogin(n) \/ TsURL(n) \/ Approve(n) \/ TsFinished(n) \/ TsKeyAccepted(n) \/ TsKeyAcceptedQuiet(n)
-    \/ TsStarting(n) \/ TsRunning(n) \/ TsNetMap(n) \/ TsPollClosed(n) \/ TsExpire(n) \/ TsExpiredState(n)
+    \/ TsStarting(n) \/ TsRunning(n) \/ TsNetMap(n) \/ TsStaleMap(n) \/ TsPollClosed(n) \/ TsExpire(n)
+    \/ TsExpiredState(n)
     \/ \E cls \in RefusalClasses : TsRefuse(n, cls)
     \/ TsRateLimited(n) \/ TsLogDown(n) \/ TsCertFail(n)
 
@@ -370,6 +414,9 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* Ready means running and a network map received and applied since this start or sign-in.
 ReadyHasPeers == \A n \in Nodes : Phase(node[n]) = "ready" => node[n].peers /\ node[n].backend = "Running"
+
+\* Ready only on a map that came since the node's start or latest login: never on one from the login before.
+ReadyAfterMap == \A n \in Nodes : Phase(node[n]) = "ready" => mapSince[n]
 
 \* A closed node never reports running (or ready).
 ClosedNeverRunning == \A n \in Nodes : node[n].closed => Phase(node[n]) \notin {"running", "ready"}

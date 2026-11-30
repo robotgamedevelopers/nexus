@@ -145,7 +145,7 @@ func nts_test_inject_control_error(id C.int, text *C.char, errOut *C.char, errSi
 		return -1
 	}
 	message := goString(text)
-	n.fromNotify(ipn.Notify{ErrMessage: &message})
+	n.fromNotify(ipn.Notify{ErrMessage: &message}, n.epoch())
 	write(errOut, errSize, "")
 	return 0
 }

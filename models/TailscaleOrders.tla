@@ -42,6 +42,7 @@ OInit ==
     /\ ctl = "up" /\ outages = 0 /\ expiries = 0 /\ refusals = 0
     /\ enrolled = [d \in Dirs |-> Scenario \in {"restart", "starting"}]
     /\ keyDead = [d \in Dirs |-> FALSE]
+    /\ staleMap = [n \in Nodes |-> FALSE] /\ mapSince = [n \in Nodes |-> FALSE]
 
 ONext ==
     /\ l < Len(Order)
