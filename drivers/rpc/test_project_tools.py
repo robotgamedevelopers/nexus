@@ -75,6 +75,21 @@ class RoomEnvironment(unittest.TestCase):
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
             self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}})
 
+    def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
+        from nexus_rpc.account_runtime import process_env
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp).resolve() / "stand-ins"
+            here.mkdir()
+            with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": str(here)}):
+                setup = room_setup([], None, None, path="/usr/bin")
+                harness = process_env("codex", Path(tmp))
+            self.assertEqual(setup["path"], f"{here}:/usr/bin")
+            self.assertIn(here, setup["reads"])
+            self.assertEqual(harness["PATH"], f"{here}:{os.defpath}")
+            with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": "relative"}):
+                self.assertEqual(room_setup([], None, None, path="/usr/bin")["path"], "/usr/bin")
+                self.assertEqual(process_env("codex", Path(tmp))["PATH"], os.defpath)
+
     def test_github_route_is_the_ai_gh_login_and_its_repository_over_https(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
@@ -277,6 +292,67 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
                     await writer.wait_closed()
             self.assertFalse(socket.exists())
 
+    async def test_a_reply_to_a_bus_message_goes_back_over_the_bus_or_keeps_its_id(self):
+        import asyncio
+        import json
+        from unittest import mock
+        from nexus_rpc import bus_tool
+        from nexus_rpc.project_tools import project_tools
+
+        calls, bus = [], []
+
+        async def send(args):
+            calls.append(args)
+            return {"content": [{"type": "text", "text": "receipt"}]}
+
+        def over_bus(grant, args):
+            bus.append((grant, args))
+            return "rowan 1796003958800-0"
+
+        native = "nx-2-" + "a" * 32
+        for sender in ("stella@127.0.0.1:6379", None):
+            calls.clear()
+            bus.clear()
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bus_tool, "send", over_bus):
+                async with project_tools(Path(tmp), None, [], sender, native_send=send) as (_, socket):
+                    reader, writer = await asyncio.open_unix_connection(str(socket))
+
+                    async def call(args):
+                        writer.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                 "params": {"name": "nexus_bus_send", "arguments": args}}).encode() + b"\n")
+                        await writer.drain()
+                        return json.loads(await asyncio.wait_for(reader.readline(), 3))
+
+                    try:
+                        reply = {"to": "rowan", "subject": "Re: check", "body": "All pass.", "reply_to": "1796003958742-0"}
+                        answer = await call(reply)
+                        self.assertNotIn("isError", answer["result"])
+                        if sender:
+                            self.assertEqual(bus, [(sender, reply)])
+                            self.assertEqual(calls, [])
+                            self.assertEqual(answer["result"]["content"][0]["text"], "rowan 1796003958800-0")
+                        else:
+                            self.assertEqual(bus, [])
+                            self.assertEqual(calls, [{"to": "rowan", "subject": "Re: check",
+                                                      "body": "In reply to message bus id 1796003958742-0\n\nAll pass."}])
+                        calls.clear()
+                        bus.clear()
+                        mine = {"to": "emma", "subject": "Re", "body": "Yes.", "reply_to": native}
+                        await call(mine)
+                        self.assertEqual((calls, bus), ([mine], []))
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+
+    def test_the_native_schema_accepts_both_id_forms(self):
+        import re
+        from nexus_rpc import bus_tool
+        pattern = bus_tool.NATIVE_SCHEMA["properties"]["reply_to"]["pattern"]
+        for ok in ("1796003830024-0", "nx-2-" + "f" * 32):
+            self.assertIsNotNone(re.fullmatch(pattern, ok), ok)
+        for bad in ("", "1796003830024", "nx-0-" + "f" * 32, "-0", "a-1"):
+            self.assertIsNone(re.fullmatch(pattern, bad), bad)
+
 class Roadmap(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("NEXUS_TEST_ROADMAP"), "requires built roadmap helper")
     async def test_roadmap_without_project_or_bus_grant(self):
@@ -301,6 +377,26 @@ class Roadmap(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+class HelperLog(unittest.TestCase):
+    def test_each_helper_call_logs_its_action_and_exit_never_an_argument(self):
+        import io
+        import subprocess
+        from nexus_rpc import tool_helper
+        for code, out, err in ((0, b"done", b""), (3, b"", b"REFUSED reason=x")):
+            with self.subTest(code=code):
+                ran = subprocess.CompletedProcess([], code, out, err)
+                log = io.StringIO()
+                with mock.patch.object(tool_helper.subprocess, "run", return_value=ran) as run, \
+                        mock.patch.object(tool_helper.sys, "stderr", log):
+                    result = tool_helper.call("/srv/nexus-secrets", {"action": "exec", "name": "hunter2-job"}, "/ctx")
+                self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/ctx"])
+                self.assertEqual(run.call_args.kwargs["input"], b'{"action":"exec","name":"hunter2-job"}')
+                self.assertEqual(log.getvalue(), f"nexus-mcp: nexus-secrets exec exit {code}\n")
+                self.assertEqual(result, {"isError": bool(code), "content": [{"type": "text",
+                                          "text": "REFUSED reason=x" if code else "done"}]})
+        self.assertEqual(tool_helper.log_line("/x/h", {"action": "rm -rf /; $(x)"}, 1), "nexus-mcp: h - exit 1")
 
 
 class Cairn(unittest.IsolatedAsyncioTestCase):

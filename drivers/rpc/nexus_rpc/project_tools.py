@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from . import broker_tools, bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -192,6 +193,10 @@ def github_route(routes):
 def room_setup(keep_out=(), account=None, routes=None, path=None):
     """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
     path = path or login_path()
+    # Inside Nexus the nova-* commands that have a nexus tool answer with its name (policy/nova_steer.py).
+    stand_ins = nova_stand_ins()
+    if stand_ins:
+        path = stand_ins + ":" + path
     # Each folder by its real path: the wall grants real paths, and cannot follow a link in a folder it does not grant.
     path = ":".join(dict.fromkeys(str(Path(f).resolve()) if Path(f).is_dir() else f for f in path.split(":")))
     protected = [Path.home() / p for p in PROTECTED] + [Path(p) for p in keep_out]
@@ -452,7 +457,12 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                             result = await query_bus(params.get("arguments"))
                         elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
-                            result = await native_send(params.get("arguments"))
+                            # A reply to a nova-bus message goes back over the nova-bus, threaded with --re,
+                            # when this AI holds a sender grant; Nexus-native ids stay native.
+                            if sender and bus_tool.bus_reply(params.get("arguments")):
+                                result = await asyncio.to_thread(bus_tool.respond, sender, msg)
+                            else:
+                                result = await native_send(bus_tool.native_args(params.get("arguments")))
                         elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
                             result = await asyncio.to_thread(bus_tool.respond, sender, msg)
                         else:

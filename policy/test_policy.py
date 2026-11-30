@@ -16,6 +16,12 @@ class PersonalPolicy(unittest.TestCase):
         self.profile = Path(tmp.name) / "profile"
         shutil.copytree(Path(__file__).parent / "example", self.profile)
         self.command = [sys.executable, "-I", "-m", "nexus_policy"]
+        # The launcher writes its nova-* stand-ins under the temporary directory: this test's own.
+        self.tmp = Path(tmp.name) / "tmp"
+        self.tmp.mkdir()
+        before = os.environ.get("TMPDIR")
+        os.environ["TMPDIR"] = str(self.tmp)
+        self.addCleanup(lambda: os.environ.pop("TMPDIR") if before is None else os.environ.update(TMPDIR=before))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -46,6 +52,51 @@ class PersonalPolicy(unittest.TestCase):
         rejected = subprocess.run([*command, "--startup-context-fd", "0"], capture_output=True, text=True)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("launcher supplies", json.loads(rejected.stdout.splitlines()[1])["cause"])
+
+    def test_every_session_is_steered_from_nova_commands_to_the_nexus_tools(self):
+        root = self.profile.parent
+        real = root / "real-bin"
+        real.mkdir()
+        for name in ("nova-bus", "nova-cairn", "nova-secrets"):
+            (real / name).write_text("#!/bin/sh\necho real " + name + " \"$@\"\n")
+            (real / name).chmod(0o755)
+        probe = root / "driver.py"
+        probe.write_text("import json, os, sys\n"
+                         "print(json.dumps([dict(os.environ), os.fdopen(int(sys.argv[-1])).read()]))\n")
+        env = {**os.environ, "PATH": f"{real}:/usr/bin:/bin"}
+        for harness in ("claude", "codex", "antigravity", "grok", "muse"):
+            with self.subTest(harness=harness):
+                got = subprocess.check_output([*self.command, "primary-driver", harness, sys.executable, str(probe),
+                                               "--cwd", str(root)], env=env, text=True)
+                environ, instructions = json.loads(got)
+                self.assertIn("use the nexus MCP tools, not the nova-* commands", instructions)
+                for command, tool in (("nova-bus send", "nexus_bus_send"), ("nova-bus who", "nexus_bus_status"),
+                                      ("nova-cairn", "nexus_cairn"), ("nova-roadmap", "nexus_roadmap"),
+                                      ("nova-reserve", "nexus_reserve")):
+                    self.assertIn(f"`{command}` -> {tool}", instructions)
+                here = environ["NEXUS_NOVA_STAND_INS"]
+                self.assertEqual(environ["PATH"].split(":")[0], here)
+                self.assertTrue(Path(here).is_relative_to(self.tmp.resolve()))
+                self.assertEqual(environ["CLAUDE_ENV_FILE"], here + "/env.sh")
+        # A steered command names its tool and does nothing; an unsteered verb and command reach the real one.
+        def run(*argv):
+            return subprocess.run(list(argv), env={"PATH": environ["PATH"]}, capture_output=True, text=True)
+        for argv, tool in ((["nova-bus", "send", "--to", "x"], "nexus_bus_send"), (["nova-bus", "pending"], "nexus_bus_status"),
+                           (["nova-cairn", "append", "--text", "x"], "nexus_cairn")):
+            steered = run(*argv)
+            self.assertEqual(steered.returncode, 2)
+            self.assertEqual(steered.stdout, "")
+            self.assertEqual(steered.stderr, f"{argv[0]}: inside Nexus use the {tool} MCP tool instead of this command\n")
+        self.assertEqual(run("nova-bus", "hook", "--x").stdout, "real nova-bus hook --x\n")
+        self.assertEqual(run("nova-secrets", "exec").stdout, "real nova-secrets exec\n")
+        self.assertFalse((Path(here) / "nova-secrets").exists())
+        # Claude's shell sources the env file before each command, after the person's profile has set its PATH.
+        sourced = subprocess.run(["/bin/sh", "-c", f". '{here}/env.sh'; nova-cairn open"],
+                                 env={"PATH": f"{real}:/usr/bin:/bin"}, capture_output=True, text=True)
+        self.assertIn("nexus_cairn", sourced.stderr)
+        # The real command missing: one line, never the stand-in again.
+        missing = subprocess.run(["nova-bus", "hook"], env={"PATH": f"{here}:/usr/bin:/bin"}, capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 127)
 
     def test_live_changes_and_explicit_settings(self):
         capture = self.profile.parent / "capture.py"

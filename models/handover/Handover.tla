@@ -43,6 +43,13 @@
 (*     it waits (Bug "hold_lock_start", the code before 2026-11-29) leaves *)
 (*     the supervisor paused on the lock: the start and then the rollback  *)
 (*     time out (StartServes).                                             *)
+(*   - A handover's stop is `handover-stop`: the server exits 75 and       *)
+(*     leaves `supervise/stopped` alone; each start clears the marker, and *)
+(*     the supervisor never lets it hold over an unfinished handover.      *)
+(*     Plain `stop` (Bug "stop_marks", the studio, 2026-11-29) wrote it:   *)
+(*     the supervisor exited `stopped` and nothing served                  *)
+(*     (ServingOrRestarting). `--interrupt` stops a draining server once   *)
+(*     its short grace passes, not at the drain's 10-minute deadline.      *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -58,6 +65,7 @@ CONSTANTS
     MaxDeaths,    \* actors killed (SIGKILL)
     MaxTurns,     \* AI work begun on the running server: turns opened and background agents started
     Agent,        \* TRUE: a launchd agent's supervisor (Sup) runs the server, and only it forks one
+    MaxStops,     \* the person's `nexus-server stop` (PersonStop): an intentional stop, which writes supervise/stopped
     Bug           \* "none", or one reversed witness's break
 
 LegacyBuild == 9
@@ -75,7 +83,7 @@ ASSUME StartSrv \in {0, Initial, LegacyBuild}
 ASSUME Agent \in BOOLEAN /\ Sup \notin Actors
 ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
-                "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start"}
+                "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -119,10 +127,14 @@ VARIABLES
     hpend,    \* pending directory operations since last sync_dir("handover")
     srv,      \* running server: [b, draining, turn, agents, late]
     failed,   \* each command's outcome: TRUE once it ended with neither its target nor its previous build serving
-    ops, crashes, deaths, turns
+    stopMark, \* `<dir>/supervise/stopped` (durable): "none", or present, with who wrote it as a ghost: "person" (their
+              \* `nexus-server stop`) or "handover" (a handover's stop, Bug "stop_marks" only)
+    ops, crashes, deaths, turns, stops
 
 vars == <<pc, verb, tgt, rtgt, rprev, didOwn, wf, lock, cur, prev,
-          hf, hfd, hdir, hdirD, hpend, srv, failed, ops, crashes, deaths, turns>>
+          hf, hfd, hdir, hdirD, hpend, srv, failed, stopMark, ops, crashes, deaths, turns, stops>>
+
+Marks == <<stopMark, stops>>
 
 Remove(d, n) == [m \in DOMAIN d \ {n} |-> d[m]]
 Add(d, n, f) == (n :> f) @@ d
@@ -182,6 +194,8 @@ Init ==
     /\ hpend = <<>>
     /\ srv = IF StartSrv = 0 THEN DownSrv ELSE UpSrv(StartSrv)
     /\ failed = [a \in Procs |-> FALSE]
+    /\ stopMark = "none"
+    /\ stops = 0
     /\ ops = [a \in Procs |-> 0]
     /\ crashes = 0
     /\ deaths = 0
@@ -224,6 +238,7 @@ Start(a, v, t) ==
     /\ ops' = [ops EXCEPT ![a] = @ + 1]
     /\ failed' = [failed EXCEPT ![a] = FALSE]
     /\ UNCHANGED <<lock, cur, prev, HDisk, srv, crashes, deaths, turns>>
+    /\ UNCHANGED Marks
 
 \* Acquire exclusive flock on `<server dir>/handover`.
 LockTry(a) ==
@@ -236,12 +251,14 @@ LockTry(a) ==
             /\ pc' = [pc EXCEPT ![a] = "settle"]
        ELSE UNCHANGED <<pc, lock>>
     /\ UNCHANGED <<Locals, cur, prev, HDisk, srv, Counts>>
+    /\ UNCHANGED Marks
 
 LockGiveUp(a) ==
     /\ pc[a] = "lock" /\ lock # None /\ lock # a
     /\ pc' = [pc EXCEPT ![a] = "idle"]
     /\ ResetLocals(a)
     /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Counts>>
+    /\ UNCHANGED Marks
 
 \* Settle `handover/` by syncing the directory before judging leftovers or reading `state`.
 Settle(a) ==
@@ -249,6 +266,7 @@ Settle(a) ==
     /\ SyncH
     /\ pc' = [pc EXCEPT ![a] = IF HasLeftover THEN "clean" ELSE "inspect"]
     /\ UNCHANGED <<Locals, lock, cur, prev, hdir, srv, Counts>>
+    /\ UNCHANGED Marks
 
 \* Remove `.state-*` leftovers left by an interrupted write.
 CleanOne(a) ==
@@ -261,6 +279,7 @@ CleanOne(a) ==
        ELSE /\ pc' = [pc EXCEPT ![a] = "inspect"]
             /\ UNCHANGED <<hdir, hpend>>
     /\ UNCHANGED <<Locals, lock, cur, prev, hf, hfd, hdirD, srv, Counts>>
+    /\ UNCHANGED Marks
 
 StagePc(st) ==
     CASE st = "switching"    -> "switch"
@@ -302,7 +321,12 @@ Inspect(a) ==
                     /\ rprev' = [rprev EXCEPT ![a] = prevChoice]
                     /\ didOwn' = [didOwn EXCEPT ![a] = TRUE]
                     /\ pc' = [pc EXCEPT ![a] = "wswitch"]
-    /\ UNCHANGED <<verb, tgt, wf, lock, cur, prev, HDisk, srv, Counts>>
+    \* A fresh `handover <t>` of a build that passes the checks clears supervise/stopped (noteHandoverBegin).
+    /\ stopMark' = IF IsTo(verb[a]) /\ ~(HasState /\ ~(Bug = "overwrite_prev" /\ IsTo(verb[a])))
+                      /\ tgt[a] \in Builds /\ (tgt[a] \in Tested \/ Bug = "allow_untested")
+                      /\ Bug # "in_memory_only"
+                   THEN "none" ELSE stopMark
+    /\ UNCHANGED <<verb, tgt, wf, lock, cur, prev, HDisk, srv, Counts, stops>>
 
 \* Write `.state-*` (synced unless `no_sync`) and rename it over `handover/state`; `in_memory_only` writes nothing.
 \* Old inodes remain intact until `SyncH` commits the directory, matching POSIX rename semantics.
@@ -322,12 +346,14 @@ WriteState(a, fromPc, st, syncPc, nextPc) ==
                   /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_sync" THEN nextPc ELSE syncPc]
                   /\ UNCHANGED hdirD
     /\ UNCHANGED <<verb, tgt, rtgt, rprev, didOwn, lock, cur, prev, srv, Counts>>
+    /\ UNCHANGED Marks
 
 SyncState(a, fromPc, nextPc) ==
     /\ pc[a] = fromPc
     /\ SyncH
     /\ pc' = [pc EXCEPT ![a] = nextPc]
     /\ UNCHANGED <<Locals, lock, cur, prev, hdir, srv, Counts>>
+    /\ UNCHANGED Marks
 
 \* Switch `builds/active` to `rtgt[a]` (idempotent when `cur = rtgt[a]`, matching `Builds::makeCurrent`).
 Switch(a) ==
@@ -338,6 +364,13 @@ Switch(a) ==
        ELSE UNCHANGED <<cur, prev>>
     /\ pc' = [pc EXCEPT ![a] = "wdrain"]
     /\ UNCHANGED <<Locals, lock, HDisk, srv, Counts>>
+    /\ UNCHANGED Marks
+
+\* A handover's stop of a running server (legacy, `--interrupt`, or a rollback replacing a build) is `handover-stop`:
+\* the server exits 75 and supervise/stopped is left as it was. `stop_marks` (the code before 2026-11-29, the studio's
+\* 2026-11-29 outage) sent plain `stop`, which writes the marker, and the agent's supervisor then started nothing.
+HandoverStopMark ==
+    stopMark' = IF Bug = "stop_marks" /\ srv.b # 0 /\ srv'.b = 0 THEN "handover" ELSE stopMark
 
 \* Drain (or, for LegacyBuild, stop) any running server not already serving `rtgt[a]`: ask it to drain (a new request
 \* starts a new deadline), then wait in "drain_wait".
@@ -354,7 +387,8 @@ DrainStep(a) ==
             /\ pc' = [pc EXCEPT ![a] = "wstart"]
        ELSE /\ srv' = IF srv.draining THEN srv ELSE [srv EXCEPT !.draining = TRUE, !.late = FALSE]
             /\ pc' = [pc EXCEPT ![a] = "drain_wait"]
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
+    /\ HandoverStopMark
+    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops>>
 
 \* Wait for the draining server: it exits at a quiet point (then start), or a server of `rtgt[a]` serves (done), or it
 \* withdrew the drain because work outlasted the deadline. Withdrawn, the handover is deferred: `builds/active` goes back
@@ -369,19 +403,29 @@ DrainWait(a) ==
        THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
             /\ UNCHANGED srv
        ELSE IF srv.draining
-       THEN UNCHANGED <<pc, srv>>
+       THEN IF verb[a] = "to!"
+            THEN \* `--interrupt` stops a server still draining once its grace (interrupt_grace_ms) has passed.
+                 \/ UNCHANGED <<pc, srv>>
+                 \/ /\ srv' = DownSrv
+                    /\ pc' = [pc EXCEPT ![a] = "wstart"]
+            ELSE UNCHANGED <<pc, srv>>
        ELSE IF verb[a] = "to!" \/ Bug = "defer_stops"
        THEN /\ srv' = DownSrv
             /\ pc' = [pc EXCEPT ![a] = "wstart"]
        ELSE /\ pc' = [pc EXCEPT ![a] = IF rprev[a] # 0 /\ srv.b = rprev[a] THEN "wrollback" ELSE "clear"]
             /\ UNCHANGED srv
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts>>
+    /\ HandoverStopMark
+    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops>>
 
 \* Start `rtgt[a]` (through `current/bin/nexus-server serve`) and wait for it to answer SERVING.
 \* Where the launch agent runs the server, a command other than its supervisor starts it with `launchctl kickstart`
 \* (Forks is FALSE): its supervisor resumes `handover/state` once the lock is free, so the command hands the lock over
 \* and awaits the outcome. `hold_lock_start` keeps the lock while it waits: no server can come, and the start times out.
 Forks(a) == ~Agent \/ a = Sup
+
+\* Each start step clears supervise/stopped (noteHandoverStart): a start is an explicit start, so the supervisor it is
+\* handed to starts it. `stop_marks` leaves the marker.
+StartClearsStop == stopMark' = IF Bug = "stop_marks" THEN stopMark ELSE "none"
 
 \* The command's outcome: a start that failed or timed out fails its own handover (didOwn), not one it resumed first.
 StartFails(a, fails) == failed' = [failed EXCEPT ![a] = fails /\ didOwn[a]]
@@ -404,7 +448,8 @@ StartStep(a) ==
        ELSE /\ UNCHANGED <<srv, lock>>
             /\ StartFails(a, Bug = "no_rollback" \/ rprev[a] = 0)
             /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_rollback" \/ rprev[a] = 0 THEN "clear" ELSE "wrollback"]
-    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies>>
+    /\ StartClearsStop
+    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops>>
 
 \* Switch `builds/active` back to `rprev[a]` (idempotent via `Builds::makeCurrent(rprev[a])`).
 RollbackSwitch(a) ==
@@ -415,7 +460,8 @@ RollbackSwitch(a) ==
             /\ cur' = rprev[a]
        ELSE UNCHANGED <<cur, prev>>
     /\ pc' = [pc EXCEPT ![a] = "start_rb"]
-    /\ UNCHANGED <<Locals, lock, HDisk, Counts>>
+    /\ HandoverStopMark
+    /\ UNCHANGED <<Locals, lock, HDisk, Counts, stops>>
 
 \* Start `rprev[a]` and wait for it to answer SERVING.
 StartRollback(a) ==
@@ -433,7 +479,8 @@ StartRollback(a) ==
        ELSE /\ pc' = [pc EXCEPT ![a] = "unlock"]
             /\ failed' = [failed EXCEPT ![a] = TRUE]
             /\ UNCHANGED <<srv, lock>>
-    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies>>
+    /\ StartClearsStop
+    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops>>
 
 \* A command that handed the start to the launch agent waits, without the lock, until no `handover/state` is left (the
 \* supervisor finished it, rolled back or not, or a later handover did). Its own handover done, it reports what serves;
@@ -449,17 +496,38 @@ Await(a) ==
                  /\ UNCHANGED <<Locals, failed>>
        ELSE UNCHANGED <<pc, Locals, failed>>
     /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies>>
+    /\ UNCHANGED Marks
 
 \* The launch agent's supervisor polls: with the handover lock free and `handover/state` left, or no server running,
 \* it runs the steps of `handover resume` (Start does not count it in `ops`: it runs as often as it is needed).
+\* What the supervisor wants to run: an unfinished `handover/state` whatever supervise/stopped says, or, with no
+\* server running, `current` unless the person stopped it (supervise_state.h stopHolds). `stop_marks` puts back the
+\* supervisor before 2026-11-29, for which the marker held over everything (it exited `stopped`).
+SupWants ==
+    IF Bug = "stop_marks"
+    THEN stopMark = "none" /\ (HasState \/ srv.b = 0)
+    ELSE HasState \/ (srv.b = 0 /\ stopMark = "none")
+
 SupStart ==
     /\ Agent
     /\ pc[Sup] = "idle" /\ lock = None
-    /\ HasState \/ srv.b = 0
+    /\ SupWants
     /\ pc' = [pc EXCEPT ![Sup] = "lock"]
     /\ ResetLocals(Sup)
     /\ failed' = [failed EXCEPT ![Sup] = FALSE]
-    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies>>
+    \* Resuming an unfinished handover, it clears the marker the earlier stop left (yieldStopToHandover).
+    /\ stopMark' = IF HasState /\ Bug # "stop_marks" THEN "none" ELSE stopMark
+    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies, stops>>
+
+\* A command awaiting the supervisor gives up after agent_wait_ms (handover.cpp Await): only once the supervisor will
+\* not take `handover/state` (it exited, as with `stop_marks`). The record stays for a later resume.
+AwaitGiveUp(a) ==
+    /\ pc[a] = "await" /\ HasState
+    /\ Agent /\ pc[Sup] = "idle" /\ ~SupWants
+    /\ pc' = [pc EXCEPT ![a] = "idle"]
+    /\ failed' = [failed EXCEPT ![a] = didOwn[a]]
+    /\ ResetLocals(a)
+    /\ UNCHANGED <<lock, cur, prev, HDisk, srv, Tallies, Marks>>
 
 \* Remove `handover/state`, then sync `handover/`.
 ClearState(a) ==
@@ -469,12 +537,14 @@ ClearState(a) ==
        ELSE UNCHANGED <<hdir, hpend>>
     /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_sync" THEN (IF didOwn[a] THEN "unlock" ELSE "inspect") ELSE "sclear"]
     /\ UNCHANGED <<Locals, lock, cur, prev, hf, hfd, hdirD, srv, Counts>>
+    /\ UNCHANGED Marks
 
 SyncClear(a) ==
     /\ pc[a] = "sclear"
     /\ SyncH
     /\ pc' = [pc EXCEPT ![a] = IF didOwn[a] THEN "unlock" ELSE "inspect"]
     /\ UNCHANGED <<Locals, lock, cur, prev, hdir, srv, Counts>>
+    /\ UNCHANGED Marks
 
 Unlock(a) ==
     /\ pc[a] = "unlock"
@@ -482,6 +552,7 @@ Unlock(a) ==
     /\ pc' = [pc EXCEPT ![a] = "idle"]
     /\ ResetLocals(a)
     /\ UNCHANGED <<cur, prev, HDisk, srv, Counts>>
+    /\ UNCHANGED Marks
 
 \* Server and environment actions.
 TurnOpen ==
@@ -489,11 +560,13 @@ TurnOpen ==
     /\ srv' = [srv EXCEPT !.turn = TRUE]
     /\ turns' = turns + 1
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, failed, ops, crashes, deaths>>
+    /\ UNCHANGED Marks
 
 TurnEnd ==
     /\ srv.turn
     /\ srv' = [srv EXCEPT !.turn = FALSE]
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED Marks
 
 \* A background agent starts in some session, or the last one running ends (the driver's child-agents count).
 AgentsStart ==
@@ -501,28 +574,42 @@ AgentsStart ==
     /\ srv' = [srv EXCEPT !.agents = TRUE]
     /\ turns' = turns + 1
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, failed, ops, crashes, deaths>>
+    /\ UNCHANGED Marks
 
 AgentsEnd ==
     /\ srv.agents
     /\ srv' = [srv EXCEPT !.agents = FALSE]
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED Marks
 
 DrainLate ==
     /\ srv.b # 0 /\ srv.draining /\ ~srv.late
     /\ Bug # "no_drain_deadline"
     /\ srv' = [srv EXCEPT !.late = TRUE]
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED Marks
 
 SrvDrainExit ==
     /\ srv.b # 0 /\ srv.draining /\ ExitReady(srv)
     /\ srv' = DownSrv
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED Marks
 
 \* Work still running at the drain's deadline: the server stops draining and serves on (late stays: its drain was
 \* withdrawn). The next `drain` asked starts a new deadline.
 Withdraw ==
     /\ srv.b # 0 /\ srv.draining /\ srv.late /\ ~ExitReady(srv)
     /\ srv' = [srv EXCEPT !.draining = FALSE]
+    /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
+    /\ UNCHANGED Marks
+
+\* The person's `nexus-server stop`: the server writes supervise/stopped, then ends; the supervisor honours it
+\* (SupWants) until a handover or `supervise --start` starts a build again.
+PersonStop ==
+    /\ stops < MaxStops /\ srv.b # 0
+    /\ srv' = DownSrv
+    /\ stopMark' = "person"
+    /\ stops' = stops + 1
     /\ UNCHANGED <<pc, Locals, lock, cur, prev, HDisk, Counts>>
 
 \* Actor killed (SIGKILL): disk stays as it is, OS lock released at once.
@@ -533,6 +620,7 @@ Die(a) ==
     /\ deaths' = deaths + 1
     /\ ResetLocals(a)
     /\ UNCHANGED <<cur, prev, HDisk, srv, failed, ops, crashes, turns>>
+    /\ UNCHANGED Marks
 
 \* Machine crash: all processes end (locks released, server down); unsynced file bytes revert or stay, and any ordered
 \* subset of unsynced handover/ directory ops survives.
@@ -552,6 +640,7 @@ Crash ==
     /\ crashes' = crashes + 1
     /\ ResetAll
     /\ UNCHANGED <<cur, prev, failed, ops, deaths, turns>>
+    /\ UNCHANGED Marks
 
 Step(a) ==
     \/ LockTry(a) \/ LockGiveUp(a) \/ Settle(a) \/ CleanOne(a) \/ Inspect(a)
@@ -568,7 +657,7 @@ Step(a) ==
     \/ SyncState(a, "srollback", "rollback")
     \/ RollbackSwitch(a) \/ StartRollback(a)
     \/ ClearState(a) \/ SyncClear(a) \/ Unlock(a)
-    \/ Await(a)
+    \/ Await(a) \/ AwaitGiveUp(a)
 
 Done ==
     /\ \A a \in Actors : pc[a] = "idle" /\ ops[a] = MaxOps
@@ -580,6 +669,7 @@ Next ==
     \/ \E a \in Actors : \E v \in Verbs, t \in Builds \cup {0} : Start(a, v, t)
     \/ \E a \in Procs : Step(a) \/ Die(a)
     \/ SupStart
+    \/ PersonStop
     \/ TurnOpen \/ TurnEnd \/ AgentsStart \/ AgentsEnd \/ DrainLate \/ SrvDrainExit \/ Withdraw
     \/ Crash
     \/ Done
@@ -643,6 +733,7 @@ TypeOK ==
     /\ prev \in Builds \cup {0}
     /\ srv.b \in Builds \cup {0, LegacyBuild}
     /\ srv.draining \in BOOLEAN /\ srv.turn \in BOOLEAN /\ srv.agents \in BOOLEAN /\ srv.late \in BOOLEAN
+    /\ stopMark \in {"none", "person", "handover"}
 
 \* At most one handover runs past the lock at a time, and its holder owns every step. A command awaiting the launch
 \* agent's supervisor holds no lock and takes no step on disk or on the server.
@@ -669,20 +760,22 @@ StateValid ==
 IdleCurrentWorks ==
     (~HasState /\ \A a \in Procs : pc[a] = "idle") => cur \in (Tested \ Broken)
 
-\* A non-legacy server with an open turn never stops for a handover before its drain deadline (unless the machine crashes).
+\* A non-legacy server with an open turn never stops for a handover before its drain deadline, except by the operator's
+\* `--interrupt` (which stops once its short grace passes, not at the deadline), the person's own stop, or a crash.
 DrainCutsOnlyLate ==
-    [][(srv.b # 0 /\ srv.b # LegacyBuild /\ srv'.b = 0 /\ srv.turn /\ crashes' = crashes) => srv.late]_vars
+    [][(srv.b # 0 /\ srv.b # LegacyBuild /\ srv'.b = 0 /\ srv.turn /\ crashes' = crashes /\ stops' = stops)
+         => srv.late \/ \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
 
 \* A running server that was not asked to drain stops only when it is a pre-drain legacy server, or one whose drain was
 \* withdrawn (late) that the operator's --interrupt stops (or the machine crashes).
 StopOnlyLegacy ==
-    [][(srv.b # 0 /\ ~srv.draining /\ srv'.b = 0 /\ crashes' = crashes) => srv.b = LegacyBuild \/ srv.late]_vars
+    [][(srv.b # 0 /\ ~srv.draining /\ srv'.b = 0 /\ crashes' = crashes /\ stops' = stops) => srv.b = LegacyBuild \/ srv.late]_vars
 
 \* An upgrade never interrupts a working AI: a server that knows `drain` and holds work (an open turn, a driver starting
 \* one, or a background agent) is never stopped by a handover, except by the operator's explicit --interrupt (or the
 \* machine crashes). docs/roadmap.sexp, t-takeover-no-interrupt.
 NeverCutsWork ==
-    [][(srv.b # 0 /\ srv.b # LegacyBuild /\ Work(srv) /\ srv'.b = 0 /\ crashes' = crashes)
+    [][(srv.b # 0 /\ srv.b # LegacyBuild /\ Work(srv) /\ srv'.b = 0 /\ crashes' = crashes /\ stops' = stops)
          => \E a \in Actors : verb[a] = "to!" /\ pc[a] = "drain_wait"]_vars
 
 \* Every handover or resume begun finishes (done, rolled back, refused, or busy).
@@ -692,9 +785,22 @@ HandoverEnds == \A a \in Procs : (pc[a] # "idle") ~> (pc[a] = "idle")
 \* with its target or its previous build serving: the start the launch agent makes is never blocked by the command
 \* waiting on it (2026-11-28, the studio: `did not answer SERVING within 30000 ms ... rollback ... failed`). A command
 \* killed or cut by a crash ends without failing; `handover resume` or the supervisor then finishes it
-\* (AlwaysRecoversToServing).
+\* (AlwaysRecoversToServing). A person's `nexus-server stop` (PersonStop) of the build that served is theirs, not a
+\* failed start: the command then reports nothing serving, and the property holds by `stopMark = "person"`.
 StartServes ==
-    \A a \in Actors : (pc[a] = "start" /\ (rtgt[a] \notin Broken \/ rprev[a] # 0)) ~> (pc[a] = "idle" /\ ~failed[a])
+    \A a \in Actors : (pc[a] = "start" /\ (rtgt[a] \notin Broken \/ rprev[a] # 0))
+                        ~> (pc[a] = "idle" /\ (~failed[a] \/ stopMark = "person"))
+
+\* After any handover outcome (every command idle), some build is serving or the launch agent's supervisor is restarting
+\* one: it is running, or what it polls for holds (SupWants). The one exception is the person's own `nexus-server stop`
+\* with no handover unfinished. The studio, 2026-11-29: `handover --interrupt`'s `stop` wrote supervise/stopped, the
+\* supervisor exited `stopped`, and nothing served (witnesses/HInterruptMarksStopped).
+ServingOrRestarting ==
+    (Agent /\ \A a \in Actors : pc[a] = "idle")
+        => \/ srv.b # 0
+           \/ pc[Sup] # "idle"
+           \/ SupWants
+           \/ (stopMark = "person" /\ ~HasState)
 
 \* Cut anywhere (SIGKILL or power loss, target working or broken, turn open or not), `handover resume` brings a
 \* working tested build to SERVING, clears `handover/state`, and leaves `current` matching the serving build, unless

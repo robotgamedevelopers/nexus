@@ -2,6 +2,7 @@
 // config over the settings files' parsing, whose own lines are tested with the window's code
 // (tests/window/test_config.cpp). Logic only: the files' text is a string, and HOME is an argument.
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -120,11 +121,78 @@ void serverConfig() {
     CHECK(std::string(kSandboxBinVariable) == "NEXUS_SANDBOX_BIN");
 }
 
+// A 64-bit Mach-O header and its load commands, little-endian: `uuidAt` puts LC_UUID (with `uuid`) after that many
+// other commands; a negative one leaves it out.
+std::string machO(int uuidAt, const std::string& uuid, int others = 2) {
+    std::string out;
+    const auto put = [&out](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) out.push_back(char((v >> (8 * i)) & 0xff));
+    };
+    std::string cmds;
+    std::uint32_t n = 0;
+    const auto other = [&] {
+        std::string c;
+        for (std::uint32_t v : {0x19u, 72u}) for (int i = 0; i < 4; ++i) c.push_back(char((v >> (8 * i)) & 0xff));
+        c.append(64, 'x');
+        cmds += c;
+        ++n;
+    };
+    for (int i = 0; i < others; ++i) {
+        if (i == uuidAt) {
+            for (std::uint32_t v : {0x1bu, 24u}) for (int k = 0; k < 4; ++k) cmds.push_back(char((v >> (8 * k)) & 0xff));
+            cmds += uuid;
+            ++n;
+        }
+        other();
+    }
+    if (uuidAt >= others) {
+        for (std::uint32_t v : {0x1bu, 24u}) for (int k = 0; k < 4; ++k) cmds.push_back(char((v >> (8 * k)) & 0xff));
+        cmds += uuid;
+        ++n;
+    }
+    for (std::uint32_t v : {0xfeedfacfu, 0x0100000cu, 0u, 2u, n, std::uint32_t(cmds.size()), 0u, 0u}) put(v);
+    return out + cmds;
+}
+
+void serverBundle() {
+    // The bundle's copy beside bin/nexus-server, and nothing for any other path: the copy itself never re-enters.
+    const std::string bin = "/Users/me/.nexus/server/builds/ab12/bin/nexus-server";
+    const std::string copy = "/Users/me/.nexus/server/builds/ab12/bin/nexus-server.app/Contents/MacOS/nexus-server";
+    CHECK(serverBundleProgramOf(bin) == copy);
+    CHECK(serverBundleProgramOf(copy).empty());
+    CHECK(serverBundleProgramOf("/opt/nexus/build/nexus-server").empty());
+    CHECK(serverBundleProgramOf("bin/nexus-server").empty() && serverBundleProgramOf("").empty());
+    CHECK(serverBundleProgramOf("/bin/nexus-server") == "/bin/nexus-server.app/Contents/MacOS/nexus-server");
+    CHECK(serverBundleProgramOf("/x/bin/nexus-server-leaky").empty());
+
+    // LC_UUID wherever it is among the load commands; none without it, from a cut or malformed image, or another magic.
+    const std::string a = "0123456789abcdef";
+    const std::string b = "fedcba9876543210";
+    CHECK(machOUuid(machO(0, a)) == a && machOUuid(machO(1, a)) == a && machOUuid(machO(2, a)) == a);
+    CHECK(machOUuid(machO(-1, a)).empty());
+    const std::string whole = machO(2, a);
+    CHECK(machOUuid(whole.substr(0, whole.size() - 1)).empty());
+    CHECK(machOUuid(whole.substr(0, 31)).empty() && machOUuid("").empty());
+    std::string wrongMagic = whole;
+    wrongMagic[0] = char(0xce);
+    CHECK(machOUuid(wrongMagic).empty());
+    std::string zeroSize = whole;
+    for (int i = 0; i < 4; ++i) zeroSize[32 + 4 + i] = 0;     // the first command's cmdsize: 0 would loop for ever
+    CHECK(machOUuid(zeroSize).empty());
+
+    // Entered only from bin/nexus-server, and only for a copy of the same link.
+    CHECK(entersServerBundle(bin, a, a));
+    CHECK(!entersServerBundle(bin, a, b) && !entersServerBundle(bin, "", "") && !entersServerBundle(bin, a, ""));
+    CHECK(!entersServerBundle(copy, a, a) && !entersServerBundle("/opt/nexus/build/nexus-server", a, a));
+    CHECK(std::string(kServerBundleProgram) == "nexus-server.app/Contents/MacOS/nexus-server");
+}
+
 } // namespace
 
 int main() {
     home();
     serverConfig();
+    serverBundle();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -41,7 +41,10 @@
 // account there by its --account.
 
 #if defined(__APPLE__)
+#include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #endif
@@ -100,6 +103,48 @@ std::string selfPath() {
     std::string out(real);
     std::free(real);
     return out;
+}
+
+// The launchd supervisor runs as the bundle's copy of this program, of this same link, when the build has one
+// (server/home.h kServerBundleProgram): same process, same pid, so launchd's job and every child the supervisor
+// starts keep it as their responsible process, and macOS privacy (TCC) then knows them by the bundle's identifier,
+// which is the same in every build, instead of by this build's path. Without a bundle, or with one of another link,
+// it carries on as it is. Returns only when it does not exec.
+void enterServerBundle(char** argv) {
+    const std::string self = selfPath();
+    const std::string bundle = nexus::server::serverBundleProgramOf(self);
+    if (bundle.empty()) {
+        return;
+    }
+    const int fd = ::open(bundle.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno != ENOENT) {
+            std::fprintf(stderr, "nexus-server: supervise: %s cannot be read (%s); the supervisor runs as %s, which "
+                "macOS privacy knows by this build's path\n", bundle.c_str(), std::strerror(errno), self.c_str());
+        }
+        return;
+    }
+    std::string head(64 * 1024, '\0');
+    const ssize_t got = ::pread(fd, head.data(), head.size(), 0);
+    ::close(fd);
+    head.resize(got > 0 ? std::size_t(got) : 0);
+    const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
+    std::string mine;
+    if (header != nullptr && header->magic == MH_MAGIC_64)
+        mine = nexus::server::machOUuid(
+            std::string(reinterpret_cast<const char*>(header), sizeof(mach_header_64) + header->sizeofcmds));
+    const std::string theirs = nexus::server::machOUuid(head);
+    if (!nexus::server::entersServerBundle(self, mine, theirs)) {
+        std::fprintf(stderr, "nexus-server: supervise: %s is not of this build's link; the supervisor runs as %s, "
+            "which macOS privacy knows by this build's path\n", bundle.c_str(), self.c_str());
+        return;
+    }
+    std::fprintf(stderr, "nexus-server: supervise: running as %s, which macOS privacy knows by its bundle identifier\n",
+        bundle.c_str());
+    std::fflush(stderr);
+    ::execv(bundle.c_str(), argv);
+    std::fprintf(stderr, "nexus-server: supervise: %s could not be started (%s); the supervisor runs as %s\n",
+        bundle.c_str(), std::strerror(errno), self.c_str());
 }
 #else
 // /proc/self/exe itself when its target cannot be resolved: it still starts this program, even one replaced on disk.
@@ -259,6 +304,10 @@ int main(int argc, char** argv) {
         return code;
     }
     if (command == "supervise") {
+#if defined(__APPLE__)
+        // launchd's job: the process macOS privacy holds responsible for the server, its drivers and their tools.
+        if (configArgs == std::vector<std::string>{"--launchd"}) enterServerBundle(argv);
+#endif
         nexus::server::supervision::Result r;
         const int code = nexus::server::supervision::command(paths.dir, paths.home, configArgs, {}, r);
         for (const std::string& line : r.out) {

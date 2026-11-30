@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -380,6 +381,98 @@ void testLifecycle() {
     CHECK(untested.run(r) == kExitRefused);
 }
 
+// The studio, 2026-11-29: `handover --interrupt` stopped the old server with plain `stop`, which wrote
+// supervise/stopped, and the supervisor then exited `stopped` with a handover unfinished and nothing serving. A stop
+// holds only with no handover unfinished (stopHolds), and a server ended 0 while a handover holds its lock restarts as
+// a drained one does. Fault::StopOverHandover puts back the code before 2026-11-29, which fails both.
+void testHandoverStop() {
+    CHECK(stopHolds(true, false));
+    CHECK(!stopHolds(true, true));
+    CHECK(!stopHolds(false, false) && !stopHolds(false, true));
+
+    for (const Fault fault : {Fault::None, Fault::StopOverHandover}) {
+        const bool fixed = fault == Fault::None;
+
+        // 1. supervise/stopped and an unfinished handover/state: the supervisor clears the marker and starts current.
+        {
+            store::MemFs fs;
+            FakePlacement placement;
+            FakeHandoverGate gate(fs);
+            FakeChildPort child;
+            std::uint64_t clockMs = 1'000;
+            CHECK(fs.private_dir("/supervise").is_ok());
+            CHECK(fs.private_dir("/handover").is_ok());
+            const std::string text = "nexus-handover 1\ntarget " + kB2 + "\nprevious " + kB1 + "\nstage starting\nend\n";
+            CHECK(fs.write_new("/handover/state", std::span<const std::uint8_t>(
+                                                      reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
+                      .is_ok());
+            CHECK(noteIntentionalStop(fs, "/supervise").is_ok());
+            placement.cur = kB2;
+            placement.prev = kB1;
+            bool stopSig = false;
+            Options opts;
+            opts.fault = fault;
+            opts.now_ms = [&] { return clockMs; };
+            opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
+            opts.stop_requested = [&] { return stopSig; };
+            opts.hook = [&](const std::string& step) {
+                if (step == "watch") {
+                    stopSig = true;
+                }
+            };
+            SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
+            Result r;
+            CHECK(loop.run(r) == kExitOk);
+            if (fixed) {
+                CHECK(gate.resumeCalls >= 1);
+                CHECK((child.spawned == std::vector<std::string>{kB2}));
+                CHECK(!hasStoppedMarker(fs, "/supervise"));
+            } else {
+                CHECK(child.spawned.empty() && gate.resumeCalls == 0);
+                CHECK(hasStoppedMarker(fs, "/supervise"));
+            }
+        }
+
+        // 2. The server ends 0 while a handover holds the handover lock (an older server's `stop`): not an intentional
+        //    stop; the supervisor waits for the lock and starts current again, and supervise/stopped stays clear.
+        {
+            store::MemFs fs;
+            FakePlacement placement;
+            FakeHandoverGate gate(fs);
+            FakeChildPort child;
+            std::uint64_t clockMs = 1'000;
+            int watches = 0;
+            int checksLocked = 0;
+            bool stopSig = false;
+            Options opts;
+            opts.fault = fault;
+            opts.now_ms = [&] { return clockMs; };
+            opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
+            opts.stop_requested = [&] { return stopSig; };
+            opts.hook = [&](const std::string& step) {
+                if (step == "watch" && ++watches == 1) {
+                    gate.externalLocked = true;
+                    child.current = ChildObs{ChildState::Exited, kB1, 0};
+                } else if (step == "watch") {
+                    stopSig = true;
+                } else if (step == "check" && gate.externalLocked && ++checksLocked == 3) {
+                    gate.externalLocked = false;
+                }
+            };
+            SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
+            Result r;
+            CHECK(loop.run(r) == kExitOk);
+            if (fixed) {
+                CHECK((child.spawned == std::vector<std::string>{kB1, kB1}));
+                CHECK(!loadStateFromMem(fs).stopped);
+            } else {
+                CHECK((child.spawned == std::vector<std::string>{kB1}));
+                CHECK(loadStateFromMem(fs).stopped);
+            }
+        }
+    }
+}
+
 void testRollback() {
     store::MemFs fs;
     FakePlacement placement;
@@ -598,6 +691,9 @@ int main(int argc, char** argv) {
     }
     if (group == "all" || group == "lifecycle") {
         testLifecycle();
+    }
+    if (group == "all" || group == "handover_stop") {
+        testHandoverStop();
     }
     if (group == "all" || group == "rollback") {
         testRollback();

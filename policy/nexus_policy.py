@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from ai_identity import bus_grants, bus_roster, resolve
+import nova_steer
 
 import starlark
 
@@ -22,6 +23,9 @@ PRIMARY_CONTEXT = "You are chatting with the user in Nexus. Help with the reques
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
         raise ValueError("the Nexus launcher supplies the startup descriptor")
+    # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
+    nova_steer.steer_environment(os.environ)
+    instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
     with tempfile.TemporaryFile() as descriptor:
         descriptor.write(instructions.encode("utf-8"))
         descriptor.seek(0)

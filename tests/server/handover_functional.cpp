@@ -268,11 +268,15 @@ void caseDrainDeadlineAndLegacy(const fs::path& work, const std::string& serverD
         builds::Result br;
         CHECK(b.active(&cur, &prev, br) == builds::kExitOk && cur == b1);
     }
-    // The operator's --interrupt: the same wait, then B1 is stopped and B2 serves.
+    // The operator's --interrupt: the same wait, then B1 is stopped (`handover-stop`) and B2 serves, and the stop
+    // leaves no supervise/stopped behind, so a supervisor would start B2 (the studio, 2026-11-29).
+    fs::create_directories(fs::path(serverDir) / "supervise");
+    fs::permissions(fs::path(serverDir) / "supervise", fs::perms(0700));
     {
         Result r;
         CHECK(command(serverDir, {b2, "--interrupt"}, {}, r) == kExitOk);
     }
+    CHECK(!fs::exists(fs::path(serverDir) / "supervise/stopped"));
     ::unsetenv(kDrainLimitVariable);
     CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b2);
 
@@ -664,6 +668,82 @@ void caseLaunchAgent(const fs::path& work, const std::string& serverDir, const s
     ::unsetenv("NEXUS_FAKE_LAUNCHD");
 }
 
+// The studio, 2026-11-29: a launch agent whose job is `supervise --launchd` runs the server, a turn outlasts the drain,
+// and `handover <hash> --interrupt` stops it. Before the fix the stop was `stop`, which left supervise/stopped; the
+// supervisor exited `stopped` (and launchd restarts no clean exit), the kicked supervisor did the same, and nothing
+// served. Now the stop is `handover-stop` (exit 75, no marker), every start clears the marker, and the supervisor
+// yields any marker to an unfinished handover/state: the target serves, and the agent is kicked without `-k`.
+void caseLaunchAgentSupervise(const fs::path& work, const std::string& serverDir, const std::string& fakeBin) {
+    ::setenv(kDrainLimitVariable, "150", 1);
+    ::setenv("NEXUS_SUPERVISE_BACKOFF_MS", "50", 1);
+    const std::string b1 = placeFakeBuild(work, serverDir, fakeBin, "b1", "good");
+    const std::string b2 = placeFakeBuild(work, serverDir, fakeBin, "b2", "good");
+    {
+        builds::Builds b(serverDir, {});
+        builds::Result br;
+        CHECK(b.makeCurrent(b1, br) == builds::kExitOk);
+    }
+    fs::create_directories(fs::path(serverDir) / "supervise");
+    fs::permissions(fs::path(serverDir) / "supervise", fs::perms(0700));
+    const fs::path fake = fs::path(fakeBin).parent_path() / "nexus_fake_launchd";
+    const fs::path state = work / "launchd";
+    const fs::path agents = work / "LaunchAgents";
+    fs::create_directories(state);
+    fs::create_directories(agents);
+    const std::string label = "test.nexus.supervise";
+    const std::string program = serverDir + "/current/bin/nexus-server";
+    {
+        std::ofstream(agents / "test.nexus.supervise.plist")
+            << R"({"Label":")" << label << R"(","KeepAlive":{"SuccessfulExit":false},"ProgramArguments":[")" << program
+            << R"(","supervise","--launchd","--dir",")" << serverDir << R"("]})";
+        std::ofstream(state / "loaded") << label << "\n";
+        std::ofstream(state / "program") << program << "\n";
+        std::ofstream(state / "dir") << serverDir << "\n";
+        std::ofstream(state / "job") << "supervise\n";
+    }
+    ::setenv("NEXUS_FAKE_LAUNCHD", state.c_str(), 1);
+    launch::Seam seam;
+    seam.launchctl = fake.string();
+    seam.plutil = fake.string();
+    seam.agentsDir = agents.string();
+    seam.uid = ::getuid();
+    seam.home = work.string();
+    seam.enabled = true;
+    Options opts;
+    opts.launch = seam;
+    opts.agent_wait_ms = 20'000;
+    {
+        Result r;
+        CHECK(command(serverDir, {"resume"}, opts, r) == kExitOk);
+    }
+    CHECK(waitServing(serverDir, b1));
+
+    // A turn that never ends: the drain is withdrawn at 150 ms and --interrupt stops B1.
+    std::vector<std::string> st;
+    CHECK(askSocket(serverDir + "/server.sock", "turn open", &st) && st[0] == "OK");
+    {
+        Result r;
+        const int code = command(serverDir, {b2, "--interrupt"}, opts, r);
+        for (const std::string& l : r.err) {
+            std::fprintf(stderr, "handover: %s\n", l.c_str());
+        }
+        CHECK(code == kExitOk);
+    }
+    CHECK(waitServing(serverDir, b2));
+    CHECK(!fs::exists(fs::path(serverDir) / "supervise/stopped"));
+    CHECK(!fs::exists(fs::path(serverDir) / "handover/state"));
+    {
+        // A supervising agent is kicked without -k: a -k would SIGTERM the supervisor and the server it runs.
+        std::ifstream calls(state / "calls");
+        for (std::string line; std::getline(calls, line);) {
+            CHECK(line == "kickstart gui/" + std::to_string(::getuid()) + "/" + label);
+        }
+    }
+    ::unsetenv(kDrainLimitVariable);
+    ::unsetenv("NEXUS_SUPERVISE_BACKOFF_MS");
+    ::unsetenv("NEXUS_FAKE_LAUNCHD");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -704,6 +784,8 @@ int main(int argc, char** argv) {
         caseConcurrentAndLocks(root, serverDir, fakeBin);
     } else if (which == "launch_agent") {
         caseLaunchAgent(root, serverDir, fakeBin);
+    } else if (which == "launch_agent_supervise") {
+        caseLaunchAgentSupervise(root, serverDir, fakeBin);
     } else {
         std::fprintf(stderr, "handover_functional: unknown case `%s`\n", which.c_str());
         return 2;

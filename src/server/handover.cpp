@@ -300,20 +300,29 @@ public:
         return DrainReply::Failed;
     }
 
+    // A handover's stop is `handover-stop`: the server exits as a drained one does (kDrainExit) and leaves
+    // `supervise/stopped` alone, so the supervisor starts the next build (Handover.tla HInterruptMarksStopped). A
+    // server from before it answers `ERROR unknown request;` and is sent `stop`, whose marker the start clears.
     Status stop() override {
-        const int fd = connectUnix(socketPath_);
-        if (fd < 0) {
-            if (errno == ENOENT || errno == ECONNREFUSED || errno == ECONNRESET) {
-                return Status::ok();
+        for (const char* request : {"handover-stop", "stop"}) {
+            const int fd = connectUnix(socketPath_);
+            if (fd < 0) {
+                if (errno == ENOENT || errno == ECONNREFUSED || errno == ECONNRESET) {
+                    return Status::ok();
+                }
+                return Status::failed("connect " + socketPath_ + ": " + std::strerror(errno));
             }
-            return Status::failed("connect " + socketPath_ + ": " + std::strerror(errno));
-        }
-        LineReader reader;
-        std::string reply;
-        const bool ok = sendAll(fd, "stop\n") && reader.readLine(fd, &reply, kSocketTimeoutMs);
-        ::close(fd);
-        if (ok && reply != "OK") {
-            return Status::failed("the server on " + socketPath_ + " answered `stop` with: " + reply);
+            LineReader reader;
+            std::string reply;
+            const bool ok = sendAll(fd, std::string(request) + "\n") && reader.readLine(fd, &reply, kSocketTimeoutMs);
+            ::close(fd);
+            if (ok && reply.rfind("ERROR unknown request;", 0) == 0 && std::strcmp(request, "stop") != 0) {
+                continue;
+            }
+            if (ok && reply != "OK") {
+                return Status::failed("the server on " + socketPath_ + " answered `" + request + "` with: " + reply);
+            }
+            break;
         }
         const std::uint64_t began = now_();
         while (now_() - began < 5000) {
@@ -407,7 +416,7 @@ private:
         if (const std::optional<std::string> label =
                 launcher_.agentToStart(serverDir_, launcher_.seam().home, &supervising)) {
             std::string kickWhy;
-            if (!launcher_.kickstart(*label, &kickWhy)) {
+            if (!launcher_.kickstart(*label, &kickWhy, !supervising)) {
                 *why = "cannot start the server through its launch agent " + *label + ": " + kickWhy;
                 return false;
             }
@@ -749,6 +758,15 @@ struct Handover::Run {
     // supervisor's own rollback, which is the agent's job and never delegates) or under the reversed fault.
     bool awaitsAgent() const { return !h.options_.lock_already_held && !fault(Fault::HoldLockStart); }
 
+    // A start is an explicit start: it clears `supervise/stopped`, which a stop of the old server (an older server's
+    // `stop`, or the person's) may have left, so the supervisor a start is handed to starts it (Handover.tla StartStep;
+    // the studio, 2026-11-29: `--interrupt`'s `stop` left the marker and the agent's supervisor exited `stopped`).
+    void clearStopForStart() {
+        if (!fault(Fault::StopMarks) && !fault(Fault::InMemoryOnly)) {
+            (void)supervision::noteHandoverStart(h.fs_, siblingSuperviseDir(h.handoverDir_));
+        }
+    }
+
     int execute(bool isTo, const std::string& requestedHash, bool interrupt = false) {
         r = Result{};
         if (isTo && !builds::isHash(requestedHash)) {
@@ -982,9 +1000,13 @@ struct Handover::Run {
                         break;
                     }
                     const bool timedOut = now() - drainBegan >= h.options_.drain_wait_ms;
-                    if (asked && (!seen.draining || timedOut)) {
+                    // `--interrupt` gives a draining server interrupt_grace_ms to reach a quiet point by itself, then
+                    // stops it: the operator's override does not wait out the drain's deadline (Handover.tla DrainWait).
+                    const bool graceOver =
+                        interrupt && seen.draining && now() - drainBegan >= h.options_.interrupt_grace_ms;
+                    if (asked && (!seen.draining || timedOut || graceOver)) {
                         if (interrupt || fault(Fault::DeferStops)) {
-                            // The operator's override: stop the work the withdrawn drain kept.
+                            // The operator's override: stop the work the drain (running or withdrawn) kept.
                             const Status ss = h.server_.stop();
                             if (!ss.is_ok()) {
                                 outcome = ss;
@@ -1072,6 +1094,7 @@ struct Handover::Run {
                 const std::uint64_t startBegan = now();
                 for (;;) {
                     at("start");
+                    clearStopForStart();
                     ServerSeen seen;
                     const Status ps = h.server_.probe(&seen);
                     if (!ps.is_ok()) {
@@ -1165,6 +1188,7 @@ struct Handover::Run {
                 const std::uint64_t rbBegan = now();
                 for (;;) {
                     at("start_rb");
+                    clearStopForStart();
                     ServerSeen seen;
                     const Status ps = h.server_.probe(&seen);
                     if (!ps.is_ok()) {
@@ -1300,7 +1324,12 @@ struct Handover::Run {
                             "the server's launch agent did not finish the handover to " + rtgt + " within " +
                             std::to_string(h.options_.agent_wait_ms / 1000) + " s; " + statePath +
                             " stays for its supervisor or `nexus-server handover resume` to finish "
-                            "(`nexus-server handover status`)");
+                            "(`nexus-server handover status`)" +
+                            (supervision::hasStoppedMarker(h.fs_, siblingSuperviseDir(h.handoverDir_))
+                                 ? "; supervise/stopped is set, so a supervisor from before 2026-11-29 will not start "
+                                   "one: `nexus-server supervise --start`"
+                                 : std::string()) +
+                            "; the supervisor says why in " + h.handoverDir_ + "/../server.log");
                         next = Step::Unlock;
                         break;
                     }
@@ -1443,7 +1472,8 @@ std::string help(const std::string& verb) {
                "  3. writes stage draining and drains the running server (or stops a pre-drain server): it exits\n"
                "     once no turn is open, no driver is starting and no background agent runs. Work still running\n"
                "     at its 10-minute deadline is not cut: the server withdraws the drain and serves on, current\n"
-               "     goes back to the build serving, and handover exits 6. --interrupt stops that work instead.\n"
+               "     goes back to the build serving, and handover exits 6. --interrupt instead gives a draining\n"
+               "     server 10 s, then stops it (handover-stop: exit 75, no supervise/stopped)\n"
                "  4. writes stage starting and starts DIR/current/bin/nexus-server serve --dir DIR\n"
                "  5. if <hash> fails to answer SERVING within the start limit, writes stage rolling-back,\n"
                "     switches DIR/builds/active back to previous, starts previous, and exits 5\n";

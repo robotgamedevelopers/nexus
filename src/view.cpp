@@ -1097,35 +1097,112 @@ struct Builder {
         }
     }
 
-    static std::string sizeText(std::size_t bytes) {
-        char text[32];
-        if (bytes < 1024) std::snprintf(text, sizeof text, "%zu bytes", bytes);
-        else if (bytes < 1024 * 1024) std::snprintf(text, sizeof text, "%.1f KB", double(bytes) / 1024);
-        else std::snprintf(text, sizeof text, "%.1f MB", double(bytes) / (1024 * 1024));
-        return text;
+    // A box's frame in the tray's look: a fill, a hairline outline and rounded corners, clipped to them.
+    void trayFrame(PrLayoutNode node, unsigned fill, unsigned outline, float cornerPx, float outlinePx) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto& group = record.groups[PrLayoutGroup_Decoration];
+        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        decoration.background = prColor16FromColor(rgb(fill));
+        decoration.outlineStyle = PrDrawBorderStyle_Solid;
+        decoration.outlineColor = prColor16FromColor(rgb(outline));
+        decoration.outlineWidth = prLayoutUnitFromPx(outlinePx);
+        decoration.outlineOffset = -decoration.outlineWidth;
+        radius(decoration, cornerPx);
+        group = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
-    // The active tab's pending attachments (View::attachments), in a strip above the prompt's box, in paste order: a
-    // chip each, saying it is loading, ready (with its size) or failed (with why). A chip clicked is removed.
+    // The active tab's pending attachments (View::attachments), in one small bubble above the prompt's box: a
+    // postage-stamp thumbnail for an image, an abstract document glyph for any other file, a dotted glyph while it
+    // loads, a warning glyph when it failed. Several lie over one another like a pile of files, each one offset a little
+    // from the one beneath, the newest on top, up to ui_style.attachment_stamp_stack of them; a count says how many lie
+    // beneath. No name and no size is shown (Glenn, 2026-11-29), so a failure alone says why, in a line under the
+    // bubble. A stamp clicked is removed, and so is the newest by ui_keys.remove_attachment at the prompt's start.
     void attachmentStrip(PrLayoutNode footer, std::size_t tabId) {
         if (view.attachments == nullptr) return;
+        for (auto it = view.trayStamps.begin(); it != view.trayStamps.end();) {
+            if (view.attachments->find(it->first) != nullptr) {
+                ++it;
+                continue;
+            }
+            prTextureSourceRelease(it->second.picture.source);
+            it = view.trayStamps.erase(it);
+        }
         const auto list = view.attachments->of(tabId);
         if (list.empty()) return;
-        const auto row = prKitBox(kit, footer, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center,
-            .wrap = true, .gap = 6 * k()});
-        PrKitPlace place{};
-        place.margin.bottom = 6 * k();
-        prKitPlace(kit, row, place);
-        for (const auto* a : list) {
-            const std::string text = a->state == AttachmentState::Loading ?
-                    uiFormat(look.words.attachment_loading, {{"name", a->name}}) :
-                a->state == AttachmentState::Ready ?
-                    uiFormat(look.words.attachment_ready, {{"name", a->name}, {"size", sizeText(a->bytes->size())}}) :
-                    uiFormat(look.words.attachment_failed, {{"name", a->name}, {"reason", a->error}});
-            const auto chip = prKitButton(kit, row, {.key = prHashString(sv("attachment"), a->id), .text = sv(text)},
-                {.variant = PrKitButtonVariant(a->state == AttachmentState::Failed ? PrKitButtonVariant_Danger : PrKitButtonVariant_Default)});
-            if (prKitActivated(kit, chip) && view.removeAttachment) view.removeAttachment(a->id);
+        const float s = k();
+        const float size = look.ui.attachment_stamp_size * s;
+        const float step = look.ui.attachment_stamp_offset * s;
+        const std::size_t room = std::max<std::size_t>(1, std::size_t(look.ui.attachment_stamp_stack));
+        const std::size_t from = list.size() > room ? list.size() - room : 0;
+        const float edge = std::min(look.transcriptStyle.radius, look.ui.bubble_padding_x) * s;
+        PrKitBoxStyle trayStyle{};
+        trayStyle.direction = PrKitDirection_Row;
+        trayStyle.align = PrKitAlign_Start;
+        trayStyle.gap = 8 * s;
+        trayStyle.padding = prKitEdgesAll(8 * s);
+        trayStyle.place.align = PrKitAlign_Start;
+        trayStyle.place.margin.bottom = 6 * s;
+        const auto tray = prKitBox(kit, footer, {.key = prHashString(sv("attachment-tray"), 0)}, trayStyle);
+        trayFrame(tray, look.transcriptStyle.codeFill, look.prompt.border, edge, look.ui.output_border_width * s);
+        std::uint64_t clicked = 0;   // removed once the tray is drawn: the removal changes the list drawn from
+        const auto pile = prKitBox(kit, tray, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Start});
+        for (std::size_t i = from; i < list.size(); ++i) {
+            const auto* a = list[i];
+            const std::size_t n = i - from;
+            PrKitBoxStyle stampStyle{};
+            stampStyle.direction = PrKitDirection_Column;
+            stampStyle.justify = PrKitJustify_Center;
+            stampStyle.align = PrKitAlign_Center;
+            stampStyle.overflow = PrKitOverflow_Clip;
+            stampStyle.place.width = stampStyle.place.height = prKitPx(size);
+            stampStyle.place.flex = PrKitFlex_Fixed;
+            stampStyle.place.margin.left = n == 0 ? 0 : -(size - step);
+            stampStyle.place.margin.top = float(n) * step;
+            const auto stamp = prKitBox(kit, pile, {.key = prHashString(sv("attachment-stamp"), a->id)}, stampStyle);
+            trayFrame(stamp, look.prompt.fill, look.prompt.border, edge / 2, look.ui.output_border_width * s);
+            PrStudioIconKind glyph = PrStudioIconKind_Script;
+            PrKitTone tone = PrKitTone_Secondary;
+            if (a->state == AttachmentState::Loading) {
+                glyph = PrStudioIconKind_More;
+                tone = PrKitTone_Faint;
+            } else if (a->state == AttachmentState::Failed) {
+                glyph = PrStudioIconKind_Alert;
+                tone = PrKitTone_Danger;
+            } else {
+                auto& held = view.trayStamps[a->id];
+                if (!held.decided) {
+                    held.decided = true;
+                    std::string why;
+                    held.image = a->bytes && checkImage(*a->bytes, &held.facts, &why) && held.facts.width != 0 && held.facts.height != 0;
+                }
+                if (held.image && openPicture(held.picture, *a->bytes)) {
+                    PrKitImageStyle image{.fit = PrKitImageFit_Cover};
+                    image.place.width = image.place.height = prKitPx(size);
+                    image.place.flex = PrKitFlex_Fixed;
+                    prKitImage(kit, stamp, {.key = prHashString(sv("attachment-image"), a->id), .image = held.picture.source}, image);
+                    glyph = PrStudioIconKind_None;
+                }
+            }
+            if (glyph != PrStudioIconKind_None)
+                prKitIcon(kit, stamp, PrKitIcon{.key = 0, .icon = glyph}, PrKitIconStyle{.size = size / 2, .tone = tone, ._pad = {}});
+            prUiSetFlags(ui, stamp, PrUiFlag_Pressable);
+            prUiSetCursor(ui, stamp, PrAppCursor_Hand);
+            if (prUiClicked(ui, stamp, 0) && view.removeAttachment) clicked = a->id;
         }
+        if (from > 0)
+            label(tray, uiFormat(look.words.attachment_more, {{"count", std::to_string(from)}}),
+                textStyle(PrKitTextRole_Meta, kStatusTone));
+        for (const auto* a : list) {
+            if (a->state != AttachmentState::Failed) continue;
+            auto appearance = textStyle(PrKitTextRole_BodySmall, PrKitTone_Danger);
+            appearance.wrap = PrKitWrap_Wrap;
+            const auto line = label(footer, uiFormat(look.words.attachment_failed, {{"reason", a->error}}), appearance);
+            PrKitPlace place{};
+            place.margin.bottom = 6 * s;
+            prKitPlace(kit, line, place);
+        }
+        if (clicked) view.removeAttachment(clicked);
     }
 
     // Takes the kit text area's own frame off: the kit draws a text area with a square frame (3 px corners), a border in
@@ -1965,8 +2042,8 @@ struct Builder {
 
     // An image's picture under `parent`, its texture made from `bytes` the first time: at most 640 by 480 (at the text
     // scale), its ratio kept, never wider than its message. False, with the picture's error, if it did not decode.
-    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
-                 std::uint64_t key, PrKitAlign align) {
+    // A picture's texture, made from `bytes` the first time; false, with the picture's error, if it did not decode.
+    bool openPicture(View::Picture& picture, const std::string& bytes) {
         if (picture.source == nullptr && picture.error.empty()) {
             const PrImageCodecSet* codecs = replyImageCodecs();
             const PrTextureSource* source = nullptr;
@@ -1976,7 +2053,12 @@ struct Builder {
             if (status == PrStatus_Ok && source != nullptr) picture.source = source;
             else picture.error = "it did not decode (" + [&] { const auto n = prStatusName(status); return std::string(n.data, n.size); }() + ")";
         }
-        if (picture.source == nullptr) return false;
+        return picture.source != nullptr;
+    }
+
+    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
+                 std::uint64_t key, PrKitAlign align) {
+        if (!openPicture(picture, bytes)) return false;
         const float s = k();
         float w = std::min(float(facts.width), 640 * s);
         float h = w * float(facts.height) / float(facts.width);
@@ -2600,17 +2682,18 @@ struct Builder {
         prLayoutTreeFrameText(tree, paragraph, 0, sv(text.substr(end)));
     }
 
-    float scannerMargin(const Tab& tab, float panelInset) const {
-        const float iconSpace = showsPromptPlus(tab) ? look.ui.plus_size + look.prompt.gap : 0;
-        return 1 + (look.prompt.paddingX + iconSpace - panelInset + look.transcriptStyle.scannerOffset) * k();
+    // Where an AI's reply text starts, from the left edge of its row: the same distance in as the text of the bubbles
+    // above it (a bus message's), so the replies are not indented. The scanner (the AI's cursor) starts here too.
+    float replyInset() const {
+        return look.ui.bubble_padding_x * k();
     }
 
-    PrLayoutNode assistantMessage(PrLayoutNode row, const Tab& tab) {
+    PrLayoutNode assistantMessage(PrLayoutNode row) {
         const auto message = element(row, Part::AssistantMessage);
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, message));
         auto& group = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, group);
-        box.margin[PrRectSide_Left] = px(scannerMargin(tab, view.conversation ? look.ui.bubble_padding_x : 0));
+        box.margin[PrRectSide_Left] = px(replyInset());
         group = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, message, prLayoutStyleIntern(tree, &record));
         return message;
@@ -2660,7 +2743,7 @@ struct Builder {
             case EntryKind::AI:
             case EntryKind::Notice: {
                 PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry : Part::ReplyRow, 0, key);
-                PrLayoutNode bubble = e.kind == EntryKind::AI ? assistantMessage(entry, tab) :
+                PrLayoutNode bubble = e.kind == EntryKind::AI ? assistantMessage(entry) :
                     e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) : element(entry, Part::CaptionBubble);
                 if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
@@ -2896,7 +2979,7 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
-            message(assistantMessage(element(column, Part::ReplyRow), tab), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
+            message(assistantMessage(element(column, Part::ReplyRow)), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -2964,9 +3047,9 @@ struct Builder {
             view.breathing |= !reduced && (view.scannerSpread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
             PrKitBoxStyle strip{.direction = PrKitDirection_Row};
             strip.place.align = PrKitAlign_Start;
-            // The prompt border and its configurable inset locate the first typing column.
             const float panelInset = view.conversation == column ? look.ui.bubble_padding_x : 0;
-            strip.place.margin.left = scannerMargin(tab, panelInset);
+            // The scanner starts where the reply text starts, moved by its own offset.
+            strip.place.margin.left = replyInset() + look.transcriptStyle.scannerOffset * k();
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
@@ -5145,6 +5228,7 @@ void View::forgetSending(std::size_t tab, const std::string& text) {
 View::~View() {
     for (auto& [ref, picture] : pictures) prTextureSourceRelease(picture.source);
     for (auto& [key, sent] : sentPictures) prTextureSourceRelease(sent.picture.source);
+    for (auto& [id, stamp] : trayStamps) prTextureSourceRelease(stamp.picture.source);
 }
 
 } // namespace nexus

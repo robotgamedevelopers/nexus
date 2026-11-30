@@ -5,6 +5,8 @@ Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
 commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on demand.
 Stage the Nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
+On macOS also stage `nexus-server.app` (made beside `nexus-server`) as `bin/nexus-server.app`, copied whole
+(`ditto`): the launchd supervisor runs as it so that macOS privacy grants last across builds ("The privacy grant").
 The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand.
 
 For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`. The packager verifies the wheel digest, reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the Nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current Nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
@@ -32,6 +34,7 @@ Under the server's directory (`~/.nexus/server`, or `--dir`):
 builds/
   <hash>/                 a build, named by the hash of everything in it but its manifest
     bin/nexus-server      the server program (executable); bwrap and socat beside it on Linux
+    bin/nexus-server.app/ the same program as a bundle, which the launchd supervisor runs as (macOS)
     drivers/              the driver tree (drivers/claude/...)
     nexus.app/            the window application, where it is placed (macOS)
     formats               the formats this build writes and reads (below)
@@ -209,10 +212,25 @@ is responsible for `serve`, every `service-child`, the bus hooks and every drive
 the resolved one, `builds/<hash>/bin/nexus-server`. Nothing in nexus disclaims responsibility.
 
 Why the grant lasts across builds: TCC (macOS privacy) records a grant with the program's designated requirement and
-checks it at each access. A program signed ad hoc is recorded by its path with a requirement of its cdhash (its exact
-bytes), so a new build, at a new path with new bytes, is a new program and needs the grant again. A program signed
-with a real identity is recorded by its signing identifier, wherever it lives, with the requirement its signature
-carries. The build signs `nexus-server` (cmake/macos_signing.cmake) after every link with:
+checks it at each access, and it knows a program by one of two names. A program outside an application bundle is
+known by its path, whatever its signature: measured 2026-11-29 on the Studio, a build signed with the team's Apple
+Development identity asked as `Sub:{.../builds/<hash>/bin/nexus-server}` with "Auth Right: Unknown" for Removable
+Volumes, and the dialog (UserNotificationCenter) came up, after every build was placed. That dialog took the keyboard
+from the app that had it, the nexus window included: the "focus leaves nexus" of 2026-11-29. A program in a bundle is
+known by its bundle identifier, wherever the bundle is (`Sub:{com.robotgamedevelopers...}`, measured with a probe
+bundle run from a temporary path and through a symbolic link), and so is every child it is responsible for.
+
+So the build makes `nexus-server.app` beside `nexus-server` (cmake/macos_signing.cmake
+`nexus_server_bundle`): a copy of the program, `Contents/MacOS/nexus-server`, with the bundle identifier
+`com.robotgamedevelopers.nexus-server` and `LSBackgroundOnly` (no Dock icon, never active). Stage it as
+`bin/nexus-server.app` beside `bin/nexus-server`. `nexus-server supervise --launchd`, the launch agent's job,
+runs as that copy at start (`execv`, the same process; src/server/main.cpp `enterServerBundle`) when it is of
+the same link (the same Mach-O LC_UUID, which signing does not change): launchd's job and everything it starts are then
+known to TCC by the bundle identifier, in every build. A build without the copy, or with a copy left from another
+build, runs as before and says so in the server log. Everything else (serve, the builds it holds, the helpers beside
+it) still runs `bin/nexus-server`.
+
+The build signs `nexus-server` and the bundle (cmake/macos_signing.cmake) after every link with:
 
 - the identifier `com.robotgamedevelopers.nexus-server` (`NEXUS_SERVER_SIGN_ID`), and
 - the designated requirement `identifier "com.robotgamedevelopers.nexus-server" and anchor apple generic and
@@ -239,8 +257,8 @@ builds of the same source have different hashes (two placed builds, not one); no
 The signature asks for no hardened runtime (TCC does not need it, and its library validation would refuse libraries
 the server loads) and no timestamp (signing stays off the network).
 
-**The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the program
-`~/.nexus/server/current/bin/nexus-server` (in the open panel, Command-Shift-G and paste the path; Command-Shift-.
+**The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the application
+`~/.nexus/server/current/bin/nexus-server.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-.
 shows the hidden folder). The list then shows **nexus-server**. Turn it on, and restart the server (`nexus-server
 handover` to the current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`) so the
 supervisor starts under it. A build signed ad hoc before this change is a different program: its old entry, if any,
@@ -300,13 +318,16 @@ and inspects `handover/state` first:
    running when the 10-minute drain deadline passes is not cut. The server withdraws the drain, says so in its log,
    and serves on; the handover then switches `builds/active` back to the build still serving, clears
    `handover/state`, and exits `6` (deferred), with nothing stopped. `nexus-server handover <hash> --interrupt` is the
-   operator's override: it waits the same way, then stops the server and the work it kept. A server from before
+   operator's override: it gives a draining server 10 s to reach a quiet point by itself, then stops it and the work it
+   kept with `handover-stop`, which exits `75` and leaves no `supervise/stopped` (a server from before `handover-stop`
+   is sent `stop`, and every start clears the marker that leaves). A server from before
    `drain` is stopped with `stop`. A server from before the quiet point (one that counts only open turns and exits at
    its deadline) still does that: the first handover away from it can end background agents.
 4. **`starting`**: starts `<server dir>/current/bin/nexus-server serve --dir <server dir>` and waits up to 30 s for
    `status` to answer `SERVING` with `build <target>`. Where a launchd agent in the person's gui domain runs
    `nexus-server serve` or `supervise` for this server directory (any plist in `~/Library/LaunchAgents`, whatever its
-   label, loaded in `gui/<uid>`), the server is started by that agent, `launchctl kickstart -k gui/<uid>/<label>`,
+   label, loaded in `gui/<uid>`), the server is started by that agent (`launchctl kickstart gui/<uid>/<label>` for a `supervise` job, which a
+   `-k` would kill along with a server that was slow to answer; `kickstart -k` for a `serve` job),
    never forked from the session that ran `handover`: from ssh or a room's shell that is a Background session, whose
    login keychain is locked, so a server forked there gives every AI a session where gh and keychain reads fail, and
    the agent then starts again every `ThrottleInterval` and exits because the socket is held
@@ -330,7 +351,10 @@ and inspects `handover/state` first:
    The `handover` that runs is the binary invoked, usually the build handing over (`current/bin`). A build from before
    this fix holds the lock: hand over to the first build with it by running that build's own binary,
    `<server dir>/builds/<hash>/bin/nexus-server handover <hash>`.
-5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
+   A start clears `supervise/stopped` and a supervisor never honours it while `handover/state` is unfinished:
+   until 2026-11-29 `--interrupt` stopped the old server with `stop`, which wrote the marker, so the supervisor the
+   start was handed to exited `stopped` and launchd, seeing a clean exit, started nothing (`ServingOrRestarting` and
+   the `HInterruptMarksStopped` witness in `models/handover/Handover.tla`).5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
    ended, `rolling-back` is synced to `handover/state`, `builds/active` is switched back to `previous`, `previous` is
    started until it answers `SERVING`, and `handover/state` is removed and synced.
 
@@ -386,7 +410,8 @@ The serving process also runs the selected Nova services for this machine. Use
 
 A `supervise` (with or without `--start`) run anywhere but as the job of the launch agent that runs this server (above,
 under Handover's `starting`) starts no server of its own: it clears `supervise/stopped` for `--start` (with neither,
-a stopped server stays stopped), runs `launchctl kickstart -k gui/<uid>/<label>`, says so, and exits `0`.
+a stopped server stays stopped), runs `launchctl kickstart gui/<uid>/<label>`, says so, and exits `0`. While `handover/state` is unfinished it
+kicks the agent even with `supervise/stopped` set.
 
 At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `supervise/`'s own descriptor:
 
@@ -400,7 +425,10 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 3. **Intentional stop (`exit 0`) vs OS shutdown (`SIGTERM`)**: `nexus-server stop` creates the atomic marker
    `supervise/stopped` before `serve` exits `0`, so background `supervise/state` writes never clobber an intentional
    stop, the supervisor exits `0`, and any subsequent restart stays stopped until `nexus-server supervise --start` or
-   `nexus-server handover <hash>` clears `supervise/stopped`. `SIGTERM` or `SIGINT` sent to `supervise` during OS
+   `nexus-server handover <hash>` clears `supervise/stopped`. The marker yields to an unfinished `handover/state`: the
+   supervisor clears it and resumes the handover, and an `exit 0` while a handover holds the lock or has a state
+   counts as a drain (a handover's stop), never a person's stop. Every outcome a supervisor reports (stopped, failed,
+   a spawn failure) is also appended to `<server dir>/server.log`, so a server that did not start says why there. `SIGTERM` or `SIGINT` sent to `supervise` during OS
    shutdown stops `serve` cleanly and exits `0` without setting `supervise/stopped`, so the next boot starts `current`.
 4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 75`) `2` times
    (`kDefaultMaxCrashesBeforeRollback`) after starting and an unshunned `previous` build exists in `builds/active`, the

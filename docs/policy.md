@@ -537,12 +537,12 @@ metadata from nova-config and its launch arguments. An unavailable field is iden
 The prompt insertion point is a rounded orange segment. Set `prompt_style.caret_ink` for its color and
 `prompt_style.caret_peak` (1–8, default 3) for its HDR peak. Its width is `prompt_style.caret_aspect` times its height (default 0.618034). Positive `caret_offset_y` lowers the cursor in points before zoom. Set `caret_height` (1–28 points before zoom), `caret_radius` (0–32 points) and `caret_seconds` (0.4–10 seconds per pulse) in the same object.
 The cursor rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
-The scanner reads the same height, aspect and corner radius. Both start at the prompt’s typing inset.
+The scanner reads the same height, aspect and corner radius. The prompt cursor starts at the prompt’s typing inset.
 Return these settings in `prompt_style` from the Starlark `window` event, or set them in the client profile and apply it. Reduced motion keeps the cursor steady.
 
 The activity strip uses the tab selection color unless `transcript_style.scanner_ink` supplies another.
 Each segment uses the same dimensions as the prompt cursor. Each active agent gets one cell, including the AI during its own turn. A single cell pulses. Across multiple cells a narrow peak of light sweeps back and forth over a dim strip of the same color, holding briefly at each end. Long strips show
-the remaining count numerically. `scanner_gap` sets the space between cells in points before zoom. `scanner_offset` shifts the strip horizontally from the prompt’s starting column (default 0).
+the remaining count numerically. `scanner_gap` sets the space between cells in points before zoom. `scanner_offset` shifts the strip horizontally from where the AI’s reply text starts (default 0).
 `highlight_seconds` sets the duration of a complete selection pulse (default 4 seconds). `flash_seconds` sets the selection flash’s exponential decay time (default 0.22 seconds). Idle settles to one cell in the prompt fill. Set `scanner_seconds`
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. Reduced motion
