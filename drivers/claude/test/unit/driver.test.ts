@@ -168,6 +168,32 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     ]);
 });
 
+void test('wake: Claude Code 2.1.322 recorded end to end, a background agent finishing after the turn wakes the AI once', async () => {
+    // test/fixtures/claude-2.1.322-bgwake.jsonl: the pinned binary through the SDK as the driver runs it, against a
+    // fake Messages API, with includePartialMessages. Turn 1 starts a background agent and ends; the agent finishes
+    // (its own Bash tasks, stream and notification interleaved); Claude then begins a turn itself: init, status, a
+    // streamed reply with no parent tool use, and a result.
+    const fixtures = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures');
+    const rec = readFileSync(join(fixtures, 'claude-2.1.322-bgwake.jsonl'), 'utf8').trim().split('\n')
+        .map((l) => ({ ...JSON.parse(l) as object, session_id: S }) as SDKMessage);
+    const end = rec.findIndex((m) => m.type === 'result') + 1;
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Start an agent in the background.' }));
+    await settle();
+    host.harness.emit(...rec.slice(0, end));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'done']);
+    host.harness.emit(...rec.slice(end));
+    await settle();
+    const prompt = '1 sub-agent finished:\n- wait a while: done';
+    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt }]);
+    driver.feed(line({ kind: 'send', turn: 2, prompt, wake: true }));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind === 'text' ? `text:${m.delta}` : m.kind),
+        ['text:The agent is done.', 'text-end', 'done']);
+    assert.deepEqual(host.harness.prompts, ['Start an agent in the background.']);
+});
+
 void test('a turn: streamed text, a tool, more text, done with the session cost and usage', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 7, prompt: 'What is in src?' }));
