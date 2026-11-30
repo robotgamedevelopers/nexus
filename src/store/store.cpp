@@ -569,8 +569,9 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
 Status Store::commit(std::uint64_t session, std::span<const Change> changes, const std::string& client,
                      std::uint64_t num) {
     if (failed_ || journal_.failed()) {
-        return Status::failed("store " + dir_ + ": an earlier write or sync failed, so what is on disk is unknown; "
-                              "restart the server to reopen the store from what is durable");
+        return Status::failed("store " + dir_ + ": an earlier write or sync failed" +
+                              (cause_.empty() ? std::string() : " (" + cause_ + ")") + ", so what is on disk is "
+                              "unknown; restart the server to reopen the store from what is durable");
     }
     if (changes.empty() && client.empty()) {
         return Status::refused("store " + dir_ + ": a step with no change and no client changes nothing");
@@ -593,6 +594,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
     }
     if (!s.is_ok()) {
         failed_ = true;
+        cause_ = s.message();
         return s;
     }
     apply(session, changes, client, num);
@@ -602,6 +604,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
     // The step is durable whatever compaction does: a failure here only stops later steps.
     if (journal_.log_bytes() > options_.compact_bytes && !(s = journal_.compact(encode_snapshot())).is_ok()) {
         failed_ = true;
+        cause_ = "compacting the log: " + s.message();
     }
     return Status::ok();
 }
@@ -609,8 +612,9 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
 Status Store::flush() {
     batching_ = false;
     if (failed_ || journal_.failed()) {
-        return Status::failed("store " + dir_ + ": an earlier write or sync failed, so what is on disk is unknown; "
-                              "restart the server to reopen the store from what is durable");
+        return Status::failed("store " + dir_ + ": an earlier write or sync failed" +
+                              (cause_.empty() ? std::string() : " (" + cause_ + ")") + ", so what is on disk is "
+                              "unknown; restart the server to reopen the store from what is durable");
     }
     // The directory still named (one fstat per batch), then SyncFile("log") once, for every record the batch appended (a
     // no-op when it appended none).
@@ -620,11 +624,13 @@ Status Store::flush() {
     }
     if (!s.is_ok()) {
         failed_ = true;
+        cause_ = s.message();
         return s;
     }
     // The batch is durable whatever compaction does: a failure here only stops later steps.
     if (journal_.log_bytes() > options_.compact_bytes && !(s = journal_.compact(encode_snapshot())).is_ok()) {
         failed_ = true;
+        cause_ = "compacting the log: " + s.message();
     }
     return Status::ok();
 }

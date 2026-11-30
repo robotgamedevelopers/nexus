@@ -246,6 +246,7 @@ private:
     }
     Journal journal_;
     bool failed_ = false;
+    std::string cause_;     // what failed first: said with every later refusal, as a compaction's failure is said nowhere else
     bool batching_ = false;
     std::map<std::uint64_t, Session> sessions_;
     std::uint64_t next_session_ = 1;
