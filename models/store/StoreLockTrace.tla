@@ -22,6 +22,14 @@
 (* in while a writer waits on readers). Every StoreLock invariant is       *)
 (* checked on the trace too.                                               *)
 (***************************************************************************)
+\* Seams: what the walk plays, and the code does not decide here (tests/store/store_lock_walk.cpp).
+\*   - The three processes (p1, p2, r1) are one process's objects, interleaved by the walk; their locks are the real
+\*     system's (flock on one directory), so the lock's answers are the code's, but the scheduling is the walk's.
+\*   - The clocks (StartSteps::now_ms, PosixOptions::now_ms) are counters the walk advances; the waits' lengths are
+\*     the walk's (ReaderWait 3, HeldWait 3), not the shipped ones.
+\*   - The control socket is the walk's: it answers a probe exactly when the walk says that server serves.
+\*   - A death is the walk destroying a Store (its descriptors closed), not a process killed by the system.
+\*   - Restore is the walk's copy of the server's (the queued prompt dequeued and counted as sent), not Drivers.
 EXTENDS Integers, Sequences, FiniteSets, TLC, StoreLockTraceData
 
 VARIABLES pc, at, cur, lock, shared, gate, sockFile, sockAt, journal, view, seen, bound, rwait, hwait, sent,

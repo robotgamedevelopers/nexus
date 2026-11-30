@@ -23,6 +23,12 @@
 (* tick-before-flush, no-hold, release-on-fail), has no successor and TLC  *)
 (* reports a deadlock. Every LoopPass safety property is checked too.      *)
 (***************************************************************************)
+\* Seams: what the walk plays, and the code does not decide here (tests/server/pass_walk.cpp).
+\*   - The filesystem is MemFs (src/store/), with the walk's failures and crashes, not PosixFs on a disk.
+\*   - The drivers are an in-memory Drivers::Host: no process runs, and a driver's replies are the walk's.
+\*   - The windows' links are FakeSender/FakeReceiver (tests/sync/fake_mosh.h): delivery, loss and order are the walk's.
+\*   - Server::run's loop is not run: the walk takes each pass through PassOrder and take_pass_step, the dispatch it
+\*     uses, so the order is the code's, but when a pass starts is the walk's.
 EXTENDS Integers, Sequences, FiniteSets, TLC, LoopPassTraceData
 
 VARIABLES stepIdx, failed, batching, holding, changed, acts, rcvd, applier, acked,

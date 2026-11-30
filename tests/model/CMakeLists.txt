@@ -98,6 +98,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(login_preparation_trace PRIVATE ${warnings})
     add_dependencies(model_checks login_preparation_trace)
 
+    # A conversation's login switch (src/sync/hub.cpp), for LoginSwitchTrace.tla.
+    add_executable(login_switch_walk login_switch_walk.cpp)
+    target_link_libraries(login_switch_walk PRIVATE nexus_sync)
+    target_compile_options(login_switch_walk PRIVATE ${warnings})
+    add_dependencies(model_checks login_switch_walk)
+
     add_executable(account_menu_walk account_menu_walk.cpp)
     target_link_libraries(account_menu_walk PRIVATE nexus_sync)
     target_compile_options(account_menu_walk PRIVATE ${warnings})
@@ -135,6 +141,20 @@ if(NEXUS_SERVER_PARTS)
     add_executable(find_walk find_walk.cpp)
     target_link_libraries(find_walk PRIVATE nexus_window_logic)
     target_compile_options(find_walk PRIVATE ${warnings})
+
+    # The UI voice's session (src/ui_audio_session.h), for UiAudioTrace.tla.
+    add_executable(ui_audio_walk ui_audio_walk.cpp)
+    target_link_libraries(ui_audio_walk PRIVATE nexus_ui_audio_session)
+    target_compile_options(ui_audio_walk PRIVATE ${warnings})
+    add_dependencies(model_checks ui_audio_walk)
+
+    # /restart's handshake (src/client_restart.h), for ClientRestartTrace.tla: with the window's logic.
+    if(NEXUS_WINDOW_LOGIC)
+        add_executable(client_restart_walk client_restart_walk.cpp)
+        target_link_libraries(client_restart_walk PRIVATE nexus_window_logic)
+        target_compile_options(client_restart_walk PRIVATE ${warnings})
+        add_dependencies(model_checks client_restart_walk)
+    endif()
 
 endif()
 
@@ -202,8 +222,8 @@ add_dependencies(model_checks reply_images_test)
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
 # With PYWALK, it is a walk of the rpc driver, run under python3 from its directory, which needs nothing installed: the
-# wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py, writing DATA), and FAULTY one of its faults. Called
-# from tests/driver.
+# wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py or child_agents_walk.py, writing DATA), and
+# FAULTY one of its faults. Called from tests/driver.
 find_program(NEXUS_PYTHON3 python3)
 find_program(NEXUS_NODE node)
 find_program(NEXUS_GO_LOCAL go HINTS "$ENV{HOME}/sdk/bin")
@@ -606,6 +626,17 @@ endif()
 # which holds an output that died with a tone in hand for ever, rejected (NoLatch).
 tlc_test(tlc_ui_audio_spec UiAudio UiAudio.cfg pass)
 tlc_test(tlc_ui_audio_witness_no_watchdog UiAudio witnesses/WUiAudioNoWatchdog.cfg liveness)
+# Its code traces (ui_audio_walk: the session, the walk playing the worker, the output and the device), each a
+# behaviour of UiAudio.tla; and a worker that forgets the cue a lost output never took, and one that lets a burst go
+# with its tone playing, rejected (no step of the spec reaches the code's next state: a deadlock).
+foreach(seed 1 2 3)
+    tlc_test(tlc_ui_audio_trace_seed_${seed} UiAudioTrace UiAudioTrace.cfg pass SIMPLEWALK ui_audio_walk
+             DATA UiAudioTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault untaken busy)
+    tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
+             SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass)
 # Its reversed witnesses.
@@ -749,6 +780,20 @@ tlc_test(tlc_client_restart_witness_exits_early WClientRestartExitsEarly WClient
 tlc_test(tlc_client_restart_witness_reclaims_live WClientRestartReclaimsLive WClientRestartReclaimsLive.cfg invariant
          PROPERTY OneWriter)
 tlc_test(tlc_client_restart_witness_no_deadline WClientRestartNoDeadline WClientRestartNoDeadline.cfg liveness)
+# Its code traces (client_restart_walk: ClientRestart, the walk playing the ports, the new window and the clock), each a
+# behaviour of ClientRestart.tla; and an ended port that does not wait for the stopped window (the lock taken back from
+# one still running), and a poll port that reads a closed socket as "R" (the old window ends for a dead new one),
+# rejected (a deadlock).
+if(NEXUS_WINDOW_LOGIC)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_client_restart_trace_seed_${seed} ClientRestartTrace ClientRestartTrace.cfg pass
+                 SIMPLEWALK client_restart_walk DATA ClientRestartTraceData SEED ${seed} STEPS 400)
+    endforeach()
+    foreach(fault ended ready)
+        tlc_test(tlc_client_restart_trace_faulty_${fault}_rejected ClientRestartTrace ClientRestartTrace.cfg deadlock
+                 SIMPLEWALK client_restart_walk DATA ClientRestartTraceData SEED 1 STEPS 400 FAULTY ${fault})
+    endforeach()
+endif()
 
 # Foreground-group synchronization between the background poll thread and the frame thread (src/terminal_watch.h,
 # TerminalWatch.tla): the whole bounded state space with temporal liveness, a witness per property, code traces, and
@@ -915,6 +960,18 @@ tlc_test(tlc_login_switch_before_sign_in_rejected LoginSwitch witnesses/WSwitchB
          PROPERTY SwitchLandsSignedIn)
 tlc_test(tlc_login_switch_logout_keeps_driver_rejected LoginSwitch witnesses/WLogoutKeepsDriver.cfg invariant
          PROPERTY DriverOnSignedIn)
+# Bound to the code: the hub's walks (login_switch_walk: claims of signed-in and unsigned accounts from both sessions,
+# sign-ins that succeed and fail, drivers started and retired, /logout), each a behaviour of the spec; the move-first
+# picker, and a sign-out that leaves the driver, rejected.
+foreach(seed 1 2 3)
+    tlc_test(tlc_login_switch_trace_seed_${seed} LoginSwitchTrace LoginSwitchTrace.cfg pass
+             SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault move-first keep-driver)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
+             SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 
 # The supervised service name is shared by an old server's draining group and its replacement.
 tlc_test(tlc_managed_service_spec ManagedService ManagedService.cfg pass)

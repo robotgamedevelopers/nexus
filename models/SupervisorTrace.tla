@@ -25,6 +25,13 @@
 (* field (all but the ghost fate). A step the spec cannot take is a        *)
 (* deadlock. The model's safety properties are checked on the trace.       *)
 (***************************************************************************)
+\* Seams: what the walk plays, and the code does not decide here (tests/server/supervisor_walk.cpp).
+\*   - The driver: every message, line, exit and closed output is the walk's, including the ones the protocol forbids;
+\*     the real drivers (src/driver/, tests/driver/) are bound by their own traces (ClaudeDriverTrace and others).
+\*   - The clock: the walk keeps the time and reaches each deadline itself.
+\*   - The store: the walk commits each step's durable state as the server's store does, and a restart starts from it;
+\*     DurableStore is bound by LoopPassTrace.
+\*   - The person and the config (prompts, stops, settings, accounts, instances, limits, the drivers file).
 EXTENDS Integers, Sequences, TLC, SupervisorTraceData
 
 VARIABLES s, sent, restarts, switches, l

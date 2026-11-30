@@ -84,6 +84,13 @@ target_link_libraries(pass_walk PRIVATE nexus_drivers nexus_durable)
 target_include_directories(pass_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
 target_compile_options(pass_walk PRIVATE ${warnings})
 
+# The restore of interrupted AIs (models/ResumeInterrupted.tla): Drivers, the supervisors, the hub and the store over
+# an in-memory host, for ResumeInterruptedTrace.tla.
+add_executable(resume_walk resume_walk.cpp)
+target_link_libraries(resume_walk PRIVATE nexus_drivers nexus_durable)
+target_include_directories(resume_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
+target_compile_options(resume_walk PRIVATE ${warnings})
+
 add_executable(driver_table_test driver_table_test.cpp)
 target_link_libraries(driver_table_test PRIVATE nexus_supervisor)
 target_compile_options(driver_table_test PRIVATE ${warnings})
@@ -127,6 +134,7 @@ if(NOT WIN32)
 endif()
 
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
+add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
@@ -383,6 +391,19 @@ tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeeps
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
          PROPERTY NeverIdleTold)
 tlc_test(tlc_resume_interrupted_witness_stop_clears WResumeStopClears WResumeStopClears.cfg invariant PROPERTY Debt)
+# Bound to the code: the server's walks (resume_walk: Drivers' restore, the supervisors' mark and recovery, the hub and
+# the store, with clean stops, crashes, a crash between two sessions' restores, background agents with no turn open,
+# a driver's own exit, a reload), each a behaviour of the spec; a stop that clears the mark, and a restore that keeps
+# it, rejected.
+foreach(seed 1 2 3)
+    tlc_test(tlc_resume_interrupted_trace_seed_${seed} ResumeInterruptedTrace ResumeInterruptedTrace.cfg pass
+             SIMPLEWALK resume_walk DATA ResumeInterruptedTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault stop-clears keep-mark)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_resume_interrupted_trace_faulty_${name}_rejected ResumeInterruptedTrace ResumeInterruptedTrace.cfg
+             deadlock SIMPLEWALK resume_walk DATA ResumeInterruptedTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 
 # Trace binding: the supervisor's random walks, each a behaviour of Supervisor.tla.
 foreach(seed 1 2 3 4 12)

@@ -46,10 +46,8 @@ UiAudioSession::Check UiAudioSession::check(std::uint64_t renders, bool busy, bo
 
 void UiAudioSession::closed(Check why, std::uint64_t untaken) {
     open_ = false;
-    if (why == Check::Quiet) {
-        queued_ = 0;
-        return;
-    }
+    // Quiet dropped what waited when it was turned on; a cue that waits now was asked for after /loud, while the worker
+    // destroyed the output without the lock, and opens the next output (models/UiAudio.tla, Closed).
     if (why != Check::Lost) return;
     note_ = Note::Lost;
     // The newest cue not yet played (one waiting, else the one the lost output never took) goes to the next output; an

@@ -460,6 +460,9 @@ public:
     void reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model = {});
     void reportSignedIn(const std::string& account, bool signedIn);
     const std::set<std::string>& signedIn() const { return signedIn_; }
+    // The login switches waiting (switchOnSignIn_): each account being signed in, and the sessions that move to it once
+    // it is. For the trace walk (tests/model/login_switch_walk.cpp, models/LoginSwitch.tla pending).
+    const std::map<std::string, std::set<SessionId>>& switchesWaiting() const { return switchOnSignIn_; }
     // The server's health check found `ai` in `readiness` (server/ai_health.h): carried in the AIs the windows receive
     // (ServerAI::readiness, readyReason, readyFix), so an AI that cannot run shows its sessions' state cursor red
     // (down where they would be idle; refresh) before any prompt, never as a transcript item. In memory only: a server that starts again checks afresh. True when it changed what windows get.
