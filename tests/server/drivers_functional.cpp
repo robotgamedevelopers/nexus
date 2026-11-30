@@ -502,6 +502,9 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     if (s.transcript() != expect) dump(s);
     CHECK(s.transcript() == expect);
     liveMirror.apply(live, s.hub->state());
+    if (drawn(live, liveMirror) != expect) {
+        for (const std::string& line : drawn(live, liveMirror)) std::fprintf(stderr, "  drawn | %s\n", line.c_str());
+    }
     CHECK(drawn(live, liveMirror) == expect);
     writeState(s, "steer_4_done");
     // A window that connects now (a reconnect, or a second window) is sent the same order.

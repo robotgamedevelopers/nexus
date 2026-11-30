@@ -2466,11 +2466,11 @@ void testSteerPlace() {
         // The AI's text streams, the person steers, the text streams on: the reply so far goes into the session first,
         // then the person's entry, then the rest, which gathers afresh.
         Supervisor s = steered({"steer", "settled"});
-        s.message(Text{1, "Before "}, kStart + 2);
-        s.message(Text{1, "steer."}, kStart + 3);
-        Output o = s.steer("Ignore the CLA.", kStart + 4);
+        s.message(Text{1, "Rea"}, kStart + 2);      // make() keeps entries to 10 bytes
+        s.message(Text{1, "ding"}, kStart + 3);
+        Output o = s.steer("Ignore it", kStart + 4);
         CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}));
-        CHECK(o.effects[0].text == "Before steer." && o.effects[1].text == "Ignore the CLA." && o.effects[1].turn == 1);
+        CHECK(o.effects[0].text == "Reading" && o.effects[1].text == "Ignore it" && o.effects[1].turn == 1);
         CHECK(!s.gathering());
         s.message(Text{1, " After."}, kStart + 5);
         CHECK(s.gathered() == " After.");
@@ -2480,10 +2480,10 @@ void testSteerPlace() {
     {
         // The same for an empty Enter that takes the queue into the turn, and for a follow-up.
         Supervisor s = steered();
-        s.message(Text{1, "Working on it"}, kStart + 2);
+        s.message(Text{1, "Working"}, kStart + 2);
         s.queued("q1", kStart + 2);
         Output o = s.takeQueue("\n\n", kStart + 3);
-        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].text == "Working on it");
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].text == "Working");
         s.message(Text{1, "more"}, kStart + 4);
         o = s.followUp("then this", kStart + 5);
         CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].text == "more");
