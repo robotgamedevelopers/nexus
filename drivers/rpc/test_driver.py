@@ -283,6 +283,25 @@ class Protocol(unittest.TestCase):
                 self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], counts)
                 self.assertEqual(events[-1]["outcome"], "ok", events)
 
+    def test_codex_counts_a_background_program(self):
+        # Codex 0.167.2 runs a command of the AI's that has not ended within exec_command's yield on in the background
+        # (fixtures/codex-0.167.2-background-program.json): the AI shows working from its start; the driver reaps the
+        # app server, and the program with it, at the turn's end, and writes zero before the done.
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-background-program.json").read_text())
+        with self.driver("codex") as (p, home):
+            (home / "codex-events.json").write_text(json.dumps(
+                [{"method": method, "params": params} for method, params in recorded["notifications"]]))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
+            self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+        # On a host kept past the turn the program's end, which Codex writes after the turn's, drops it.
+        seen = []
+        turn = type("Turn", (), {"program": lambda self, key, running: seen.append((key, running))})()
+        for method, params in recorded["notifications"] + recorded["after_turn"]:
+            backends.codex_programs(turn, backends.CodexAgents("provider-session"), method, params)
+        self.assertEqual(seen, [(("provider-session", "call_1"), True), (("provider-session", "call_1"), False)])
+
     def test_muse_reports_its_subagents(self):
         # Muse's subagent and reminder-agent items on the turn's session: two start, one is updated as it runs and
         # ends, one never reports its end and ends with the host. A tool call and another session's subagent do not

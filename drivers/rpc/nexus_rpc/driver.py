@@ -210,6 +210,8 @@ class Turn:
         self.abandoned = False
         self.mail = {}
         self.children = 0
+        self.agent_count = 0    # the child agents the harness reports (backends' *Agents trackers)
+        self.programs = set()   # the AI's own background programs the harness still runs (backends.codex_programs)
         self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
         self.settled = False
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
@@ -258,7 +260,7 @@ class Turn:
             await self.resources.aclose()
             self.resources = None
         if not self.abandoned:
-            self.child_agents(0)
+            self.reaped()
 
     def queue_report(self):
         emit("queue", turn=self.number, steer=[i for i, _ in self.steers], follow_up=[])
@@ -331,11 +333,25 @@ class Turn:
                 and type(percent) in (int, float) and 0 <= percent <= 2147483647):
             emit("quota", minutes=minutes, used_percent=round(percent))
 
-    def child_agents(self, count):
-        """Reports the turn's running child agents when their number changes (docs/driver-protocol.md)."""
-        if count != self.children:
-            self.children = count
-            emit("child-agents", count=count)
+    def child_agents(self, count=None):
+        """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
+        their number changes (docs/driver-protocol.md); count, when given, is the harness's agents."""
+        if count is not None:
+            self.agent_count = count
+        total = self.agent_count + len(self.programs)
+        if total != self.children:
+            self.children = total
+            emit("child-agents", count=total)
+
+    def program(self, key, running):
+        """A background program of the AI's starts (running) or ends."""
+        (self.programs.add if running else self.programs.discard)(key)
+        self.child_agents()
+
+    def reaped(self):
+        """The harness process is ended, and every agent and program it ran with it: the count is zero."""
+        self.programs.clear()
+        self.child_agents(0)
 
     def delta(self, value):
         if not isinstance(value, str):
@@ -518,7 +534,7 @@ class Turn:
                 # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
                 # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
                 if not keep:
-                    self.child_agents(0)
+                    self.reaped()
                 self.end()
                 if self.harness in STEERS:
                     # The queue is final: what it still holds was never given the AI, and the server keeps it for
