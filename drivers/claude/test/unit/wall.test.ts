@@ -739,6 +739,6 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
     const env = hardenedGitEnv({ PATH: '/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.x.insteadOf', GIT_CONFIG_VALUE_0: 'y' });
     assert.deepEqual(env, { PATH: '/bin', GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'url.x.insteadOf', GIT_CONFIG_VALUE_0: 'y',
         GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_2: 'dirty' });
-    assert.equal(hardenedGitEnv({}).GIT_CONFIG_COUNT, String(kGitHardening.length));
+    assert.equal(hardenedGitEnv({})['GIT_CONFIG_COUNT'], String(kGitHardening.length));
     assert.throws(() => hardenedGitEnv({ GIT_CONFIG_COUNT: '-1' }), /Invalid Git config count/);
 });
