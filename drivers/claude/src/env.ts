@@ -56,7 +56,7 @@ export function harnessEnv(scrubbed: Readonly<Record<string, string>>, account: 
  */
 export function isCredentialVariable(name: string): boolean {
     return /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL/i.test(name)
-        || /^AWS_/.test(name) || name === 'SSH_AUTH_SOCK';
+        || name.startsWith('AWS_') || name === 'SSH_AUTH_SOCK';
 }
 
 /** `env` without the credential variables (isCredentialVariable), and the names it removed (never their values). */
