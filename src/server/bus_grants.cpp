@@ -14,7 +14,18 @@ namespace {
 
 // Only the bundled identity profile's documented launcher opts its AIs into this integration.
 // The executable/profile pair belongs to the fork. No registry program or profile comes from a message.
-std::vector<std::string> queryFor(const std::vector<std::string>& argv) {
+// A launcher may run under absolute wrapper programs that each exec the rest (with-rowan-github
+// with-push-guard /policy -I -m nexus_policy ai-driver ...): the launcher is the last absolute word
+// before "-I", and every word before it must be an absolute path. 0 when there is no such word.
+std::size_t launcherAt(const std::vector<std::string>& argv) {
+    const auto absolute = [](const std::string& word) { return !word.empty() && word.front() == '/'; };
+    std::size_t at = 0;
+    while (at + 1 < argv.size() && absolute(argv[at]) && absolute(argv[at + 1])) ++at;
+    return at + 1 < argv.size() && argv[at + 1] == "-I" ? at : 0;
+}
+
+std::vector<std::string> queryFor(const std::vector<std::string>& whole) {
+    const std::vector<std::string> argv(whole.begin() + static_cast<std::ptrdiff_t>(launcherAt(whole)), whole.end());
     if (argv.size() < 9 || argv[0].empty() || argv[0].front() != '/' || argv[1] != "-I" ||
         argv[2] != "-m" || argv[3] != "nexus_policy" || (argv[4] != "ai-driver" && argv[4] != kOldAIDriver) ||
         argv[5].empty() || argv[5].front() != '/') return {};
@@ -84,8 +95,9 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs) {
         if (driver == table.drivers.end()) continue;
         const auto& argv = driver->second;
         const auto query = queryFor(argv);
-        if (!query.empty() && (argv[6] == "{ai}" || argv[6] == kOldAIPlaceholder || argv[6] == name) &&
-                              (argv[7] == "{harness}" || argv[7] == entry.harness)) {
+        const auto at = launcherAt(argv);
+        if (!query.empty() && (argv[at + 6] == "{ai}" || argv[at + 6] == kOldAIPlaceholder || argv[at + 6] == name) &&
+                              (argv[at + 7] == "{harness}" || argv[at + 7] == entry.harness)) {
             wanted[query][name] = entry.harness;
             routes.emplace(name, query);
         }
