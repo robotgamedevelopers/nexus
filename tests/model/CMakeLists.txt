@@ -170,8 +170,9 @@ add_dependencies(model_checks reply_images_test)
 # the windows' prompts), and FAULTY one of its faults (store-late, echo, driver, driver-echo). Called from tests/sync.
 # With DRIVERWALK, it is the Claude driver's walk (drivers/claude/test/walk.ts, run under Node from its dist/), and
 # FAULTY one of its faults (settings, refusal, latch, secret, bus); with DRIVERTESTS, the traces are those of the
-# driver's unit tests (test/unit/driver.test.ts). Both need `npm ci && npm run build` in drivers/claude first. Called from
-# tests/driver.
+# driver's unit tests (test/unit/driver.test.ts). With AGENTSWALK, it is the driver's child-agent walk
+# (drivers/claude/test/agents-walk.ts), and FAULTY one of its faults (all-tasks, any-run, no-clear). Each needs
+# `npm ci && npm run build` in drivers/claude first. Called from tests/driver.
 # With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
 # [--faulty-<FAULTY>]` (fold_walk, find_walk).
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
@@ -185,7 +186,7 @@ function(tlc_test name module cfg expect)
         return()
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
-        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
+        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA" "" ${ARGN})
@@ -273,6 +274,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DDRIVERWALK=${driver_dist}/walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_DRIVERTESTS)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DDRIVERTESTS=${driver_dist}/unit/driver.test.js)
+    elseif(T_AGENTSWALK)
+        list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})

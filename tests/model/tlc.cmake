@@ -45,7 +45,10 @@
 #   DRIVERTESTS optional, in place of WALK: the Claude driver's unit tests (drivers/claude/dist/test/unit/
 #               driver.test.js), run under NODE with NEXUS_DRIVER_TRACE set; they write ClaudeDriverTraceData.tla
 #               into WORK, the traces of every test that keeps to the model
-#   NODE        with DRIVERWALK or DRIVERTESTS: node (Node 20.19 or newer)
+#   AGENTSWALK  optional, in place of WALK: the Claude driver's child-agent walk (drivers/claude/dist/test/
+#               agents-walk.js), run under NODE; it is run first and writes ClaudeChildAgentsTraceData.tla into WORK,
+#               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear
+#   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
 #               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
 #               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
@@ -229,6 +232,30 @@ if((DEFINED DRIVERWALK AND NOT "${DRIVERWALK}" STREQUAL "") OR (DEFINED DRIVERTE
     endif()
     if(NOT EXISTS "${WORK}/ClaudeDriverTraceData.tla")
         message(FATAL_ERROR "${program} wrote no ClaudeDriverTraceData.tla into ${WORK}")
+    endif()
+elseif(DEFINED AGENTSWALK AND NOT "${AGENTSWALK}" STREQUAL "")
+    if(NOT DEFINED NODE OR "${NODE}" STREQUAL "" OR NODE MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "No node on PATH when this build was configured. The Claude driver's child-agent trace "
+            "check runs its walk under Node: put Node 20.19 or newer on PATH (the fleet's sdk/bin) and configure again.")
+    endif()
+    if(NOT EXISTS "${AGENTSWALK}")
+        message(FATAL_ERROR "${AGENTSWALK} does not exist: build the Claude driver first, with `npm ci && npm run build` "
+            "in drivers/claude.")
+    endif()
+    set(walk_args "${AGENTSWALK}" "${SEED}" "${STEPS}")
+    if(FAULTY STREQUAL "all-tasks" OR FAULTY STREQUAL "any-run" OR FAULTY STREQUAL "no-clear")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not all-tasks, any-run or no-clear")
+    endif()
+    execute_process(COMMAND "${NODE}" ${walk_args} "${WORK}/ClaudeChildAgentsTraceData.tla"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "the Claude driver's ${AGENTSWALK} failed (${walk_rc}): ${walk_out}")
+    endif()
+    if(NOT EXISTS "${WORK}/ClaudeChildAgentsTraceData.tla")
+        message(FATAL_ERROR "${AGENTSWALK} wrote no ClaudeChildAgentsTraceData.tla into ${WORK}")
     endif()
 elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
