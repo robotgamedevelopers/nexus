@@ -501,6 +501,14 @@ When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
 
+`/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
+`draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the
+client-only operation `close_session`, and the window sends the server a `Close` action naming the session, then an
+ensure for the tab's AI. The server decides: it closes an idle session (none while the AI works in it or prompts wait
+in it, nor the primary conversation), keeps its transcript, never reuses its id, and frees its place under the limit
+on sessions; the ensure then makes the AI's new session when it has no other. Client `config.json`'s `close_session`
+rewords `confirm` (the draft that confirms) and `ask` (the notice).
+
 `/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
 the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and
 stops its own loop, as Command-Q does: no message goes to the server or any AI, and the server, its
@@ -512,8 +520,11 @@ The server handles `/info` and `/model [model [effort]]` in the conversation Sta
 A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
 A combined selection returns one `set_model` operation with `text` and an optional `effort`.
 Both settings share a durable commit. Submitting bare `/model` or `/effort` in the window
-opens the centered selector. Arrow keys move the highlight, Enter applies it and Escape restores
-the prompt. The catalog's `order` array preserves harness discovery order across JSON and Starlark.
+opens the centered selector, as do Command-M and Command-E on an AI's open prompt (client `config.json`'s
+`model_effort_keys` maps each chord to `model` or `effort`; an empty map binds none). The keys keep a draft already
+typed: it stays in the prompt, and comes back after a choice is applied. With a selector open, its own key steps to the
+next choice, wrapping, and the other key changes to the other selector. Arrow keys move the highlight, Enter applies
+it and Escape restores the prompt. The catalog's `order` array preserves harness discovery order across JSON and Starlark.
 The first listed model is the startup choice when the session has no explicit model. Model identifiers remain the harness's own identifiers.
 When the harness supplies a concrete target for a rolling alias, the model list and session info show it.
 The prompt's Tab binding completes effort against the model typed in the draft.

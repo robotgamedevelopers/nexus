@@ -864,10 +864,18 @@ struct Builder {
         if (view.dialogVisible && (action == "picker:close" || action == "dismiss"))
             view.chirp(view.windowApp.surface.cancelChirp);
         if (action == "picker:model" || action == "picker:effort") {
+            // Opened by `/model` or `/effort` typed alone, the command was the draft and goes; opened by its key
+            // (model_effort_keys), the person's draft stays as it is, and comes back after the choice is applied.
+            const auto& draft = model.tab(active).draft;
+            const auto first = draft.find_first_not_of(" \t\r\n");
+            const auto last = draft.find_last_not_of(" \t\r\n");
+            const std::string_view typed = first == std::string::npos ? std::string_view() :
+                std::string_view(draft).substr(first, last - first + 1);
             view.choiceKind = action.substr(7);
             view.choiceTab = model.tab(active).id;
             view.choiceValue.clear();
-            model.set_draft(active, {});
+            if (typed == "/model" || typed == "/effort")
+                model.set_draft(active, {});
         } else if (action == "picker:close") {
             view.choiceKind.clear();
             view.choiceValue.clear();
@@ -875,11 +883,15 @@ struct Builder {
             view.choiceValue = action.substr(6);
         } else if (action.starts_with("choose:") && !view.choiceKind.empty()) {
             view.chirp(view.windowApp.surface.confirmChirp);
+            const std::string kept = model.tab(active).draft;
             model.set_draft(active, "/" + view.choiceKind + " " + action.substr(std::string_view("choose:").size()));
             view.choiceKind.clear();
             view.choiceValue.clear();
             updateApplication();
             promptKey(active, "Enter");
+            // The choice went as its command; the draft the person had typed before the key comes back.
+            if (!kept.empty() && model.tab(active).draft.empty())
+                model.set_draft(active, kept);
         } else if (action == "open_slot_login" && view.accounts.dialog == AccountMenuView::Dialog::Select) {
             openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
@@ -2882,6 +2894,17 @@ struct Builder {
                 view.stop();
             } else {
                 view.problem = "Select an AI conversation to stop its current turn.";
+            }
+            return;
+        }
+        if (plan.delivery == policy::Delivery::CloseSession) {
+            // The server decides whether the session closes (it refuses one the AI works in, and says why).
+            if (model.tab(active).kind == TabKind::AI && view.closeSession) {
+                model.set_draft(active, {});
+                view.closeSession();
+                view.problem.clear();
+            } else {
+                view.problem = "Select an AI conversation connected to its server to close its session.";
             }
             return;
         }

@@ -67,10 +67,14 @@ enum class ActionKind : std::uint8_t {
     // reads it as Unknown and counts it; nothing of it is kept. (On the wire each kind rides under its name, so the
     // number here is this build's alone.)
     SignInCode = 23,
+    // The person closes session `session` (sync/hub.h Hub::apply): it leaves every window's state and frees its place
+    // under the limit on sessions; the server keeps it, its transcript included, and never reuses its id. A server
+    // from before it reads it as Unknown and counts it, and the session stays open.
+    Close = 24,
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::SignInCode;
+constexpr ActionKind kLastActionKind = ActionKind::Close;
 
 struct Action {
     std::uint64_t num = 0;  // its place in the list, from 1, never reused

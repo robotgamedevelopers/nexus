@@ -720,10 +720,123 @@ struct Group {
     void (*run)();
 };
 
+Action closeOf(std::uint64_t num, SessionId id) {
+    return act(num, ActionKind::Close, id);
+}
+
+// Closing a session (models/SessionLife.tla): it leaves the state and frees its place under the limit; the store keeps
+// it, its transcript and the notice that says it was closed, across a restart and a compaction; its id is never minted
+// again; it takes no action after; and a session the AI works in, or with prompts waiting, is not closed.
+void test_close() {
+    store::MemFs fs;
+    store::StoreOptions options;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Limits limits;
+        limits.sessions = 2;
+        Hub hub(ds, limits);
+        std::string why;
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
+        CHECK(ds.size() == 2);
+        // At the limit: no third session.
+        CHECK(!hub.apply(create(3, "bo", 0), &why, "w"));
+        CHECK(why.find("its limit") != std::string::npos && ds.size() == 2);
+        CHECK(hub.apply(act(4, ActionKind::Send, 1, "hello"), &why, "w"));
+        // A queued prompt waits in session 2: it is not closed, and says why in its transcript.
+        CHECK(hub.apply(act(5, ActionKind::Queue, 2, "later"), &why, "w"));
+        CHECK(!hub.apply(closeOf(6, 2), &why, "w"));
+        CHECK(why.find("was not closed") != std::string::npos);
+        CHECK(ds.size() == 2 && !ds.closed(2) && hub.state().find(2) != nullptr);
+        // Session 1 is idle: it closes, leaves the state, and its place is free.
+        CHECK(hub.apply(closeOf(7, 1), &why, "w"));
+        CHECK(ds.size() == 1 && ds.closed(1) && ds.find(1) == nullptr);
+        CHECK(ds.closedIds() == std::vector<SessionId>{1});
+        CHECK(hub.state().find(1) == nullptr && hub.state().find(2) != nullptr);
+        CHECK(ds.applied("w") == 7);
+        // Nothing reaches it again, and a second close is refused and counted.
+        CHECK(!hub.apply(act(8, ActionKind::Send, 1, "anyone?"), &why, "w"));
+        CHECK(why.find("is closed") != std::string::npos);
+        CHECK(!hub.apply(closeOf(9, 1), &why, "w"));
+        CHECK(why.find("closed already") != std::string::npos);
+        CHECK(!hub.apply(act(10, ActionKind::Close, 99), &why, "w"));
+        CHECK(why.find("no session 99") != std::string::npos);
+        CHECK(!hub.commit(1, {{std::make_shared<const SessionEntry>(SessionEntry{EntryKind::Notice, "x", true}), {}}},
+                          &why));
+        CHECK(ds.applied("w") == 10);
+        // The freed place takes a new session, with the next id: 1 is never minted again.
+        CHECK(hub.apply(create(11, "bo", 0), &why, "w"));
+        CHECK(ds.size() == 2 && ds.find(3) != nullptr && ds.nextId() == 4);
+    }
+    // A kill at the worst moment: every close told is durable (each action's step was synced before its counter
+    // moved), so after the restart session 1 is still closed and uncounted.
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Hub hub(ds);
+        CHECK(ds.size() == 2 && ds.closed(1) && ds.find(1) == nullptr && ds.nextId() == 4);
+        CHECK(hub.state().find(1) == nullptr && hub.state().find(3) != nullptr);
+    }
+    // The store itself keeps the closed session whole, across a compaction.
+    {
+        store::StoreOptions compacting;
+        compacting.compact_bytes = 1;
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, compacting));
+        Hub hub(ds);
+        std::string why;
+        CHECK(hub.apply(act(12, ActionKind::Send, 3, "after"), &why, "w"));   // compacts at its commit
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        std::unique_ptr<store::Store> raw;
+        CHECK(store::Store::open(fs, "store", {}, raw).is_ok());
+        const store::Session* kept = raw ? raw->session(1) : nullptr;
+        CHECK(kept != nullptr && kept->info.closed && kept->info.ai_name == "ada");
+        CHECK(kept != nullptr && kept->transcript.size() == 3);
+        CHECK(kept != nullptr && kept->transcript.back().text.find("Session 1 was closed") != std::string::npos);
+        CHECK(raw && !raw->session(3)->info.closed && raw->next_session() == 4);
+    }
+}
+
+// A close in a batch is told only after its flush; a crash before the flush loses it whole, and the session is open,
+// counted and shown again (the window never heard of the close).
+void test_close_batch() {
+    store::MemFs fs;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds);
+        CHECK(hub.apply(ensure(1, "ada"), nullptr, "w"));
+        CHECK(hub.apply(create(2, "ada", 1), nullptr, "w"));
+        ds.beginBatch();
+        CHECK(hub.apply(closeOf(3, 1), nullptr, "w"));
+        CHECK(ds.closed(1) && ds.size() == 1);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        CHECK(!ds.closed(1) && ds.size() == 2 && ds.applied("w") == 2);
+        Hub hub(ds);
+        ds.beginBatch();
+        CHECK(hub.apply(closeOf(3, 1), nullptr, "w"));
+        std::string why;
+        CHECK(ds.flush(&why));
+    }
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    CHECK(ds.closed(1) && ds.size() == 1 && ds.applied("w") == 3 && ds.nextId() == 3);
+}
+
 const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"crash", test_crash},
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}};
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus},
+                         {"close", test_close}, {"close_batch", test_close_batch}};
 
 } // namespace
 

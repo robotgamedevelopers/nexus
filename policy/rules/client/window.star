@@ -67,8 +67,25 @@ _COMMAND_HELP = {
     "/loud": "Turn sounds back on (same as /quiet off).",
     "/restart": "Quit and relaunch this Nexus window, keeping its tabs, drafts and overlay. Restarts the client only: never the server or any AI's session.",
     "/stop": "Stop the current AI turn (same as Command–Escape).",
+    "/close": "Close this session, after a confirm. Its place under the session limit is freed; the server keeps its transcript, never reuses its id, and starts a new session for this AI.",
     "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
 }
+
+# The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
+# choice. A fork changes or empties them with model_effort_keys in its config.
+_MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
+
+# What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
+# close_session in its config.
+_CLOSE_SESSION = {
+    "confirm": "/close confirm",
+    "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open.",
+}
+
+def _close_words(config):
+    words = dict(_CLOSE_SESSION)
+    words.update(config.get("close_session", {}))
+    return words
 
 def _cell(text):
     # A table cell holds one line: a literal bar would split it, and a line feed would end the table.
@@ -144,6 +161,8 @@ def _help(config):
         keys = list(value.values()) if name == "limit_choice_keys" else list(value)
         if keys:
             rows.append((" / ".join(["`" + k + "`" for k in keys]), description))
+    for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+        prompt.append((_key(chord), "Open the " + kind + " picker for the selected AI; press it again to step to the next " + kind + ". The draft is kept."))
     for chord, command in config.get("account_shortcuts", {}).items():
         prompt.append(("`" + chord + "`", "Account command: " + command + "."))
     for plugin in config.get("tab_types", []):
@@ -251,6 +270,10 @@ def handle(event, state, config):
         if state["tab"] == "ai":
             for chord, edge in config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}).items():
                 shortcuts = _bind(shortcuts, chord, ["select_prompt", edge])
+            if state["prompt_open"] and not state.get("account_picker_open"):
+                for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+                    if kind in ["model", "effort"]:
+                        shortcuts = _bind(shortcuts, chord, ["account_action", "picker:" + kind])
             for chord, command in config.get("account_shortcuts", {}).items():
                 shortcuts = _bind(shortcuts, chord, ["account_command", command])
             for chord, command in config.get("account_picker_shortcuts", {}).items():
@@ -410,6 +433,12 @@ def handle(event, state, config):
                 window["panels"] = ["transcript", "account", "prompt"]
                 window["shortcuts"] = [b for b in window["shortcuts"] if b[1] == "select_tab"]
                 keys = {"Escape": "picker:close"}
+                # The picker's own key steps to its next choice, wrapping; the other picker's key changes to it.
+                for chord, other in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+                    if other == kind and values:
+                        keys[chord] = "point:" + values[(index+1) % len(values)]
+                    elif other in ["model", "effort"]:
+                        keys[chord] = "picker:" + other
                 if values:
                     keys.update({"ArrowUp": "point:" + values[(index-1) % len(values)],
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
@@ -479,6 +508,13 @@ def handle(event, state, config):
             return [{"op": "stop"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
+        close = _close_words(config)
+        if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
+            return [{"op": "close_session"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/close":
+            return [{"op": "draft", "text": close["confirm"]}, {"op": "notice", "text": close["ask"]}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/close"]:
+            return [{"op": "notice", "text": "Type /close and press Enter: it asks before it closes this session."}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
             return [{"op": "clear_local"}]
         if state["text"] == "/logout":

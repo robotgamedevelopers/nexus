@@ -3062,6 +3062,99 @@ void stop_never_filtered_by_the_window() {
     CHECK(store.applied("w") == 5);
 }
 
+// A close on the server (sync/hub.h, models/SessionLife.tla) over the MemoryStore: the session leaves the state, its
+// place under the limit is free, the store keeps it, nothing reaches it again, and its responder is told once. A
+// session with prompts waiting, or the AI busy in it, is not closed, with a notice that says why.
+void hub_close_frees_the_place() {
+    class Closing : public RecordingResponder {
+    public:
+        void closed(SessionId id) override { closedIds.push_back(id); }
+        std::vector<SessionId> closedIds;
+    };
+    MemoryStore store;
+    Closing r;
+    Limits limits;
+    limits.sessions = 2;
+    Hub hub(store, limits, &r);
+    withSessions(hub, {"ada", "bo"});
+    std::string why;
+    CHECK(!hub.apply(ensure(0, "cy"), &why) && why.find("its limit") != std::string::npos);
+    // ada busy: not closed, told in its transcript.
+    CHECK(hub.setActivity(1, Activity::Busy));
+    CHECK(!hub.apply(act(ActionKind::Close, 1, ""), &why) && why.find("was not closed") != std::string::npos);
+    CHECK(store.size() == 2 && hub.state().find(1) != nullptr && r.closedIds.empty());
+    CHECK(hub.state().find(1)->entries.back()->text.find("was not closed") != std::string::npos);
+    CHECK(hub.setActivity(1, Activity::Idle));
+    // A close carrying text, and the primary conversation's, are refused and counted.
+    CHECK(!hub.apply(act(ActionKind::Close, 1, "why"), &why) && why == "a close carries no text");
+    CHECK(hub.apply(act(ActionKind::Close, 1, ""), &why));
+    CHECK(store.size() == 1 && store.closed(1) && store.find(1) == nullptr);
+    CHECK(store.closedIds() == std::vector<SessionId>{1});
+    CHECK(hub.state().find(1) == nullptr && hub.state().first("ada") == nullptr);
+    CHECK(r.closedIds == std::vector<SessionId>{1});
+    CHECK(!hub.apply(act(ActionKind::Send, 1, "hi"), &why) && why.find("is closed") != std::string::npos);
+    CHECK(!hub.setOpen(1, "growing") && !hub.setActivity(1, Activity::Busy));
+    // An ensure for ada makes a new session, in the freed place, with the next id.
+    CHECK(hub.apply(ensure(0, "ada"), &why));
+    CHECK(store.size() == 2 && hub.state().first("ada") != nullptr && hub.state().first("ada")->id == 3);
+    // A step to the closed session is refused by the store itself; so is a close that does not end its step.
+    CHECK(!store.commit(1, {SessionChange{entry(EntryKind::Notice, "x"), {}}}, {}, 0, &why));
+    CHECK(!store.commit(3, {closeChange(), SessionChange{entry(EntryKind::Notice, "x"), {}}}, {}, 0, &why));
+    CHECK(store.size() == 2 && !store.closed(3));
+}
+
+// What a confirmed /close sends: a close of the session the tab shows, then an ensure of its AI; nothing from a tab that
+// shows no session, a dashboard's or a terminal's.
+void close_actions_rules() {
+    Model m(ais2(), {"sprint"});
+    Mirror mirror;
+    CHECK(closeActions(m, 1, mirror).empty());      // no session shown yet
+    mirror.apply(m, stateOf("ada", {}, {}));
+    CHECK(closeActions(m, 0, mirror).empty());      // the sprint tab
+    const auto actions = closeActions(m, 1, mirror);
+    CHECK(actions.size() == 2);
+    CHECK(actions.size() == 2 && actions[0].kind == ActionKind::Close && actions[0].session == 1 &&
+          actions[0].text.empty());
+    CHECK(actions.size() == 2 && actions[1].kind == ActionKind::Ensure && actions[1].aiName == "ada" &&
+          actions[1].session == 0);
+    CHECK(closeActions(m, 2, mirror).empty());      // bo shows no session
+    // A close crosses the wire under its own name, and an older link carries it as a stop of no session.
+    Actions held(1);
+    for (const Action& a : actions) held.add(a);
+    const auto back = Actions::parse(held.init_diff());
+    CHECK(back.size() == 2 && back[0].kind == ActionKind::Close && back[0].session == 1);
+    held.setFormat(2);
+    const auto old = Actions::parse(held.init_diff(), 2);
+    CHECK(old.size() == 2 && old[0].kind == ActionKind::Stop && old[0].session == 0);
+}
+
+// A tab whose session the server closed shows its AI's first session in the state, from that session's start: the
+// draft and held messages stay.
+void mirror_follows_a_closed_session() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& name, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf(name), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    CHECK(mirror.apply(m, Sessions({view(4, "ada", "four"), view(6, "ada", "six")})));
+    CHECK(mirror.session(ada) == 4 && m.tab(0).transcript.size() == 1);
+    m.set_draft(0, "typed");
+    m.hold_draft(0);
+    m.set_draft(0, "still typing");
+    // Session 4 closed: the tab shows 6.
+    CHECK(mirror.apply(m, Sessions({view(6, "ada", "six")})));
+    CHECK(mirror.session(ada) == 6 && sessionOf(m, 0, mirror) == 6);
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "six");
+    CHECK(m.tab(0).draft == "still typing" && m.tab(0).held == "typed");
+    // No session of ada's at all: the tab holds nothing until the ensure's arrives.
+    CHECK(mirror.apply(m, Sessions()));
+    CHECK(mirror.session(ada) == 6);
+    CHECK(mirror.apply(m, Sessions({view(7, "ada", "seven")})));
+    CHECK(mirror.session(ada) == 7 && m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "seven");
+}
+
 // Once ServerSession::shutdown closes its remote Actions state, every copy mosh holds refuses new client diffs so
 // mosh's shutdown loop never advances ack_num past the last store flush.
 void actions_close_refuses_new_diffs() {
@@ -3166,6 +3259,9 @@ const Case kCases[] = {
     {"mirror_forgets_a_removed_tab", mirror_forgets_a_removed_tab},
     {"stop_target_rules", stop_target_rules},
     {"stop_never_filtered_by_the_window", stop_never_filtered_by_the_window},
+    {"hub_close_frees_the_place", hub_close_frees_the_place},
+    {"close_actions_rules", close_actions_rules},
+    {"mirror_follows_a_closed_session", mirror_follows_a_closed_session},
     {"sessions_activity_and_tool_lines", sessions_activity_and_tool_lines},
     {"hub_activity", hub_activity},
     {"mirror_signed_out_console", mirror_signed_out_console},

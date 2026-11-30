@@ -340,6 +340,8 @@ struct View {
                                                 // windowed, where Escape does nothing
     std::function<void()> stop;                 // Command-Escape on an AI's tab: stops the AI's work (with a
                                                 // server, a stop action for the server to decide); unset, nothing
+    std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
+                                                // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
     // (sync/mirror.h Mirror::open), shown after the transcript as it grows; null or empty for none. Unset: none.
     // Chords the platform takes ahead of the view's keys and hands over for the next round, as if pressed then

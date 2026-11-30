@@ -8,6 +8,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -24,9 +25,14 @@ public:
     bool open(store::Fs& fs, const std::string& dir, std::string* why, const store::StoreOptions& options = {});
     bool busy() const { return busy_; }
 
+    // The open sessions are held in memory; a closed one is only its id here (its transcript stays in the store).
     const sync::StoredSession* find(sync::SessionId id) const override;
-    std::size_t size() const override { return sessions_.size(); }
+    std::size_t size() const override {
+        return sessions_.size() + (fault_ == TestFault::CountClosed ? closed_.size() : 0);
+    }
     std::vector<sync::SessionId> ids() const override;
+    std::vector<sync::SessionId> closedIds() const override { return {closed_.begin(), closed_.end()}; }
+    bool closed(sync::SessionId id) const override { return closed_.contains(id); }
     sync::SessionId nextId() const override { return store_ == nullptr ? 1 : store_->next_session(); }
     bool commit(sync::SessionId id, const std::vector<sync::SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
@@ -34,6 +40,12 @@ public:
     bool failed() const override { return store_ == nullptr || store_->failed(); }
 
     const store::OpenReport& report() const { return report_; }
+
+    // Test-only, for the trace binding's negative checks (tests/store/session_close_walk.cpp --fault), which TLC must
+    // reject (models/SessionLife.tla): CountClosed counts closed sessions toward the limit, as before closing existed;
+    // VolatileClose closes a session here but writes it to the store still open. Never set by the server.
+    enum class TestFault { None, CountClosed, VolatileClose };
+    void testFault(TestFault fault) { fault_ = fault; }
 
     // Group commit (store::Store::begin_batch, flush): every commit until flush() is applied here and appended, and
     // all of them are made durable by flush()'s one sync. Nothing made by a step of the batch may leave the server
@@ -51,6 +63,8 @@ private:
     store::OpenReport report_;
     bool busy_ = false;
     std::map<sync::SessionId, sync::StoredSession> sessions_;
+    std::set<sync::SessionId> closed_;
+    TestFault fault_ = TestFault::None;
 };
 
 } // namespace nexus::server

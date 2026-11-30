@@ -336,6 +336,30 @@ void normal(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.sup().alive());
 }
 
+// Closing a session (sync/hub.h, models/SessionLife.tla): refused while a turn runs in it; once it is idle, closed
+// with its driver alive, the driver is ended and collected, nothing more is committed to it (the store refuses every
+// step to a closed session, and the drivers drop what its ending driver reports), and the server keeps serving.
+void closed(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
+        "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n");
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
+    std::string why;
+    CHECK(!s.hub->apply(s.action(sync::ActionKind::Close, ""), &why));
+    CHECK(why.find("was not closed") != std::string::npos && !s.store.closed(kAda));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
+    CHECK(s.serveUntil([&] { return idle(s); }, 10));
+    CHECK(s.sup().alive());
+    const pid_t driver = s.drivers->pid(kAda);
+    CHECK(driver > 0);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Close, ""), &why));
+    CHECK(s.store.closed(kAda) && s.store.find(kAda) == nullptr && s.hub->state().find(kAda) == nullptr);
+    CHECK(s.serveUntil([&] { return s.drivers->pid(kAda) < 0; }, 10));
+    CHECK(::kill(driver, 0) != 0 && errno == ESRCH);
+    CHECK(!s.store.failed());
+    CHECK(!s.hub->apply(s.action(sync::ActionKind::Send, "anyone?"), &why) && why.find("is closed") != std::string::npos);
+}
+
 // Stopped mid-turn: the text so far, then the stopped notice; the driver stays up for the next prompt.
 void stop(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
@@ -2050,7 +2074,7 @@ int main(int argc, char** argv) {
         } else {
             Server s(dir);
             using Case = void (*)(Server&, const std::string&, const std::string&);
-            const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop},
+            const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed},
                 {"silent", silent}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},

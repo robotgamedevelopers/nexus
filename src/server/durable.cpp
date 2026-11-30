@@ -1,5 +1,7 @@
 #include "server/durable.h"
 
+#include <optional>
+
 namespace nexus::server {
 
 namespace {
@@ -39,6 +41,7 @@ store::Info toStored(const sync::SessionInfo& i) {
 
 bool DurableStore::open(store::Fs& fs, const std::string& dir, std::string* why, const store::StoreOptions& options) {
     sessions_.clear();
+    closed_.clear();
     busy_ = false;
     // A store this one held is closed first, which releases its lock: an open again is this process's own.
     store_.reset();
@@ -52,6 +55,10 @@ bool DurableStore::open(store::Fs& fs, const std::string& dir, std::string* why,
         return false;
     }
     for (const auto& [id, session] : store_->sessions()) {
+        if (session.info.closed) {
+            closed_.insert(id);     // kept in the store as it was closed; nothing of it is needed in memory
+            continue;
+        }
         sync::StoredSession& t = sessions_[id];
         t.info = toInfo(session.info);
         for (const store::Entry& e : session.transcript) {
@@ -91,11 +98,38 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         }
         return false;
     }
+    if (!changes.empty() && closed_.contains(id)) {
+        if (why != nullptr) {
+            *why = "session " + std::to_string(id) + " is closed: it takes no change";
+        }
+        return false;
+    }
+    const auto held = sessions_.find(id);
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        if (changes[i].close && (held == sessions_.end() || i + 1 != changes.size())) {
+            if (why != nullptr) {
+                *why = "session " + std::to_string(id) + ": a close is the last change of a step to a session held";
+            }
+            return false;
+        }
+    }
+    // A close is written as the session's info, as it is by then, with the closed tag (store.h).
+    std::optional<sync::SessionInfo> info;
+    if (held != sessions_.end()) {
+        info = held->second.info;
+    }
     std::vector<store::Change> out;
     out.reserve(changes.size());
     for (const sync::SessionChange& c : changes) {
         store::Change sc;
-        if (c.clearTranscript) {
+        if (c.info) {
+            info = *c.info;
+        }
+        if (c.close) {
+            sc.kind = store::Change::Kind::SetInfo;
+            sc.info = toStored(*info);
+            sc.info.closed = fault_ != TestFault::VolatileClose;
+        } else if (c.clearTranscript) {
             sc.kind = store::Change::Kind::Append;
             sc.entry = store::Entry{kContextBoundary, "Context cleared.", true, 0};
         } else if (c.take) {
@@ -127,6 +161,10 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         sync::StoredSession& t = sessions_[id];     // the store refused the step had it not held or made the session
         for (const sync::SessionChange& c : changes) {
             sync::applyStoredChange(t, c);
+        }
+        if (changes.back().close) {
+            sessions_.erase(id);
+            closed_.insert(id);
         }
     }
     return true;
