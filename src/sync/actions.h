@@ -71,10 +71,14 @@ enum class ActionKind : std::uint8_t {
     // under the limit on sessions; the server keeps it, its transcript included, and never reuses its id. A server
     // from before it reads it as Unknown and counts it, and the session stays open.
     Close = 24,
+    // A bus message's fold (sync/folds.h): the message at transcript index `request` of `session` shows collapsed or
+    // expanded (`text`: "collapsed" or "expanded") in every window. Held in the server's memory; a server from before
+    // reads it as Unknown and counts it. Links of formats 1 to 3 carry none.
+    SetFold = 25,
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::Close;
+constexpr ActionKind kLastActionKind = ActionKind::SetFold;
 
 struct Action {
     std::uint64_t num = 0;  // its place in the list, from 1, never reused

@@ -203,11 +203,12 @@ bool isSecret(ActionKind kind) {
 }
 
 // The sign-in's kinds (format 5 on, sync/signin.h), which these formats never carry: a window sends one only for a
-// flow it received, which a server sends only on a link of 5 or later.
+// flow it received, which a server sends only on a link of 5 or later. A bus message's fold (sync/folds.h) goes the
+// same way: these formats carry no folds back either.
 bool isSignIn(ActionKind kind) {
     return kind == ActionKind::SignOut || kind == ActionKind::SignInClaim ||
         kind == ActionKind::SignInOpened || kind == ActionKind::SignInCallback || kind == ActionKind::SignInCancel ||
-        kind == ActionKind::SignInCode;
+        kind == ActionKind::SignInCode || kind == ActionKind::SetFold;
 }
 
 // One action in format 3: its kind, then its fields framed by their length (its session, AI, text, account,

@@ -36,6 +36,7 @@ wire::ActionKind actionOut(ActionKind k) {
         case ActionKind::SignInCallback: return wire::ActionKind::SignInCallback;
         case ActionKind::ResolveLimit: return wire::ActionKind::ResolveLimit;
         case ActionKind::Close: return wire::ActionKind::Close;
+        case ActionKind::SetFold: return wire::ActionKind::SetFold;
     }
     return wire::ActionKind::None;
 }
@@ -73,6 +74,7 @@ ActionKind actionIn(wire::ActionKind k) {
         case wire::ActionKind::SignInCallback: return ActionKind::SignInCallback;
         case wire::ActionKind::ResolveLimit: return ActionKind::ResolveLimit;
         case wire::ActionKind::Close: return ActionKind::Close;
+        case wire::ActionKind::SetFold: return ActionKind::SetFold;
         default: return ActionKind::Unknown;
     }
 }

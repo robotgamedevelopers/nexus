@@ -62,6 +62,13 @@ later field goes after them.
   every bus row. A missing field identifies an older writer. A current window uses these names to update
   bubbles it has already displayed, including entries preceding the bounded tail. A reconnecting window
   can recover message bodies from the current tail, plus any earlier history the window already received.
+- Bus message folds (`src/sync/folds.h`, no format change): a table link's `SessionChange.folds` lists the server's
+  folds for the session, each a transcript `index` and `collapsed`, in index order and at most 4096, whole in every
+  diff that changes the session. A window from before skips the field; a server from before sends none, and every
+  message shows the window's default. The action kind `SetFold` names the session, the index in `request` and
+  `collapsed` or `expanded` in `text`; a server from before reads it as unknown, counts it and changes nothing. A link
+  of format 1 to 3 carries neither: a window's `SetFold` goes there as a stop naming session 0, refused and counted,
+  as a sign-in's does. Folds are held in the server's memory, never in the store.
 - A format 1 link carries a Tool entry as an AI entry (the line's text unchanged) and no activity.
 - Absent secret requests (a link of format 2 or older): **none**. A window with none shows no dialog and sends no secret
   action; the server, which knows the link's format, never offers that window a request.

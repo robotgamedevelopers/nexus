@@ -32,6 +32,7 @@
 #include "style.h"
 #include "tab_order.h"
 #include "view.h"
+#include "bus_line.h"
 
 namespace {
 
@@ -1466,6 +1467,242 @@ void checkMarkdownQuote(Harness& h, bool marks) {
         return prLayoutUnitToPx(box.top) > prLayoutUnitToPx(lines[0].top) + 1;
     });
     CHECK(nextLine != lines + count && near(prLayoutUnitToPx(lines[0].left), prLayoutUnitToPx(nextLine->left)));
+}
+
+// Enter on a double-clicked AI paragraph puts it into the prompt as a quote followed by two line feeds, at the caret,
+// keeps the draft, gives the prompt the focus with the caret after the quote, and sends nothing; the sent message shows
+// the quote in its own box (quoteBubble), apart from the reply under it.
+void quoteSelectionIntoPrompt() {
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "First paragraph.\n\nSecond reply line."});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto doubleClick = [&](const char* text) {
+        const auto leaf = h.findText(h.window(), text);
+        CHECK(leaf);
+        if (!leaf) return;
+        auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 2, (rect.top + rect.bottom) / 2});
+        e.pointer.clicks = 2;
+        CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    };
+    const auto sentBefore = h.model.tab(0).transcript.size();
+    doubleClick("Second reply line.");
+    CHECK(h.view.selection.hasAI());
+    h.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    h.frame();
+    CHECK(h.model.tab(0).draft == "> Second reply line.\n\n");
+    CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
+    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == h.model.tab(0).draft.size());
+    CHECK(h.model.tab(0).transcript.size() == sentBefore && h.model.tab(0).held.empty());
+
+    // A draft already typed stays; the quote goes in at the caret, a blank line apart, two paragraphs selected.
+    h.model.set_draft(0, "Thanks.");
+    h.view.prompted = ~std::size_t(0);
+    h.frame();
+    doubleClick("First paragraph.");
+    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
+    h.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    h.frame();
+    CHECK(h.model.tab(0).draft == "Thanks.\n\n> First paragraph.\n>\n> Second reply line.\n\n");
+    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == h.model.tab(0).draft.size());
+
+    // The person's sent message draws the quote in its quote box, and the reply under it outside that box.
+    h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
+    h.frame(); h.frame();
+    const auto quoted = h.findText(h.window(), "Picked line.");
+    const auto reply = h.findText(h.window(), "Why that one?");
+    CHECK(quoted && reply);
+    if (!quoted || !reply) return;
+    const auto outlined = [&](PrLayoutNode leaf) -> PrLayoutNode {
+        for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone && n != h.window(); n = prLayoutNodeParent(h.tree, n)) {
+            const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+            const auto decoration = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+            if (decoration.outlineStyle == PrDrawBorderStyle_Solid && prLayoutUnitToPx(decoration.outlineWidth) > 0) return n;
+        }
+        return kPrLayoutNodeNone;
+    };
+    const auto box = outlined(quoted);
+    CHECK(box != kPrLayoutNodeNone && h.findText(box, "Why that one?") == kPrLayoutNodeNone);
+}
+
+// A press and release over a node, through the host as the window gives them.
+void clickNode(Harness& h, FrameHost& host, PrLayoutNode node) {
+    const auto r = h.bounds(node);
+    const PrVec2 at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    auto down = pointerEvent(PrAppEventKind_PointerDown, at);
+    if (!host.event(down)) h.push(down);
+    auto up = pointerEvent(PrAppEventKind_PointerUp, at);
+    if (!host.event(up)) h.push(up);
+    h.frame(); h.frame();
+}
+
+// The pointer over a node, which Prax's hover sees.
+void hoverNode(Harness& h, FrameHost& host, PrLayoutNode node) {
+    const auto r = h.bounds(node);
+    auto move = pointerEvent(PrAppEventKind_PointerMove, {(r.left + r.right) / 2, (r.top + r.bottom) / 2});
+    if (!host.event(move)) h.push(move);
+    h.frame(); h.frame();
+}
+
+// A bus message longer than the policy's bus_collapse_bytes shows as one line (sender, subject, size); a short one
+// shows whole. A press on the line expands it, and on the expanded message's first line collapses it again; the fold
+// key acts on the newest bus message in view. With a server, a fold is a SetFold action for the message's transcript
+// index, the person's choice stays while the server has not applied it, and another window's fold shows here.
+void busMessagesFold() {
+    Harness h;
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const std::string body = "Status report\n\n" + std::string(700, 'z') + " end of report";
+    h.model.append(0, {EntryKind::Bus, "nexus/emma\n" + body});
+    h.model.append(0, {EntryKind::Bus, "nexus/emma\nShort note\n\nAll green."});
+    h.frame(); h.frame();
+    const std::string line = "nexus/emma · Status report · " + byteSize(body.size());
+    CHECK(h.hasText(h.window(), line) && !h.hasText(h.window(), "Status report"));
+    CHECK(h.hasText(h.window(), "All green."));
+    clickNode(h, host, h.findText(h.window(), line));
+    CHECK(!h.hasText(h.window(), line) && h.hasText(h.window(), "Status report"));
+    const auto header = h.findText(h.window(), "nexus/emma");
+    CHECK(header);
+    if (header) clickNode(h, host, header);
+    CHECK(h.hasText(h.window(), line));
+    h.key(PrAppKey('E'), PrAppKeyCode_KeyE, style::kCommand | PrAppModifierFlag_Shift);
+    h.frame();
+    CHECK(!h.hasText(h.window(), "All green.") &&
+          h.hasText(h.window(), "nexus/emma · Short note · " + byteSize(std::string("Short note\n\nAll green.").size())));
+
+    // Through a server.
+    Harness w;
+    test::FakeLink link;
+    FrameHost linked;
+    linked.ui = w.ui; linked.model = &w.model; linked.view = &w.view;
+    linked.connect(&link, "test");
+    const auto publish = [&](std::vector<sync::Fold> folds, std::uint64_t next) {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 7;
+        session->info = {"alex", "claude", "", "", ""};
+        session->entries = {std::make_shared<sync::SessionEntry>(EntryKind::Person, "hello"),
+            std::make_shared<sync::SessionEntry>(EntryKind::Bus, "nexus/emma\n" + body),
+            std::make_shared<sync::SessionEntry>(EntryKind::Bus, "nexus/emma\nShort note\n\nAll green.")};
+        session->folds = std::move(folds);
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setAIs({{"alex"}, {"emma"}});
+        link.state.sessions.setNextAction(next);
+        link.changed = true;
+        linked.pollLink();
+        w.frame(); w.frame();
+    };
+    publish({}, 1);
+    CHECK(w.model.tab_count() > 0 && w.model.tab(0).name == "alex");
+    CHECK(w.hasText(w.window(), line));
+    const auto before = link.sent.size();
+    clickNode(w, linked, w.findText(w.window(), line));
+    CHECK(link.sent.size() == before + 1);
+    if (link.sent.size() == before + 1) {
+        const auto& a = link.sent.back();
+        CHECK(a.kind == sync::ActionKind::SetFold && a.session == 7 && a.request == 1 && a.text == "expanded");
+    }
+    publish({}, 1);                     // a state from before the fold was applied: it stays expanded
+    CHECK(w.hasText(w.window(), "Status report") && !w.hasText(w.window(), line));
+    publish({{1, false}, {2, true}}, link.sent.size() + 1);   // applied, and another window collapsed the short one
+    CHECK(w.hasText(w.window(), "Status report") && !w.hasText(w.window(), "All green."));
+}
+
+// Copy buttons: over a message, a Copy button copies its Markdown source; over a code block, one copies its lines with
+// no fence; the copy key copies the newest reply's source, and the message holding an output selection; a code block
+// selected copies as its lines too. The button says it copied for a moment.
+void copyButtons() {
+    Harness h;
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    std::string copied;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    const std::string source = "Here is **the** fix:\n\n```cpp\nint a = 1;\nint b = 2;\n```\n\nDone.";
+    h.model.append(0, {EntryKind::Person, "Fix it"});
+    h.model.append(0, {EntryKind::AI, source});
+    h.frame(); h.frame();
+    CHECK(!h.hasText(h.window(), "Copy"));
+    const auto code = h.findText(h.window(), "int a = 1;\nint b = 2;\n");
+    CHECK(code);
+    if (!code) return;
+    hoverNode(h, host, code);
+    // Two buttons: the message's and the code block's; the code block's stands inside the block, by the code.
+    std::vector<PrLayoutNode> buttons;
+    std::function<void(PrLayoutNode)> collect = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(h.tree, n);
+            if (std::string_view(t.data, t.size) == "Copy") buttons.push_back(n);
+            return;
+        }
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) collect(c);
+    };
+    collect(h.window());
+    CHECK(buttons.size() == 2);
+    if (buttons.size() != 2) return;
+    const auto codeBox = h.bounds(code);
+    const auto inBlock = buttons[0];     // made inside the message, before the message's own
+    const auto onMessage = buttons[1];
+    CHECK(h.bounds(onMessage).bottom <= h.bounds(inBlock).top);
+    clickNode(h, host, inBlock);
+    CHECK(copied == "int a = 1;\nint b = 2;");
+    CHECK(h.hasText(h.window(), "Copied"));
+    hoverNode(h, host, code);
+    clickNode(h, host, onMessage);
+    CHECK(copied == source);
+    copied.clear();
+    h.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand | PrAppModifierFlag_Shift);
+    CHECK(copied == source);
+    // A selected code block copies as its lines.
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {codeBox.left + 2, (codeBox.top + codeBox.bottom) / 2});
+    e.pointer.clicks = 2;
+    CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
+    CHECK(copied == "int a = 1;\nint b = 2;");
+}
+
+// Command-F opens the find bar over the tab's transcript with its field focused; typing counts the matches, lights
+// them, and starts on the newest; Command-G and Enter step to the next, wrapping, Shift-Enter and Command-Shift-G to the
+// previous; a match in a collapsed bus message opens it while it is current; Escape closes the bar (the overlay stays)
+// and gives the prompt back.
+void findInTranscript() {
+    Harness h;
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    h.model.append(0, {EntryKind::Person, "An apple a day"});
+    h.model.append(0, {EntryKind::AI, "Apples and **apple** pie."});
+    h.model.append(0, {EntryKind::Bus, "nexus/emma\nOrchard\n\n" + std::string(700, 'z') + " apple"});
+    h.model.append(0, {EntryKind::AI, "No fruit here."});
+    h.frame(); h.frame();
+    h.key(PrAppKey('F'), PrAppKeyCode_KeyF, style::kCommand);
+    h.frame();
+    CHECK(h.view.find.open && h.view.find.field != kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.find.field);
+    h.type("apple");
+    h.frame();
+    CHECK(h.view.find.matches.query() == "apple" && h.view.find.matches.count() == 4);
+    CHECK(h.hasText(h.window(), "4 of 4"));
+    CHECK(h.model.tab(0).draft.empty());
+    // The newest match is in the collapsed bus message, which shows whole while it is current.
+    CHECK(h.hasText(h.window(), "Orchard"));
+    const auto pie = h.findText(h.view.transcript, "apple");
+    CHECK(pie && prLayoutNodeHighlights(h.tree, pie, nullptr, 0) == 1);
+    h.key(PrAppKey('G'), PrAppKeyCode_KeyG, style::kCommand);
+    h.frame();
+    CHECK(h.hasText(h.window(), "1 of 4") && !h.hasText(h.window(), "Orchard"));
+    h.enter();
+    h.frame();
+    CHECK(h.hasText(h.window(), "2 of 4"));
+    h.enter(PrAppModifierFlag_Shift);
+    h.key(PrAppKey('G'), PrAppKeyCode_KeyG, style::kCommand | PrAppModifierFlag_Shift);
+    h.frame();
+    CHECK(h.hasText(h.window(), "4 of 4") && h.model.tab(0).transcript.size() == 4 && h.model.tab(0).held.empty());
+    h.model.append(0, {EntryKind::AI, "Another apple."});    // a reply arriving leaves the cursor where it was
+    h.frame(); h.frame();
+    CHECK(h.hasText(h.window(), "4 of 5"));
+    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    h.frame();
+    CHECK(!h.view.find.open && h.hides == 0 && prUiFocus(h.ui) == h.view.prompt);
 }
 
 void outputParagraphSelection() {
@@ -5207,6 +5444,10 @@ int main(int argc, char** argv) {
     copyMarkdownConversation();
     { Harness h; checkMarkdownQuote(h, false); }
     outputParagraphSelection();
+    quoteSelectionIntoPrompt();
+    busMessagesFold();
+    copyButtons();
+    findInTranscript();
     listItemSelectionLeavesOutTheMarker();
     markdownTablesKeepColumns();
     markdownTableRowsMeetAndWrap();

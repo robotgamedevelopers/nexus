@@ -566,6 +566,14 @@ private:
         std::vector<std::string> allowed; // their sorted intersection with the current Nova roster
     };
     std::map<SessionId, BusHistory> busHistory_;
+    // The person's folds of each session's bus messages (sync/folds.h), for the context they were made in: in memory
+    // only, as activity is.
+    struct Folds {
+        std::uint64_t contextEpoch = 0;
+        FoldTable table;
+    };
+    std::map<SessionId, Folds> folds_;
+    bool setFold(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle

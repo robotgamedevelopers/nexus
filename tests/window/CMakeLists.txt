@@ -34,6 +34,13 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
         set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
 
+        # The reading features' logic: quotes, bus lines, the find bar's matches (reading_test.cpp). Pure logic.
+        add_executable(nexus_reading_tests reading_test.cpp)
+        target_compile_options(nexus_reading_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_reading_tests PRIVATE nexus_view)
+        add_test(NAME reading_unit COMMAND nexus_reading_tests)
+        set_tests_properties(reading_unit PROPERTIES LABELS unit)
+
         # The links the prompt and the tool lines show, found as the bubbles find them (chat_markdown.h chatLinks).
         add_executable(nexus_chat_links_tests test_chat_links.cpp)
         target_compile_options(nexus_chat_links_tests PRIVATE ${NEXUS_WARNINGS})

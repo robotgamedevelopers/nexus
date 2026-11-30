@@ -271,7 +271,7 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/legacy_codec.cpp src/sync/tables_codec.cpp src/sync/tables_actions.cpp
     src/sync/hub.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp
-    src/sync/signin.cpp src/sync/redial.cpp src/sync/dashboards.cpp)
+    src/sync/signin.cpp src/sync/redial.cpp src/sync/dashboards.cpp src/sync/folds.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -437,7 +437,8 @@ if(NEXUS_WINDOW_LOGIC)
     # them), a terminal tab's label in ssh (remote.h), the saved tab order, the window's home and config (client_home.h),
     # and the sprint tab's (where the board is served, which events go to it, the script nexus adds to it).
     add_library(nexus_window_logic STATIC src/command.cpp src/remote.cpp src/sprint.cpp src/tab_order.cpp
-        src/client_home.cpp src/client_restart.cpp src/server_choice.cpp src/frame_trace.cpp)
+        src/client_home.cpp src/client_restart.cpp src/server_choice.cpp src/frame_trace.cpp
+        src/transcript_find.cpp src/bus_line.cpp)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)

@@ -615,6 +615,21 @@ void FrameHost::pollLink() {
     }
     mirror.apply(*model, s.sessions);
     if (s.phase == sync::LinkPhase::Connected) {
+        // Each AI tab's bus folds, as the server holds them (sync/folds.h); a new context drops the old ones.
+        for (std::size_t i = 0; i < model->tab_count(); ++i) {
+            const auto id = model->tab(i).id;
+            const auto* session = s.sessions.find(mirror.session(id));
+            if (!session) continue;
+            auto& folds = view->folds[id];
+            auto [epoch, added] = foldEpochs_.try_emplace(id, session->info.contextEpoch);
+            if (!added && epoch->second != session->info.contextEpoch) {
+                folds.clear();
+                epoch->second = session->info.contextEpoch;
+            }
+            folds.server(session->folds, s.sessions.nextAction());
+        }
+    }
+    if (s.phase == sync::LinkPhase::Connected) {
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             const auto id = model->tab(i).id;
             if (!mirror.missingHistory(id)) continue;
@@ -1483,6 +1498,19 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     // Command-Escape: a stop of the session the tab shows, sent whatever the window shows and whether or not the link
     // is up (it waits in order with the other actions); the server decides what it stops. Before any state has held a
     // session of the AI there is no session to name, and nothing is sent.
+    // A bus message's fold, for every window of the server (sync/folds.h): sent whatever the link's state, in order with
+    // the other actions.
+    view->sendFold = [this](std::size_t tab, std::uint64_t index, bool collapsed) -> std::uint64_t {
+        const auto session = mirror.session(tab);
+        if (!link || !session) return 0;
+        sync::Action action;
+        action.kind = sync::ActionKind::SetFold;
+        action.session = session;
+        action.request = index;
+        action.text = std::string(collapsed ? sync::kFoldCollapsed : sync::kFoldExpanded);
+        return link->send(std::move(action));
+    };
+    view->historyLoading = [this](std::size_t tab) { return mirror.missingHistory(tab); };
     view->stop = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
@@ -1787,8 +1815,8 @@ void FrameHost::watchTap(const PrAppEvent& e) {
     case PrAppEventKind_KeyDown:
     case PrAppEventKind_Text:
     case PrAppEventKind_Paste:
-        // A key typed (a hardware keyboard's) goes to the prompt again.
-        if (view->promptDismissed) {
+        // A key typed (a hardware keyboard's) goes to the prompt again, unless the find bar has the keys.
+        if (view->promptDismissed && !view->find.open) {
             view->promptDismissed = false;
             if (view->prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view->prompt))
                 prUiSetFocus(ui, view->prompt);
@@ -1860,6 +1888,30 @@ bool FrameHost::event(const PrAppEvent& e) {
                 if (binding.key == e.keyboard.key && binding.modifiers == (e.modifiers & ~PrAppModifierFlag_CapsLock))
                     return false;
         }
+        return true;
+    }
+    // A transcript control (a Copy button, a bus message's first line) takes its press ahead of the selection, and acts
+    // when the press ends over it.
+    if (ui && e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0) {
+        pressedControl_ = kPrLayoutNodeNone;
+        for (const auto& control : view->controls)
+            if (inside(prUiTree(ui), control.node, e.pointer.position)) {
+                pressedControl_ = control.node;
+                return true;
+            }
+    } else if (ui && pressedControl_ != kPrLayoutNodeNone &&
+               (e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel)) {
+        const auto pressed = std::exchange(pressedControl_, kPrLayoutNodeNone);
+        if (e.kind == PrAppEventKind_PointerUp)
+            for (const auto& control : view->controls)
+                if (control.node == pressed && inside(prUiTree(ui), pressed, e.pointer.position)) {
+                    const auto act = control.act;   // the act may change the controls
+                    act();
+                    break;
+                }
+        prUiRequestFrame(ui);
+        return true;
+    } else if (pressedControl_ != kPrLayoutNodeNone && e.kind == PrAppEventKind_PointerMove) {
         return true;
     }
     // The account menu under the active AI's tab takes its press, and every pointer event of that gesture.

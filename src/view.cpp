@@ -31,6 +31,7 @@
 #include "pr/ui_text_edit.h"
 #include "pr/unicode_grapheme.h"
 
+#include "bus_line.h"
 #include "style.h"
 
 namespace nexus {
@@ -747,6 +748,31 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
     paint.stroke = &stroke;
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
+}
+
+// Whether the bus message at a place shows as its one line: the person's fold (sync/folds.h), else collapsed when its
+// body is longer than the policy's bus_collapse_bytes (0: never by default). Free functions, as the transcript's
+// controls act between frames, when no Builder is alive.
+bool busFolded(const View& view, const Tab& tab, std::size_t i) {
+    const Entry& e = tab.transcript[i];
+    const float limit = view.look->transcriptStyle.busCollapseBytes;
+    const bool byDefault = limit > 0 && float(busLine(e.text).body.size()) > limit;
+    const auto it = view.folds.find(tab.id);
+    return it == view.folds.end() ? byDefault : it->second.collapsed(sync::FoldView::key(e.origin, i), byDefault);
+}
+
+void toggleBusFold(View& view, const Tab& tab, std::size_t i) {
+    if (i >= tab.transcript.size() || tab.transcript[i].kind != EntryKind::Bus) return;
+    const Entry& e = tab.transcript[i];
+    const bool want = !busFolded(view, tab, i);
+    const std::uint64_t action = e.origin && view.sendFold ? view.sendFold(tab.id, e.origin - 1, want) : 0;
+    view.folds[tab.id].choose(sync::FoldView::key(e.origin, i), want, action);
+}
+
+void copyFrom(View& view, std::size_t tab, std::uint64_t key, const std::string& text) {
+    if (text.empty() || !view.copy || !view.copy(text)) return;
+    view.chirp(view.windowApp.surface.copyChirp);
+    view.copied = {tab, key, view.time};
 }
 
 struct Builder {
@@ -1698,11 +1724,7 @@ struct Builder {
         const std::vector<Entry>& entries = tab.transcript;
         for (std::size_t i = items.entries; i < entries.size(); ++i) {
             const Entry& e = entries[i];
-            if ((e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
-                    e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
-                    e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
-                    e.text.starts_with("nexus_bus_send:"))) ||
-                    (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e.text)))
+            if (hiddenEntry(e))
                 continue;
             uint32_t lines = 1;
             for (char c : e.text)
@@ -2083,6 +2105,214 @@ struct Builder {
         return table;
     }
 
+    // ---- Reading: bus folds, Copy buttons, the find bar (docs/ui-configuration.md) ----
+
+    // An entry the transcript leaves out (a hidden tool or notice): the items skip it and the find bar finds nothing in
+    // it.
+    bool hiddenEntry(const Entry& e) const {
+        return (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
+                    e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
+                    e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
+                    e.text.starts_with("nexus_bus_send:"))) ||
+               (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e.text));
+    }
+
+    bool busCollapsed(const Tab& tab, std::size_t i) const { return busFolded(view, tab, i); }
+    void toggleFold(const Tab& tab, std::size_t i) { toggleBusFold(view, tab, i); }
+    static std::string copySource(const Entry& e) {
+        return e.kind == EntryKind::Bus ? std::string(busLine(e.text).body) : e.text;
+    }
+    void copyText(const Tab& tab, std::uint64_t key, const std::string& text) { copyFrom(view, tab.id, key, text); }
+
+    // A small Copy button at the top right of `parent` (a message, above its first line; a code block, inside it),
+    // which says it copied for a moment after a copy. Its press is the window's (View::controls).
+    void copyButton(PrLayoutNode parent, const Tab& tab, std::uint64_t key, std::string text, bool above) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        if (box.position == PrLayoutPosition_Static) {
+            box.position = PrLayoutPosition_Relative;
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, parent, prLayoutStyleIntern(tree, &record));
+        }
+        const bool recent = view.copied.tab == tab.id && view.copied.key == key && view.time - view.copied.at < 1.5;
+        if (recent) view.energyAnimating = true;    // frames go on until the word goes back
+        const auto& words = look.words;
+        const auto button = prKitButton(kit, parent, {.key = prHashMixKeys(prHashString(sv("copy"), tab.id), key),
+            .text = sv(recent ? words.copied : words.copy)}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Xs});
+        auto placed = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, button));
+        auto at = prLayoutBoxStyleRecord(tree, placed.groups[PrLayoutGroup_Box]);
+        at.position = PrLayoutPosition_Absolute;
+        at.inset[PrRectSide_Right] = px(0);
+        at.inset[PrRectSide_Top] = px(above ? -22 * k() : 0);
+        placed.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &at);
+        prLayoutTreeFrameSetStyle(tree, button, prLayoutStyleIntern(tree, &placed));
+        view.controls.push_back({button, [v = &view, id = tab.id, key, text = std::move(text)] {
+            copyFrom(*v, id, key, text);
+        }});
+    }
+
+    // The texts the find bar searches in the entry at a place, as the view sets them (TranscriptFind::Units).
+    std::vector<std::string> findUnits(const Tab& tab, std::size_t i) {
+        std::vector<std::string> units;
+        const Entry& e = tab.transcript[i];
+        if (hiddenEntry(e)) return units;
+        std::string_view source = e.text;
+        if (e.kind == EntryKind::Bus) {
+            const auto line = busLine(e.text);
+            if (!line.sender.empty()) units.emplace_back(line.sender);
+            source = line.body;
+        }
+        if (e.kind == EntryKind::Tool || !look.transcriptStyle.markdown) {
+            units.emplace_back(source);
+            return units;
+        }
+        for (const auto& paragraph : view.markdown.get(source, e.kind != EntryKind::AI)) {
+            if (!paragraph.marker.empty()) units.push_back(paragraph.marker);
+            for (const auto& row : paragraph.tableRows)
+                for (const auto& cell : row)
+                    for (const auto& run : cell.runs) units.push_back(run.text);
+            for (const auto& run : paragraph.runs) {
+                std::string_view text = run.text;
+                if (run.decoration && text.starts_with("│ ")) text.remove_prefix(std::string_view("│ ").size());
+                if (!text.empty()) units.emplace_back(text);
+            }
+        }
+        return units;
+    }
+
+    // Lights the find bar's matches in the items declared this round, the current one brighter, and brings the current
+    // one into view when asked. A collapsed bus message holding the current match was declared expanded.
+    void lightMatches(const Tab& tab, const TranscriptItems& items) {
+        auto& bar = view.find;
+        if (!bar.open || bar.tab != tab.id || bar.matches.query().empty()) return;
+        const auto* current = bar.matches.current();
+        std::vector<PrLayoutNode> controls;
+        for (const auto& c : view.controls) controls.push_back(c.node);
+        const auto match = prColor16FromColor(rgb(look.colors.find_match));
+        const auto now = prColor16FromColor(rgb(look.colors.find_current));
+        PrLayoutNode reveal = kPrLayoutNodeNone;
+        for (const auto& [item, node] : items.declared) {
+            if (item >= items.first.size()) continue;
+            const std::size_t entry = items.first[item];
+            if (!bar.matches.matchesIn(entry) && items.count[item] == 1) continue;
+            std::uint32_t ordinal = 0;
+            std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+                if (std::find(controls.begin(), controls.end(), n) != controls.end()) return;
+                if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
+                    const auto text = prLayoutNodeText(tree, n);
+                    const auto at = TranscriptFind::find({text.data, text.size}, bar.matches.query());
+                    if (at.empty()) return;
+                    std::vector<PrLayoutHighlight> lights;
+                    for (const auto offset : at) {
+                        PrLayoutHighlight h{};
+                        h.start = static_cast<uint32_t>(offset);
+                        h.end = static_cast<uint32_t>(offset + bar.matches.query().size());
+                        const bool isCurrent = current && current->entry == entry && current->ordinal == ordinal;
+                        h.background = isCurrent ? now : match;
+                        if (isCurrent) reveal = n;
+                        lights.push_back(h);
+                        ++ordinal;
+                    }
+                    prLayoutTreeFrameSetHighlights(tree, n, lights.data(), static_cast<uint32_t>(lights.size()));
+                    return;
+                }
+                for (auto c = prLayoutNodeFirstChild(tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+                    walk(c);
+            };
+            walk(node);
+        }
+        if (bar.reveal && reveal != kPrLayoutNodeNone) {
+            prUiReveal(ui, reveal);
+            bar.reveal = false;
+        }
+    }
+
+    // The find bar: its field, how many matches and which, and the buttons to the previous and next.
+    void findBar(PrLayoutNode window) {
+        auto& bar = view.find;
+        if (!bar.open || !model.tab_count()) return;
+        const auto& tab = model.tab(model.active());
+        PrKitBoxStyle layout{.direction = PrKitDirection_Row, .align = PrKitAlign_Center, .gap = 8 * k()};
+        layout.padding.top = layout.padding.bottom = 6 * k();
+        layout.padding.left = layout.padding.right = look.ui.column_inset * k();
+        const auto row = prKitBox(kit, window, {.key = prHashString(sv("find-bar"), tab.id)}, layout);
+        PrKitTextField field{};
+        field.key = prHashString(sv("find-field"), tab.id);
+        const auto& query = bar.matches.query();
+        field.text = sv(query);
+        const auto edit = prKitTextField(kit, row, field, PrKitFieldStyle{});
+        prKitPlace(kit, edit, {.width = prKitPercent(40), .flex = PrKitFlex_Fixed});
+        bar.field = edit;
+        if (bar.focus) {
+            prUiSetFocus(ui, edit);
+            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{0, static_cast<uint32_t>(query.size())});
+            bar.focus = false;
+        }
+        PrStringView changed{};
+        if (prKitTextChanged(kit, edit, &changed)) {
+            bar.matches.setQuery(std::string_view(changed.data, changed.size));
+            bar.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); }, true);
+            bar.reveal = true;
+        }
+        const auto& words = look.words;
+        std::string count;
+        if (!query.empty()) {
+            if (!bar.matches.count()) {
+                count = words.find_none;
+            } else {
+                const auto current = std::to_string(*bar.matches.position() + 1);
+                const auto total = std::to_string(bar.matches.count()) + (bar.matches.capped() ? "+" : "");
+                const bool loading = view.historyLoading && view.historyLoading(tab.id);
+                count = uiFormat(loading ? words.find_count_loading : words.find_count,
+                    {{"current", current}, {"total", total}});
+            }
+        }
+        label(row, count, textStyle(PrKitTextRole_BodySmall, kStatusTone));
+        const auto previous = prKitButton(kit, row, {.key = prHashString(sv("find-previous"), tab.id),
+            .text = sv(words.find_previous)}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+        const auto next = prKitButton(kit, row, {.key = prHashString(sv("find-next"), tab.id),
+            .text = sv(words.find_next)}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+        if (prKitActivated(kit, previous)) { bar.matches.previous(); bar.reveal = true; }
+        if (prKitActivated(kit, next)) { bar.matches.next(); bar.reveal = true; }
+    }
+
+    void openFind() {
+        if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return;
+        auto& bar = view.find;
+        bar.open = true;
+        bar.focus = true;
+        bar.tab = model.tab(model.active()).id;
+        bar.matches.refresh({}, ~std::uint64_t(0), {}, true);
+        bar.reveal = true;
+        view.selection.clear();
+        view.promptDismissed = false;
+    }
+
+    void closeFind() {
+        view.find.open = false;
+        view.find.field = kPrLayoutNodeNone;
+        if (view.prompt) prUiSetFocus(ui, view.prompt);
+    }
+
+    // The bus message the fold key acts on: the newest one whose bubble stands in the transcript's view, else the newest.
+    std::optional<std::size_t> foldTarget(const Tab& tab) {
+        if (tab.id < view.items.size() && view.transcript != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.transcript)) {
+            const auto port = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
+            const auto& items = view.items[tab.id];
+            for (auto it = items.declared.rbegin(); it != items.declared.rend(); ++it) {
+                if (it->first >= items.first.size()) continue;
+                const std::size_t entry = items.first[it->first];
+                if (entry >= tab.transcript.size() || tab.transcript[entry].kind != EntryKind::Bus ||
+                        !prLayoutNodeIsValid(tree, it->second)) continue;
+                const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, it->second, PrLayoutCoordinates_Viewport));
+                if (r.bottom > port.top && r.top < port.bottom) return entry;
+            }
+        }
+        for (std::size_t i = tab.transcript.size(); i-- > 0;)
+            if (tab.transcript[i].kind == EntryKind::Bus) return i;
+        return std::nullopt;
+    }
+
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
             const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr, size_t entryIndex = SIZE_MAX) {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
@@ -2274,6 +2504,10 @@ struct Builder {
             } else {
                 list = kPrLayoutNodeNone;
             }
+            // A code block of a message in the transcript stands in a box of its own, which shows a Copy button for
+            // its lines (no fence) while the pointer is over it.
+            const bool codeCopy = paragraph.codeBlock && tab != nullptr && entryIndex < tab->transcript.size();
+            if (codeCopy) row = prKitBox(kit, row, {}, {});
             const auto text = prKitText(kit, row, {}, body);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             for (const auto& run : paragraph.runs) {
@@ -2330,6 +2564,13 @@ struct Builder {
                 if (!run.href.empty()) view.selection.link(leaf, run.href);
             }
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
+            if (codeCopy && prUiIsHovered(ui, row)) {
+                std::string code;
+                for (const auto& run : paragraph.runs) code += run.text;
+                while (code.ends_with('\n')) code.pop_back();
+                const auto& owner = tab->transcript[entryIndex];
+                copyButton(row, *tab, prHashMixKeys(sync::FoldView::key(owner.origin, entryIndex), i + 1), std::move(code), false);
+            }
             if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
@@ -2388,17 +2629,39 @@ struct Builder {
         const Entry& e = tab.transcript[items.first[i]];
         switch (e.kind) {
             case EntryKind::Bus: {
+                // A bus message: its first line (its sender) and its body, or, collapsed, one line of its sender,
+                // subject and size. A press on that first line collapses or expands it (sync/folds.h). A collapsed
+                // message holding the find bar's current match shows whole while the match is there.
                 const auto row = element(column, Part::ReplyRow, 0, key);
                 const auto bubble = element(row, Part::Bubble);
+                const std::size_t index = items.first[i];
+                const auto line = busLine(e.text);
+                const auto* current = view.find.open && view.find.tab == tab.id ? view.find.matches.current() : nullptr;
+                const bool collapsed = busCollapsed(tab, index) && !(current && current->entry == index);
+                const auto fold = [v = &view, id = tab.id, index] {
+                    for (std::size_t t = 0; t < v->model->tab_count(); ++t)
+                        if (v->model->tab(t).id == id) toggleBusFold(*v, v->model->tab(t), index);
+                };
+                if (collapsed) {
+                    const auto summary = label(bubble, uiFormat(look.words.bus_collapsed,
+                        {{"sender", line.sender}, {"subject", line.subject}, {"size", line.size}}),
+                        textStyle(PrKitTextRole_Meta, kChatTone));
+                    ink(summary, look.transcriptStyle.busInk);
+                    view.controls.push_back({summary, fold});
+                    return row;
+                }
                 std::string_view body = e.text;
                 const auto separator = body.find('\n');
                 if (separator != body.npos) {
                     const auto sender = label(bubble, body.substr(0, separator), textStyle(PrKitTextRole_Meta, kChatTone));
                     ink(sender, look.transcriptStyle.busInk);
                     view.selection.paragraph(sender, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
+                    view.controls.push_back({sender, fold});
                     body.remove_prefix(separator + 1);
                 }
                 message(bubble, body, e.kind);
+                if (prUiIsHovered(ui, row))
+                    copyButton(bubble, tab, sync::FoldView::key(e.origin, index), copySource(e), true);
                 return row;
             }
             case EntryKind::Person:
@@ -2430,6 +2693,10 @@ struct Builder {
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
                     if (e.kind == EntryKind::Person) sentPictures(bubble, tab, e.text);
+                    // Its Copy button, while the pointer is over it or the output selection is in it.
+                    const auto tip = view.selection.tip();
+                    if (prUiIsHovered(ui, entry) || (e.kind == EntryKind::AI && tip && tip->entry == items.first[i]))
+                        copyButton(bubble, tab, sync::FoldView::key(e.origin, items.first[i]), copySource(e), true);
                 }
                 return entry;
             }
@@ -2601,7 +2868,30 @@ struct Builder {
             prLayoutNodeSetScroll(tree, scroller, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
             atEnd = false;
         }
+        // The find bar's current match, scrolled to when it changed and its item stands outside the view; the view then
+        // reveals its very line (lightMatches).
+        if (view.find.open && view.find.tab == tab.id) {
+            view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); });
+            const auto* current = view.find.matches.current();
+            if (view.find.reveal && current) {
+                float top = columnInset, bottom = top;
+                for (size_t i = 0; i < items.first.size() && items.first[i] <= current->entry; ++i) {
+                    top = bottom;
+                    bottom += heightOf(items, i, tab);
+                }
+                PrLayoutScrollInfo info{};
+                float shown = offset;
+                if (atEnd && prLayoutNodeScrollInfo(tree, scroller, &info) && info.scrollContainer)
+                    shown = prLayoutUnitToPx(info.offset.y);
+                if (top < shown || bottom > shown + viewport) {
+                    offset = std::max(0.0f, top - viewport / 3);
+                    prLayoutNodeSetScroll(tree, scroller, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+                    atEnd = false;
+                }
+            }
+        }
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset);
+        lightMatches(tab, items);
         // The AI's text still growing (the open entry), after the transcript, a label a paragraph: only its last
         // paragraph is set again as it grows. It joins the transcript, closed, when its block ends.
         if (growing != nullptr && !growing->empty()) {
@@ -3243,7 +3533,7 @@ struct Builder {
         // The focus is the secret dialog's while it shows (secretDialog), and the account dialog's while it shows
         // (accountDialog): Prax's modal takes focus into its content, and its Escape closes it.
         if (!pickerInput && asking == nullptr && view.accounts.dialog == AccountMenuView::Dialog::None &&
-                prUiFocus(ui) != edit && !view.promptDismissed)
+                prUiFocus(ui) != edit && !view.promptDismissed && !view.find.open)
             prUiSetFocus(ui, edit);
         PrStringView changed{};
         const bool coming = view.cutComing;
@@ -3282,6 +3572,8 @@ struct Builder {
         } else if (view.prompted != model.tab(active).id) {
             view.prompted = model.tab(active).id;
             uint32_t end = uint32_t(model.tab(active).draft.size());
+            if (view.promptCaret) end = std::min(end, *view.promptCaret);
+            view.promptCaret.reset();
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{end, end});
         }
     }
@@ -3861,6 +4153,8 @@ struct Builder {
         }
         prJsonWriterKey(w, sv("ai_selection"));
         prJsonWriterBool(w, view.selection.hasAI());
+        prJsonWriterKey(w, sv("find_open"));
+        prJsonWriterBool(w, active && view.find.open && view.find.tab == active->id);
         field("draft", active ? active->draft : std::string_view{});
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
@@ -3908,6 +4202,10 @@ struct Builder {
                 view.choiceKind.clear();
                 view.choiceValue.clear();
             }
+            if (view.find.open && (!active || active->id != view.find.tab)) {
+                view.find.open = false;
+                view.find.field = kPrLayoutNodeNone;
+            }
             if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
                     (view.secrets && view.secrets->showing())))
                 view.accountPicker.reset();
@@ -3929,6 +4227,36 @@ struct Builder {
         }
     }
 
+    // Enter on a focused AI selection: the selection goes into the draft as a quote (quoteForPrompt) at the prompt's
+    // caret, the prompt takes the focus with the caret after the quote's two line feeds, and nothing is sent. Through
+    // Model::insert_text alone: the prompt's own editing, paste and send are untouched. A quote past the prompt's room
+    // is cut at a character, and the line saying how much was left out shows, as for a paste.
+    void quoteSelection() {
+        const auto active = model.active();
+        if (model.tab(active).kind != TabKind::AI) return;
+        const auto selected = view.selection.aiText([&](size_t entry) { return selectedReplyParts(view, entry); });
+        const std::string& draft = model.tab(active).draft;
+        std::size_t at = draft.size();
+        if (view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+                view.prompted == model.tab(active).id)
+            at = std::min<std::size_t>(prUiTextEditSelection(ui, view.prompt).caret, draft.size());
+        auto quote = quoteForPrompt(selected, std::string_view(draft).substr(0, at));
+        view.selection.clear();
+        view.promptDismissed = false;
+        if (quote.empty()) return;
+        const std::size_t room = draft.size() < kPromptBytes ? kPromptBytes - draft.size() : 0;
+        if (quote.size() > room) {
+            const auto kept = cutText(PrStringView{quote.data(), quote.size()}, room);
+            promptCut(view, quote.size(), kept.size, false);
+            quote.resize(kept.size);
+        }
+        std::size_t after = at;
+        model.insert_text(active, at, quote, &after);
+        view.promptCaret = static_cast<uint32_t>(after);
+        view.prompted = ~std::size_t(0);
+        if (view.prompt) prUiSetFocus(ui, view.prompt);
+    }
+
     void shortcut(const Shortcut& key) {
         switch (key.command) {
             case WindowCommand::OutputSelection:
@@ -3937,11 +4265,45 @@ struct Builder {
                         view.selection.clear();
                         view.promptDismissed = false;
                         if (view.prompt) prUiSetFocus(ui, view.prompt);
+                    } else if (key.type == "quote") {
+                        quoteSelection();
                     } else {
                         view.selection.moveAI(key.type == "previous" ? -1 : 1,
                             model.tab(model.active()).transcript.size() + 1,
                             [&](size_t entry) { return selectedReplyParts(view, entry); });
                     }
+                }
+                break;
+            case WindowCommand::Find:
+                if (key.type == "open") openFind();
+                else if (!view.find.open) break;
+                else if (key.type == "close") closeFind();
+                else {
+                    if (key.type == "next") view.find.matches.next();
+                    else view.find.matches.previous();
+                    view.find.reveal = true;
+                }
+                break;
+            case WindowCommand::CopyMessage: {
+                if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) break;
+                const Tab& tab = model.tab(model.active());
+                std::optional<std::size_t> entry;
+                if (const auto tip = view.selection.tip()) entry = tip->entry;
+                else for (std::size_t i = tab.transcript.size(); i-- > 0;)
+                    if (tab.transcript[i].kind == EntryKind::AI) { entry = i; break; }
+                if (!entry) break;
+                if (*entry < tab.transcript.size()) {
+                    const Entry& e = tab.transcript[*entry];
+                    copyText(tab, sync::FoldView::key(e.origin, *entry), copySource(e));
+                } else if (const std::string* growing = view.growing ? view.growing(tab.id) : nullptr) {
+                    copyText(tab, sync::FoldView::key(0, *entry), *growing);
+                }
+                break;
+            }
+            case WindowCommand::BusFold:
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI) {
+                    const Tab& tab = model.tab(model.active());
+                    if (const auto target = foldTarget(tab)) toggleFold(tab, *target);
                 }
                 break;
             case WindowCommand::ScrollTranscript: {
@@ -4108,6 +4470,7 @@ struct Builder {
 
     void page(PrLayoutNode window, bool composing) {
         view.conversation = kPrLayoutNodeNone;
+        view.controls.clear();
         updateApplication(); // A shortcut or the strip may have selected another tab this round.
         const auto& panels = view.windowApp.panels;
         if (std::find(panels.begin(), panels.end(), Panel::Board) == panels.end()) {
@@ -4133,6 +4496,7 @@ struct Builder {
         for (const auto panel : panels) {
             switch (panel) {
                 case Panel::Board: sprint(window); break;
+                case Panel::Find: findBar(window); break;
                 case Panel::Terminal: terminal(window, model.tab(model.active())); break;
                 case Panel::Spacer: prKitPlace(kit, prKitBox(kit, window, {}, {}), {.flex = PrKitFlex_Fill}); break;
                 case Panel::Transcript: transcript(window); break;
@@ -4472,6 +4836,7 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
             }
         }
         for (const auto& run : block.runs) text += run.text;
+        if (block.codeBlock) while (text.ends_with('\n')) text.pop_back();   // a code block's lines, as its Copy gives them
         result.push_back(std::move(text));
     }
     return result;

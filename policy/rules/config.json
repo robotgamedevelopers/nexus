@@ -22,6 +22,11 @@
     "confirm": "/close confirm",
     "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open."
   },
+  "output_selection_keys": {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"},
+  "find_keys": {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"},
+  "find_bar_keys": {"Enter": "next", "Shift+Enter": "previous", "Escape": "close"},
+  "copy_message_keys": ["Command+Shift+C"],
+  "bus_fold_keys": ["Command+Shift+E"],
   "quote_style": {"show_marks": false, "outline_width": 3},
   "auto_accounts": true,
   "centered_account_menu": true,
@@ -157,6 +162,7 @@
   },
   "transcript_style": {
     "bus_ink": "#86c5ff",
+    "bus_collapse_bytes": 600,
     "code_background": true,
     "code_fill": "#303030",
     "code_padding": 6,
@@ -362,7 +368,9 @@
     "control_muted_ink": "#9e9e9e",
     "control_faint_ink": "#8c8c8c",
     "clock_ink": "#f3f3f3",
-    "connecting_ink": "#ffffff"
+    "connecting_ink": "#ffffff",
+    "find_match": "#5c4a12",
+    "find_current": "#c77a1a"
   },
   "ui_text": {
     "sign_in_action": "Sign in to {account}",
@@ -414,7 +422,15 @@
     "attachment_loading": "{name} · loading… ×",
     "attachment_ready": "{name} · {size} ×",
     "attachment_failed": "{name} · failed: {reason} ×",
-    "attachment_read_failed": "Could not read {file}: {reason}"
+    "attachment_read_failed": "Could not read {file}: {reason}",
+    "bus_collapsed": "{sender} · {subject} · {size}",
+    "copy": "Copy",
+    "copied": "Copied",
+    "find_count": "{current} of {total}",
+    "find_count_loading": "{current} of {total}, history still loading",
+    "find_none": "No matches",
+    "find_previous": "↑",
+    "find_next": "↓"
   },
   "ui_keys": {
     "submit": "Enter",

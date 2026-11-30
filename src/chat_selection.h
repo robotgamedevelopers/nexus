@@ -7,6 +7,7 @@
 #include <optional>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nexus {
@@ -20,6 +21,12 @@ template<class F> void textNodes(PrLayoutTree* tree, PrLayoutNode root, const F&
         textNodes(tree, c, fn);
 }
 
+// The text a quoted AI selection puts into a draft (Enter on a focused output selection, output_selection_keys "quote"):
+// a blank line first when text stands before the place on its line or the line above it, then each line of the
+// selection behind "> " (">" alone for an empty line), then two line feeds, so that the caret after it starts the
+// reply. The person's message keeps the quote as Markdown, which every bubble draws as a quote (view.cpp quoteBubble).
+std::string quoteForPrompt(std::string_view selected, std::string_view before);
+
 class ChatSelection {
 public:
     void clear();
@@ -30,6 +37,7 @@ public:
     using ReadBlocks = std::function<std::vector<std::string>(size_t)>;
     void begin(PrLayoutTree* tree, size_t tab, uint64_t generation = 0);
     bool hasAI() const { return tip_.has_value(); }
+    std::optional<Block> tip() const { return tip_; }   // the end the keys move: the message it is in has the focus
     void moveAI(int direction, size_t entries, const ReadBlocks& read);
     std::string aiText(const ReadBlocks& read) const;
     std::optional<Block> reveal;

@@ -278,6 +278,12 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         return resolveLimit(action, why, client);
     if (action.kind == ActionKind::Close)
         return closeSession(action, why, client);
+    if (action.kind == ActionKind::SetFold) {
+        const StoredSession* session = store_.find(action.session);
+        if (session == nullptr)
+            return counted(action, "no session " + std::to_string(action.session), why, client);
+        return setFold(action, *session, why, client);
+    }
     if (action.kind >= ActionKind::AddAccount) {
         return accountAction(action, why, client);
     }
@@ -2588,6 +2594,22 @@ bool Hub::setBusSenders(const std::map<std::string, std::set<std::string>>& name
     return changed;
 }
 
+// A bus message's fold (sync/folds.h): only a bus message of the session's transcript as it is now, and only one of
+// the two words. Applied to the server's table for the session's context, counted, and sent to every window.
+bool Hub::setFold(const Action& action, const StoredSession& session, std::string* why, const std::string& client) {
+    if (action.text != kFoldCollapsed && action.text != kFoldExpanded)
+        return counted(action, describe(action) + " needs \"collapsed\" or \"expanded\" as its text", why, client);
+    if (action.request >= session.transcript.size() || session.transcript[action.request]->kind != EntryKind::Bus)
+        return counted(action, describe(action) + ": entry " + std::to_string(action.request) + " of session " +
+            std::to_string(action.session) + " is not a bus message; folds are kept for bus messages only", why, client);
+    auto& folds = folds_[action.session];
+    if (folds.contextEpoch != session.info.contextEpoch) folds = {session.info.contextEpoch, FoldTable()};
+    folds.table.set(action.request, action.text == kFoldCollapsed);
+    if (!count(action, why, client)) return false;
+    refresh(action.session);
+    return true;
+}
+
 // The session's new tail, in place of its old one; every other session is shared with the state before.
 void Hub::refresh(SessionId id) {
     const StoredSession* stored = store_.find(id);
@@ -2626,6 +2648,10 @@ void Hub::refresh(SessionId id) {
     auto activity = activity_.find(id);
     view.activity = activity == activity_.end() ? Activity::Idle : activity->second.first;
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
+    if (auto folds = folds_.find(id); folds != folds_.end()) {
+        if (folds->second.contextEpoch == stored->info.contextEpoch) view.folds = folds->second.table.folds();
+        else folds_.erase(folds);
+    }
     auto fresh = std::make_shared<const SessionView>(std::move(view));
     std::vector<SessionRef> sessions = state_.sessions();
     auto it = std::lower_bound(sessions.begin(), sessions.end(), id,

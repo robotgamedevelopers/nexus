@@ -80,7 +80,14 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     if (op == "output_selection") {
         out.command = WindowCommand::OutputSelection;
         out.type = stringAt(d, prJsonElement(d, row, 2));
-        return prJsonCount(d, row) == 3 && (out.type == "previous" || out.type == "next" || out.type == "dismiss");
+        return prJsonCount(d, row) == 3 && (out.type == "previous" || out.type == "next" || out.type == "dismiss" ||
+            out.type == "quote");
+    }
+    if (op == "find") {
+        out.command = WindowCommand::Find;
+        out.type = stringAt(d, prJsonElement(d, row, 2));
+        return prJsonCount(d, row) == 3 && (out.type == "open" || out.type == "next" || out.type == "previous" ||
+            out.type == "close");
     }
     if (op == "scroll_transcript") {
         out.command = WindowCommand::ScrollTranscript;
@@ -133,6 +140,8 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     else if (op == "invoke_service") out.command = WindowCommand::InvokeService;
     else if (op == "clear_composer") out.command = WindowCommand::ClearComposer;
     else if (op == "stop") out.command = WindowCommand::Stop;
+    else if (op == "copy_message") out.command = WindowCommand::CopyMessage;
+    else if (op == "bus_fold") out.command = WindowCommand::BusFold;
     else return false;
     return true;
 }
@@ -290,7 +299,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     }
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
-        if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
+        if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "bus_collapse_bytes" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
@@ -404,6 +413,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"scanner_peak", 12}, style.scannerPeak, 1, 8) &&
         readColor(d, obj, {"person_ink", 10}, style.personInk) &&
         readColor(d, obj, {"bus_ink", 7}, style.busInk) &&
+        readPoints(d, obj, {"bus_collapse_bytes", 18}, style.busCollapseBytes, 0, 1 << 20) &&
         readOptionalColor(d, obj, {"read_path_ink", 13}, style.readPathInk) &&
         readOptionalColor(d, obj, {"command_ink", 11}, style.commandInk) &&
         readOptionalColor(d, obj, {"code_ink", 8}, style.codeInk) &&
@@ -784,6 +794,7 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         else if (panelName == "terminal" && tab == "terminal") panel = Panel::Terminal;
         else if (panelName == "spacer") panel = Panel::Spacer;
         else if (panelName == "transcript" && (tab == "ai" || tab == "empty")) panel = Panel::Transcript;
+        else if (panelName == "find" && tab == "ai") panel = Panel::Find;
         else if (panelName == "prompt" && tab == "ai" && promptOpen) panel = Panel::Prompt;
         else if (panelName == "account" && tab == "ai") panel = Panel::Account;
         else if (panelName == "limit_choice" && tab == "ai") {

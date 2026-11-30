@@ -35,6 +35,7 @@ struct Writer {
             auto& paragraph = paragraphs.back();
             paragraph.depth = lists.size();
             paragraph.marker.swap(marker);
+            paragraph.codeBlock = codeBlock > 0;
             if (quote) paragraph.runs.push_back({"│ ", PrKitTextRole_Body, {}, false, true});
 
         }
