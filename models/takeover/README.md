@@ -70,8 +70,8 @@ Properties:
 
 | config | what | when | result |
 |---|---|---|---|
-| `Takeover.cfg` | live old layout -> stop -> migrate -> builds `{1, 2, 3}` (`StartupBroken = {3}`, `LateBroken = {2}`, `Format5Writers = {2}`), handover, cut, supervisor death, open turn, stop (`Live`) | per commit | pass: 11,876 distinct states, ~2 s on 16 workers |
-| `TakeoverFormatRollback.cfg` | builds `1 (3/3)`, `2 (5/3)`, `3 (5/5, LateBroken)` with `Format5Writers = {2, 3}` across two handovers, cut, supervisor death, and format writes before/after crash (`Live`) | per commit | pass: 7,658 distinct states, ~1 s on 16 workers |
+| `Takeover.cfg` | live old layout -> stop -> migrate -> builds `{1, 2, 3}` (`StartupBroken = {3}`, `LateBroken = {2}`, `Format5Writers = {2}`), handover, cut, supervisor death, open turn, stop (`Live`) | nightly | pass: 11,876 distinct states, ~2 s on 16 workers |
+| `TakeoverFormatRollback.cfg` | builds `1 (3/3)`, `2 (5/3)`, `3 (5/5, LateBroken)` with `Format5Writers = {2, 3}` across two handovers, cut, supervisor death, and format writes before/after crash (`Live`) | nightly | pass: 7,658 distinct states, ~1 s on 16 workers |
 | `TakeoverLarge.cfg` | live old layout + builds `1..3` (`LateBroken = {3}`, `Format5Writers = {2, 3}`), two handovers, two cuts, supervisor death, two turns, stop (`Live`) | nightly | pass: 94,129 distinct states, ~2 s on 16 workers |
 
 ## Reversed witnesses
@@ -108,5 +108,5 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 
 ## Running
 
-`ctest -L model -R '^tlc_takeover'` (per commit, split across `takeover-spec` and `takeover-rest` in CI) and
+`ctest -L model -R '^tlc_takeover'` (the spec instances nightly in `takeover-spec`, the witnesses and walks on every pull request in `takeover-rest`) and
 `ctest -L model_nightly -R '^tlc_takeover'` (nightly).

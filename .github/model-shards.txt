@@ -59,12 +59,14 @@ store-lock           pr       ^tlc_store_lock                                -  
 placement-spec       nightly  ^tlc_placement_spec$                           -    -
 placement-rest       pr       ^tlc_placement_                                -    ^tlc_placement_spec$
 # Handover (models/handover/Handover.tla): its temporal spec instances in a shard of their own (capped at
-# 80 s), then the witnesses and the code's walks with their faults.
+# 80 s), the instance with a turn and background agents at once in another, then the witnesses and the code's walks
+# with their faults.
 handover-spec        nightly  ^tlc_handover_(spec|cut_resume|legacy)$        -    -
 handover-agent       pr       ^tlc_handover_agent$                           -    -
 handover-agent-swap  pr       ^tlc_handover_agent_swap$                      -    -
 handover-unread      pr       ^tlc_handover_agent_unread$                    -    -
-handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy|agent|agent_swap|agent_unread)$
+handover-work        pr       ^tlc_handover_turn_and_agents$                 -    -
+handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy|agent|agent_swap|agent_unread|turn_and_agents)$
 # Supervision (models/supervision/Supervision.tla): its temporal spec instances in a shard of their own
 # (capped at 80 s), then the witnesses and the code's walks with their faults.
 supervision-spec     nightly  ^tlc_supervision_(spec|rollback|dual_fail)$    -    -
@@ -164,3 +166,4 @@ pack models-apps             watch-app claude-rest link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 pack models-install          window-install handover-agent-swap
+pack models-specs            window-specs handover-work

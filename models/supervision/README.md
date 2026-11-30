@@ -67,13 +67,13 @@ Properties:
 
 | config | what | when | result |
 |---|---|---|---|
-| `Supervision.cfg` | two supervisors, builds `{1, 2}`, `LateBroken = {2}`, lock race, supervisor death, handover, stop | per commit | pass: 1,914 distinct states, 13 s on 4 workers |
-| `SupervisionRollback.cfg` | `RollbackLive`: handover from healthy `1` to `LateBroken` `2` with supervisor death (`SettledHealthy`) | per commit | pass: 748 distinct states, 19 s on 4 workers |
-| `SupervisionDualFail.cfg` | both `{1, 2}` in `LateBroken`, supervisor death + handover (`NeverRollsBackToShunned`, `SupervisorSettles`) | per commit | pass: 2,936 distinct states, 11 s on 4 workers |
+| `Supervision.cfg` | two supervisors, builds `{1, 2}`, `LateBroken = {2}`, lock race, supervisor death, handover, stop | nightly | pass: 1,914 distinct states, 13 s on 4 workers |
+| `SupervisionRollback.cfg` | `RollbackLive`: handover from healthy `1` to `LateBroken` `2` with supervisor death (`SettledHealthy`) | nightly | pass: 748 distinct states, 19 s on 4 workers |
+| `SupervisionDualFail.cfg` | both `{1, 2}` in `LateBroken`, supervisor death + handover (`NeverRollsBackToShunned`, `SupervisorSettles`) | nightly | pass: 2,936 distinct states, 11 s on 4 workers |
 | `SupervisionLarge.cfg` | builds `{1, 2, 3}`, `StartupBroken = {3}`, `LateBroken = {2}`, two handovers, two supervisor deaths, stop | nightly | pass: 17,856 distinct states, 23 s on 8 workers |
-| `SupervisionSwap.cfg` | as `Supervision.cfg` with builds 1 and 2 taking a swap: the handover may replace the serving child in place (`HandoverSwap`); `NeverDrainsCurrent` with the rest | per commit | pass: 2,133 distinct states, 3 s on 4 workers |
-| `SupervisionSwapRollback.cfg` | `SwapRollbackLive`: late-broken 2 is swapped to in place, crashes, and is rolled back from (`SettledHealthy`, `NeverDrainsCurrent`) | per commit | pass: 918 distinct states, 2 s on 4 workers |
-| `SupervisionUnreadable.cfg` | as `SupervisionSwap.cfg` with 2 a build the supervisor cannot read or verify: swapped to 2, the child serves on and is never ended (`SupNeverCutsWork`) | per commit | pass: 3,876 distinct states, 2 s on 4 workers |
+| `SupervisionSwap.cfg` | as `Supervision.cfg` with builds 1 and 2 taking a swap: the handover may replace the serving child in place (`HandoverSwap`); `NeverDrainsCurrent` with the rest | every pull request | pass: 2,133 distinct states, 3 s on 4 workers |
+| `SupervisionSwapRollback.cfg` | `SwapRollbackLive`: late-broken 2 is swapped to in place, crashes, and is rolled back from (`SettledHealthy`, `NeverDrainsCurrent`) | every pull request | pass: 918 distinct states, 2 s on 4 workers |
+| `SupervisionUnreadable.cfg` | as `SupervisionSwap.cfg` with 2 a build the supervisor cannot read or verify: swapped to 2, the child serves on and is never ended (`SupNeverCutsWork`) | every pull request | pass: 3,876 distinct states, 2 s on 4 workers |
 
 ## Reversed witnesses
 

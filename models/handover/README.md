@@ -92,19 +92,24 @@ process as a crash does. Placed builds carry test evidence; this is a broken bui
 
 | config | what | when | result |
 |---|---|---|---|
-| `Handover.cfg` | two actors, builds `{1, 2, 3}`, tested `{1, 2}`, broken `{2}`, death + crash + one piece of work (a turn or background agents) | per commit | pass: 22,290 distinct states, 2 s on 4 workers |
-| `HandoverCutResume.cfg` | `a1` hands over (`to` or `to!`) to any build and may die or crash anywhere; `a2` runs `resume` (`AlwaysRecoversToServing`) | per commit | pass: 2,624 distinct states, 1 s on 4 workers |
-| `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | per commit | pass: 2,408 distinct states, 1 s on 4 workers |
-| `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | per commit | pass: 153,698 distinct states, 92 s on 4 workers |
-| `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
-| `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | per commit | pass: 18,723 distinct states, 8 s on 4 workers |
-| `HandoverAgentUnread.cfg` | as `HandoverAgent.cfg`, with the launch agent's running supervisor unable to read build 2 (`SupReads = {1, 3}`): a handover to 2 is refused before anything changes; `ServingOrRestarting`, `StartServes` | per commit | pass |
-| `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
-| `HandoverSwap.cfg` | as `Handover.cfg` with builds 1 and 2 taking a swap (`Swaps`), 2 broken (it crashes once exec'd), 3 tested but older (drained to): `SwapKeepsWork`, `PromptOnce`, `NothingAsPerson`, `NoOrphanDriver` with the rest | per commit | pass: 39,399 distinct states, 31 s on 4 workers |
-| `HandoverSwapCutResume.cfg` | as `HandoverCutResume.cfg` with the swap: cut anywhere, `resume` recovers (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 2,660 distinct states, 7 s on 4 workers |
-| `HandoverSwapWorks.cfg` | as `HandoverSwap.cfg` with neither swap build broken: the swap from 1 to 2 is carried out and adopts the open work, so `SwapKeepsWork`, `PromptOnce`, `NothingAsPerson` and `NoOrphanDriver` hold over a swap that works (until 2026-11-30 every swap config made its one swap target broken, and these held vacuously) | per commit | pass: 40,888 distinct states |
-| `HandoverAgentSwap.cfg` | the swap with `Agent = TRUE`: two commands and the supervisor, the swap to broken 2 crashing and its start handed to the supervisor (the 2026-11-28 path), death + crash + one piece of work | per commit | pass: 157,154 distinct states, 124 s on 4 workers |
+| `Handover.cfg` | two actors, builds `{1, 2, 3}`, tested `{1, 2}`, broken `{2}`, death + crash + one piece of work (a turn or background agents) | nightly | pass: 22,290 distinct states, 2 s on 4 workers |
+| `HandoverTurnAndAgents.cfg` | as `Handover.cfg` with two pieces of work (`MaxTurns = 2`): a turn and background agents can be running at once when a handover starts | every pull request | pass: STATES distinct states, SECS s on 4 workers |
+| `HandoverCutResume.cfg` | `a1` hands over (`to` or `to!`) to any build and may die or crash anywhere; `a2` runs `resume` (`AlwaysRecoversToServing`) | nightly | pass: 2,624 distinct states, 1 s on 4 workers |
+| `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | nightly | pass: 2,408 distinct states, 1 s on 4 workers |
+| `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | every pull request | pass: 153,698 distinct states, 92 s on 4 workers |
+| `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | every pull request | pass: 10,090 distinct states, 7 s on 4 workers |
+| `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | every pull request | pass: 18,723 distinct states, 8 s on 4 workers |
+| `HandoverAgentUnread.cfg` | as `HandoverAgent.cfg`, with the launch agent's running supervisor unable to read build 2 (`SupReads = {1, 3}`): a handover to 2 is refused before anything changes; `ServingOrRestarting`, `StartServes` | every pull request | pass |
+| `HandoverLarge.cfg` | two actors, two commands each, builds `{1, 2, 3}` all tested, broken `{2}`, one death, no crash, one piece of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
+| `HandoverSwap.cfg` | as `Handover.cfg` with builds 1 and 2 taking a swap (`Swaps`), 2 broken (it crashes once exec'd), 3 tested but older (drained to): `SwapKeepsWork`, `PromptOnce`, `NothingAsPerson`, `NoOrphanDriver` with the rest | every pull request | pass: 39,399 distinct states, 31 s on 4 workers |
+| `HandoverSwapCutResume.cfg` | as `HandoverCutResume.cfg` with the swap: cut anywhere, `resume` recovers (`AlwaysRecoversToServing`, `StartServes`) | every pull request | pass: 2,660 distinct states, 7 s on 4 workers |
+| `HandoverSwapWorks.cfg` | as `HandoverSwap.cfg` with neither swap build broken: the swap from 1 to 2 is carried out and adopts the open work, so `SwapKeepsWork`, `PromptOnce`, `NothingAsPerson` and `NoOrphanDriver` hold over a swap that works (until 2026-11-30 every swap config made its one swap target broken, and these held vacuously) | every pull request | pass: 40,888 distinct states |
+| `HandoverAgentSwap.cfg` | the swap with `Agent = TRUE`: two commands and the supervisor, the swap to broken 2 crashing and its start handed to the supervisor (the 2026-11-28 path), death + crash + one piece of work | every pull request | pass: 157,154 distinct states, 124 s on 4 workers |
 | `HandoverAgentSwapWide.cfg` | as `HandoverSwap.cfg` with `Agent = TRUE`; every property, `StartServes` with them (a command superseded before it looked says it finished; until 2026-11-30 it reported a failure) | nightly | pass: 261,789 distinct states, 138 s on 4 workers |
+
+Every instance but `HandoverTurnAndAgents.cfg` has `MaxTurns = 1`: the server begins at most one piece of AI work (a turn
+or background agents), so only that instance has a turn and agents running at once. "Nightly" instances run in the
+nightly alone (`.github/model-shards.txt`); the rest run on every pull request and in the nightly.
 
 ## Reversed witnesses
 

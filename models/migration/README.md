@@ -66,9 +66,9 @@ Properties:
 
 | config | what | when | result |
 |---|---|---|---|
-| `Migration.cfg` | two actors, `snap`, `log`, `drivers` and `server.sock`, live old server, crash + kill + build switch/rollback (`Live`) | per commit | pass: 15,350 distinct states, ~2.4 s on 4 workers |
-| `MigrationConflict.cfg` | two actors with pre-existing `~/.nexus/server/store` alongside `~/.nexus/store`, crash + kill (`Live`) | per commit | pass: 46–268 distinct states, ~1.0 s on 4 workers |
-| `MigrationRollback.cfg` | builds `1 (3/3)`, `2 (5/3)`, `3 (5/5)` across writes, unknown-change records, compactions, multi-hop switches and rollbacks (`Live`) | per commit | pass: 2,278 distinct states, ~1.1 s on 4 workers |
+| `Migration.cfg` | two actors, `snap`, `log`, `drivers` and `server.sock`, live old server, crash + kill + build switch/rollback (`Live`) | every pull request | pass: 15,350 distinct states, ~2.4 s on 4 workers |
+| `MigrationConflict.cfg` | two actors with pre-existing `~/.nexus/server/store` alongside `~/.nexus/store`, crash + kill (`Live`) | every pull request | pass: 46–268 distinct states, ~1.0 s on 4 workers |
+| `MigrationRollback.cfg` | builds `1 (3/3)`, `2 (5/3)`, `3 (5/5)` across writes, unknown-change records, compactions, multi-hop switches and rollbacks (`Live`) | every pull request | pass: 2,278 distinct states, ~1.1 s on 4 workers |
 | `MigrationWide.cfg` | two actors, all four parts (`snap`, `log`, `drivers`, `config`), two crashes, two kills, builds `1..3` (`Live`) | nightly | pass: 72,813 distinct states, ~9.4 s on 8 workers |
 
 ## Reversed witnesses
@@ -106,5 +106,5 @@ Rejected (`tlc_migration_trace_<fault>_rejected`): all nine code faults (`no-loc
 
 ## Running
 
-`ctest -L model -R '^tlc_migration'` (per commit) and `ctest -L model_nightly -R '^tlc_migration'` (nightly), through
+`ctest -L model -R '^tlc_migration'` (every pull request) and `ctest -L model_nightly -R '^tlc_migration'` (nightly), through
 `tests/store/tlc.cmake`; the walks need `migration_walk` built (`cmake --build build --target model_checks`).
