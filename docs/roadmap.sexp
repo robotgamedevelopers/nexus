@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock" "meta-harness"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "watch" "apple-watch" "client-lock" "meta-harness"))
   (:id "watch" :type :roadmap :title "Apple Watch: talk to your AIs, and they talk back (docs/watch.md)"
    :rows (
      ("watch-turn" "1. The voice turn: hold to talk, the AI named first (\"Hey Rowan, ...\") or with no name the first AI in the server's list, the reply spoken; every refusal said and shown; locked (not on the wrist since the passcode), it neither listens nor reads a reply")
@@ -518,4 +518,59 @@
   (:id "t-lock-trace-real-view" :type :task :title "Bind the lock trace check to the view's real lock screen and input gate: the walk drives WindowLock and FrameHost::event, not ClientLock alone." :state :todo)
   (:id "t-login-switch-trace" :type :task :title "Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses" :state :todo)
   (:id "t-place-refuses-lock-stand-in" :type :task :title "builds place refuses a nexus.app holding the client lock's stand-in authenticator (the strings cmake/no_test_authenticator.cmake looks for), so a Debug NEXUS_TEST_AUTHENTICATOR build cannot be placed and handed out; today only CMake stops it" :state :todo
-   :note "Found by the cold reader of #97's landing, 2026-11-26 (src/server/builds.cpp place).")))
+   :note "Found by the cold reader of #97's landing, 2026-11-26 (src/server/builds.cpp place).")
+  ; The meta-harness track (Glenn, 2026-11-29): every harness the same under Nexus, nova-sprint and nova-tools moved inside, and in the end one application.
+  (:id "meta-harness" :type :roadmap :title "Meta-harness: every harness the same, then one nexus"
+   :rows (
+     ("mh-uniform" "1. Complete uniformity across harnesses: start, stop, status, delivery, health and goals behave the same under every driver, so nothing above a session depends on which harness runs it")
+     ("mh-conformance" "2. A driver conformance suite every driver passes in CI: start and hello, readiness, stop within 2 s with its tools killed, mid-turn delivery exactly once, the foreground limit with check-ins, harness death and slow resume, bus send and receive, /goal")
+     ("mh-retire-nova-bus" "3. The nova-bus hooks retired for AIs living in Nexus: Nexus's inbox and bus are their only delivery path")
+     ("mh-sprint-workers" "4. nova-sprint workers run as Nexus sessions, so the meta-harness gives them stop, status, delivery and health")
+     ("mh-sprint-events" "5. Lane-ready and stage events for nova-sprint: the server says when a lane is free and which stage each card's session is in")
+     ("mh-sprint-coordinator" "6. The sprint coordinator as a server subsystem: `nova-sprint run` and sprint-landwatch, today service-children of nexus-server, become part of the server")
+     ("mh-sprint-board" "7. The sprint board stays a client tab (sprint_board), fed by the server's state")
+     ("mh-sprint-store" "8. Card, lane and stage state live in the server's store, under its formats rule")
+     ("mh-sprint-verb" "9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus")
+     ("mh-tools-verbs" "10. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>`")
+     ("mh-one-binary" "11. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release")
+     ("mh-freeze-nova" "12. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("mh-uniform" "done" "t-mh-uniform")
+     ("mh-conformance" "done" "t-mh-conformance")
+     ("mh-retire-nova-bus" "done" "t-mh-retire-nova-bus")
+     ("mh-sprint-workers" "done" "t-mh-sprint-workers")
+     ("mh-sprint-events" "done" "t-mh-sprint-events")
+     ("mh-sprint-coordinator" "done" "t-mh-sprint-coordinator")
+     ("mh-sprint-board" "done" "t-mh-sprint-board")
+     ("mh-sprint-store" "done" "t-mh-sprint-store")
+     ("mh-sprint-verb" "done" "t-mh-sprint-verb")
+     ("mh-tools-verbs" "done" "t-mh-tools-verbs")
+     ("mh-one-binary" "done" "t-mh-one-binary")
+     ("mh-freeze-nova" "done" "t-mh-freeze-nova")
+     ))
+  (:id "t-mh-uniform" :type :task :title "Complete uniformity across harnesses" :state :todo
+   :note "Why: nova-sprint and the person both want width across many sessions, which only works if a session behaves the same whatever harness is under it (Claude, Codex, Antigravity, Grok, Muse, pi). Measure: the conformance suite (t-mh-conformance) passes for every driver with no per-driver exceptions, and no code above the driver protocol branches on the harness. Builds on the tool catalog and inbox rows in Layers (nexus-ai-tools, nexus-ai-inbox).")
+  (:id "t-mh-conformance" :type :task :title "A driver conformance suite every driver passes in CI" :state :todo
+   :note "Why: uniformity is a claim until a test says it of every driver. tests/driver/conformance_test.cpp already checks the protocol (hello, turns, stop answered, steer, secrets) against the fake and Claude drivers; this extends it to behaviour and to every driver: start and hello; readiness; stop within 2 s with the turn's tool commands killed; a message delivered mid-turn exactly once; the foreground limit and its check-ins; the harness dying and a slow resume; bus send and receive; /goal. It asserts what is already built and does not rebuild it: the stop of #160 (merged), the bus back-off of #157 (merged), sending from a turn the harness began itself (rowan/bus-send-outside-turn, merged) and heads-down's stop (t-heads-down). Measure: every case green for every driver in CI on each push, a driver with a red case not shipped.")
+  (:id "t-mh-retire-nova-bus" :type :task :title "Retire the nova-bus hooks for AIs living in Nexus" :state :todo
+   :note "Why: two delivery paths for one AI means duplicate or lost messages and two things to keep working. Measure: an AI in Nexus has no nova-bus hook installed, every message reaches it through Nexus (exactly once, across a server restart, per t-mh-conformance), and the existing listeners are handed off as nexus-ai-inbox requires.")
+  (:id "t-mh-sprint-workers" :type :task :title "nova-sprint workers run as Nexus sessions" :state :todo
+   :note "Why: today sprint workers run harnesses on their own, without Nexus's stop, status, delivery or health. As sessions they get all of it for free. Step 1 of moving nova-sprint inside Nexus, usable on its own. Measure: a sprint run's workers are visible and stoppable as Nexus sessions, and the schema benchmark's accepted cards per hour is no lower than with standalone workers.")
+  (:id "t-mh-sprint-events" :type :task :title "Lane-ready and stage events for nova-sprint" :state :todo
+   :note "Why: width means handing a lane to the next card the moment it waits (CI, a review), which needs the server to say so instead of the sprint polling. Measure: the sprint deals on the event, not on a timer; lane idle time between a wait starting and the next card taking the lane, measured before and after.")
+  (:id "t-mh-sprint-coordinator" :type :task :title "The sprint coordinator as a Nexus server subsystem" :state :todo
+   :note "Step 2. `nova-sprint run` and sprint-landwatch are already supervised as nexus-server service-children (docs/service-migration.md); here they become part of the server itself. Measure: no separate sprint process on a host; a server takeover or restart keeps every card's state. Refines t-nexus-ai-sprint in Layers.")
+  (:id "t-mh-sprint-board" :type :task :title "The sprint board as a client tab fed by server state" :state :todo
+   :note "Step 3. The sprint_board tab exists; it reads the server's state instead of a page nova-sprint serves. Measure: the board shows the same cards and stages as `nexus sprint` with no web server running.")
+  (:id "t-mh-sprint-store" :type :task :title "Card, lane and stage state in the server's store" :state :todo
+   :note "Step 4. Under the store's formats rule (a format bump with its model, readable after a rollback). Measure: a sprint's state survives a takeover and a rollback, and no sprint database runs beside the store.")
+  (:id "t-mh-sprint-verb" :type :task :title "nexus sprint: the nova-sprint CLI as a nexus verb" :state :todo
+   :note "Step 5. Measure: every nova-sprint verb the coordinator and workers use has a `nexus sprint` equivalent, and the sprint's own tests run against it.")
+  (:id "t-mh-tools-verbs" :type :task :title "Each nova-tools piece a nexus verb in the one binary" :state :todo
+   :note "nova-tools is converging the same way: nexus-cairn, nexus-roadmap, nexus-reserve, nexus-config and nexus-secrets are already Nexus builds of nova-tools pieces (tools/, nexus-ai-work in Layers). Here each becomes `nexus <verb>` in the one binary, with fleet and sandbox after them, and nova-bus replaced by Nexus's bus (t-mh-retire-nova-bus). Measure: no nova-* binary needed on a host that runs Nexus.")
+  (:id "t-mh-one-binary" :type :task :title "One application, nexus, in client or server mode" :state :todo
+   :note "Glenn, 2026-11-29: \"In the end I want only one application, 'nexus' that runs in either client or server mode.\" Client mode is the window, server mode today's nexus-server; one binary, one install, one release. Goes beyond one-app in Layers (the sole resident process) to one program. Measure: a clean host installs one thing and runs `nexus` and `nexus server`.")
+  (:id "t-mh-freeze-nova" :type :task :title "nova-sprint and nova-tools frozen and archived once parity is proven inside Nexus" :state :todo
+   :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside Nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to Nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to Nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")))

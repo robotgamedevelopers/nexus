@@ -259,3 +259,29 @@ Talk to your AIs from the wrist, and they talk back: the watch is a thin client 
 [Source data](roadmap.sexp)
 
 <!-- nova-work:client-lock:end -->
+
+## Meta-harness
+
+Every harness the same under Nexus, proven by one conformance suite; then nova-sprint and the nova-tools pieces move inside Nexus a step at a time, each step usable on its own, until there is one application, `nexus`, in client or server mode. Once parity is proven inside Nexus, nova-sprint and nova-tools are frozen and archived. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.
+
+<!-- nova-work:meta-harness:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Complete uniformity across harnesses: start, stop, status, delivery, health and goals behave the same under every driver, so nothing above a session depends on which harness runs it | ❌ |
+| 2. A driver conformance suite every driver passes in CI: start and hello, readiness, stop within 2 s with its tools killed, mid-turn delivery exactly once, the foreground limit with check-ins, harness death and slow resume, bus send and receive, /goal | ❌ |
+| 3. The nova-bus hooks retired for AIs living in Nexus: Nexus's inbox and bus are their only delivery path | ❌ |
+| 4. nova-sprint workers run as Nexus sessions, so the meta-harness gives them stop, status, delivery and health | ❌ |
+| 5. Lane-ready and stage events for nova-sprint: the server says when a lane is free and which stage each card's session is in | ❌ |
+| 6. The sprint coordinator as a server subsystem: `nova-sprint run` and sprint-landwatch, today service-children of nexus-server, become part of the server | ❌ |
+| 7. The sprint board stays a client tab (sprint_board), fed by the server's state | ❌ |
+| 8. Card, lane and stage state live in the server's store, under its formats rule | ❌ |
+| 9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus | ❌ |
+| 10. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
+| 11. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
+| 12. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:meta-harness:end -->
