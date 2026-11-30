@@ -313,7 +313,7 @@ class Turn:
 
     async def steering(self, rpc, method, params):
         """The harness's turn runs and takes a message by `method`, its params `params(text)`: every one waiting goes to
-        it now, and each the server writes later as it comes (push_steers). models/TurnStop.tla Push."""
+        it now, and each the server writes later as it comes (push_steers). models/TurnStop.tla Steer."""
         self.target = (rpc, method, params)
         rpc.steered = self.steer_answer
         await self.push_steers()

@@ -646,7 +646,7 @@ false; the window sends the server a `TakeQueue` action naming the session. The 
 (`take_queue`, in the events table above), and gives the AI every queued prompt, in order, joined by a blank line, as one
 message:
 
-- into the running turn, when the AI's driver takes a message there (its hello names `steer`: Claude, Antigravity)
+- into the running turn, when the AI's driver takes a message there (its hello names `steer`: Claude, Codex, Muse, Grok, Antigravity)
   and no prompt waits ahead of the queue. The AI reads it at its next tool boundary, or right after its current model
   call; nothing is stopped.
 - otherwise, as the next turn's one prompt when the turn ends. The turn is stopped first, as Command-Escape stops it,
