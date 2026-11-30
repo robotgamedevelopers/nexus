@@ -407,10 +407,10 @@ int main(int argc, char** argv) {
     std::uint64_t rots = 0, crashes = 0, exits = 0, syncfails = 0, asides = 0, compactions = 0, torn = 0, longest = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
         // --rot: now and then one byte the log holds durably is damaged (a bad sector, a badly restored file;
-        // MemFs::corrupt), the spec's Rot. The next open finds it.
+        // MemFs::rot), the spec's Rot. The next open finds it.
         if (rot && rng.below(16) == 0 && !w.mem.durable(std::string(kDir) + "/log").empty()) {
             const std::uint64_t off = rng.below(w.mem.durable(std::string(kDir) + "/log").size());
-            w.mem.corrupt(std::string(kDir) + "/log", off);
+            w.mem.rot(std::string(kDir) + "/log", off);
             Step st;
             st.op = "rot";
             st.n = off + 1;
