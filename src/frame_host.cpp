@@ -1547,7 +1547,21 @@ void FrameHost::showState(const sync::Sessions& state, bool lost) {
     phase = sync::LinkPhase::Connected;
     refreshPicker();
     heardMsAgo = lost ? sync::kQuietMs : 0;
+    // A state shown as lost shows the card at once: a screenshot is one moment, with no grace before it.
+    heardOnce = true;
+    disconnect.observe(lost, 0);
+    if (lost) disconnect.observe(true, sync::kDisconnectedGraceMs);
+    view->disconnected = disconnect.shown();
     wire();
+}
+
+// The card over the dashboard and AI tabs while the server is lost (sync/disconnected.h, models/Disconnected.tla Pass):
+// the frame's time is the notice's clock.
+void FrameHost::stepDisconnect(double time) {
+    heardOnce = heardOnce || phase == sync::LinkPhase::Connected;
+    const auto now = static_cast<std::uint64_t>(std::max(0.0, time) * 1000);
+    disconnect.observe(heardOnce && sync::linkLost(phase, heardMsAgo), now);
+    view->disconnected = disconnect.shown();
 }
 
 void FrameHost::pollBackground() {
@@ -1666,6 +1680,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         HitchScope scope(hitch, Phase::SyncApply);
         pollBackground();
         stepImages();
+        stepDisconnect(time);
     }
     {
         HitchScope scope(hitch, Phase::Layout);

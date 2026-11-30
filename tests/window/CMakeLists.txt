@@ -263,6 +263,16 @@ if(NEXUS_WINDOW)
     add_test(NAME account_menu_unit COMMAND nexus_account_menu_tests)
     set_tests_properties(account_menu_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # The "Disconnected" card (src/sync/disconnected.h, drawn by view.cpp): over the dashboard and AI tabs a second
+    # after the server is lost, never over a terminal, still while the loss lasts, gone when the link is heard again;
+    # over the real frame code, a kit with no window and a fake link. The system's fonts, made-up time.
+    add_executable(nexus_disconnected_tests test_disconnected.cpp)
+    target_compile_options(nexus_disconnected_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_disconnected_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_disconnected_tests PRIVATE nexus_frame)
+    add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
+    set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     if(NEXUS_SERVER_PARTS)
         add_executable(account_picker_trace account_picker_trace.cpp)
         target_compile_options(account_picker_trace PRIVATE ${NEXUS_WARNINGS})

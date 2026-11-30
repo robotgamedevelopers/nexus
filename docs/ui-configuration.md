@@ -288,6 +288,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `sign_in_hint` | `"Press Enter or click to sign in."` |
 | `dashboard_title` | `"Dashboard"` |
 | `dashboard_unavailable` | `"this build has no dashboard"` |
+| `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
 | `connect_sign_out` | `"Connect to the Nexus server to sign out."` |

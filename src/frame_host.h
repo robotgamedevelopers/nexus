@@ -44,6 +44,7 @@
 #include "sync/actions.h"
 #include "sync/attention.h"
 #include "sync/client.h"
+#include "sync/disconnected.h"
 #include "sync/ai_strip.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
@@ -285,6 +286,11 @@ struct FrameHost {
     sync::Mirror mirror;
     sync::LinkPhase phase = sync::LinkPhase::Connecting;
     std::uint64_t heardMsAgo = 0;
+    // The "Disconnected" card (sync/disconnected.h): stepped once a frame from the link's state, once this window has
+    // heard its server (before that, the launch's own line says the link is on its way). View::disconnected is its
+    // shown().
+    sync::DisconnectNotice disconnect;
+    bool heardOnce = false;
     LinkSecrets secrets;                // the secret dialog, from connect()
     LinkSignIn signIn;                  // in-app sign-in, from connect(); main.cpp sets its openUrl
 
@@ -325,6 +331,8 @@ struct FrameHost {
     void pollBackground();
     // The images replies name (reply_images.h): the asks that ended taken in, the next asks made, what is not drawn let go.
     void stepImages();
+    // The "Disconnected" card's notice, at the frame's `time` (seconds): View::disconnected from it.
+    void stepDisconnect(double time);
 
     // Attention (sync/attention.h, docs/ui-configuration.md "Attention"). `attending`: the person can see this window
     // now (shown, with the keyboard; unset: always), so its selected AI tab's session is the one it views, which it
