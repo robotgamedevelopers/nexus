@@ -2965,6 +2965,7 @@ struct Builder {
             view.breathing |= !reduced && (view.scannerSpread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
             PrKitBoxStyle strip{.direction = PrKitDirection_Row};
             strip.place.align = PrKitAlign_Start;
+            const float panelInset = view.conversation == column ? look.ui.bubble_padding_x : 0;
             // The scanner starts where the reply text starts, moved by its own offset.
             strip.place.margin.left = replyInset() + look.transcriptStyle.scannerOffset * k();
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
