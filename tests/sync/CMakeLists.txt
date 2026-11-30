@@ -76,7 +76,13 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(disconnected_walk PRIVATE nexus_sync)
     target_compile_options(disconnected_walk PRIVATE ${warnings})
 
-    add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk)
+    # The window's problem lines' walk (src/sync/problem_lines.h), for ProblemLinesTrace.tla.
+    add_executable(problem_lines_walk problem_lines_walk.cpp)
+    target_link_libraries(problem_lines_walk PRIVATE nexus_sync)
+    target_compile_options(problem_lines_walk PRIVATE ${warnings})
+
+    add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk
+        problem_lines_walk)
 endif()
 
 add_test(NAME sync_unit COMMAND sync_test)
@@ -104,6 +110,19 @@ tlc_test(tlc_reconnect_trace_faulty_cached_rejected ReconnectTrace ReconnectTrac
          RECONNECTWALK SEED 1 STEPS 1000 FAULTY cached)
 tlc_test(tlc_reconnect_trace_faulty_no_reset_rejected ReconnectTrace ReconnectTrace.cfg deadlock
          RECONNECTWALK SEED 1 STEPS 1000 FAULTY no-reset)
+
+# ProblemLines.tla (models/ProblemLines.tla): the window's problem line per tab (session isolation), with every
+# property, its reversed witness (main's one line for the window, drawn on whichever tab shows), and the code's walks
+# (problem_lines_walk) checked against it, with the faulty walk of main's line rejected (a deadlock).
+tlc_test(tlc_problem_lines_spec ProblemLines MCProblemLines.cfg pass)
+tlc_test(tlc_problem_lines_witness_global WProblemLinesGlobal witnesses/WProblemLinesGlobal.cfg invariant
+         PROPERTY DrawnIsOwn)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_problem_lines_trace_seed_${seed} ProblemLinesTrace ProblemLinesTrace.cfg pass
+             SIMPLEWALK problem_lines_walk DATA ProblemLinesTraceData SEED ${seed} STEPS 1000)
+endforeach()
+tlc_test(tlc_problem_lines_trace_faulty_global_rejected ProblemLinesTrace ProblemLinesTrace.cfg deadlock
+         SIMPLEWALK problem_lines_walk DATA ProblemLinesTraceData SEED 1 STEPS 1000 FAULTY global)
 
 # Disconnected.tla (models/Disconnected.tla): the window's "Disconnected" card, with every property on every tab kind,
 # its reversed witnesses (a card with no grace, one that blinks while the loss lasts, one that a reconnect never clears,

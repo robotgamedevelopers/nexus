@@ -531,7 +531,8 @@ void FrameHost::finishUpload() {
     if (!result.typed.empty())
         for (size_t i = 0; i < model->tab_count(); ++i)
             if (model->tab(i).id == result.tab) model->restore_held(i, std::move(result.typed));
-    view->problem = std::move(result.error);
+    // On the tab the message was sent from, whichever tab shows now (View::problemFor).
+    view->problemFor(result.tab, std::move(result.error));
 }
 
 void FrameHost::showCut(const std::vector<std::uint64_t>& cut) {

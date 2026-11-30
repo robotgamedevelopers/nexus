@@ -5132,6 +5132,77 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.attachments().of(h.active().id).empty());
 }
 
+// Session isolation (roadmap session-isolation): an error belongs to the session of the tab it was written for. An
+// upload that fails after the person moved to another AI's tab says why on its own tab, never in the other's
+// transcript, and a prompt refused on one tab leaves no line on another; each shows again when its tab does. Plant:
+// view.problem drawn on whichever tab shows (main before this fix).
+void problemStaysWithItsTab() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    host.uploadCommand = [&](const Command&, int, std::string_view) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        reply.code = 1;
+        reply.err = "nexus-receive: the disk is full.";
+        return reply;
+    };
+    auto one = std::make_shared<sync::SessionView>();
+    one->id = 17;
+    one->info = {"f1", "codex", "a", "", ""};
+    auto two = std::make_shared<sync::SessionView>();
+    two->id = 18;
+    two->info = {"f2", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({one, two});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2", {{"a", "Personal"}}}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    h.frame();
+    CHECK(h.active().name == "f1");
+    const auto f1 = h.active().id;
+    CHECK(host.stageFile("notes.txt", "for f1"));
+    loader.run(host, 0);
+    h.type("to f1");
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    // The person moves to f2's tab; the upload ends there, failed.
+    h.commandDigit(3);
+    h.frame();
+    CHECK(h.active().name == "f2");
+    loader.run(host, 0);
+    host.finishUpload();
+    h.frame();
+    h.frame();
+    CHECK(!anyTextHas(allTexts(h), "the disk is full"));
+    CHECK(h.view.problem.empty());
+    // Back on f1: its own failure, and its text held again there.
+    h.commandDigit(2);
+    h.frame();
+    CHECK(h.active().id == f1 && h.active().held == "to f1");
+    CHECK(anyTextHas(allTexts(h), "the disk is full"));
+    // f1's error stays with f1 when f2 shows again, and is there when f1 does.
+    h.commandDigit(3);
+    h.frame();
+    CHECK(!anyTextHas(allTexts(h), "the disk is full"));
+    h.commandDigit(2);
+    h.frame();
+    CHECK(anyTextHas(allTexts(h), "the disk is full"));
+}
+
 // ---- Terminal tabs ----
 
 // Command-T adds a terminal tab at the end, shows it below the strip at the window's full width, with no prompt and
@@ -6263,6 +6334,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--problem-tab") { problemStaysWithItsTab(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
         headerSeparatorIsOneUniformLine(argc == 3 ? argv[2] : nullptr);
         return failures ? 1 : 0;
@@ -6826,6 +6898,7 @@ int main(int argc, char** argv) {
     severalPastesInFlight();
     trayStampsAreStillAndShowNoNames();
     sendCarriesTheLoadingOnesOver();
+    problemStaysWithItsTab();
     escapeHidesAndCommandEscapeStops();
     forwardedCommandEscapeStops();
     typedStopTargetsActiveTurn();

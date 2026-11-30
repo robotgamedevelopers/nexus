@@ -240,6 +240,9 @@ if(NEXUS_WINDOW)
     # The state cursor: Lost is the hollow outline in idle's place, never the idle square, and no change of state flickers.
     add_test(NAME window_functional_cursor_states COMMAND nexus_input_tests --cursor-states)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
+    # Session isolation: an error shows on the tab of the session it was written for, never on the tab that shows.
+    add_test(NAME window_functional_problem_tab COMMAND nexus_input_tests --problem-tab)
+    set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
     # No AIs: the notice alone, in the whole window's middle (#212).
     add_test(NAME window_functional_no_ais COMMAND nexus_input_tests --no-ais)
     set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)

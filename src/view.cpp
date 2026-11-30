@@ -4482,6 +4482,15 @@ struct Builder {
                 view.find.open = false;
                 view.find.field = kPrLayoutNodeNone;
             }
+            // A tab's problem line shows on that tab alone; a closed tab's goes with it.
+            if (active) view.followProblem(active->id);
+            if (!view.problemLines.away.empty()) {
+                sync::dropProblems(view.problemLines, [&](std::size_t id) {
+                    for (std::size_t i = 0; i < model.tab_count(); ++i)
+                        if (model.tab(i).id == id) return true;
+                    return false;
+                });
+            }
             if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
                     (view.secrets && view.secrets->showing())))
                 view.accountPicker.reset();

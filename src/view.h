@@ -42,6 +42,7 @@
 #include "hitch.h"
 #include "model.h"
 #include "sync/disconnected.h"
+#include "sync/problem_lines.h"
 #include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
@@ -438,6 +439,13 @@ struct View {
     std::string helpText;
     std::string problem;                        // why the last prompt was not sent, until one is: a dim line at the
                                                 // end of the transcript, never beside the prompt
+    // The problem line belongs to the tab (Tab::id) it was written for, as its session's errors do
+    // (sync/problem_lines.h, models/ProblemLines.tla): `problem` is the one of the tab showing as of the round's
+    // followProblem; another tab's waits in problemLines.away until its tab shows again, and is never drawn in
+    // another tab's transcript. problemFor writes one for a tab from outside the round (an upload that ended).
+    sync::ProblemLines problemLines;
+    void followProblem(std::size_t showing) { sync::followProblem(problem, problemLines, showing); }
+    void problemFor(std::size_t tab, std::string text) { sync::problemFor(problem, problemLines, tab, std::move(text)); }
     // With a server (main.cpp --server): Enter and Command-Enter on an AI's tab call this with the tab's position
     // and whether it queues, in place of the model's send and queue; the server's state comes back into the model.
     std::function<void(std::size_t tab, bool queue)> submit;
