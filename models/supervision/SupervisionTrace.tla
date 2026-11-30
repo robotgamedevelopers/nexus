@@ -25,6 +25,7 @@ S == INSTANCE Supervision WITH
     MaxSupDeaths <- Unbounded,
     MaxHandovers <- Unbounded,
     MaxStops <- Unbounded,
+    Swaps <- {},
     Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"

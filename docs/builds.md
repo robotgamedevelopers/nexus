@@ -367,6 +367,52 @@ Handover does not touch `<server dir>/policy.bundle.json`. If the server has one
 commit after the handover ([docs/policy.md](policy.md#after-deploying-a-build)); until then the new build warns at
 its start and on `nexus-server status` that the applied bundle is not the one it packages.
 
+### The swap
+
+A drain waits for a quiet point, and an AI whose background agents run for hours never has one: the handover defers, or
+the deploy stops the server and every turn and agent with it (the studio, 2026-11-28: nine installs, each ending session
+1's six background agents and leaving a `/model` pair in the transcript that Glenn never typed). So where it can, a
+handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `SrvSwap` in
+`models/handover/Handover.tla`): the running server replaces its own build in place, and nothing it runs ends.
+
+- **When.** In the `draining` stage, when the running server is of a build that takes a swap and the target's
+  `formats` file lists `server-swap=1`, the handover asks the server `swap <hash>` instead of `drain`. A server from
+  before the swap answers the request as unknown, and is drained as before. A target without `server-swap` is never
+  swapped to: its image would leave the drivers it was handed running with nothing holding them and start new ones
+  beside them (`NoOrphanDriver`, witness `HSwapToOlder`).
+- **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
+  for a driver unwritten) with no driver starting (its hello not yet read), no secret request open and no sign-in
+  running (its swap point; it waits for one up to the drain's deadline), it closes and removes its control socket, ends
+  its bus listeners (delivery retries through nova-bus, as at any stop), writes the swap record to an unlinked file,
+  clears close-on-exec on what it carries, and execs `<server dir>/builds/<hash>/bin/nexus-server serve --dir <dir>
+  --swap <fd>`. The process stays the same process: its pid, its store lock (the open descriptor of the store's
+  directory, never closed), its children (every driver and every service), and its login session, so a keychain that
+  was readable stays readable.
+- **The swap record.** Versioned text (`nexus-swap 1`): the build swapped from and its binary; the store lock's
+  descriptor; for each driver, its session, pid, the descriptors of its standard input and output, the bytes not yet
+  written to it, the part of a line read but not yet whole, and its supervisor's whole state (the open turn, what was
+  written into it, the queue it reported, its hello's features, its model and effort as started); and for each service,
+  its name, its helper's pid and lifetime socket and its schedule.
+- **The new image.** Before anything else it reads the record and checks it (its version, every descriptor open and of
+  the kind named). It takes the store lock from the inherited descriptor and never opens the store again, replays the
+  store, listens, and adopts each driver and service as they were: no driver is started, no prompt is written again
+  (`PromptOnce`), no `settings` line and no "please continue" is sent, and nothing is shown in any conversation
+  (`NothingAsPerson`). A turn in progress reads on from the byte where the old image stopped, and its background
+  agents never notice (`SwapKeepsWork`). It logs `swapped from <hash>: <n> drivers, <m> services adopted`.
+- **A swap refused.** A request it cannot carry out (the target not placed or not tested, no swap point before the
+  deadline) is answered `ERROR` with the reason, and the server drains instead, exactly as it would have been asked to.
+  An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that
+  refuses the record execs the old binary back with it (`--swap-back`), which adopts it all again and drains. In every
+  one of these nothing it runs ends.
+- **A crash once exec'd.** A target that crashes after the exec ends the process as any crash does: the drivers' pipes
+  close, they end, and their open turns are cut and shown as cut (sequence rule 9 of `docs/driver-protocol.md`). The
+  handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is
+  the one exemption from `NeverCutsWork`). Placed builds carry test evidence, so this is a broken build, not a deploy's
+  ordinary path.
+- **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
+  by the build the child reports on `status`, never by the build it spawned, so it never drains a swapped child that
+  serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).
+
 ## Supervision
 
 Layer 4 (`docs/roadmap.sexp`, `takeover-supervision`; `src/server/supervision.h`, `src/server/supervise_state.h`,

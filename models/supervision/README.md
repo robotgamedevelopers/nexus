@@ -42,7 +42,8 @@ Actions, one per step of `SupervisorLoop::Run` (`Options::hook`):
 - post-start rollback under the handover lock: `SupRbLock` (takes `hlock`), `SupRollback` (adds failed `cur` to
   `shunned`, switches `builds/active` back to unshunned `prev`), `SupRbUnlock`;
 - server and environment: `ChildLateCrash` (post-`SERVING` crash of a `LateBroken` build), `UserStop` (`nexus-server
-  stop` writes `disk.stopped = TRUE` and exits `0`), `HandoverBegin` / `HandoverFinish` (external `handover <t>`),
+  stop` writes `disk.stopped = TRUE` and exits `0`), `HandoverBegin` / `HandoverFinish` (external `handover <t>`), `HandoverSwap` (a handover that swaps the serving
+  child's build in place: same process, so the supervisor sees it go on serving),
   `SupDie` (`SIGKILL` of supervisor: OS locks released, `supervise/state` preserved on disk).
 
 Properties:
@@ -58,6 +59,7 @@ Properties:
 | `StopStaysStopped` | action | reaping `ExitStop` (`0`) marks `stopped`, and while `disk.stopped` holds no child spawns |
 | `DrainRestartsCurrent` | action | reaping `ExitDrain` (`75`) never marks the service `stopped` |
 | `SupervisorSettles` | temporal | supervision always settles: serving a healthy tested build, `stopped`, or `halted` |
+| `NeverDrainsCurrent` | action | a supervisor never drains a child that serves `current`, as a swapped child does though it is not the build the supervisor spawned |
 | `SettledHealthy` | temporal | when `Initial` is healthy and no `UserStop` occurs, handover to a `LateBroken` build rolls back after post-start crashes and settles serving `Initial` |
 
 ## Instances
@@ -68,6 +70,8 @@ Properties:
 | `SupervisionRollback.cfg` | `RollbackLive`: handover from healthy `1` to `LateBroken` `2` with supervisor death (`SettledHealthy`) | per commit | pass: 748 distinct states, 19 s on 4 workers |
 | `SupervisionDualFail.cfg` | both `{1, 2}` in `LateBroken`, supervisor death + handover (`NeverRollsBackToShunned`, `SupervisorSettles`) | per commit | pass: 2,936 distinct states, 11 s on 4 workers |
 | `SupervisionLarge.cfg` | builds `{1, 2, 3}`, `StartupBroken = {3}`, `LateBroken = {2}`, two handovers, two supervisor deaths, stop | nightly | pass: 17,856 distinct states, 23 s on 8 workers |
+| `SupervisionSwap.cfg` | as `Supervision.cfg` with builds 1 and 2 taking a swap: the handover may replace the serving child in place (`HandoverSwap`); `NeverDrainsCurrent` with the rest | per commit | pass: 2,133 distinct states, 3 s on 4 workers |
+| `SupervisionSwapRollback.cfg` | `SwapRollbackLive`: late-broken 2 is swapped to in place, crashes, and is rolled back from (`SettledHealthy`, `NeverDrainsCurrent`) | per commit | pass: 918 distinct states, 2 s on 4 workers |
 
 ## Reversed witnesses
 
@@ -84,6 +88,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `SPingPongRollback` | `shunned` ignored on rollback so two broken builds ping-pong forever | `NeverRollsBackToShunned` | 190 |
 | `SInMemoryState` | `shunned` kept in memory only, lost when supervisor restarts (`SupDie`) | `NeverRollsBackToShunned` | 418 |
 | `SNoHaltBound` | crash loop past `MaxRestarts` never halts when no rollback build is eligible | `SupervisorSettles` | 32 |
+| `SSwapDrainsCurrent` | the supervisor judges its child stale by the build it spawned, not the build the child reports: after a swap it drains the child serving `current` | `NeverDrainsCurrent` | 44 |
 
 ## The code bound to the model
 

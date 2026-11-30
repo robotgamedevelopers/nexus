@@ -672,6 +672,11 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
     # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
     handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80)
+    # The swap (docs/builds.md "The swap"): the running server execs the target in place with its drivers.
+    handover_tlc_test(tlc_handover_swap HandoverSwap.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_swap_cut_resume HandoverSwapCutResume.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_agent_swap HandoverAgentSwap.cfg Handover pass WORKERS 4 CAP 180)
+    handover_tlc_test(tlc_handover_agent_swap_wide HandoverAgentSwapWide.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
 
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
@@ -705,6 +710,16 @@ if(NOT WIN32)
                       PROPERTY StartServes)
     handover_tlc_test(tlc_handover_witness_interrupt_marks_stopped witnesses/HInterruptMarksStopped.cfg Handover
                       invariant PROPERTY ServingOrRestarting)
+    handover_tlc_test(tlc_handover_witness_swap_drops witnesses/HSwapDropsDrivers.cfg Handover action
+                      PROPERTY SwapKeepsWork)
+    handover_tlc_test(tlc_handover_witness_swap_resends witnesses/HSwapResends.cfg Handover invariant
+                      PROPERTY PromptOnce)
+    handover_tlc_test(tlc_handover_witness_swap_as_person witnesses/HSwapAsPerson.cfg Handover invariant
+                      PROPERTY NothingAsPerson)
+    handover_tlc_test(tlc_handover_witness_swap_to_older witnesses/HSwapToOlder.cfg Handover invariant
+                      PROPERTY NoOrphanDriver)
+    handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
+                      PROPERTY StartServes)
 
     foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
@@ -799,6 +814,8 @@ if(NOT WIN32)
     supervision_tlc_test(tlc_supervision_spec Supervision.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_rollback SupervisionRollback.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_dual_fail SupervisionDualFail.cfg Supervision pass WORKERS 4 CAP 80)
+    supervision_tlc_test(tlc_supervision_swap SupervisionSwap.cfg Supervision pass WORKERS 4 CAP 80)
+    supervision_tlc_test(tlc_supervision_swap_rollback SupervisionSwapRollback.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_large SupervisionLarge.cfg Supervision pass WORKERS 8 NIGHTLY CAP 600)
 
     supervision_tlc_test(tlc_supervision_witness_no_sup_lock witnesses/SNoSupLock.cfg Supervision invariant
@@ -819,6 +836,8 @@ if(NOT WIN32)
                          PROPERTY NeverRollsBackToShunned)
     supervision_tlc_test(tlc_supervision_witness_no_halt_bound witnesses/SNoHaltBound.cfg Supervision temporal
                          PROPERTY SupervisorSettles)
+    supervision_tlc_test(tlc_supervision_witness_swap_drains_current witnesses/SSwapDrainsCurrent.cfg Supervision action
+                         PROPERTY NeverDrainsCurrent)
 
     foreach(seed 1 2 3)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
