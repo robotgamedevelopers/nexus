@@ -2827,7 +2827,9 @@ bool within(const Harness& h, PrLayoutNode node, PrRect outer) {
     return true;
 }
 
-// No AIs: no tabs and no prompt; the transcript shows the notice (why there are none) and nothing else.
+// No AIs: no tabs and no prompt; the notice (why there are none) is a lone line in the whole window's middle, through
+// popupLayer like every popup (#212; owner, 2026-11-29: "IT IS NOT VERTICALLY CENTERED"), and the transcript shows
+// nothing else. Plant: put the notice back in the transcript's column, under the strip.
 void noAIsShowsTheNotice() {
     Harness h(std::vector<AIInfo>{});
     h.view.notice = "No AIs to show.\nnova-config listed no enabled AIs";
@@ -2835,14 +2837,26 @@ void noAIsShowsTheNotice() {
     h.frame();
     CHECK(h.tabs().empty());
     CHECK(h.view.prompt == kPrLayoutNodeNone);
-    std::vector<std::string> texts;
-    textsUnder(h, h.view.transcript, texts);
-    CHECK(texts.size() == 1 && texts[0] == h.view.notice);
-    std::vector<PrLayoutNode> e = h.entries();
-    CHECK(e.size() == 1);
-    PrRect port = h.bounds(h.view.transcript);
-    CHECK(e.size() == 1 && within(h, e[0], port));
-    CHECK(e.size() == 1 && h.height(e[0]) > style::kLinePitch);    // two lines
+    PrLayoutNode line = kPrLayoutNodeNone;
+    for (const auto& popup : h.view.popups)
+        if (popup.kind == "no_tabs") line = popup.card;
+    CHECK(line != kPrLayoutNodeNone);
+    if (line != kPrLayoutNodeNone) {
+        std::vector<std::string> texts;
+        textsUnder(h, line, texts);
+        CHECK(texts.size() == 1 && texts[0] == h.view.notice);
+        const PrRect b = h.bounds(line);
+        const float middle = (b.top + b.bottom) / 2;
+        if (std::fabs(middle - h.extent.y / 2) > 1)
+            std::fprintf(stderr, "  no_tabs line %g..%g, middle %g, window middle %g\n", double(b.top), double(b.bottom),
+                double(middle), double(h.extent.y / 2));
+        CHECK(std::fabs(middle - h.extent.y / 2) <= 1);
+        CHECK(b.left >= 0 && b.right <= h.extent.x);
+        CHECK(h.height(line) > style::kLinePitch);    // two lines
+    }
+    std::vector<std::string> under;
+    textsUnder(h, h.view.transcript, under);
+    CHECK(under.empty() && h.entries().empty());
     // Keys change nothing and nothing fails: a digit, Enter, a text key.
     h.commandDigit(1);
     h.enter();
@@ -5509,6 +5523,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
         headerSeparatorIsOneUniformLine(argc == 3 ? argv[2] : nullptr);
         return failures ? 1 : 0;

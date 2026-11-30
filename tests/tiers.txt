@@ -33,6 +33,7 @@ window_lock_unit                            pr       NEXUS_WINDOW        # the c
 window_functional_notch                    pr       NEXUS_WINDOW
 window_functional_edges                    pr       NEXUS_WINDOW        # one left edge for the AI, one right edge for the person
 window_functional_header_line              pr       NEXUS_WINDOW        # one uniform separator line under the header
+window_functional_no_ais                   pr       NEXUS_WINDOW        # no AIs: the notice alone, in the whole window's middle
 window_functional_ui_config                pr       NEXUS_WINDOW
 window_functional_goal                     pr       NEXUS_WINDOW
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC
