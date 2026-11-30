@@ -30,6 +30,10 @@
 //        nexus-server supervise [--start|status|unit ...|help] [--dir DIR]
 //                                         keeps the current placed build serving across boots, drain handovers, and
 //                                         post-start build failures (server/supervision.h, docs/builds.md)
+//        nexus-server check-ais [--here | --static] [--dir DIR]
+//                                         each AI's readiness (server/ai_health.h): asks the running server to check
+//                                         every AI now and prints the table; --here checks in this process, --static
+//                                         without starting a driver; exit 0 when every AI is ready
 //        nexus-server config <verb> [--dir DIR]
 //                                         the accounts and AIs, DIR/nexus-config/accounts.json and ais.json
 //                                         (docs/accounts.md): path, check, reload, history, restore <commit>,
@@ -89,6 +93,7 @@ int usage() {
                          "       nexus-server config restore <commit> | remote [<url>|--clear] [--dir DIR]\n"
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
+                         "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -215,7 +220,7 @@ int main(int argc, char** argv) {
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "install" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
-                   command == "vault-window" || command == "stop-turn") {
+                   command == "vault-window" || command == "check-ais" || command == "stop-turn") {
             configArgs.push_back(argv[i]);
         } else {
             return usage();
@@ -360,6 +365,9 @@ int main(int argc, char** argv) {
     }
     if (command == "config") {
         return nexus::server::config(paths, configArgs);
+    }
+    if (command == "check-ais") {
+        return nexus::server::checkAIs(paths, configArgs, selfPath());
     }
     if (command == "store") {
         return nexus::server::storeCommand(paths, configArgs);

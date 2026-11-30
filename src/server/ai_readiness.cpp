@@ -1,0 +1,94 @@
+// See ai_readiness.h. Each function is the step of models/AIReadiness.tla named beside it.
+
+#include "server/ai_readiness.h"
+
+#include <algorithm>
+#include <set>
+
+namespace nexus::server {
+
+using sync::Readiness;
+
+void ReadinessBook::track(const std::vector<std::string>& ais) {
+    const std::set<std::string> held(ais.begin(), ais.end());
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        it = held.contains(it->first) ? std::next(it) : entries_.erase(it);     // Remove
+    }
+    for (const std::string& ai : ais) {
+        if (entries_.try_emplace(ai).second) entries_[ai].generation = ++serial_;   // Add: Unknown, wanted
+    }
+}
+
+void ReadinessBook::changed(const std::string& ai) {                            // Change
+    auto it = entries_.find(ai);
+    if (it == entries_.end()) return;
+    Entry& e = it->second;
+    e.generation = ++serial_;
+    e.shown = Readiness::Checking;
+    e.wanted = true;
+}
+
+void ReadinessBook::changedAll() {
+    for (auto& [ai, e] : entries_) changed(ai);
+}
+
+std::vector<Ticket> ReadinessBook::due(std::size_t room) {                      // Start
+    std::vector<Ticket> out;
+    for (auto& [ai, e] : entries_) {
+        if (out.size() >= room) break;
+        if (!e.wanted || e.running) continue;
+        e.wanted = false;
+        e.running = true;
+        e.runGeneration = e.generation;
+        if (!e.judged) e.shown = Readiness::Checking;
+        out.push_back(Ticket{ai, e.generation});
+    }
+    return out;
+}
+
+bool ReadinessBook::finish(const Ticket& ticket, const Verdict& verdict, Millis now) {    // Finish
+    auto it = entries_.find(ticket.ai);
+    if (it == entries_.end()) return false;      // dropped from the AIs while it ran
+    Entry& e = it->second;
+    if (!e.running || e.runGeneration != ticket.generation) return false;   // not this book's check
+    e.running = false;
+    if (ticket.generation != e.generation && fault != Fault::TakesStale) {
+        e.wanted = true;                          // started before a change: dropped, and checked again
+        return false;
+    }
+    const Readiness before = e.shown;
+    const Verdict was = e.verdict;
+    e.verdict = verdict;
+    e.judged = true;
+    // Ready, Unknown (a driver too old to say), or else NotReady: a verdict never shows Checking.
+    e.shown = verdict.state == Readiness::Ready || verdict.state == Readiness::Unknown ? verdict.state :
+        Readiness::NotReady;
+    e.verdict.state = e.shown;
+    if (e.shown == Readiness::Ready) e.verdict = Verdict{Readiness::Ready, {}, {}, {}};
+    e.recheckAt = now + (e.shown == Readiness::NotReady ? kNotReadyRecheckMs : kReadyRecheckMs);
+    return before != e.shown || was != e.verdict;
+}
+
+std::vector<std::string> ReadinessBook::tick(Millis now) {                      // Recheck
+    std::vector<std::string> wanted;
+    for (auto& [ai, e] : entries_) {
+        if (!e.running && !e.wanted && e.judged && e.shown != Readiness::Checking && now >= e.recheckAt) {
+            e.wanted = true;
+            wanted.push_back(ai);
+        }
+    }
+    return wanted;
+}
+
+const ReadinessBook::Entry* ReadinessBook::find(const std::string& ai) const {
+    const auto it = entries_.find(ai);
+    return it == entries_.end() ? nullptr : &it->second;
+}
+
+bool ReadinessBook::settling() const {
+    return std::any_of(entries_.begin(), entries_.end(), [](const auto& kv) {
+        return kv.second.shown == Readiness::Checking || !kv.second.judged;
+    });
+}
+
+} // namespace nexus::server

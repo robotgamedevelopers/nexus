@@ -246,3 +246,17 @@ void test('a profile file that does not hold the text after writing it refuses',
     assert.ok('cause' in got);
     assert.match(got.cause, /does not hold the profile's text/);
 });
+
+void test('a check makes no home file and loads no profile: it says what a start would do', () => {
+    const none = fakeHome([]);
+    assert.deepEqual(sandboxHomeFiles('linux', '/h', none, true), { made: ['/h/.bashrc', '/h/.gitconfig'] });
+    assert.deepEqual(none.made, []);
+    const m = fakeSystem({ ...kRestricted });
+    const { name } = appArmorProfile(kBwrap);
+    assert.deepEqual(sandboxTools('linux', { NEXUS_SANDBOX_BIN: kBin, PATH: '/usr/bin' }, m.sys, true),
+        { path: kPath, did: `a start loads the AppArmor profile ${kAppArmorDir}/${name}, which lets ${kBwrap} make user namespaces` });
+    assert.deepEqual(m.calls, [['true']]);
+    // Without passwordless sudo the start would be refused, and so is the check.
+    const refused = sandboxTools('linux', { NEXUS_SANDBOX_BIN: kBin, PATH: '/usr/bin' }, fakeSystem({ ...kRestricted }, false).sys, true);
+    assert.ok('cause' in refused);
+});

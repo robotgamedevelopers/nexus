@@ -250,6 +250,7 @@
      ("sprint-tab-from-config" "Dashboard tabs, what is left: the saved order and selection keyed by dashboard name (every dashboard saves as `sprint` today, src/tab_order.cpp keyOf), and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy)" :later t)
      ("ai-rename" "Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md)" :later t)
      ("config-history-pruning" "Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed" :later t)
+     ("limited-ai-github" "A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a Nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check" :later t)
      )
    :columns (("done" "done"))
    :cells (
@@ -270,6 +271,7 @@
      ("sprint-tab-from-config" "done" "t-sprint-tab-from-config")
      ("ai-rename" "done" "t-ai-rename")
      ("config-history-pruning" "done" "t-config-history-pruning")
+     ("limited-ai-github" "done" "t-limited-ai-github")
      ))
   (:id "tab-kinds" :type :roadmap :title "Tab kinds"
    :rows (
@@ -413,6 +415,7 @@
   (:id "t-server-config-json" :type :task :title "Server key-value config and drivers file as documented JSON in nexus-config" :state :todo)
   (:id "t-config-remote-signin" :type :task :title "In-app GitHub sign-in for config pushes" :state :todo)
   (:id "t-config-history-pruning" :type :task :title "Config history pruning: whether and how" :state :todo)
+  (:id "t-limited-ai-github" :type :task :title "Brokered git and GitHub for a limited AI: push, pull requests, CI status; no token in any AI process" :state :todo)
   (:id "t-sprint-tab-from-config" :type :task :title "Dashboard tabs from nexus-server's config, none by default, every address validated, nothing lost on upgrade" :state :doing
    :evidence ("tests/sync/sync_test.cpp: sessions_dashboards_appended" "tests/server/home_test.cpp: dashboard lines" "tests/window/test_frame_host.cpp: dashboards"))
   (:id "t-ai-rename" :type :task :title "Rename an AI as one change: sessions, tab, saved order and draft" :state :todo)

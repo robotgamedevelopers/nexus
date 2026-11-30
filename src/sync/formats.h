@@ -82,7 +82,8 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // decide). schema's tables carry no order between build versions and no mark of what a peer must act on, so the
 // refusal itself is decided on the formats; two ends of the same format whose build versions differ are compatible
 // (schema's read rule: a name a reader does not know is skipped and counted), and each end logs the two.
-constexpr std::uint64_t kSchemaBuild = 0x2832c48006c14909ull;
+// AI.readiness, ready_reason and ready_fix (the health check) read through: an older window skips them.
+constexpr std::uint64_t kSchemaBuild = 0xbdc599f666e99e06ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

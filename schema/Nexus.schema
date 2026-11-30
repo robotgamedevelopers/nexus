@@ -165,13 +165,28 @@ table AccountChoice
     email *string
 }
 
+// Whether an AI can run, from the server's health check (sync::Readiness, server/ai_health.h). Absent (a server from
+// before the check) reads Unknown, which claims least; an unknown value (a later server's) reads None, which the
+// window shows as Unknown.
+enum Readiness
+{
+    Unknown,
+    Checking,
+    Ready,
+    NotReady
+}
+
 // An AI the server holds (its ais.json, docs/accounts.md): what a window needs to show the AI's tab and to
-// start a session with it, which it does with an ensure naming the AI.
+// start a session with it, which it does with an ensure naming the AI. From the health check: its readiness, and with
+// NotReady the plain reason it cannot run and the one action that fixes it (absent: none).
 table AI | was = "Friend"
 {
     name *string
     accounts []AccountChoice
     can_auto_account bool
+    readiness Readiness
+    ready_reason *string
+    ready_fix *string
 }
 
 // A live in-app sign-in flow as one window sees it (sync/signin.h SignInOffer), from format 5: its id, its account, its

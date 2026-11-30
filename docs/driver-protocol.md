@@ -19,6 +19,7 @@ The server starts the driver with these arguments:
 | `--effort <level>` | the session's effort, given when it has one, as `--model` |
 | `--keep-out <dir>` | with `--limit cwd` only, once per directory of ais.json's `"limit_keeps_out"` (`docs/accounts.md`, "limit"): one more absolute directory the limited AI is kept out of, on top of the ones the driver always keeps out. It only adds. A driver refuses it without `--limit cwd`, and refuses a directory that is not absolute or is `/`; an older driver refuses the argument it does not know, so it never runs weaker |
 | `--no-sandbox` | the AI is ais.json's admin (`docs/accounts.md`, "admin"): the driver runs the harness and every tool it serves with no sandbox at all, under the login's own access. Never given with `--limit cwd`; a driver refuses it beside `--limit`, `--keep-out` or a grant, and an older driver refuses the argument it does not know, so nothing runs unsandboxed by accident |
+| `--check` | the server's health check of the AI, given last and only to check: the driver does what its start does that reaches no model, no network service and nothing shared, writes `ready` or one `error` saying which step failed, and exits ([below](#checking-that-a-driver-can-start---check)). Never with `--resume`, `--model` or `--effort`; an older server never passes it |
 
 When started through the [AI launcher](policy.md#ai-identity-at-startup), the driver also receives
 `--startup-context-fd N`. It reads the UTF-8 standing instructions from this inherited descriptor, closes it,
@@ -77,6 +78,60 @@ The driver's standard error is free text for logs; the server shows none of it a
 When its standard input ends, a driver stops the harness (and any turn it is running) and exits promptly, without
 owing a `done` for an open turn. How the server ends a driver is the server's own business: it closes the driver's
 standard input first, and ends a driver that does not exit.
+
+## Checking that a driver can start (`--check`)
+
+The server checks each configured AI without a session: it starts the AI's line from the drivers file exactly as a
+session start does (the `--account` value bound to the AI's account, `--cwd` the instance's directory, `--limit cwd`
+and each `--keep-out` when the AI is limited; never `--resume`, `--model` or `--effort`), appends `--check`, and gives
+the driver `/dev/null` as its standard input. A driver that supports it lists `"check"` in its hello's `features`; the
+hello is still the first line. A driver started through the AI launcher has the launcher do the same: with `--check`
+among the arguments it resolves the AI's definition and home as a start does, publishes nothing, and starts the driver.
+
+With `--check` the driver does everything its start does that reaches no model, no network service and nothing
+shared, and stops at the first step that fails (a driver takes them in the order its start does):
+
+| step (`check`) | what is checked |
+|---|---|
+| `arguments` | the arguments parse and are valid, as at a start |
+| `definition` | the AI's definition: the launcher resolves it, and the driver reads and validates the startup context descriptor (`--startup-context-fd` or `--primary-context-fd`) exactly as at a start |
+| `home` | the launcher can list the AI's home checkout |
+| `cwd` | `--cwd` exists and can be listed |
+| `limit` | with `--limit cwd`, the limit can be enforced on this machine (else the refusal a start gives) |
+| `account` | the account's login is present, found the way a start finds it, with nothing refreshed and no service asked |
+| `harness` | the harness program exists, is executable and starts: the driver runs it with no model (`<program> --version`, standard input closed, output discarded, a 10 second deadline), and it fails when the program cannot be spawned, is ended by a signal, exits other than 0, or misses the deadline. The Claude driver runs a `--claude` program so, and checks that the Claude its SDK ships is installed and executable |
+
+| `commit` | the AI can commit in its own checkout, where the harness says how: when `--cwd` holds a `.git` directory, the Codex driver runs `codex sandbox` under the same permission profile as the AI's conversations to make and remove `.git/nexus-check.lock` (git takes `.git/index.lock` to commit); refused, the AI could not commit |
+
+| `session` | where the harness starts a session with no model turn (Muse: `initialize`, `account/read`, then `session/start` in the account's room, as a turn starts it), that session started and left; a refusal is named in the harness's own words. This step alone lets the harness write its own state in the account's directory, as a turn's start does; no prompt is sent |
+
+Then it writes `{"kind":"ready"}` and exits 0. In check mode a driver never binds a port or a listener, never starts
+the SDK's query or a model turn, writes no file but the harness's own state for the `session` step, and never reads
+its standard input.
+
+A failure is one `error` line, then exit 1: code `no-credential` for a missing login (with `"account"`, the account's
+name), else `other`. Its `cause` says plainly what failed and its `fix` the one action that fixes it. A check's error
+also carries fields saying what failed, which a reader that does not know them skips:
+
+| field | meaning |
+|---|---|
+| `check` | the step that failed, one of the steps above |
+| `path` | the path the step was about, where there is one: the directory, the harness program, the home |
+| `errno` | the operating system's error for `path`, by its symbolic name (`"EPERM"`, `"EACCES"`, `"ENOENT"`); `"ETIMEDOUT"` for a harness past its deadline |
+| `signal` | the number of the signal that ended the harness |
+| `status` | the harness's exit status, when not 0 |
+
+On macOS an `EPERM` from listing a directory (most often under `/Volumes`) is macOS privacy refusing the process; the
+cause says so (`macOS privacy refused listing the working directory /Volumes/work/ai (Operation not permitted)`), and
+the server adds where in System Settings to allow it.
+
+```
+< {"kind":"hello","protocol":1,"harness":"codex","features":["native-bus","limit","check"]}
+< {"kind":"ready"}
+
+< {"kind":"hello","protocol":1,"harness":"grok","features":["native-bus","limit","check"]}
+< {"kind":"error","code":"other","cause":"The Grok program /opt/grok was ended by signal 9 when asked for its version.","fix":"Install a working Grok at /opt/grok, or correct --binary in this AI's line in the server's drivers file.","check":"harness","path":"/opt/grok","signal":9}
+```
 
 ## Lines
 

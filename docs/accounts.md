@@ -9,6 +9,75 @@ with the commands below.
 
 Tell your AI, “I’d like to create an AI.” It should offer you two ways to begin. You can set up an AI directly, choosing its harness, account and working directory. Or you can use Nova Seed to explore a name, written memory and a working agreement together.
 
+### Adding an AI: what it gets, and how you know it works
+
+An AI you add works as added, on a normal Mac and on Linux, and if what you chose cannot run, nexus says so at once,
+why, and the one thing that fixes it, in the AI's tab and from `nexus-server config reload` (owner, 2026-11-29: "we
+should not lock down so that every AI added by default is completely broken").
+
+- **Its home is on this machine's own disk.** Give each AI a directory of its own, `~/NexusWorkspaces/<name>`: an AI
+  added in a window gets that instance on the server's machine, and nexus-server makes the directory (owner only) when
+  it first checks the AI. A home elsewhere is yours to choose, but on macOS a folder on another volume (anything under
+  `/Volumes`, a network share) or in Documents, Desktop or Downloads needs a privacy grant to `nexus-server`: without
+  it every driver it starts is refused ("Operation not permitted"), and the check says exactly that, with the System
+  Settings path (Privacy & Security > Full Disk Access, or Files & Folders > Removable Volumes or Network Volumes) and
+  the alternative of a home in `~/NexusWorkspaces`. A limited AI never works in the home directory itself.
+- **It is limited, and the limit is one nexus can keep there.** `"limit": true` is the default. Every driver keeps it
+  on macOS; on Linux the Claude and Muse drivers keep it, and Codex, Antigravity and Grok, which run only inside
+  macOS's sandbox, cannot run there at all, which the check says. nexus never turns a limit off for you. Only when the
+  limit itself is what stops an AI does the check offer `"limit": false`, and it says the cost: unlimited, the AI reads
+  and writes everywhere your user can.
+- **It can commit in its own home.** An AI's checkout's `.git` is writable to it (Codex keeps it read-only unless
+  its profile names it, which the driver now does), while `.git/hooks` and `.git/config`, which git runs or reads
+  for the person outside any sandbox, stay read-only to it. A limited Codex AI runs git without your `~/.gitconfig`,
+  which it may not read; give its checkout its own `user.name` and `user.email` (`git config` in the checkout).
+- **Its harness comes from its account.** Link an account in ais.json (`"accounts"`, `"default"`); the account's
+  provider is the AI's harness, and its driver is the drivers file's `driver <harness>` line. No `ai <name>` line is
+  needed (one there still names the harness and directory, as before). Until it is signed in, its tab shows the
+  sign-in card.
+
+### Is each AI ready?
+
+nexus-server checks every AI in ais.json at its start, at every reload or restore (what changed shows "checking" at
+once), when the drivers file or a sign-in changes, on `nexus-server check-ais`, and again every half minute for an AI
+that is not ready (a privacy grant given in System Settings is seen within that) and every fifteen minutes for one that
+is. A check never needs a prompt, starts no model and spends nothing. In order, it looks at:
+
+1. its instance is on this machine;
+2. the drivers file gives it a driver (its `ai` line's harness, or its account's provider, and that harness's
+   `driver` line);
+3. it has an account, when its driver takes one;
+4. the driver's program and the harness binary its line names (`--binary`) are there and can run;
+5. its directory is one it may work in, is there, and nexus-server's own process can list it (macOS privacy judges
+   the server, so this is checked from the server, never from your terminal);
+6. its account is signed in;
+7. its driver line, started as a session's start would be (its account, `--cwd`, `--limit cwd` when limited) with
+   `--check` and no input (docs/driver-protocol.md, "Checking that a driver can start"): the AI launcher reads the
+   AI's definition and home; the driver checks its arguments, the startup context, the login, the directory and that
+   it can keep the limit here, and starts the harness without a model (`--version`), and, for Codex in a git
+   checkout, that the AI can commit there (a lock file made and removed in `.git` from inside its own sandbox); for
+   Muse, that a session starts (no prompt is sent), its refusal named in Muse's own words; and
+   its hello must list what the AI's settings need (`limit` for a limited AI). A driver too old to take `--check` leaves the AI unknown, with why.
+
+Each AI is then ready, or not ready with one plain sentence saying why and one action that fixes it. A not-ready AI's
+tab shows its state cursor steady red, never a notice in its transcript (a failure is the log and the red cursor, as for
+any session); its reason and fix are in the server's log, which keeps each verdict, in `config reload`'s reply and from
+`nexus-server check-ais`. To see them all:
+
+```
+$ nexus-server check-ais
+checked by the running nexus-server
+AI      harness  state      why / fix
+rowan   claude   ready
+juno  grok     not ready  macOS privacy does not let nexus-server read juno's directory /Volumes/data/ai/juno on another volume (Operation not permitted), so juno cannot start.
+                            fix: In System Settings > Privacy & Security > Full Disk Access, turn on nexus-server (...), ...
+```
+
+It exits 0 when every AI is ready and 1 when one is not, so a script or CI can run it. `--here` checks from the
+command's own process instead of the server (with no server running it does so anyway, and says so; macOS privacy may
+judge it differently from the server), and `--static` only what can be checked without starting a driver.
+`nexus-server config reload` ends by saying each AI the change leaves not ready, with the fix.
+
 If you choose Nova Seed, configure the AI as usual and open its tab. For the first conversation, ask it to read the Nova Seed repository and its short guide, `docs/SEED-CORE.md`. You and the AI can decide later whether to create a private memory home. [Nova Seed getting-started guide](https://github.com/mas-bandwidth/nova/blob/main/docs/GETTING-STARTED.md)
 
 ## What they are
@@ -18,7 +87,7 @@ If you choose Nova Seed, configure the AI as usual and open its tab. For the fir
 - A **AI** is who you talk to in a tab. An AI links to any number of accounts, of any providers, in an order,
   and one of them may be its **default**. An account may serve any number of AIs.
 - An **instance** of an AI is that AI on one machine, working from one directory: `rowan` on `studio` in
-  `/Volumes/nova/ai/rowan`, `rowan` on `studio` in a rocketnet checkout, `rowan` on the `macbook`. An AI has any
+  `~/NexusWorkspaces/rowan`, `rowan` on `studio` in a rocketnet checkout, `rowan` on the `macbook`. An AI has any
   number of instances; the first is its default. The AI (its name, its accounts and its default account) is
   shared by all its instances. A machine is the one the instance runs on now: moving it is an ordinary edit.
 - A **session** belongs to one instance of its AI, or to none when the AI has none. A new session takes the
@@ -278,7 +347,7 @@ The server checks slot membership and verified login status. The menu gesture is
         {
           "name": "studio",
           "machine": "studio",
-          "dir": "/Volumes/nova/ai/rowan"
+          "dir": "/Users/me/NexusWorkspaces/claude"
         },
         {
           "name": "rocketnet",
@@ -299,7 +368,13 @@ The server checks slot membership and verified login status. The menu gesture is
         "home"
       ],
       "default": null,
-      "instances": []
+      "instances": [
+        {
+          "name": "studio",
+          "machine": "studio",
+          "dir": "/Users/me/NexusWorkspaces/reviewer"
+        }
+      ]
     }
   ]
 }

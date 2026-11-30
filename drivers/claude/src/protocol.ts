@@ -94,6 +94,23 @@ export interface Usage {
     cache_write_tokens?: number;
 }
 
+/** The step of a driver's --check that failed (docs/driver-protocol.md, "Checking that a driver can start"). */
+export type CheckStep = 'arguments' | 'definition' | 'home' | 'cwd' | 'account' | 'limit' | 'harness';
+
+/**
+ * What a check's error says beyond the cause and fix: the step, and where they apply the path, the errno's symbolic
+ * name (ETIMEDOUT for a harness past its deadline), the signal that ended the harness or its exit status, and the
+ * account with no login. Fields the protocol does not define, which a reader skips.
+ */
+export interface CheckFields {
+    check?: CheckStep;
+    path?: string;
+    errno?: string;
+    signal?: number;
+    status?: number;
+    account?: string;
+}
+
 export type DriverMessage =
     | { kind: 'hello'; protocol: number; harness: string; features?: string[] }
     | { kind: 'credential'; billing: Billing; plan?: string }
@@ -109,7 +126,8 @@ export type DriverMessage =
     | { kind: 'queue'; turn: number; steer: number[]; follow_up: number[] }
     | { kind: 'settled'; turn: number; aborted: boolean }
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
-    | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode; resets_at?: number }
+    | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode; resets_at?: number } & CheckFields
+    | { kind: 'ready' }
     | { kind: 'bus-query'; turn: number; nonce: string; action: string }
     | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string };

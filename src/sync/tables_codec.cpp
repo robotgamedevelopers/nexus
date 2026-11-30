@@ -65,6 +65,27 @@ Activity activityIn(wire::Activity a) {
     }
 }
 
+wire::Readiness readinessOut(Readiness r) {
+    switch (r) {
+        case Readiness::Unknown: return wire::Readiness::Unknown;
+        case Readiness::Checking: return wire::Readiness::Checking;
+        case Readiness::Ready: return wire::Readiness::Ready;
+        case Readiness::NotReady: return wire::Readiness::NotReady;
+    }
+    return wire::Readiness::Unknown;
+}
+
+// Absent (a server from before the health check) and a value this build does not know (None) read Unknown, which
+// claims least: never ready, never a reason the window did not get.
+Readiness readinessIn(wire::Readiness r) {
+    switch (r) {
+        case wire::Readiness::Checking: return Readiness::Checking;
+        case wire::Readiness::Ready: return Readiness::Ready;
+        case wire::Readiness::NotReady: return Readiness::NotReady;
+        default: return Readiness::Unknown;
+    }
+}
+
 } // namespace
 
 bool tableText(std::string_view text) {
@@ -190,6 +211,9 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
             wire::AI* w = added(wire::SessionsDiffAisAdd(b.main, d->ais));
             putText(b.main, w->name, f.name, scratch);
             w->can_auto_account = f.canAutoAccount;
+            w->readiness = readinessOut(f.readiness);
+            if (!f.readyReason.empty()) putText(b.main, w->ready_reason, f.readyReason, scratch);
+            if (!f.readyFix.empty()) putText(b.main, w->ready_fix, f.readyFix, scratch);
             for (const AccountChoice& account : f.accounts) {
                 auto* choice = added(wire::AIAccountsAdd(b.main, w->accounts));
                 putText(b.main, choice->name, account.name, scratch);
@@ -339,6 +363,11 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
         for (const wire::AI& f : d->ais) {
             ServerAI aiState{textOf(f.name)};
             aiState.canAutoAccount = f.can_auto_account;
+            aiState.readiness = readinessIn(f.readiness);
+            if (aiState.readiness == Readiness::NotReady) {
+                aiState.readyReason = textOf(f.ready_reason);
+                aiState.readyFix = textOf(f.ready_fix);
+            }
             aiState.accounts.reserve(static_cast<std::size_t>(f.accounts.size()));
             for (const wire::AccountChoice& choice : f.accounts) {
                 aiState.accounts.push_back(

@@ -321,6 +321,14 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images)
 
+    # The AI health check (src/server/ai_health.h): whether each AI can run, before any prompt, and the book of its
+    # verdicts (src/server/ai_readiness.h, models/AIReadiness.tla). Its files and processes go through seams, so its
+    # unit tests use neither.
+    add_library(nexus_ai_health STATIC src/server/ai_readiness.cpp src/server/ai_health.cpp)
+    target_include_directories(nexus_ai_health PUBLIC src)
+    target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable)
+
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
@@ -510,7 +518,7 @@ if(NEXUS_LINK)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
-        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install)
+        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -595,7 +603,7 @@ if(NEXUS_LINK)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
-        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install)
+        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_leaky)

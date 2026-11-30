@@ -274,6 +274,14 @@ public:
 // Empty when all account choices fit a window snapshot. Also checked when reading committed or edited config.
 std::string accountRosterProblem(const accounts::Registry& registry);
 
+// The most bytes of an AI's readiness reason, and of its fix, carried to the windows (Hub::setHealth cuts a longer one
+// at a character's start): 256 AIs at both caps add 512 KiB, inside the quarter of a snapshot the roster may use.
+inline constexpr std::size_t kHealthTextBytes = 1024;
+
+// An AI as a window's AddAI adds it (Hub::placeNewAIs): limited, no accounts yet, and one instance on `machine` in
+// `home`/NexusWorkspaces/<name>; no instance when either is not given or not valid.
+accounts::AI addedAI(const std::string& name, const std::string& machine, const std::string& home);
+
 class Hub {
 public:
     // The state starts as every session the store already holds. Actions go to `responder` when one is given.
@@ -380,6 +388,14 @@ public:
     //    puts its AI back settles it, then tells the responder, and what waits goes on.
     // Returns the lines that say what settling did (empty: nothing).
     std::vector<std::string> useAccounts(accounts::Registry registry, AccountsKeeper* keeper);
+    // Where an AI added in a window works (AddAI): one instance on `machine` (this server's), in
+    // `home`/NexusWorkspaces/<name>, on the internal disk, which the server makes (server/ai_health.h defaultHome), so
+    // that an AI added with every default works as added (docs/accounts.md, "Adding an AI"). Unset (a test, or a
+    // server with no machine name), an AI is added with no instance, as before.
+    void placeNewAIs(std::string machine, std::string home) {
+        newAIMachine_ = std::move(machine);
+        newAIHome_ = std::move(home);
+    }
     // The keeper alone, when the registry the server last applied could not be read: the hub holds no accounts until
     // applyAccounts() gives it some. While it holds none no AI is known to be in ais.json, so the responder
     // lists none (server/drivers.h: nothing is sent and no driver starts; prompts are kept); the first registry
@@ -429,6 +445,17 @@ public:
     void reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model = {});
     void reportSignedIn(const std::string& account, bool signedIn);
     const std::set<std::string>& signedIn() const { return signedIn_; }
+    // The server's health check found `ai` in `readiness` (server/ai_health.h): carried in the AIs the windows receive
+    // (ServerAI::readiness, readyReason, readyFix), so an AI that cannot run shows its sessions' state cursor red
+    // (down where they would be idle; refresh) before any prompt, never as a transcript item. In memory only: a server that starts again checks afresh. True when it changed what windows get.
+    struct Health {
+        Readiness readiness = Readiness::Unknown;
+        std::string reason;
+        std::string fix;
+        bool operator==(const Health&) const = default;
+    };
+    bool setHealth(const std::string& ai, Health health);
+    const std::map<std::string, Health>& health() const { return health_; }
     // Whether a paste would fix an account's lost login, and the words for it (server/login_life.h loginAsk).
     struct LoginAsk {
         bool ask = false;       // true: ask in the window, with `text` as the reason; false: tell the sessions `text`
@@ -631,6 +658,8 @@ private:
     std::map<std::string, std::map<std::pair<unsigned, std::string>, QuotaSample>> quota_;
     std::set<std::string> creditsAvailable_;
     std::set<std::string> signedIn_;
+    std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)
+    std::string newAIMachine_, newAIHome_;   // placeNewAIs
     std::function<bool(const accounts::Account&)> probe_;
     std::function<std::string(const accounts::Account&)> identity_;
     std::function<std::string(const accounts::Account&)> signOut_;

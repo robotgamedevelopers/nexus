@@ -15,6 +15,16 @@ from .account_runtime import DIRECTORY, process_env
 
 
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
+# A conversation starts only inside the macOS sandbox, limited or not (_command).
+NEEDS_SANDBOX = True
+# The Grok release whose native model-facing schema has been checked, as its --version prints it.
+AUDITED_VERSION = b"grok 1.0.88 (2fe3608f7398)"
+
+
+def audited(version_output):
+    return version_output.strip() in (AUDITED_VERSION, AUDITED_VERSION + b" [stable]")
+
+
 _ISSUER = "https://auth.x.ai"
 _CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 _MAX_AUTH_BYTES = 1024 * 1024
@@ -117,6 +127,13 @@ def _write(fd, target, content):
             os.unlink(name, dir_fd=fd)
         except FileNotFoundError:
             pass
+def project_profile(profile):
+    """The sandbox profile with the Nexus project tools: Grok starts /usr/bin/nc for its nexus_project MCP server, which
+    takes a fork (without it, the server never connects and Grok has only its hosted search) and an exec of nc alone,
+    which reaches only the driver's socket."""
+    return (profile + "\n(allow process-fork)\n"
+            '(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
+            '(allow network-outbound (literal (param "SOCKET")))\n')
 
 
 def _command(binary, home, project_socket=None):
@@ -131,9 +148,7 @@ def _command(binary, home, project_socket=None):
     profile = _SANDBOX
     if project_socket:
         paths["SOCKET"] = project_socket
-        # Grok forks before it execs /usr/bin/nc for the driver's MCP server.
-        profile += '\n(allow process-fork)\n(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
-        profile += '(allow network-outbound (literal (param "SOCKET")))\n'
+        profile = project_profile(profile)
     cmd = [str(sandbox)]
     for key, path in paths.items():
         cmd.extend(["-D", f"{key}={path}"])
@@ -216,7 +231,6 @@ def chat_command(binary, home: Path, cwd: str, *, project_socket=None) -> list[s
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         timeout=5, check=False,
     )
-    audited = b"grok 1.0.88 (2fe3608f7398)"
-    if version.returncode or version.stdout.strip() not in (audited, audited + b" [stable]"):
+    if version.returncode or not audited(version.stdout):
         raise ValueError("This Grok build has not been verified for isolated conversations.")
     return [*cmd, "agent", "--no-leader", "--agent-profile", str(home / ("nexus-bus-agent.md" if project_socket else "nexus-agent.md")), "stdio"]

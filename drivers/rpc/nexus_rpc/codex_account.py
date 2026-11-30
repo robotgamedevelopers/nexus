@@ -19,6 +19,8 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean")
+# A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
+NEEDS_SANDBOX = True
 _AUTH = (
     "-c",
     'forced_login_method="chatgpt"',
@@ -72,18 +74,11 @@ def admin_settings():
     return ['sandbox_mode="danger-full-access"', 'approval_policy="never"']
 
 
-def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
-                 tmp_dir=None, git_grant=None, admin=False):
-    """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
-    its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
-    if admin:
-        settings = admin_settings()
-        if project_socket:
-            settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
-                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)])])
-        return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
-    if not SUPPORTS_LIMIT:
-        raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
+def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None):
+    """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
+    filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
+    tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
+    (git_grant.GitGrant) whose sockets the AI's git reaches."""
     workspace = Path(cwd).resolve(strict=True)
     operator = Path.home()
     protected = [
@@ -193,13 +188,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         shell_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     if git_grant:
         shell_env.update(git_grant.env)
-    # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
-    # each ancestor too, so a checkout cannot introduce an MCP server or hook.
-    projects = ", ".join(
-        f'{json.dumps(str(path), ensure_ascii=False)}={{trust_level="untrusted"}}'
-        for path in (workspace, *workspace.parents)
-    )
-    settings = [
+    return workspace, [
         f'default_permissions="{PROFILE}"',
         f"permissions.{PROFILE}.filesystem={{{filesystem}}}",
         # The network the AI's work needs (git, GitHub, package registries) through Codex's own proxy: with the proxy
@@ -211,6 +200,32 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         f'permissions.{PROFILE}.network.domains={{"*"="allow"}}',
         f"permissions.{PROFILE}.network.enable_socks5=true",
         f"permissions.{PROFILE}.network.unix_sockets={{{unix_sockets}}}",
+    ], shell_env
+
+
+def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
+                 tmp_dir=None, git_grant=None, admin=False):
+    """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
+    its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
+    if admin:
+        settings = admin_settings()
+        if project_socket:
+            settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
+                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)])])
+        return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
+    if not SUPPORTS_LIMIT:
+        raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
+    workspace, profile, shell_env = permission_settings(home, cwd, keep_out=keep_out, limited=limited,
+                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant)
+    operator = Path.home()
+    # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
+    # each ancestor too, so a checkout cannot introduce an MCP server or hook.
+    projects = ", ".join(
+        f'{json.dumps(str(path), ensure_ascii=False)}={{trust_level="untrusted"}}'
+        for path in (workspace, *workspace.parents)
+    )
+    settings = [
+        *profile,
         'approval_policy="never"',
         "allow_login_shell=false",
         f"projects={{{projects}}}",
@@ -245,6 +260,21 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         *_AUTH,
         *(item for setting in settings for item in ("-c", setting)),
     ]
+
+
+# What a check runs in the AI's own sandbox to see that it can commit in its checkout: git takes .git/index.lock to
+# commit, so a lock file of the check's own is made and removed there.
+COMMIT_PROBE = "touch .git/nexus-check.lock && rm .git/nexus-check.lock"
+
+
+def commit_probe_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()):
+    """`codex sandbox` under the same permission profile as the AI's conversations, making and removing a lock file in
+    the checkout's .git; None when the working directory is no git checkout."""
+    if not (Path(cwd) / ".git").is_dir():
+        return None
+    _, profile, _ = permission_settings(home, cwd, keep_out=keep_out, limited=limited, write_dirs=write_dirs)
+    return [binary, "sandbox", *(item for setting in profile for item in ("-c", setting)), "--", "/bin/sh", "-c",
+            COMMIT_PROBE]
 
 
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

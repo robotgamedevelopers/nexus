@@ -104,8 +104,13 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
     target_compile_options(reply_images_walk PRIVATE ${warnings})
 
+    # The readiness book of the AI health check (src/server/ai_readiness.h), for AIReadinessTrace.tla.
+    add_executable(readiness_walk readiness_walk.cpp)
+    target_link_libraries(readiness_walk PRIVATE nexus_ai_health)
+    target_compile_options(readiness_walk PRIVATE ${warnings})
+
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk strip_walk watch_walk account_menu_walk)
-    add_dependencies(model_checks reply_images_walk find_walk)
+    add_dependencies(model_checks reply_images_walk find_walk readiness_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
     add_executable(attachments_walk attachments_walk.cpp)
@@ -193,7 +198,7 @@ function(tlc_test name module cfg expect)
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
-        IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK)
+        IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
@@ -272,6 +277,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DATTENTIONWALK=$<TARGET_FILE:attention_trace> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_IMAGEWALK)
         list(APPEND defs -DIMAGEWALK=$<TARGET_FILE:reply_images_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_READYWALK)
+        list(APPEND defs -DREADYWALK=$<TARGET_FILE:readiness_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_SIMPLEWALK)
         list(APPEND defs -DSIMPLEWALK=$<TARGET_FILE:${T_SIMPLEWALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PLUGINTRACE)
@@ -922,6 +929,25 @@ foreach(fault recheck cap retry)
     tlc_test(tlc_reply_images_trace_faulty_${fault} ReplyImagesTrace ReplyImagesTrace.cfg invariant PROPERTY Matches
              IMAGEWALK SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+# The AI health check's readiness book (src/server/ai_readiness.h, models/AIReadiness.tla): the spec on one AI with every
+# kind of problem and on two AIs sharing the book's generations, its reversed witnesses (a stale verdict taken, a
+# change that leaves ready showing: both the ready shown while the home is unreadable; no rechecks, so a privacy grant
+# is never seen; an AI added with every default that is not ready), the code's walks on three seeds checked against it,
+# and the walk of the broken book that takes stale verdicts rejected.
+tlc_test(tlc_ai_readiness_spec MCAIReadiness MCAIReadiness.cfg pass NODEADLOCK)
+tlc_test(tlc_ai_readiness_two MCAIReadiness MCAIReadinessTwo.cfg pass NODEADLOCK WORKERS 4)
+tlc_test(tlc_ai_readiness_witness_stale MCAIReadiness witnesses/WReadyStale.cfg invariant PROPERTY ReadyTruthful
+         NODEADLOCK)
+tlc_test(tlc_ai_readiness_witness_silent MCAIReadiness witnesses/WReadySilent.cfg invariant PROPERTY ReadyTruthful
+         NODEADLOCK)
+tlc_test(tlc_ai_readiness_witness_no_recheck MCAIReadiness witnesses/WReadyNoRecheck.cfg liveness NODEADLOCK)
+tlc_test(tlc_ai_readiness_witness_broken_default MCAIReadiness witnesses/WReadyBrokenDefault.cfg invariant
+         PROPERTY DefaultsWork NODEADLOCK)
+foreach(seed 1 2 3)
+    tlc_test(tlc_ai_readiness_trace_${seed} AIReadinessTrace AIReadinessTrace.cfg pass READYWALK SEED ${seed} STEPS 1500)
+endforeach()
+tlc_test(tlc_ai_readiness_trace_faulty_stale AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
+         READYWALK SEED 1 STEPS 1500 FAULTY stale)
 
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and

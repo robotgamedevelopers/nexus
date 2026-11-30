@@ -213,7 +213,11 @@ struct Done {
 // harness's own failure, or anything else (also what a code this version does not know reads as).
 enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, Other };
 
-// Something went wrong: what, and what a person does about it. `turn` when it belongs to one.
+// Something went wrong: what, and what a person does about it. `turn` when it belongs to one. A driver started with
+// `--check` (docs/driver-protocol.md, "Checking that a driver can start") also says what failed: `check` (arguments,
+// definition, home, cwd, account, limit or harness), and where a path is involved the `path` and its `errno` by its
+// symbolic name ("EPERM", "EACCES", "ENOENT", "ETIMEDOUT" for a harness past its deadline); for a harness that ended
+// badly, the `signal` that ended it or its exit `status`. Absent: empty, and none.
 struct Error {
     std::string cause;
     std::string fix;
@@ -222,8 +226,19 @@ struct Error {
     // A usage limit's reset: when the harness said the account's credits come back, Unix seconds. Absent: it did not
     // say (docs/driver-protocol.md `resets_at`; the window's "Out of credits" bubble, server/credits.h).
     std::optional<std::uint64_t> resetsAt = std::nullopt;
+    std::string check{};
+    std::string path{};
+    std::string errnoName{};
+    std::optional<std::uint64_t> signal{};
+    std::optional<std::uint64_t> status{};
     bool operator==(const Error&) const = default;
 };
+
+// The line a driver started with `--check` writes once every check passed, after its hello: `{"kind":"ready"}`. It
+// reads as Unknown{kReadyKind} (no other line has that kind), and only the health check looks for it.
+inline constexpr const char* kReadyKind = "ready";
+// The hello feature of a driver that takes `--check`.
+inline constexpr const char* kFeatureCheck = "check";
 
 // An ask for a secret for an account (docs/secrets.md), from the AI's tool call: `ask` is the driver's own number for
 // it, unique within its process; `what` a file the account's provider documents; `why` one line the dialog shows.

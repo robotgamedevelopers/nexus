@@ -134,6 +134,12 @@ later field goes after them.
   is sent, adds a tab for each new one and removes none, as a window did before the list. Formats 1 to 3 carry none,
   byte for byte as before (`sync_unit` `ais_cross_the_wire`, `ais_not_in_older_formats`,
   `ais_sent_only_when_changed`).
+- Absent readiness of an AI (a server from before the health check): **unknown**. Each `AI` record may carry
+  `readiness` (enum `Readiness`: `Unknown`, `Checking`, `Ready`, `NotReady`; absent and a value this build does not
+  know read `Unknown`, which claims least), and with `NotReady` the plain `ready_reason` and `ready_fix`
+  (`*string`, each at most 1 KiB, cut at a character's start; absent: empty, and ignored with any other readiness).
+  The server's health check sets them (`src/server/ai_health.h`, docs/accounts.md "Is each AI ready?"); a window
+  shows a not-ready AI's tab with its state cursor red (the hub shows its idle sessions down), and an older window skips the fields (`ais_unit_health` `wire`).
 - Absent dashboards (a server from before them, or a link of format 3 or older): **none**.
   `SessionsDiff.dashboards` (`[]Dashboard`, each a `name` and a `url`, both `*string`) is the list of dashboards
   the server offers, from its config's `dashboard <url> <name>` lines in their order (`~/.nexus/server/config`,

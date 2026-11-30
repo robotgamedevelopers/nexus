@@ -371,8 +371,8 @@ bool Drivers::listed(sync::SessionId id) const {
 ResolvedDriver Drivers::resolve(sync::SessionId id) const {
     const std::string aiName = aiOf(id);
     DriverTable table;
-    ResolvedDriver r = resolveAI(aiName, &table);
     const sync::StoredSession* stored = store_.find(id);
+    ResolvedDriver r = resolveAI(aiName, &table, stored != nullptr ? stored->info.account : std::string());
     const bool primary = hub_ && hub_->isPrimary(id);
     if (primary && stored) {
         if (!table.errors.empty() || !table.primary || !table.primary->matches(stored->info) ||
@@ -421,8 +421,7 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
     // The account's provider, where the server holds accounts (before them, an account is any name, of no provider).
     const accounts::Account* held = hub_ != nullptr && hub_->accounts() != nullptr ?
         hub_->accounts()->account(info.account) : nullptr;
-    auto line = table.ais.find(aiName);
-    const std::string harness = primary ? info.harness : line == table.ais.end() ? std::string() : line->second.harness;
+    const std::string harness = primary ? info.harness : harnessOf(table, aiName, accountHarness(aiName, info.account));
     if (held != nullptr && held->provider != harness) {
         return refuse("Session " + std::to_string(id) + " runs on the account " + info.account + ", whose provider is " +
             held->provider + ", but " + aiName + "'s driver in " + options_.table + " is " + harness + "'s, and "
@@ -572,7 +571,20 @@ std::optional<sync::AccountRoutes> Drivers::accountRoutes() const {
     return routes;
 }
 
-ResolvedDriver Drivers::resolveAI(const std::string& aiName, DriverTable* table) const {
+std::string Drivers::accountHarness(const std::string& aiName, const std::string& account) const {
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    if (registry == nullptr) return {};
+    std::string name = account;
+    if (name.empty()) {
+        const accounts::AI* ai = registry->aiNamed(aiName);
+        if (ai == nullptr) return {};
+        name = !ai->preferred.empty() ? ai->preferred : ai->accounts.empty() ? std::string() : ai->accounts.front();
+    }
+    const accounts::Account* held = registry->account(name);
+    return held == nullptr ? std::string() : held->provider;
+}
+
+ResolvedDriver Drivers::resolveAI(const std::string& aiName, DriverTable* table, const std::string& account) const {
     std::string problem;
     DriverTable parsed = readDriverTable(problem);
     if (!problem.empty()) {
@@ -580,7 +592,7 @@ ResolvedDriver Drivers::resolveAI(const std::string& aiName, DriverTable* table)
         r.problem = std::move(problem);
         return r;
     }
-    ResolvedDriver r = resolveDriver(parsed, aiName, options_.table);
+    ResolvedDriver r = resolveDriver(parsed, aiName, options_.table, accountHarness(aiName, account));
     if (table != nullptr) {
         *table = std::move(parsed);
     }

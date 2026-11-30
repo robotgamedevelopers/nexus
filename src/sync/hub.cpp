@@ -1340,11 +1340,21 @@ AccountIndex indexAccounts(const accounts::Registry& registry) {
 
 std::vector<ServerAI> windowRoster(const accounts::Registry& registry, const AccountIndex& index,
                                       const std::set<std::string>* signedIn = nullptr, bool canSignIn = false,
-                                      const std::optional<AccountRoutes>& routes = {}) {
+                                      const std::optional<AccountRoutes>& routes = {},
+                                      const std::map<std::string, Hub::Health>* health = nullptr) {
     std::vector<ServerAI> ais;
     ais.reserve(registry.ais.size());
     for (const auto& f : registry.ais) {
         ServerAI& row = ais.emplace_back(ServerAI{f.name});
+        if (health != nullptr) {
+            if (const auto h = health->find(f.name); h != health->end()) {
+                row.readiness = h->second.readiness;
+                if (h->second.readiness == Readiness::NotReady) {
+                    row.readyReason = h->second.reason;
+                    row.readyFix = h->second.fix;
+                }
+            }
+        }
         row.accounts.reserve(f.accounts.size());
         std::size_t subscriptions = 0;
         for (const auto& name : f.accounts) {
@@ -2515,7 +2525,7 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
                 refused = "ais.json holds " + std::to_string(next.ais.size()) + " AIs, the most it may "
                     "(" + std::to_string(accounts::kMaxAIs) + "); take one out to add " + f;
             } else {
-                next.ais.push_back(accounts::AI{f, {}, {}});
+                next.ais.push_back(addedAI(f, newAIMachine_, newAIHome_));
             }
             break;
         case ActionKind::LinkAccount:
@@ -2743,6 +2753,13 @@ void Hub::refresh(SessionId id) {
         offerLimitChoice(id, stored->driver, view.info);
     auto activity = activity_.find(id);
     view.activity = activity == activity_.end() ? Activity::Idle : activity->second.first;
+    // An AI the health check found cannot run shows down (steady red) rather than idle: grey means stopped and waiting
+    // for input, and a prompt to it would not run (AGENTS.md: a failure is the log and the red cursor, never a transcript
+    // item; models/GreyCursor.tla GreyMeansStopped). Work that runs still shows as it is.
+    if (view.activity == Activity::Idle) {
+        const auto h = health_.find(stored->info.aiName);
+        if (h != health_.end() && h->second.readiness == Readiness::NotReady) view.activity = Activity::Down;
+    }
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
     auto credits = credits_.find(id);
     view.credits = credits == credits_.end() ? Credits{} : credits->second;
@@ -2770,10 +2787,54 @@ void Hub::publishSessions(std::vector<SessionRef> sessions) {
 
 // The AIs of the registry the hub holds, in its order, into the state the windows receive: who the AIs are is
 // the server's, and a window shows a tab for each (sync/client.h applyAIs).
+accounts::AI addedAI(const std::string& name, const std::string& machine, const std::string& home) {
+    accounts::AI added{name, {}, {}};
+    const std::string dir = home + "/NexusWorkspaces/" + name;
+    if (accounts::isMachine(machine) && accounts::isName(machine) && !home.empty() && accounts::isDir(dir))
+        added.instances.push_back(accounts::Instance{machine, machine, dir});
+    return added;
+}
+
+bool Hub::setHealth(const std::string& ai, Health health) {
+    // A reason or fix is one plain line of bounded size: the roster's wire budget (accountRosterProblem) is measured
+    // without them, and 256 AIs at the cap stay far inside its quarter of a snapshot.
+    for (std::string* text : {&health.reason, &health.fix}) {
+        if (text->size() > kHealthTextBytes) {
+            std::size_t cut = kHealthTextBytes;
+            while (cut > 0 && (static_cast<unsigned char>((*text)[cut]) & 0xC0) == 0x80) --cut;
+            text->resize(cut);
+        }
+    }
+    if (health.readiness != Readiness::NotReady) {
+        health.reason.clear();
+        health.fix.clear();
+    }
+    auto [it, made] = health_.try_emplace(ai, health);
+    if (!made) {
+        if (it->second == health) return false;
+        it->second = std::move(health);
+    }
+    // The cursor of each of its sessions follows (refresh: not ready shows down).
+    bool shown = false;
+    for (SessionId id : store_.ids()) {
+        const StoredSession* stored = store_.find(id);
+        if (stored != nullptr && stored->info.aiName == ai && state_.find(id)) {
+            refresh(id);
+            shown = true;
+        }
+    }
+    if (accounts_) {
+        const auto before = state_.ais();
+        stateAIs();
+        return shown || state_.ais() != before;
+    }
+    return shown;
+}
+
 void Hub::stateAIs() {
     auto ais = windowRoster(*accounts_, indexAccounts(*accounts_), &signedIn_,
                                 signInHooks_.has_value() && secretKeeper_ != nullptr,
-                                responder_ ? responder_->accountRoutes() : std::nullopt);
+                                responder_ ? responder_->accountRoutes() : std::nullopt, &health_);
     if (!state_.aisKnown() || state_.ais() != ais) {
         state_.setAIs(std::move(ais));
     }

@@ -1,0 +1,192 @@
+// The readiness book (src/server/ai_readiness.h) driven through a seeded walk of AIs added and taken out, changes the
+// server sees and changes it cannot (a privacy grant), checks started and ended, and rechecks; each step recorded for
+// AIReadinessTrace.tla, which checks it against AIReadiness.tla. The checks are the walk's own: each finds what stopped
+// its AI when it started (the model's Found and Named), and ends at a later step of the walk's choosing, so a change
+// lands while checks run. No processes, no files; time is the walk's.
+//
+//   readiness_walk <seed> <steps> <out.tla> [--faulty-stale]
+//
+// --faulty-stale walks the broken book that takes a verdict whatever generation its check started at
+// (ReadinessBook::Fault::TakesStale): its trace must fail Matches.
+
+#include "server/ai_readiness.h"
+
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::server;
+using nexus::sync::Readiness;
+
+const std::vector<std::string> kAIs = {"ada", "bo", "cy"};
+const std::vector<std::string> kOrder = {"home", "limit", "old"};    // the model's Order
+
+using Facts = std::set<std::string>;
+
+std::string setText(const std::set<std::string>& s) {
+    std::string out = "{";
+    for (const std::string& x : s) out += (out.size() > 1 ? ", \"" : "\"") + x + "\"";
+    return out + "}";
+}
+
+// What a check that saw `f` finds (AIReadiness Found and Named).
+Verdict found(const Facts& f) {
+    if (f.empty()) return Verdict{Readiness::Ready, {}, {}, {}};
+    std::string named;
+    for (const std::string& p : kOrder) {
+        if (f.contains(p)) {
+            named = p;
+            break;
+        }
+    }
+    if (f == Facts{"old"}) return Verdict{Readiness::Unknown, "too old", "update", "old"};
+    return Verdict{Readiness::NotReady, "stopped by " + named, "fix " + named, named};
+}
+
+const char* shownWord(Readiness r) {
+    switch (r) {
+        case Readiness::Unknown: return "unknown";
+        case Readiness::Checking: return "checking";
+        case Readiness::Ready: return "ready";
+        case Readiness::NotReady: return "notready";
+    }
+    return "unknown";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: readiness_walk <seed> <steps> <out.tla> [--faulty-stale]\n");
+        return 2;
+    }
+    std::mt19937 rng(static_cast<unsigned>(std::stoul(argv[1])));
+    const int steps = std::stoi(argv[2]);
+    std::ofstream out(argv[3]);
+    ReadinessBook book;
+    for (int i = 4; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--faulty-stale")) book.fault = ReadinessBook::Fault::TakesStale;
+        else return 2;
+    }
+    std::set<std::string> held;
+    std::map<std::string, Facts> facts;          // the environment: what stops each AI now
+    std::map<std::string, Ticket> tickets;       // the check running, by AI
+    std::map<std::string, Facts> snaps;          // what it saw at its start
+    Millis now = 1000;
+    int drifts = 0;
+
+    out << "---- MODULE AIReadinessTraceData ----\nTraceAIs == " << setText({kAIs.begin(), kAIs.end()})
+        << "\nTraceOrder == <<\"home\", \"limit\", \"old\">>\nTraceMaxSerial == " << (steps + 8)
+        << "\nTraceMaxDrift == " << (steps + 8) << "\nTrace == <<\n";
+    bool first = true;
+    auto record = [&](const std::string& op, const std::string& ai, const Facts& f, const std::set<std::string>& ais) {
+        out << (first ? "" : ",\n") << "[op |-> \"" << op << "\", ai |-> \"" << ai << "\", facts |-> " << setText(f)
+            << ", ais |-> " << setText(ais);
+        first = false;
+        auto field = [&](const char* name, auto value) {
+            out << ", " << name << " |-> [";
+            for (std::size_t i = 0; i < kAIs.size(); ++i) {
+                const ReadinessBook::Entry* e = book.find(kAIs[i]);
+                out << (i ? ", " : "") << kAIs[i] << " |-> " << value(e);
+            }
+            out << "]";
+        };
+        field("present", [](const ReadinessBook::Entry* e) { return std::string(e ? "TRUE" : "FALSE"); });
+        field("shown", [](const ReadinessBook::Entry* e) {
+            return std::string("\"") + (e ? shownWord(e->shown) : "unknown") + "\"";
+        });
+        field("judged", [](const ReadinessBook::Entry* e) { return std::string(e && e->judged ? "TRUE" : "FALSE"); });
+        field("running", [](const ReadinessBook::Entry* e) { return std::string(e && e->running ? "TRUE" : "FALSE"); });
+        field("wanted", [](const ReadinessBook::Entry* e) { return std::string(e && e->wanted ? "TRUE" : "FALSE"); });
+        field("reason", [](const ReadinessBook::Entry* e) {
+            return "\"" + (e == nullptr || e->verdict.check.empty() ? std::string("none") : e->verdict.check) + "\"";
+        });
+        field("gen", [](const ReadinessBook::Entry* e) { return std::to_string(e ? e->generation : 0); });
+        out << "]";
+    };
+    record("init", "", {}, {});
+    auto randomFacts = [&] {
+        Facts f;
+        for (const std::string& p : kOrder)
+            if (rng() % 3 == 0) f.insert(p);
+        return f;
+    };
+    auto track = [&] { book.track({held.begin(), held.end()}); };
+    for (int step = 0; step < steps; ++step) {
+        const std::string ai = kAIs[rng() % kAIs.size()];
+        const ReadinessBook::Entry* e = book.find(ai);
+        switch (rng() % 9) {
+            case 0:     // added, or taken out
+                if (!held.contains(ai)) {
+                    held.insert(ai);
+                    facts[ai] = randomFacts();
+                    track();
+                    record("add", ai, facts[ai], {});
+                } else if (rng() % 3 == 0) {
+                    held.erase(ai);
+                    tickets.erase(ai);
+                    track();
+                    record("remove", ai, {}, {});
+                }
+                break;
+            case 1:     // a change the server sees
+                if (e != nullptr) {
+                    facts[ai] = randomFacts();
+                    book.changed(ai);
+                    record("change", ai, facts[ai], {});
+                }
+                break;
+            case 2:     // a change it cannot see
+                if (e != nullptr) {
+                    Facts f = randomFacts();
+                    if (f != facts[ai]) {
+                        facts[ai] = f;
+                        ++drifts;
+                        record("drift", ai, f, {});
+                    }
+                }
+                break;
+            case 3:
+            case 4: {   // a check starts: the first wanted, in name order
+                const std::vector<Ticket> started = book.due(1);
+                if (!started.empty()) {
+                    tickets[started.front().ai] = started.front();
+                    snaps[started.front().ai] = facts[started.front().ai];
+                    record("start", started.front().ai, {}, {});
+                }
+                break;
+            }
+            case 5:
+            case 6:     // a check ends, with what it saw
+                if (const auto t = tickets.find(ai); t != tickets.end()) {
+                    ++now;
+                    book.finish(t->second, found(snaps[ai]), now);
+                    tickets.erase(t);
+                    record("finish", ai, {}, {});
+                }
+                break;
+            default: {  // time passes to the next recheck
+                Millis next = 0;
+                for (const auto& [name, entry] : book.entries())
+                    if (entry.judged && !entry.running && !entry.wanted && entry.shown != Readiness::Checking &&
+                        (next == 0 || entry.recheckAt < next)) next = entry.recheckAt;
+                if (next != 0) {
+                    now = std::max(now, next);
+                    const std::vector<std::string> wanted = book.tick(now);
+                    if (!wanted.empty()) record("tick", "", {}, {wanted.begin(), wanted.end()});
+                }
+                break;
+            }
+        }
+    }
+    out << "\n>>\n====\n";
+    (void)drifts;
+    return out ? 0 : 1;
+}

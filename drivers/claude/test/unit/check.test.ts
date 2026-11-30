@@ -1,0 +1,182 @@
+// The driver's --check (check.ts; docs/driver-protocol.md, "Checking that a driver can start") on a made-up machine:
+// no real directory is listed, no file is read or made, and no process runs.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { Account, AccountRefusal } from '../../src/account.js';
+import { checkStart, kCheckDeadlineMs, type CheckSystem, type VersionRun } from '../../src/check.js';
+import { parseArguments } from '../../src/driver.js';
+import type { DriverMessage } from '../../src/protocol.js';
+
+const kHome = '/Users/person';
+const kModules = '/opt/nexus/drivers/claude/node_modules';
+
+function failure(code: string): Error {
+    return Object.assign(new Error(`${code}: refused`), { code });
+}
+
+/** A machine whose every answer can be changed; it records what ran and with what deadline. */
+function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [string, number][] } {
+    const runs: [string, number][] = [];
+    const sys: CheckSystem = {
+        platform: 'darwin',
+        arch: 'arm64',
+        musl: false,
+        home: kHome,
+        nodeModules: kModules,
+        realpath: (path) => path,
+        listDir: () => undefined,
+        exists: (path) => path === `${kModules}/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`,
+        executable: () => undefined,
+        readGrant: () => ({ mode: 0o600, text: JSON.stringify({ version: 1, email: 'person@example.com', credential: {} }) }),
+        runVersion: (path, deadlineMs): Promise<VersionRun> => {
+            runs.push([path, deadlineMs]);
+            return Promise.resolve({ status: 0 });
+        },
+        ...change,
+    };
+    return Object.assign(sys, { runs });
+}
+
+const account: Account = { name: 'main', dir: `${kHome}/.nexus/server/accounts/main`,
+    configDir: `${kHome}/.nexus/server/harness/claude/main`, token: 'unused' };
+const signedIn = (): Account => ({ ...account });
+const signedOut = (): AccountRefusal => ({ cause: 'the account main is not logged in', fix: 'sign in to main' });
+
+type ErrorLine = Extract<DriverMessage, { kind: 'error' }>;
+
+async function check(argv: string[], sys = machine(), find: (name: string, verified: boolean) => Account | AccountRefusal = signedIn,
+    tools?: { cause: string; fix: string }): Promise<{ hello: DriverMessage; last: DriverMessage }> {
+    const lines = await checkStart(['--account', 'main', '--cwd', '/work', ...argv, '--check'], sys, find, tools);
+    assert.equal(lines.length, 2);
+    const [hello, last] = lines;
+    assert.ok(hello?.kind === 'hello' && hello.features?.includes('check') === true);
+    assert.ok(last !== undefined);
+    return { hello, last };
+}
+
+async function failed(argv: string[], step: string, sys = machine(), find = signedIn as (name: string, verified: boolean) => Account | AccountRefusal,
+    tools?: { cause: string; fix: string }): Promise<ErrorLine> {
+    const { last } = await check(argv, sys, find, tools);
+    assert.ok(last.kind === 'error', JSON.stringify(last));
+    assert.equal(last.check, step, JSON.stringify(last));
+    assert.ok(last.cause !== '' && last.fix !== '');
+    return last;
+}
+
+void test('parseArguments takes --check, a flag with no value', () => {
+    assert.deepEqual(parseArguments(['--account', 'a', '--cwd', '/w', '--check']),
+        { account: 'a', cwd: '/w', settingSources: [], check: true });
+    assert.deepEqual(parseArguments(['--check', '--account', 'a', '--cwd', '/w', '--limit', 'cwd']),
+        { account: 'a', cwd: '/w', settingSources: [], limit: 'cwd', check: true });
+    assert.equal('check' in parseArguments(['--account', 'a', '--cwd', '/w']), false);
+});
+
+void test('a good start is ready, and the Claude the SDK ships is found, not run', async () => {
+    const sys = machine();
+    const { hello, last } = await check([], sys);
+    assert.deepEqual(hello, { kind: 'hello', protocol: 1, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled', 'check'] });
+    assert.deepEqual(last, { kind: 'ready' });
+    assert.deepEqual(sys.runs, []);
+});
+
+void test('a Claude the drivers file names is run with --version, under the deadline', async () => {
+    const sys = machine();
+    assert.deepEqual((await check(['--claude', '/opt/claude'], sys)).last, { kind: 'ready' });
+    assert.deepEqual(sys.runs, [['/opt/claude', kCheckDeadlineMs]]);
+    assert.equal(kCheckDeadlineMs, 10_000);
+});
+
+void test('the limit is checked as a start checks it', async () => {
+    assert.deepEqual((await check(['--limit', 'cwd'])).last, { kind: 'ready' });
+    const elsewhere = await failed(['--limit', 'cwd'], 'limit', machine({ platform: 'freebsd' }));
+    assert.match(elsewhere.cause, /cannot limit it on freebsd/);
+    await failed(['--limit', 'cwd', '--cwd', kHome], 'limit');
+    await failed(['--limit', 'cwd', '--claude', '/opt/claude'], 'limit');
+    const unresolved = machine({ realpath: () => { throw failure('ENOENT'); } });
+    await failed(['--limit', 'cwd'], 'limit', unresolved);
+});
+
+void test('a sandbox that cannot be set up fails the limit for a limited AI, the harness otherwise', async () => {
+    const setup = { cause: 'NEXUS_SANDBOX_BIN is not set', fix: 'start the driver from nexus-server' };
+    const limited = await failed(['--limit', 'cwd'], 'limit', machine(), signedIn, setup);
+    assert.match(limited.cause, /NEXUS_SANDBOX_BIN is not set/);
+    assert.equal(limited.fix, setup.fix);
+    await failed([], 'harness', machine(), signedIn, setup);
+});
+
+void test('a cwd that cannot be listed names the path and the errno', async () => {
+    const refusing = (code: string) => machine({ listDir: (path) => { if (path === '/work') throw failure(code); } });
+    const privacy = await failed([], 'cwd', refusing('EPERM'));
+    assert.equal(privacy.path, '/work');
+    assert.equal(privacy.errno, 'EPERM');
+    assert.match(privacy.cause, /^macOS privacy refused listing the working directory \/work \(Operation not permitted\)/);
+    const linux = await failed([], 'cwd', { ...refusing('EPERM'), platform: 'linux', arch: 'x64',
+        exists: () => true });
+    assert.doesNotMatch(linux.cause, /macOS/);
+    const locked = await failed([], 'cwd', refusing('EACCES'));
+    assert.equal(locked.errno, 'EACCES');
+    assert.match(locked.cause, /\/work/);
+    const absent = await failed([], 'cwd', refusing('ENOENT'));
+    assert.equal(absent.errno, 'ENOENT');
+});
+
+void test('a missing login is no-credential, naming the account', async () => {
+    const e = await failed([], 'account', machine(), signedOut);
+    assert.equal(e.code, 'no-credential');
+    assert.equal(e.account, 'main');
+    assert.equal(e.cause, 'the account main is not logged in');
+});
+
+void test('a verified account needs its grant for the configured email and its broker', async () => {
+    const verified = ['--account-email', 'Person@Example.com', '--verified-helper', '/opt/helper', '--auth-claude', '/opt/auth-claude'];
+    const asked: boolean[] = [];
+    const find = (_name: string, isVerified: boolean): Account => { asked.push(isVerified); return { ...account, token: '' }; };
+    assert.deepEqual((await check(verified, machine(), find)).last, { kind: 'ready' });
+    assert.deepEqual(asked, [true]);
+    const missing = await failed(verified, 'account', machine({ readGrant: () => { throw failure('ENOENT'); } }), find);
+    assert.equal(missing.code, 'no-credential');
+    assert.equal(missing.account, 'main');
+    const other = machine({ readGrant: () => ({ mode: 0o600, text: JSON.stringify({ version: 1, email: 'other@example.com' }) }) });
+    assert.equal((await failed(verified, 'account', other, find)).code, 'no-credential');
+    const open = await failed(verified, 'account', machine({ readGrant: () => ({ mode: 0o644, text: '{}' }) }), find);
+    assert.equal(open.code, 'other');
+    const noBroker = machine({ executable: (path) => { if (path === '/opt/helper') throw failure('ENOENT'); } });
+    const broker = await failed(verified, 'account', noBroker, find);
+    assert.equal(broker.code, 'other');
+    assert.equal(broker.path, '/opt/helper');
+    assert.equal(broker.errno, 'ENOENT');
+});
+
+void test('a named Claude that dies, fails, hangs or cannot start fails the harness', async () => {
+    const running = (run: VersionRun) => machine({ runVersion: () => Promise.resolve(run) });
+    const claude = ['--claude', '/opt/claude'];
+    assert.equal((await failed(claude, 'harness', running({ signal: 15 }))).signal, 15);
+    assert.equal((await failed(claude, 'harness', running({ status: 2 }))).status, 2);
+    const slow = await failed(claude, 'harness', running('timeout'));
+    assert.equal(slow.errno, 'ETIMEDOUT');
+    assert.equal(slow.path, '/opt/claude');
+    const absent = await failed(claude, 'harness', running({ error: 'ENOENT' }));
+    assert.equal(absent.errno, 'ENOENT');
+    assert.equal(absent.path, '/opt/claude');
+});
+
+void test('the Claude the SDK ships must be there and runnable', async () => {
+    const missing = await failed([], 'harness', machine({ exists: () => false }));
+    assert.equal(missing.path, `${kModules}/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`);
+    assert.equal(missing.errno, 'ENOENT');
+    const locked = await failed([], 'harness', machine({ executable: () => { throw failure('EACCES'); } }));
+    assert.equal(locked.errno, 'EACCES');
+    // On Linux with musl the SDK prefers its musl build, then the glibc one.
+    const musl = machine({ platform: 'linux', arch: 'x64', musl: true,
+        exists: (path) => path === `${kModules}/@anthropic-ai/claude-agent-sdk-linux-x64/claude` });
+    assert.deepEqual((await check([], musl)).last, { kind: 'ready' });
+    const none = await failed([], 'harness', machine({ platform: 'linux', arch: 'x64', musl: true, exists: () => false }));
+    assert.equal(none.path, `${kModules}/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude`);
+});
+
+void test('bad arguments and a bad startup context name their step', async () => {
+    await failed(['--unknown', 'x'], 'arguments');
+    await failed(['--startup-context-fd', '987'], 'definition');
+});

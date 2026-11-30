@@ -112,6 +112,31 @@ inline const char * EnumName( AttentionReason value )
     }
 }
 
+// enum Readiness — None = 0 implicit, variants dense from 1, wire range [0, 4] (SPEC §4.2)
+enum class Readiness : uint8_t
+{
+    None = 0,
+    Unknown = 1,
+    Checking = 2,
+    Ready = 3,
+    NotReady = 4,
+    Max = 4, // the exported extent (SPEC §4.2)
+};
+
+// EnumName: debug/log name for any Readiness value, out-of-set included
+inline const char * EnumName( Readiness value )
+{
+    switch ( value )
+    {
+        case Readiness::None: return "None";
+        case Readiness::Unknown: return "Unknown";
+        case Readiness::Checking: return "Checking";
+        case Readiness::Ready: return "Ready";
+        case Readiness::NotReady: return "NotReady";
+        default: return "???";
+    }
+}
+
 // enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 26] (SPEC §4.2)
 enum class ActionKind : uint8_t
 {

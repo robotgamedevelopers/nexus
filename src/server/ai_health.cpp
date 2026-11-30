@@ -1,0 +1,751 @@
+// See ai_health.h.
+
+#include "server/ai_health.h"
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/mount.h>
+#include <sys/param.h>
+#else
+#include <sys/statfs.h>
+#endif
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+
+#include "driver/protocol.h"
+#include "server/home.h"
+#include "server/login_life.h"
+#include "sync/signin.h"
+
+extern char** environ;
+
+namespace nexus::server::health {
+
+namespace {
+
+using sync::Readiness;
+
+#if defined(__APPLE__)
+constexpr short kSpawnCloseOthers = POSIX_SPAWN_CLOEXEC_DEFAULT;
+#else
+constexpr short kSpawnCloseOthers = 0;
+#endif
+
+bool has(const std::vector<std::string>& words, const std::string& word) {
+    return std::find(words.begin(), words.end(), word) != words.end();
+}
+
+// The value after `flag` in `command`, or empty.
+std::string after(const std::vector<std::string>& command, const std::string& flag) {
+    for (std::size_t i = 0; i + 1 < command.size(); ++i)
+        if (command[i] == flag) return command[i + 1];
+    return {};
+}
+
+bool under(const std::string& path, const std::string& dir) {
+    return !dir.empty() && (path == dir || (path.size() > dir.size() && path.compare(0, dir.size(), dir) == 0 &&
+                                            path[dir.size()] == '/'));
+}
+
+int errnoOf(const std::string& word) {
+    if (word == "EPERM") return EPERM;
+    if (word == "EACCES") return EACCES;
+    if (word == "ENOENT") return ENOENT;
+    if (word == "ENOTDIR") return ENOTDIR;
+    if (word == "ETIMEDOUT") return ETIMEDOUT;
+    return 0;
+}
+
+// How a process ended, after "ended ".
+std::string howEnded(int status) {
+    if (WIFEXITED(status)) return "with status " + std::to_string(WEXITSTATUS(status));
+    if (WIFSIGNALED(status)) {
+        const char* name = strsignal(WTERMSIG(status));
+        return "by signal " + std::to_string(WTERMSIG(status)) + (name != nullptr ? std::string(" (") + name + ")" : "");
+    }
+    return "(wait status " + std::to_string(status) + ")";
+}
+
+// One plain line: control bytes and line breaks become spaces.
+std::string line(std::string text) {
+    for (char& c : text)
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    return text;
+}
+
+Verdict notReady(std::string check, std::string reason, std::string fix) {
+    return Verdict{Readiness::NotReady, line(std::move(reason)), line(std::move(fix)), std::move(check)};
+}
+
+std::string signInFix(const Subject& s) {
+    if (sync::hasSignIn(s.accountProvider))
+        return "Open " + s.name + "'s tab and press Enter on the sign-in card, or run `nexus-server config sign-in " +
+            s.account + "`.";
+    return "Sign in the account " + s.account + " (docs/secrets.md, \"Sign-in\").";
+}
+
+std::string limitFix(const Subject& s) {
+    return "Run " + s.name + " on a machine where its " + s.harness + " driver can enforce the limit (on macOS its "
+        "drivers use the system sandbox), or, if you accept the cost, set \"limit\": false for " + s.name +
+        " in ais.json and run `nexus-server config reload`: unlimited, " + s.name + " reads and writes everywhere "
+        "this user can, not only its directory. nexus never changes the limit for you.";
+}
+
+// The verdict for a directory that could not be listed.
+Verdict unreadable(const Subject& s, const std::string& what, const std::string& path, int err, FileLook& files,
+                   const std::string& home, const std::string& serverPath) {
+    const std::string check = what == "home" ? "home" : "cwd";
+    const std::string which = what == "home" ? s.name + "'s home " : s.name + "'s directory ";
+    if (err == ENOENT || err == ENOTDIR) {
+        return notReady(check, which + path + " does not exist.",
+                        "Create it (`mkdir -p " + path + "`), or point " + s.name + " at a directory that exists, "
+                        "such as " + defaultHome(home, s.name) + " (ais.json, its instance's \"dir\"), and run "
+                        "`nexus-server config reload`.");
+    }
+    if (err == EPERM && files.mac()) {
+        const Place place = files.place(path);
+        const std::string where = place == Place::NetworkVolume ? " on a network volume" :
+            place == Place::OtherVolume ? " on another volume" :
+            place == Place::ProtectedFolder ? " in a protected folder" : "";
+        return notReady(check, "macOS privacy does not let nexus-server read " + which + path + where +
+                        " (Operation not permitted), so " + s.name + " cannot start.",
+                        privacyFix(path, place, serverPath, s.name, home));
+    }
+    if (err == EACCES || err == EPERM) {
+        return notReady(check, "nexus-server's user cannot read " + which + path + " (" + std::strerror(err) + ").",
+                        "Let this user read it (`chmod u+rx " + path + "`), or point " + s.name + " at a directory "
+                        "of its own, such as " + defaultHome(home, s.name) + ".");
+    }
+    return notReady(check, "nexus-server cannot read " + which + path + " (" + std::strerror(err) + ").",
+                    "Point " + s.name + " at a directory on this machine's own disk, such as " +
+                    defaultHome(home, s.name) + " (ais.json, its instance's \"dir\"), and run `nexus-server config "
+                    "reload`.");
+}
+
+// Whether a word of a command is a program this process can run: absolute or relative is looked at as it is, a bare
+// name is looked for on PATH, as posix_spawnp does.
+int findProgram(const std::string& program, FileLook& files) {
+    if (program.empty()) return ENOENT;
+    if (program.find('/') != std::string::npos) return files.executable(program);
+    const char* path = std::getenv("PATH");
+    std::string dirs = path != nullptr ? path : "/usr/bin:/bin";
+    int last = ENOENT;
+    std::size_t at = 0;
+    while (at <= dirs.size()) {
+        const std::size_t end = std::min(dirs.find(':', at), dirs.size());
+        const std::string dir = dirs.substr(at, end - at);
+        const int e = files.executable((dir.empty() ? "." : dir) + "/" + program);
+        if (e == 0) return 0;
+        if (e != ENOENT) last = e;
+        at = end + 1;
+    }
+    return last;
+}
+
+class RealFiles : public FileLook {
+public:
+    int listable(const std::string& dir) override {
+        const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) return errno;
+        DIR* d = ::fdopendir(fd);
+        if (d == nullptr) {
+            const int e = errno;
+            ::close(fd);
+            return e;
+        }
+        errno = 0;
+        (void)::readdir(d);
+        const int e = errno;
+        ::closedir(d);
+        return e;
+    }
+    int executable(const std::string& path) override {
+        struct stat st;
+        if (::stat(path.c_str(), &st) != 0) return errno;
+        if (!S_ISREG(st.st_mode)) return EACCES;
+        return ::access(path.c_str(), X_OK) == 0 ? 0 : errno;
+    }
+    Place place(const std::string& path) override {
+        const char* homeEnv = std::getenv("HOME");
+        const std::string home = homeEnv != nullptr ? homeEnv : "";
+        for (const char* folder : {"/Documents", "/Desktop", "/Downloads"})
+            if (!home.empty() && under(path, home + folder)) return Place::ProtectedFolder;
+        // The nearest directory statfs can look at: a volume's mount point is, even when its contents are refused.
+        std::string at = path;
+        while (!at.empty()) {
+            struct statfs fs;
+            if (::statfs(at.c_str(), &fs) == 0) {
+#if defined(__APPLE__)
+                if ((fs.f_flags & MNT_LOCAL) == 0) return Place::NetworkVolume;
+#endif
+                break;
+            }
+            const std::size_t slash = at.rfind('/');
+            if (slash == std::string::npos || slash == 0) break;
+            at.resize(slash);
+        }
+        return under(path, "/Volumes") ? Place::OtherVolume : Place::Ordinary;
+    }
+    bool mac() const override {
+#if defined(__APPLE__)
+        return true;
+#else
+        return false;
+#endif
+    }
+};
+
+class PosixProbes : public ProbeHost {
+public:
+    pid_t spawn(const std::vector<std::string>& argv, int* out, std::string* why) override {
+        if (argv.empty()) {
+            *why = "no program is configured";
+            return -1;
+        }
+        int pipeFds[2] = {-1, -1};
+        if (::pipe(pipeFds) != 0) {
+            *why = std::string("cannot make its pipe: ") + std::strerror(errno);
+            return -1;
+        }
+        ::fcntl(pipeFds[0], F_SETFD, FD_CLOEXEC);
+        ::fcntl(pipeFds[1], F_SETFD, FD_CLOEXEC);
+        posix_spawn_file_actions_t files;
+        posix_spawn_file_actions_init(&files);
+        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_adddup2(&files, pipeFds[1], 1);
+#if defined(__APPLE__)
+        posix_spawn_file_actions_addinherit_np(&files, 2);
+#else
+        posix_spawn_file_actions_addclosefrom_np(&files, 3);
+#endif
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK |
+            kSpawnCloseOthers);
+        posix_spawnattr_setpgroup(&attr, 0);
+        sigset_t defaults;
+        sigemptyset(&defaults);
+        for (int s : {SIGPIPE, SIGTERM, SIGINT, SIGHUP, SIGCHLD}) sigaddset(&defaults, s);
+        posix_spawnattr_setsigdefault(&attr, &defaults);
+        sigset_t none;
+        sigemptyset(&none);
+        posix_spawnattr_setsigmask(&attr, &none);
+        std::vector<std::string> args = argv;
+        std::vector<char*> raw;
+        for (std::string& a : args) raw.push_back(a.data());
+        raw.push_back(nullptr);
+        pid_t pid = -1;
+        const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), environ);
+        posix_spawn_file_actions_destroy(&files);
+        posix_spawnattr_destroy(&attr);
+        ::close(pipeFds[1]);
+        if (rc != 0) {
+            ::close(pipeFds[0]);
+            *why = "`" + argv[0] + "`: " + std::strerror(rc);
+            return -1;
+        }
+        ::fcntl(pipeFds[0], F_SETFL, O_NONBLOCK);
+        *out = pipeFds[0];
+        return pid;
+    }
+    ssize_t read(int fd, char* data, std::size_t size, int* err) override {
+        const ssize_t n = ::read(fd, data, size);
+        *err = n < 0 ? errno : 0;
+        return n;
+    }
+    void close(int fd) override { ::close(fd); }
+    void killGroup(pid_t pid, int sig) override {
+        if (pid > 0) ::kill(-pid, sig);
+    }
+    bool reaped(pid_t pid, int* status) override {
+        int st = 0;
+        const pid_t r = ::waitpid(pid, &st, WNOHANG);
+        if (r == pid) {
+            *status = st;
+            return true;
+        }
+        if (r < 0 && errno == ECHILD) {
+            *status = 0;
+            return true;
+        }
+        return false;
+    }
+};
+
+} // namespace
+
+FileLook& realFiles() {
+    static RealFiles files;
+    return files;
+}
+
+ProbeHost& posixProbes() {
+    static PosixProbes host;
+    return host;
+}
+
+std::string defaultHome(const std::string& home, const std::string& name) {
+    return home + "/NexusWorkspaces/" + name;
+}
+
+bool makeDefaultHome(const Subject& s) {
+    if (!s.defaultDir || !s.here || s.cwd.empty() || s.cwd[0] != '/' || ::access(s.cwd.c_str(), F_OK) == 0 ||
+        errno != ENOENT) return false;
+    bool made = false;
+    for (std::size_t i = 1; i <= s.cwd.size(); ++i) {
+        if (i == s.cwd.size() || s.cwd[i] == '/') {
+            if (::mkdir(s.cwd.substr(0, i).c_str(), 0700) == 0) made = true;
+        }
+    }
+    return made && ::access(s.cwd.c_str(), F_OK) == 0;
+}
+
+std::vector<Subject> subjects(const World& w) {
+    std::vector<Subject> out;
+    if (w.registry == nullptr) return out;
+    for (const accounts::AI& ai : w.registry->ais) {
+        Subject s;
+        s.name = ai.name;
+        s.account = !ai.preferred.empty() ? ai.preferred : ai.accounts.empty() ? std::string() : ai.accounts.front();
+        const accounts::Account* account = s.account.empty() ? nullptr : w.registry->account(s.account);
+        s.accountProvider = account != nullptr ? account->provider : std::string();
+        s.accountSignedIn = !s.account.empty() && w.signedIn.contains(s.account);
+        const ResolvedDriver r = resolveDriver(w.table, ai.name, w.tablePath, s.accountProvider);
+        s.harness = harnessOf(w.table, ai.name, s.accountProvider);
+        s.harnessFromAccount = !w.table.ais.contains(ai.name) && !s.harness.empty();
+        s.driverProblem = r.problem;
+        s.command = r.command;
+        s.cwd = r.cwd;
+        s.takesAccount = has(s.command, "--account");
+        for (std::size_t i = 1; i + 1 < s.command.size(); ++i)
+            if (s.command[i] == "--account" && !s.account.empty()) s.command[i + 1] = s.account;
+        if (!ai.instances.empty()) {
+            const accounts::Instance& in = ai.instances.front();
+            s.instanceMachine = in.machine;
+            s.here = sameMachine(in.machine, w.machine, w.hostName);
+            s.cwd = in.dir;
+        }
+        s.defaultDir = s.cwd == defaultHome(w.home, ai.name);
+        s.limited = accounts::limitedFor(w.registry, ai.name, s.account);
+        s.admin = !s.limited && accounts::adminFor(w.registry, ai.name, s.account);
+        s.keepsOut = w.registry->keepsOut;
+        if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount && !w.verifiedHelper.empty() &&
+                !w.authClaude.empty()) {
+            s.accountEmail = account->email;
+            s.command.insert(s.command.end(), {"--account-email", account->email, "--verified-helper",
+                                               w.verifiedHelper, "--auth-claude", w.authClaude});
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+std::string fingerprint(const Subject& s) {
+    std::string f;
+    auto put = [&f](const std::string& word) {
+        f += std::to_string(word.size());
+        f += ':';
+        f += word;
+    };
+    put(s.name);
+    put(s.harness);
+    put(s.driverProblem.empty() ? "" : "problem");
+    for (const std::string& w : s.command) put(w);
+    put("|");
+    put(s.cwd);
+    put(s.instanceMachine);
+    put(s.here ? "here" : "away");
+    put(s.account);
+    put(s.accountProvider);
+    put(s.accountSignedIn ? "in" : "out");
+    put(s.limited ? "limited" : "free");
+    put(s.admin ? "admin" : "sandboxed");
+    for (const std::string& d : s.keepsOut) put(d);
+    return f;
+}
+
+std::string privacyFix(const std::string& path, Place place, const std::string& serverPath, const std::string& name,
+                       const std::string& home) {
+    const std::string server = serverPath.empty() ? std::string("nexus-server") :
+        "nexus-server (" + serverPath + ")";
+    std::string grant;
+    if (place == Place::ProtectedFolder) {
+        grant = "In System Settings > Privacy & Security > Files & Folders, turn on the folder for " + server +
+            ", or add it under Full Disk Access";
+    } else {
+        grant = "In System Settings > Privacy & Security > Full Disk Access, turn on " + server;
+        if (place == Place::OtherVolume) grant += " (or under Files & Folders, its Removable Volumes)";
+        if (place == Place::NetworkVolume) grant += " (or under Files & Folders, its Network Volumes)";
+    }
+    (void)path;
+    return grant + "; the check runs again by itself within half a minute. Or move " + name + "'s home to " +
+        defaultHome(home, name) + " on this Mac's own disk, which needs no grant.";
+}
+
+std::optional<Verdict> before(const Subject& s, FileLook& files, const std::string& home,
+                              const std::string& tablePath, const std::string& serverPath) {
+    if (!s.here) {
+        return notReady("machine", s.name + "'s instance is on the machine " + s.instanceMachine + ", and this "
+                        "nexus-server does not start a driver on another machine yet.",
+                        "Give " + s.name + " an instance on this machine in ais.json (its first instance is the one "
+                        "a new session takes) and run `nexus-server config reload`.");
+    }
+    if (!s.driverProblem.empty()) {
+        if (s.harness.empty()) {
+            return notReady("driver", s.name + " has no harness: it links no account, and " + tablePath +
+                            " has no `ai " + s.name + "` line.",
+                            "Link an account to " + s.name + " in ais.json (its \"accounts\" and \"default\"; the "
+                            "account's provider is the harness it runs) and run `nexus-server config reload`.");
+        }
+        return notReady("driver", s.name + " runs " + s.harness + ", and " + tablePath + " has no `driver " +
+                        s.harness + "` line.",
+                        "Add a line `driver " + s.harness + " <program> [<argument>...]` to " + tablePath +
+                        " (drivers/claude/drivers.example has each harness's line); it is read at each prompt.");
+    }
+    if (s.takesAccount && s.account.empty()) {
+        return notReady("account", s.name + " has no account, and its " + s.harness + " driver needs one.",
+                        "Link a " + s.harness + " account to " + s.name + " in ais.json (its \"accounts\" and "
+                        "\"default\") and run `nexus-server config reload`; then sign it in from " + s.name +
+                        "'s tab.");
+    }
+    if (const int e = findProgram(s.command.front(), files); e != 0) {
+        return notReady("driver", s.name + "'s driver program " + s.command.front() + " cannot be run (" +
+                        std::strerror(e) + ").",
+                        "Correct the `driver " + s.harness + "` line in " + tablePath + ", or install the driver "
+                        "there; the file is read at each prompt.");
+    }
+    if (const std::string binary = after(s.command, "--binary"); !binary.empty()) {
+        if (const int e = files.executable(binary); e != 0) {
+            return notReady("harness", s.name + "'s harness, " + s.harness + ", is not at " + binary + " (" +
+                            std::strerror(e) + ").",
+                            "Install " + s.harness + " there, or correct `--binary` in the `driver " + s.harness +
+                            "` line of " + tablePath + ".");
+        }
+    }
+    if (s.cwd.empty() || s.cwd[0] != '/') {
+        return notReady("cwd", s.name + " has no directory to work in.",
+                        "Give " + s.name + " an instance in ais.json with \"dir\": \"" + defaultHome(home, s.name) +
+                        "\" and run `nexus-server config reload`.");
+    }
+    if (s.limited && (s.cwd == "/" || s.cwd == home || under(home + "/.nexus", s.cwd) || under(s.cwd, home + "/.nexus") ||
+                      under(s.cwd, home + "/.ssh"))) {
+        return notReady("cwd", s.name + " is limited to its directory, and its directory is " + s.cwd + ", where a "
+                        "limited AI may not work (the home directory, the root, or a place that holds nexus's or "
+                        "ssh's files).",
+                        "Give " + s.name + " a directory of its own: an instance in ais.json with \"dir\": \"" +
+                        defaultHome(home, s.name) + "\" (nexus-server makes it), then `nexus-server config reload`.");
+    }
+    if (const int e = files.listable(s.cwd); e != 0) {
+        return unreadable(s, "cwd", s.cwd, e, files, home, serverPath);
+    }
+    // Last: signing in is done in the AI's own tab, which then works only if nothing above stands in the way.
+    if (s.takesAccount && !s.accountSignedIn) {
+        return notReady("account", s.name + "'s account " + s.account + " is not signed in.", signInFix(s));
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> probeArgv(const Subject& s) {
+    std::vector<std::string> argv = s.command;
+    argv.insert(argv.end(), {"--cwd", s.cwd});
+    if (s.limited) {
+        argv.insert(argv.end(), {"--limit", "cwd"});
+        for (const std::string& d : s.keepsOut) argv.insert(argv.end(), {"--keep-out", d});
+    } else if (s.admin) {
+        argv.push_back("--no-sandbox");
+    }
+    argv.push_back("--check");
+    return argv;
+}
+
+Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std::string& home,
+              const std::string& serverPath) {
+    if (!r.spawnError.empty()) {
+        return notReady("driver", s.name + "'s driver could not be started: " + r.spawnError + ".",
+                        "Correct the `driver " + s.harness + "` line in the drivers file, or install the driver there.");
+    }
+    std::optional<driver::Hello> hello;
+    std::optional<driver::Error> error;
+    bool ready = false;
+    for (const std::string& text : r.lines) {
+        const auto decoded = driver::decodeDriverMessage(text);
+        if (!decoded.message) continue;
+        if (const auto* h = std::get_if<driver::Hello>(&*decoded.message); h != nullptr && !hello) {
+            hello = *h;
+        } else if (const auto* e = std::get_if<driver::Error>(&*decoded.message); e != nullptr && !error) {
+            error = *e;
+        } else if (const auto* u = std::get_if<driver::Unknown>(&*decoded.message);
+                   u != nullptr && u->kind == driver::kReadyKind) {
+            ready = true;
+        }
+    }
+    const bool checks = hello && has(hello->features, driver::kFeatureCheck);
+    if (error) {
+        const driver::Error& e = *error;
+        // A driver from before --check refuses the argument it does not know: that says nothing of the AI. Its AI
+        // launcher's own refusals (the AI's definition, its home) and a missing login still do.
+        const bool launcher = e.cause.rfind("Nexus driver policy:", 0) == 0;
+        if (!checks && !launcher && e.code != driver::ErrorCode::NoCredential) {
+            return Verdict{Readiness::Unknown, line(s.name + "'s driver is older than this nexus-server's start "
+                           "check, so whether " + s.name + " can start is known only at its first prompt."),
+                           line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
+                                "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
+        }
+        if (e.code == driver::ErrorCode::NoCredential || e.check == "account") {
+            return notReady("account", s.name + "'s account " + (s.account.empty() ? std::string("(none)") : s.account) +
+                            " has no usable login: " + e.cause, signInFix(s));
+        }
+        if ((e.check == "home" || e.check == "cwd") && !e.path.empty() && errnoOf(e.errnoName) != 0) {
+            return unreadable(s, e.check, e.path, errnoOf(e.errnoName), files, home, serverPath);
+        }
+        if (e.check == "limit") {
+            return notReady("limit", s.name + " is limited to its directory, and its " + s.harness + " driver cannot "
+                            "keep it there on this machine: " + e.cause, limitFix(s));
+        }
+        if (e.check == "session") {
+            return notReady("session", s.name + " cannot start a conversation: " + e.cause,
+                            e.fix.empty() ? "Correct what the reason names; the check runs again by itself." : e.fix);
+        }
+        if (e.check == "commit") {
+            return notReady("commit", s.name + " cannot commit in its own home: " + e.cause,
+                            e.fix.empty() ? "Install the drivers of this nexus-server's build "
+                            "(~/.nexus/server/current/drivers)." : e.fix);
+        }
+        if (e.check == "harness") {
+            return notReady("harness", s.name + "'s harness, " + s.harness + ", does not start: " + e.cause,
+                            e.fix.empty() ? "Reinstall " + s.harness + ", or correct `--binary` in the `driver " +
+                            s.harness + "` line of the drivers file." : e.fix);
+        }
+        return notReady(e.check.empty() ? "driver" : e.check, s.name + "'s driver refused to start: " + e.cause,
+                        e.fix.empty() ? "Correct what the reason names, and the check runs again by itself." : e.fix);
+    }
+    if (!hello) {
+        if (r.timedOut) {
+            return notReady("driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
+                            " s of its start.", "See ~/.nexus/server/server.log for what it wrote; correct the "
+                            "`driver " + s.harness + "` line of the drivers file, or install the driver again.");
+        }
+        return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " before its hello.",
+                        "See ~/.nexus/server/server.log for what it wrote; correct the `driver " + s.harness +
+                        "` line of the drivers file, or install the driver again.");
+    }
+    if (hello->protocol != driver::kProtocolVersion) {
+        return notReady("driver", s.name + "'s driver speaks protocol " + std::to_string(hello->protocol) +
+                        ", and this nexus-server speaks " + std::to_string(driver::kProtocolVersion) + ".",
+                        "Install the drivers of this nexus-server's build (~/.nexus/server/current/drivers).");
+    }
+    if (s.limited && !has(hello->features, "limit")) {
+        return notReady("limit", s.name + " is limited to its directory, and its " + s.harness + " driver does not "
+                        "say it can keep it there on this machine (its hello lists no \"limit\").", limitFix(s));
+    }
+    if (ready) return Verdict{Readiness::Ready, {}, {}, {}};
+    if (!checks) {
+        return Verdict{Readiness::Unknown, line(s.name + "'s driver is older than this nexus-server's start check, "
+                       "so whether " + s.name + " can start is known only at its first prompt."),
+                       line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
+                            "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
+    }
+    if (r.timedOut) {
+        return notReady("harness", s.name + "'s driver did not finish its start check within " +
+                        std::to_string(kProbeMs / 1000) + " s: its harness, " + s.harness + ", is slow to start or "
+                        "hangs.", "Start " + s.harness + " by hand to see what it waits for (a first-run prompt, an "
+                        "update, a network share); the check runs again by itself.");
+    }
+    return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " without saying it can start.",
+                    "See ~/.nexus/server/server.log for what it wrote; install the driver again.");
+}
+
+// ---- The probes ----
+
+Probes::~Probes() {
+    for (Running& p : running_) {
+        host_.killGroup(p.pid, SIGKILL);
+        if (p.out >= 0) host_.close(p.out);
+        int status = 0;
+        for (int i = 0; i < 100 && !host_.reaped(p.pid, &status); ++i) {
+            ::usleep(1000);
+        }
+    }
+}
+
+void Probes::start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now) {
+    Running p;
+    p.ticket = ticket;
+    std::string why;
+    p.pid = host_.spawn(argv, &p.out, &why);
+    if (p.pid < 0) {
+        Done d{ticket, {}};
+        d.result.spawnError = why.empty() ? std::string("it could not be started") : why;
+        early_.push_back(std::move(d));
+        return;
+    }
+    p.deadline = now + deadline_;
+    running_.push_back(std::move(p));
+}
+
+std::vector<pollfd> Probes::fds() const {
+    std::vector<pollfd> out;
+    for (const Running& p : running_)
+        if (p.out >= 0 && !p.eof) out.push_back(pollfd{p.out, POLLIN, 0});
+    return out;
+}
+
+int Probes::waitMs(Millis now) const {
+    if (!early_.empty()) return 0;
+    int wait = -1;
+    for (const Running& p : running_) {
+        // An exit is collected within a tenth of a second even when nothing more is written.
+        int ms = 100;
+        if (!p.killed && p.deadline > now) ms = static_cast<int>(std::min<Millis>(p.deadline - now, 100));
+        if (!p.killed && p.deadline <= now) ms = 0;
+        wait = wait < 0 ? ms : std::min(wait, ms);
+    }
+    return wait;
+}
+
+std::vector<Probes::Done> Probes::serve(Millis now) {
+    std::vector<Done> done = std::move(early_);
+    early_.clear();
+    for (auto it = running_.begin(); it != running_.end();) {
+        Running& p = *it;
+        char buf[4096];
+        while (p.out >= 0 && !p.eof) {
+            int err = 0;
+            const ssize_t n = host_.read(p.out, buf, sizeof buf, &err);
+            if (n > 0) {
+                const std::size_t room = kProbeOutputBytes > p.bytes.size() ? kProbeOutputBytes - p.bytes.size() : 0;
+                p.bytes.append(buf, std::min<std::size_t>(room, static_cast<std::size_t>(n)));
+                continue;
+            }
+            if (n == 0 || (err != EAGAIN && err != EWOULDBLOCK && err != EINTR)) {
+                p.eof = true;
+                host_.close(p.out);
+                p.out = -1;
+            }
+            break;
+        }
+        if (!p.killed && now >= p.deadline) {
+            p.timedOut = true;
+            p.killed = true;
+            host_.killGroup(p.pid, SIGKILL);
+        }
+        int status = 0;
+        if (host_.reaped(p.pid, &status)) {
+            // What it wrote before it ended is still in the pipe: read once more.
+            while (p.out >= 0) {
+                int err = 0;
+                const ssize_t n = host_.read(p.out, buf, sizeof buf, &err);
+                if (n > 0) {
+                    const std::size_t room = kProbeOutputBytes > p.bytes.size() ? kProbeOutputBytes - p.bytes.size() : 0;
+                    p.bytes.append(buf, std::min<std::size_t>(room, static_cast<std::size_t>(n)));
+                    continue;
+                }
+                host_.close(p.out);
+                p.out = -1;
+            }
+            if (p.killed) host_.killGroup(p.pid, SIGKILL);   // what it started, still in its group
+            Done d{p.ticket, {}};
+            d.result.timedOut = p.timedOut;
+            d.result.exited = !p.timedOut;
+            d.result.status = status;
+            std::istringstream lines(p.bytes);
+            for (std::string l; std::getline(lines, l);) {
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                d.result.lines.push_back(std::move(l));
+            }
+            done.push_back(std::move(d));
+            it = running_.erase(it);
+            continue;
+        }
+        ++it;
+    }
+    return done;
+}
+
+// ---- The table ----
+
+std::string stateWord(Readiness r) {
+    switch (r) {
+        case Readiness::Ready: return "ready";
+        case Readiness::NotReady: return "not ready";
+        case Readiness::Checking: return "checking";
+        case Readiness::Unknown: break;
+    }
+    return "unknown";
+}
+
+std::string table(const std::vector<Row>& rows) {
+    std::size_t nameW = 2, harnessW = 7, stateW = 5;
+    for (const Row& r : rows) {
+        nameW = std::max(nameW, r.name.size());
+        harnessW = std::max(harnessW, r.harness.size());
+        stateW = std::max(stateW, r.state.size());
+    }
+    auto pad = [](const std::string& s, std::size_t w) { return s + std::string(w > s.size() ? w - s.size() : 0, ' '); };
+    std::string out = pad("AI", nameW) + "  " + pad("harness", harnessW) + "  " + pad("state", stateW) + "  why / fix\n";
+    for (const Row& r : rows) {
+        out += pad(r.name, nameW) + "  " + pad(r.harness.empty() ? "-" : r.harness, harnessW) + "  " +
+            pad(r.state, stateW);
+        if (!r.reason.empty()) out += "  " + r.reason;
+        out += "\n";
+        if (!r.fix.empty()) out += std::string(nameW + harnessW + stateW + 6, ' ') + "fix: " + r.fix + "\n";
+    }
+    return out;
+}
+
+std::string rowsText(const std::vector<Row>& rows, bool settled) {
+    auto field = [](std::string s) {
+        for (char& c : s)
+            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        return s;
+    };
+    std::string out = settled ? "OK settled\n" : "OK checking\n";
+    for (const Row& r : rows) {
+        out += "ai\t" + field(r.name) + "\t" + field(r.harness) + "\t" + field(r.state) + "\t" + field(r.check) + "\t" +
+            field(r.reason) + "\t" + field(r.fix) + "\n";
+    }
+    return out + "END\n";
+}
+
+bool parseRows(const std::string& text, std::vector<Row>* rows, bool* settled) {
+    std::istringstream in(text);
+    std::string first;
+    if (!std::getline(in, first) || (first != "OK settled" && first != "OK checking")) return false;
+    *settled = first == "OK settled";
+    rows->clear();
+    for (std::string l; std::getline(in, l);) {
+        if (l == "END") return true;
+        std::vector<std::string> f;
+        std::size_t at = 0;
+        while (true) {
+            const std::size_t tab = l.find('\t', at);
+            f.push_back(l.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+            if (tab == std::string::npos) break;
+            at = tab + 1;
+        }
+        if (f.size() != 7 || f[0] != "ai") return false;
+        rows->push_back(Row{f[1], f[2], f[3], f[5], f[6], f[4]});
+    }
+    return false;
+}
+
+bool accountSignedIn(const accounts::Account& a, const std::string& home, const std::string& logins,
+                     std::uint64_t wallMs) {
+    if (a.requiresVerifiedEmail()) return hasVerifiedClaude(logins + "/" + a.name, a.email);
+    if (sync::enrollsByHelper(a.provider)) return hasEnrollment(home, a.provider, a.name);
+    const std::string file = sync::loginFile(a.provider);
+    return !file.empty() && loginLive(a.provider, inspectLogin(logins + "/" + a.name + "/" + file), wallMs);
+}
+
+} // namespace nexus::server::health
