@@ -17,9 +17,12 @@ struct ChatRun {
     bool decoration = false;    // drawn for the source's markup (a quote's bar), not text of the source
 };
 
+// A table cell: its runs in their own looks (a header cell's too: the bubble draws the header heavier), and its column's
+// alignment, with whether its marker named the start (`:---`) rather than none (`---`), so that a copy writes it back.
 struct ChatCell {
     std::vector<ChatRun> runs;
     PrKitTextAlign align = PrKitTextAlign_Start;
+    bool markedStart = false;
 };
 
 struct ChatParagraph {
@@ -40,6 +43,10 @@ using ChatMarkdown = std::vector<ChatParagraph>;
 // `merge` joins the texts of one look into one run, as the bubbles draw them; off, each text the parse gives is a run of
 // its own, which places each in the source (chatSourceRuns).
 ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, bool merge = true);
+
+// A table paragraph as Markdown, as Command-C copies it: a row per line, each cell's bold, italic, code and links
+// written back, a `|` in a cell escaped, and the alignment row after the header with each column's marker.
+std::string chatTableMarkdown(const ChatParagraph& table);
 
 // A link as a bubble shows it: the bytes [start, end) of the source that show in the link ink, and where it goes.
 struct ChatLink {

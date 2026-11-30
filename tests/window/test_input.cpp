@@ -2012,6 +2012,39 @@ void listItemSelectionLeavesOutTheMarker() {
     CHECK(copied == "first numbered words\n\nsecond numbered words");
 }
 
+// An AI's reply with the tables a reply carries: a short two-column table, one whose columns are aligned by their
+// markers and whose cells and header carry bold, italic, code and links, and a wide one.
+std::string tablesReply() {
+    return "A short table:\n\n| Key | Value |\n| --- | --- |\n| a | 1 |\n| b | 22 |\n\n"
+        "Aligned columns, formatting kept:\n\n"
+        "| *Name* | `State` | **Count** |\n| :--- | :---: | ---: |\n"
+        "| [nexus](https://example.org/nexus) | **ready** | 7 |\n"
+        "| *prax* | `waiting` | 1,024 |\n| schema | done | 12 |\n\n"
+        "A wide table:\n\n| Item | State | Next |\n| --- | --- | --- |\n"
+        "| Sparse top-K | Fixed, quality gate **red** again | Keep investigating the quality threshold and confirm the "
+        "result before merging, then run the long suite overnight and read it in the morning. |\n"
+        "| Follow-up | | Verify |\n\nAfter the tables.";
+}
+
+// `nexus_input_tests --tables-shot DIR`: tablesReply drawn at 2x (offscreen.h) in a wide window, a narrower one where
+// some tables' words still fit whole, and a narrow one where they do not.
+int tablesShot(const char* dir) {
+    int status = 0;
+    for (const float width : {1200.f, 680.f, 460.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 2200};
+        h.model.append(0, {EntryKind::Person, "Show me the tables."});
+        h.model.append(0, {EntryKind::AI, tablesReply()});
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 6; ++i) shot.frame();
+        const std::string path = std::string(dir) + "/tables-" + std::to_string(int(width)) + ".png";
+        if (!shot.write(path.c_str(), false)) status = 1;
+        else std::printf("%s\n", path.c_str());
+    }
+    return status;
+}
+
 void markdownTablesKeepColumns() {
     Harness h;
     const std::string table = "Before\n\n| Name | State |\n| :--- | ---: |\n| Alpha | **Ready** |\n| Beta | `Waiting` |\n\nAfter";
@@ -2107,6 +2140,129 @@ void markdownTableRowsMeetAndWrap() {
         CHECK(count >= 2 && count <= 32);
         if (count && count <= 32) CHECK(prLayoutUnitToPx(lines[count - 1].bottom) <= d.bottom);
         CHECK(h.bounds(h.findText(h.window(), "After the table")).top >= e.bottom);
+    }
+}
+
+// The table cell that holds `leaf`, or none.
+PrLayoutNode tableCellOf(const Harness& h, PrLayoutNode leaf) {
+    auto node = leaf ? prLayoutNodeParent(h.tree, leaf) : kPrLayoutNodeNone;
+    while (node) {
+        const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+        if (prLayoutBoxStyleRecord(h.tree, style.groups[PrLayoutGroup_Box]).display == PrLayoutDisplay_TableCell) break;
+        node = prLayoutNodeParent(h.tree, node);
+    }
+    return node;
+}
+
+// A table's columns take the width their content needs (a short table stays short, never stretched across the reply),
+// and each column's cells line up on the side its alignment marker names: `:---` the start, `:---:` the middle and
+// `---:` the end.
+void markdownTablesSizeColumnsToContent() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 1100};
+    h.model.append(0, {EntryKind::AI, tablesReply()});
+    for (int i = 0; i < 3; ++i) h.frame();
+    const auto key = tableCellOf(h, h.findText(h.window(), "Key")), value = tableCellOf(h, h.findText(h.window(), "Value"));
+    CHECK(key && value);
+    if (!key || !value) return;
+    const float shortWidth = h.bounds(value).right - h.bounds(key).left;
+    if (shortWidth >= 0.25f * h.extent.x) std::fprintf(stderr, "short table %.1f wide of %.1f\n", shortWidth, h.extent.x);
+    CHECK(shortWidth < 0.25f * h.extent.x);
+    auto leaf = [&](const char* text) { return h.bounds(h.findText(h.window(), text)); };
+    auto box = [&](const char* text) { return h.bounds(tableCellOf(h, h.findText(h.window(), text))); };
+    // The start column: every cell's text at its cell's start.
+    CHECK(near(leaf("Name").left, leaf("nexus").left) && near(leaf("nexus").left, leaf("schema").left));
+    // The middle column: each cell's text centred in its cell.
+    for (const char* text : {"State", "ready", "waiting", "done"}) {
+        const auto t = leaf(text), c = box(text);
+        // Within a point: a cell box holds its own rule on one side.
+        const bool centred = std::abs((t.left + t.right) / 2 - (c.left + c.right) / 2) <= 1.f;
+        if (!centred)
+            std::fprintf(stderr, "\"%s\" centre %.1f, its cell's %.1f\n", text, (t.left + t.right) / 2, (c.left + c.right) / 2);
+        CHECK(centred);
+    }
+    // The end column: every cell's text at its cell's end, so the numbers' last digits line up.
+    CHECK(near(leaf("Count").right, leaf("7").right) && near(leaf("7").right, leaf("1,024").right) &&
+          near(leaf("1,024").right, leaf("12").right));
+}
+
+// A table's header keeps its cells' own formatting (an italic name, a code span), drawn heavier than the body, and its
+// cells keep their bold, italic, code and links; Command-C over a table copies it as Markdown with all of that, and with
+// each column's alignment marker as written.
+void markdownTablesKeepFormattingAndCopy() {
+    const std::string md = "| *Name* | `State` | **Count** | Plain |\n| :--- | :---: | ---: | --- |\n"
+        "| [nexus](https://example.org/nexus) | **ready** | 7 | a \\| b |\n| *prax* | `waiting` | 1,024 | c |";
+    ChatMarkdownCache cache;
+    const auto& blocks = cache.get(md);
+    CHECK(blocks.size() == 1 && blocks.front().tableRows.size() == 3);
+    if (blocks.size() != 1 || blocks.front().tableRows.size() != 3) return;
+    const auto& header = blocks.front().tableRows.front();
+    CHECK(header.size() == 4);
+    if (header.size() != 4) return;
+    CHECK(header[0].runs.front().role == PrKitTextRole_BodyItalic);
+    CHECK(header[1].runs.front().inlineCode);
+    CHECK(header[2].runs.front().role == PrKitTextRole_Strong);
+    CHECK(header[3].runs.front().role == PrKitTextRole_Body);
+
+    Harness h;
+    h.extent = h.view.extent = {1200, 900};
+    h.model.append(0, {EntryKind::AI, md});
+    for (int i = 0; i < 3; ++i) h.frame();
+    const auto parts = selectedReplyParts(h.view, 0);
+    const std::string expected = "| *Name* | `State` | **Count** | Plain |\n| :--- | :---: | ---: | --- |\n"
+        "| [nexus](https://example.org/nexus) | **ready** | 7 | a \\| b |\n| *prax* | `waiting` | 1,024 | c |";
+    CHECK(parts.size() == 1 && parts.front() == expected);
+    if (parts.size() == 1 && parts.front() != expected) std::fprintf(stderr, "table copied as:\n%s\n", parts.front().c_str());
+    // Every header cell is drawn in a heavier face than the body cells under it, whatever its formatting.
+    const auto plain = h.findText(h.window(), "Plain"), c = h.findText(h.window(), "c");
+    CHECK(plain && c);
+    if (plain && c) {
+        const auto fontOf = [&](PrLayoutNode leaf) {
+            const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, leaf)));
+            return prLayoutFontStyleRecord(h.tree, style.groups[PrLayoutGroup_Font]).font;
+        };
+        CHECK(fontOf(plain) != fontOf(c));
+        const auto state = h.findText(h.window(), "State"), waiting = h.findText(h.window(), "waiting");
+        CHECK(state && waiting && fontOf(state) != fontOf(waiting));
+    }
+}
+
+// In a narrow window a table keeps inside its reply: its cells wrap their words, the table's right edge stays within
+// the reply's and the window's, and the text after it starts below it.
+void markdownTablesFitANarrowWindow() {
+    for (float width : {520.f, 400.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 1400};
+        h.model.append(0, {EntryKind::AI, tablesReply()});
+        for (int i = 0; i < 3; ++i) h.frame();
+        const auto item = tableCellOf(h, h.findText(h.window(), "Item")), next = tableCellOf(h, h.findText(h.window(), "Next"));
+        const auto verify = tableCellOf(h, h.findText(h.window(), "Verify"));
+        const auto before = h.findText(h.window(), "A wide table:");
+        CHECK(item && next && verify && before);
+        if (!item || !next || !verify || !before) continue;
+        const auto text = h.bounds(before);
+        CHECK(near(h.bounds(item).left, text.left));
+        if (h.bounds(next).right > h.extent.x) std::fprintf(stderr, "at %.0f the table ends at %.1f\n", width, h.bounds(next).right);
+        CHECK(h.bounds(next).right <= h.extent.x);
+        const auto count = h.bounds(tableCellOf(h, h.findText(h.window(), "Count")));
+        CHECK(count.right <= h.extent.x);
+        CHECK(h.bounds(h.findText(h.window(), "After the tables.")).top >= h.bounds(verify).bottom);
+    }
+    // Where a column's longest word fits, no word in it breaks inside itself: each of these stays on one line, the wide
+    // table's short columns too, though its long column has to break words.
+    Harness h;
+    h.extent = h.view.extent = {680, 1400};
+    h.model.append(0, {EntryKind::AI, tablesReply()});
+    for (int i = 0; i < 3; ++i) h.frame();
+    for (const char* word : {"Count", "schema", "waiting", "1,024", "Value", "Item", "Verify"}) {
+        const auto leaf = h.findText(h.window(), word);
+        CHECK(leaf);
+        if (!leaf) continue;
+        PrLayoutRect lines[8]{};
+        const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(std::strlen(word)),
+            PrLayoutCoordinates_Viewport, lines, 8);
+        if (count != 1) std::fprintf(stderr, "\"%s\" on %u lines at 680\n", word, count);
+        CHECK(count == 1);
     }
 }
 
@@ -5990,6 +6146,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--take-queue-shot") return takeQueueShot(argv[2]);
 #endif
     if (argc == 3 && std::string(argv[1]) == "--hide-shot") return hideShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--tables-shot") return tablesShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--tables") {
+        markdownTablesKeepColumns();
+        markdownTableRowsMeetAndWrap();
+        markdownTablesSizeColumnsToContent();
+        markdownTablesKeepFormattingAndCopy();
+        markdownTablesFitANarrowWindow();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
         commandHTogglesHideMode();
@@ -6600,6 +6765,9 @@ int main(int argc, char** argv) {
     listItemSelectionLeavesOutTheMarker();
     markdownTablesKeepColumns();
     markdownTableRowsMeetAndWrap();
+    markdownTablesSizeColumnsToContent();
+    markdownTablesKeepFormattingAndCopy();
+    markdownTablesFitANarrowWindow();
     usageReportBubble();
     markdownListsAndLinks();
     promptShowsLinksAsTyped();

@@ -2253,17 +2253,75 @@ struct Builder {
         return node;
     }
 
-    PrLayoutNode markdownTable(PrLayoutNode parent, const ChatParagraph& paragraph) {
+    // Which of a table's columns wrap at spaces alone, so that no word breaks inside itself. Each column as wide as its
+    // longest word, padded and ruled, has to fit the reply's width; while they do not, the column with the longest word
+    // lets its words break anywhere, until the rest fit. So a narrow window breaks words only in the columns that must,
+    // and the table never runs past the reply's edge.
+    std::vector<bool> tableWholeWordColumns(const ChatParagraph& paragraph, const Tab* tab) {
+        const auto& rows = paragraph.tableRows;
+        const float column = tab ? itemsOf(*tab).width : view.extent.x * look.prompt.width / 100;
+        const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
+        const float room = (column - panelPadding) * look.transcriptStyle.replyWidth / 100;
+        const float cellEdges = 2 * look.transcriptStyle.captionPaddingX * k() + look.ui.output_border_width * k();
+        const float letter = kit->theme.types[PrKitTextRole_Body].size;
+        std::vector<float> longest(rows.front().size(), 0.f);
+        for (size_t c = 0; c < longest.size(); ++c)
+            for (size_t r = 0; r < rows.size(); ++r) {
+                if (c >= rows[r].size()) continue;
+                for (const auto& run : rows[r][c].runs) {
+                    const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
+                        run.role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : run.role;
+                    std::string_view text = run.text;
+                    while (!text.empty()) {
+                        const auto space = text.find_first_of(" \n");
+                        longest[c] = std::max(longest[c], menuTextWidth(text.substr(0, space), static_cast<PrKitTextRole>(role)));
+                        if (space == text.npos) break;
+                        text.remove_prefix(space + 1);
+                    }
+                }
+            }
+        std::vector<bool> whole(longest.size(), true);
+        float needed = look.ui.output_border_width * k();
+        for (const float w : longest) needed += w + cellEdges;
+        while (needed > room) {
+            size_t widest = longest.size();
+            for (size_t c = 0; c < longest.size(); ++c)
+                if (whole[c] && (widest == longest.size() || longest[c] > longest[widest])) widest = c;
+            if (widest == longest.size()) break;
+            whole[widest] = false;
+            needed -= std::max(0.f, longest[widest] - letter);
+        }
+        return whole;
+    }
+
+    // Lets the text at `node` break a word only when the word alone is wider than its line (overflow-wrap: break-word),
+    // rather than at any character (Kit's wrap, overflow-wrap: anywhere), which lets a table squeeze a column to a
+    // letter.
+    void breakOnlyLongWords(PrLayoutNode node) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        font.overflowWrap = PrTextOverflowWrap_BreakWord;
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    PrLayoutNode markdownTable(PrLayoutNode parent, const ChatParagraph& paragraph, const Tab* tab) {
         const auto& rows = paragraph.tableRows;
         if (rows.empty() || rows.front().empty()) return kPrLayoutNodeNone;
-        // A Markdown table is flowing document content. Each row takes the height of its tallest cell.
+        const auto wholeWords = tableWholeWordColumns(paragraph, tab);
+        // A Markdown table is flowing document content. Each row takes the height of its tallest cell. Its columns take
+        // the width their content needs (automatic table layout), so a short table stays short and a long one fills the
+        // reply and wraps its cells' words, never past the reply's edge.
         auto tableStyle = prLayoutStyleDefault();
         auto box = prLayoutBoxStyleDefault();
         box.display = PrLayoutDisplay_Table;
-        box.width = prLayoutLengthPercent(100);
+        box.maxWidth = prLayoutLengthPercent(100);
         tableStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        auto flex = prLayoutFlexStyleDefault();
+        flex.alignSelf = PrLayoutAlignment_Start;   // in the reply's column, on its start edge at its own width
+        tableStyle.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
         auto tracks = prLayoutTableStyleDefault();
-        tracks.tableLayout = PrLayoutTableLayout_Fixed;
+        tracks.tableLayout = PrLayoutTableLayout_Auto;
         tableStyle.groups[PrLayoutGroup_Table] = prLayoutTableStyleIntern(tree, &tracks);
         const auto table = prLayoutTreeFrameElement(tree, parent, 0, prLayoutStyleIntern(tree, &tableStyle));
 
@@ -2300,11 +2358,15 @@ struct Builder {
                 body.align = source.align;
                 body.wrap = PrKitWrap_Wrap;
                 const auto text = prKitText(kit, cell, {}, body);
+                if (wholeWords[c]) breakOnlyLongWords(text);
                 for (const auto& run : source.runs) {
-                    const auto role = r == 0 && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
+                    // The header row is drawn heavier, each run keeping its own look: body text strong, code strong mono.
+                    const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
+                        run.role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : run.role;
                     auto style = textStyle(static_cast<PrKitTextRole>(role), kChatTone);
                     style.wrap = PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, style);
+                    if (wholeWords[c]) breakOnlyLongWords(span);
                     ink(span, run.href.empty() ? look.transcriptStyle.ink :
                         look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill), true);
                     const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
@@ -2630,7 +2692,7 @@ struct Builder {
             }
             if (wideTables && !paragraph.tableRows.empty()) {
                 list = quote = prose = kPrLayoutNodeNone;
-                select(markdownTable(column, paragraph));
+                select(markdownTable(column, paragraph, tab));
                 continue;
             }
             if (!prose) prose = element(element(column, Part::AssistantMessage), Part::Paragraphs);
@@ -2652,7 +2714,7 @@ struct Builder {
             const auto container = quoted ? quote : prose;
             if (!paragraph.tableRows.empty()) {
                 list = kPrLayoutNodeNone;
-                if (auto table = markdownTable(container, paragraph)) select(table);
+                if (auto table = markdownTable(container, paragraph, tab)) select(table);
                 continue;
             }
             const auto em = kit->theme.types[PrKitTextRole_Body].size;
@@ -5106,22 +5168,7 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
     for (const auto& block : cost ? report : view.markdown.get(*source, answersUsage(tab, entry))) {
         // The item's text alone, as the selection highlights it (message() selects a list item's text, not its marker).
         std::string text;
-        if (!block.tableRows.empty()) {
-            for (size_t i = 0; i < block.tableRows.size(); ++i) {
-                if (i) text += "\n";
-                text += "|";
-                for (const auto& cell : block.tableRows[i]) {
-                    text += " ";
-                    for (const auto& run : cell.runs) text += run.text;
-                    text += " |";
-                }
-                if (!i) {
-                    text += "\n|";
-                    for (const auto& cell : block.tableRows.front())
-                        text += cell.align == PrKitTextAlign_End ? " ---: |" : cell.align == PrKitTextAlign_Center ? " :---: |" : " --- |";
-                }
-            }
-        }
+        if (!block.tableRows.empty()) text = chatTableMarkdown(block);   // the table as Markdown, its formatting kept
         for (const auto& run : block.runs) text += run.text;
         if (block.codeBlock) while (text.ends_with('\n')) text.pop_back();   // a code block's lines, as Command-C copies them
         result.push_back(std::move(text));
