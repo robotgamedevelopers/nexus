@@ -54,6 +54,8 @@ std::string kindOf(const DriverMessage& message) {
             return "queue";
         } else if constexpr (std::is_same_v<M, Settled>) {
             return "settled";
+        } else if constexpr (std::is_same_v<M, Wake>) {
+            return "wake";
         } else {
             return m.kind;
         }
@@ -421,8 +423,14 @@ Output Supervisor::stop(Millis now) {
         advance(now);
     } else if (phase_ == Phase::Starting && !state_.waiting.empty()) {
         state_.waiting.erase(state_.waiting.begin());
+        wakeNext_ = false;
         effect(Effect::What::Stopped, "Stopped.");
         out_.durable = true;
+    } else if (phase_ == Phase::Idle && state_.openTurn == 0 && childAgents_ != 0 && state_.nextTurn > 1) {
+        // Sub-agents that outlived the last turn: a stop of that turn ends them (docs/driver-protocol.md, "Waking the
+        // AI"). A driver that keeps none skips it (sequence rule 7).
+        command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
+        effect(Effect::What::Stopped, "Stopped.");
     }
     return finish();
 }
@@ -588,6 +596,18 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
     } else if (const auto* agents = std::get_if<ChildAgents>(&message)) {
         childAgents_ = agents->count;
+    } else if (const auto* w = std::get_if<Wake>(&message)) {
+        // The driver's harness has work for the AI with no turn open (its sub-agents finished): the next turn is
+        // opened for it, ahead of anything waiting. One that crosses a send on the way (a turn open, or the driver not
+        // idle) is dropped: the driver gives that turn what it held (docs/driver-protocol.md, "Waking the AI").
+        if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
+            !held_ && !down_ && config_.here && config_.present && fits(w->prompt).empty() &&
+            encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
+            effect(Effect::What::Notice, w->prompt);
+            state_.waiting.insert(state_.waiting.begin(), w->prompt);
+            wakeNext_ = true;
+            out_.durable = true;
+        }
     } else if (std::holds_alternative<Unknown>(message) || std::holds_alternative<AskSecret>(message)) {
         // a kind this version does not know: skipped; an ask for a secret is the server's (Drivers), not the turn's
     } else if (open == 0 || turnOf(message) != open) {
@@ -1073,6 +1093,7 @@ void Supervisor::writeNext() {
         return;
     }
     const std::uint64_t turn = state_.nextTurn;
+    bool wake = false;
     // The session's model and effort, where the driver's differ: it applies them from this send on. retire() has
     // ended a driver whose field the session has put back to the harness's default, which this line cannot say, so
     // each field written is one the session has. The hub keeps a setting short and printable, so the line encodes.
@@ -1101,9 +1122,12 @@ void Supervisor::writeNext() {
         }
         openPrompt_ = std::move(state_.waiting.front());
         state_.waiting.erase(state_.waiting.begin());
+        wake = std::exchange(wakeNext_, false);
     }
     state_.summary = false;
-    command(Command::Kind::Write, {}, encode(sendOf(turn, prefix + openPrompt_)).line);
+    driver::Send send = sendOf(turn, prefix + openPrompt_);
+    send.wake = wake && prefix.empty();
+    command(Command::Kind::Write, {}, encode(send).line);
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
     turnErrored_ = false;

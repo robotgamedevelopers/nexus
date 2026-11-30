@@ -365,6 +365,7 @@ private:
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     std::uint32_t childAgents_ = 0;
+    bool wakeNext_ = false;             // the oldest waiting prompt is the driver's wake: its send says so
     bool finished_ = false;
     int failed_ = 0;
     bool held_ = false;

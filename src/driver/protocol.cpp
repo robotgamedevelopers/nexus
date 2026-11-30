@@ -195,7 +195,10 @@ void refuseUnknown(Writer& w) {
 
 struct ServerEncoder {
     Writer& w;
-    void operator()(const Send& m) { w.str("kind", "send").turn(m.turn).str("prompt", m.prompt); }
+    void operator()(const Send& m) {
+        w.str("kind", "send").turn(m.turn).str("prompt", m.prompt);
+        if (m.wake) w.boolean("wake", true);
+    }
     void operator()(const Stop& m) { w.str("kind", "stop").turn(m.turn); }
     void operator()(const Settings& m) {
         w.str("kind", "settings");
@@ -307,6 +310,7 @@ struct DriverEncoder {
         w.str("kind", "queue").turn(m.turn).numbers("steer", m.steer).numbers("follow_up", m.followUp);
     }
     void operator()(const Settled& m) { w.str("kind", "settled").turn(m.turn).boolean("aborted", m.aborted); }
+    void operator()(const Wake& m) { w.str("kind", "wake").str("prompt", m.prompt); }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -615,6 +619,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         Send m;
         m.turn = f.turn();
         m.prompt = f.str("prompt", true);
+        m.wake = f.boolean("wake", false);
         return result<ServerMessage>(std::move(m), f);
     }
     if (p.kind == "stop")
@@ -785,6 +790,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         m.aborted = f.boolean("aborted", true);
         return result<DriverMessage>(m, f);
     }
+    if (kind == "wake")
+        return result<DriverMessage>(Wake{f.str("prompt", true, true)}, f);
     return result<DriverMessage>(Unknown{kind}, f);
 }
 

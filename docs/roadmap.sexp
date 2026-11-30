@@ -563,6 +563,7 @@
      ("mh-sprint-state-store" "16. Sprint state held in Nexus's own store, retiring Postgres (waits on the same)")
      ("mh-claude-no-node" "17. The Claude driver without Node.js (waits on the same)")
      ("mh-lockdown" "18. The remaining sandbox lockdown steps after the MCP tools, each gated by a per-AI readiness check (waits on the same)")
+     ("mh-wake" "19. Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (sub-agents and background programs outlive the turn, and their results open a turn): the TLA+ model and the rule in docs/policy.md")
      )
    :columns (("done" "done"))
    :cells (
@@ -584,7 +585,10 @@
      ("mh-sprint-state-store" "done" "t-mh-sprint-state-store")
      ("mh-claude-no-node" "done" "t-mh-claude-no-node")
      ("mh-lockdown" "done" "t-mh-lockdown")
+     ("mh-wake" "done" "t-mh-wake")
      ))
+  (:id "t-mh-wake" :type :task :title "The wake: its TLA+ model and the rule in docs/policy.md" :state :todo
+   :note "Glenn, 2026-11-29: \"yes this is very good because nobody has to remember\", \"Everybody should have this.\" The drivers keep a harness up while sub-agents it runs outlive the turn and write a wake when their results are ready (docs/driver-protocol.md, Waking the AI); landed first without its model (Glenn's call for speed). Owed: models/RpcChildAgents.tla extended with running-after-turn and the wake (invariants: no sub-agent ended by a turn's end; exactly one wake per batch of finished results; no wake while a turn is open), TLC on a small instance on a bench, bound to the driver by a trace check; and the rule written into docs/policy.md: nothing depends on an AI or a person remembering to wait or check back; the system wakes them.")
   (:id "t-mh-starlark-tools" :type :task :title "nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives" :state :todo
    :note "On the roadmap, not worked on yet (Glenn, 2026-11-29). Waits on every AI doing basic GitHub and ssh work in Nexus first. Steps: a tool-call message from the driver to the server; server Starlark events that check each request and handle refusals and output; a C++ primitive that runs commands and handles secrets, so secret values never enter Starlark; a TLA+ model of the server and Starlark exchange; the same test cases run against the current tools and the Starlark ones before each switch-over. The layer list needs Glenn's approval before anything is built. Refines the native step of t-mh-nova-mcp.")
   (:id "t-mh-bus-store" :type :task :title "The bus held in Nexus's own store, retiring Redis" :state :todo

@@ -56,7 +56,7 @@ const std::vector<std::string> kTexts = {"", "hi", "two\nlines\r\n", "\"q\" \\ /
     "\xc3\xa9t\xc3\xa9 \xe2\x9c\x93 \xf0\x9f\x9a\x80", "\xef\xbf\xbd"};
 
 std::vector<ServerMessage> serverMessages() {
-    std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"},
+    std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"}, Send{2, "woken", true},
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
@@ -694,6 +694,9 @@ void steering() {
     CHECK(encode(DriverMessage{Queue{3, {}, {}}}).line == "{\"kind\":\"queue\",\"turn\":3,\"steer\":[],\"follow_up\":[]}\n");
     CHECK(encode(DriverMessage{Settled{3, false}}).line == "{\"kind\":\"settled\",\"turn\":3,\"aborted\":false}\n");
     CHECK(encode(DriverMessage{Settled{3, true}}).line == "{\"kind\":\"settled\",\"turn\":3,\"aborted\":true}\n");
+    CHECK(encode(DriverMessage{Wake{"done"}}).line == "{\"kind\":\"wake\",\"prompt\":\"done\"}\n");
+    CHECK(roundTrips(DriverMessage{Wake{"Sub-agents finished."}}));
+    CHECK(!encode(DriverMessage{Wake{""}}).error.empty());     // a wake says what woke the AI
     for (const std::string& t : kTexts) {
         CHECK(roundTrips(ServerMessage{Steer{1, kMaxInteger, t}}));
         CHECK(roundTrips(ServerMessage{FollowUp{kMaxTurn, 1, t}}));

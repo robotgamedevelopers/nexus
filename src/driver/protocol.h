@@ -48,6 +48,8 @@ struct Unknown {
 struct Send {
     std::uint64_t turn = 0;
     std::string prompt;
+    // The turn opens for the driver's own `wake` (docs/driver-protocol.md, "Waking the AI"): its prompt is the wake's.
+    bool wake = false;
     bool operator==(const Send&) const = default;
 };
 
@@ -255,6 +257,14 @@ struct BusQuery {
     bool operator==(const BusQuery&) const = default;
 };
 
+// The harness has work for the AI with no turn open (its sub-agents finished, docs/driver-protocol.md "Waking the
+// AI"): open a turn for it. `prompt` is what the session shows and, for a harness that does not start the turn
+// itself, what the turn's prompt is.
+struct Wake {
+    std::string prompt;
+    bool operator==(const Wake&) const = default;
+};
+
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce, to, subject, body, replyTo;
@@ -262,7 +272,7 @@ struct BusSend {
 };
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, Unknown>;
+    Queue, Settled, BusSend, BusQuery, Wake, Unknown>;
 
 // ---- Encoding and decoding ----
 
