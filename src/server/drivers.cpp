@@ -85,9 +85,6 @@ void append(Output& into, Output from) {
     into.taken += from.taken;
 }
 
-// Starts `argv` with its standard input and output on pipes (ours non-blocking), its standard error this process's,
-// in a process group of its own, with default signal handling and no other descriptor of ours. Returns the pid, or -1
-// with why.
 // The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,
 // the login's own temporary directory (macOS: /private/var/folders/<a>/<b>, TMPDIR's parent), /tmp and /private/tmp.
 std::vector<std::string> wallTemp(const char* tmpdir) {
@@ -113,6 +110,9 @@ std::vector<std::string> wallTemp(const char* tmpdir) {
     return out;
 }
 
+// Starts `argv` with its standard input and output on pipes (ours non-blocking), its standard error this process's,
+// in a process group of its own, with default signal handling and no other descriptor of ours. Returns the pid, or -1
+// with why. `env` (NAME=VALUE) goes over this process's environment.
 pid_t spawnDriver(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
     std::string* why) {
     if (argv.empty()) {
