@@ -86,7 +86,7 @@ enum class Fault {
     InMemoryState,
     ServeUntested,
     SpinOnFormatRefusal,
-    StopOverHandover,   // the code before 2026-11-30: supervise/stopped holds over an unfinished handover, and a
+    StopOverHandover,   // the code before 2026-11-29: supervise/stopped holds over an unfinished handover, and a
                         // server ended 0 by a handover's `stop` is reaped as an intentional stop
 };
 

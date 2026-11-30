@@ -384,7 +384,7 @@ void testLifecycle() {
 // The studio, 2026-11-29: `handover --interrupt` stopped the old server with plain `stop`, which wrote
 // supervise/stopped, and the supervisor then exited `stopped` with a handover unfinished and nothing serving. A stop
 // holds only with no handover unfinished (stopHolds), and a server ended 0 while a handover holds its lock restarts as
-// a drained one does. Fault::StopOverHandover puts back the code before 2026-11-30, which fails both.
+// a drained one does. Fault::StopOverHandover puts back the code before 2026-11-29, which fails both.
 void testHandoverStop() {
     CHECK(stopHolds(true, false));
     CHECK(!stopHolds(true, true));

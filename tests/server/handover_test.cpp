@@ -808,7 +808,7 @@ struct AgentPort final : ServerPort {
     FakeServer& srv;
     int kicks = 0;
     bool kicked = false;
-    store::MemFs* markOnStop = nullptr;   // set: the server's `stop` writes supervise/stopped (a server before 2026-11-30)
+    store::MemFs* markOnStop = nullptr;   // set: the server's `stop` writes supervise/stopped (a server before 2026-11-29)
 
     explicit AgentPort(FakeServer& s) : srv(s) {}
 
@@ -853,7 +853,7 @@ struct AgentRig {
     std::unique_ptr<Handover> sup;
     std::unique_ptr<Handover> cli;
 
-    bool stopMarks = false;   // the supervisor before 2026-11-30: supervise/stopped held over an unfinished handover
+    bool stopMarks = false;   // the supervisor before 2026-11-29: supervise/stopped held over an unfinished handover
 
     explicit AgentRig(Fault fault = Fault::None) : stopMarks(fault == Fault::StopMarks) {
         CHECK(fs.private_dir("supervise").is_ok());
@@ -894,7 +894,7 @@ struct AgentRig {
             return;
         }
         // supervise/stopped holds only with no handover unfinished (supervise_state.h stopHolds), and an unfinished
-        // handover clears it (yieldStopToHandover). The supervisor before 2026-11-30 exited `stopped` on the marker.
+        // handover clears it (yieldStopToHandover). The supervisor before 2026-11-29 exited `stopped` on the marker.
         const bool hasState = fs.has("handover/state");
         const bool marked = fs.has("supervise/stopped");
         const bool wants = stopMarks ? (!marked && (hasState || srv.down))
@@ -1060,7 +1060,7 @@ void testAgent() {
         CHECK(!g.fs.has("handover/state"));
     }
 
-    // 8. Reversed (Fault::StopMarks, the code before 2026-11-30): the marker the stop wrote stays, the supervisor the
+    // 8. Reversed (Fault::StopMarks, the code before 2026-11-29): the marker the stop wrote stays, the supervisor the
     //    start is handed to exits `stopped` without starting anything, the command gives up, and no build serves.
     {
         AgentRig g(Fault::StopMarks);

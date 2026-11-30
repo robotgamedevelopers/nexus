@@ -102,7 +102,7 @@ enum class Fault {
     AgentsIgnored,   // the walk's server counts only the open turn (Drivers::busy before no-interrupt)
     DeferStops,      // a handover without --interrupt stops a server whose drain was withdrawn
     HoldLockStart,   // a start the launch agent took is awaited under the handover lock (the code before 2026-11-29)
-    StopMarks,       // the code before 2026-11-30: a handover's stop leaves supervise/stopped (the server's `stop` writes it),
+    StopMarks,       // the code before 2026-11-29: a handover's stop leaves supervise/stopped (the server's `stop` writes it),
                      // nothing clears it before the start, and the supervisor honours it over an unfinished handover
 };
 

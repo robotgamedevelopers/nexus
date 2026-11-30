@@ -154,7 +154,7 @@ public:
     }
 
     // The server's answer to a handover's stop: `handover-stop` leaves supervise/stopped alone; under stop-marks, plain
-    // `stop` (the code before 2026-11-30) writes it.
+    // `stop` (the code before 2026-11-29) writes it.
     nexus::store::Status stop() override {
         if (fault == Fault::StopMarks) {
             nexus::server::supervision::noteIntentionalStopAt(superviseDir);

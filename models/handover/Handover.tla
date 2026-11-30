@@ -367,7 +367,7 @@ Switch(a) ==
     /\ UNCHANGED Marks
 
 \* A handover's stop of a running server (legacy, `--interrupt`, or a rollback replacing a build) is `handover-stop`:
-\* the server exits 75 and supervise/stopped is left as it was. `stop_marks` (the code before 2026-11-30, the studio's
+\* the server exits 75 and supervise/stopped is left as it was. `stop_marks` (the code before 2026-11-29, the studio's
 \* 2026-11-29 outage) sent plain `stop`, which writes the marker, and the agent's supervisor then started nothing.
 HandoverStopMark ==
     stopMark' = IF Bug = "stop_marks" /\ srv.b # 0 /\ srv'.b = 0 THEN "handover" ELSE stopMark
@@ -502,7 +502,7 @@ Await(a) ==
 \* it runs the steps of `handover resume` (Start does not count it in `ops`: it runs as often as it is needed).
 \* What the supervisor wants to run: an unfinished `handover/state` whatever supervise/stopped says, or, with no
 \* server running, `current` unless the person stopped it (supervise_state.h stopHolds). `stop_marks` puts back the
-\* supervisor before 2026-11-30, for which the marker held over everything (it exited `stopped`).
+\* supervisor before 2026-11-29, for which the marker held over everything (it exited `stopped`).
 SupWants ==
     IF Bug = "stop_marks"
     THEN stopMark = "none" /\ (HasState \/ srv.b = 0)

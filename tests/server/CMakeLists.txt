@@ -656,7 +656,7 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_trace_hold-lock-start_rejected HandoverTrace.cfg HandoverTrace pass
                       WALK 1 600 --agent --fault hold-lock-start)
     handover_tlc_test(tlc_handover_trace_stop-marks_rejected HandoverTrace.cfg HandoverTrace pass
-                      WALK STOPSEED 600 --agent --fault stop-marks)
+                      WALK 10 600 --agent --fault stop-marks)
 endif()
 
 # Supervision (src/server/supervision.h, src/server/supervise_state.h, docs/builds.md, models/supervision):

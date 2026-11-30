@@ -1025,7 +1025,7 @@ struct SupervisorLoop::Run {
     }
 
     // Whether supervise/stopped keeps this supervisor from starting a server: never while a handover is unfinished,
-    // whose start overrides it (stopHolds; Handover.tla SupStart). The fault puts back the code before 2026-11-30.
+    // whose start overrides it (stopHolds; Handover.tla SupStart). The fault puts back the code before 2026-11-29.
     bool stopHoldsNow(bool stopped) {
         if (fault(Fault::StopRestarts)) {
             return false;
