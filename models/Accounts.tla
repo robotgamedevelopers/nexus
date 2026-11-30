@@ -52,10 +52,9 @@
 (* name) tells every session on it.                                        *)
 (*                                                                         *)
 (* `told` and `last` are history: the sessions the step just taken told    *)
-(* (a notice in the transcript, or a line in a reload's report, the       *)
-(* server's log, where an instance moved or a limit changed is told; an   *)
-(* action's settle reports nothing, so an instance alone moved by one is   *)
-(* told nowhere), and the operation with its arguments and result. No    *)
+(* (a notice in the transcript, or a line of the server's log, where an  *)
+(* instance moved or a limit changed is told, by a reload or an action    *)
+(* alike), and the operation with its arguments and result. No           *)
 (* action reads either, so TLC tells states apart without them (VIEW).    *)
 (*                                                                         *)
 (* An AI is limited to its directory or not (`lim`, ais.json's    *)
@@ -165,22 +164,18 @@ SettledWithBilling(nl, nd, np, ni, kn, nb) ==
         IN [ses[s] EXCEPT !.acct = a, !.automatic = @ /\ Len(Subs(nl[ses[s].ai], nb)) > 1,
                           !.harness = HarnessFor(a, np, @), !.inst = InstOf(ni, s)]]
 SettledI(nl, nd, np, ni, kn) == SettledWithBilling(nl, nd, np, ni, kn, bill)
-\* L: whether the step's settle reports (a reload: the report is the server's log). A session whose instance alone
-\* moved is told there, never in its transcript (Glenn, 2026-11-29: "if the session is broken, just make the cursor
-\* red. the end."); an action's settle keeps no report, so it tells such a session nothing (Hub::apply, settle(nullptr)).
-SettledToldIL(nl, np, ni, kn, L) ==
-    {s \in Ids : ~Out(kn, s) /\ (Stray(nl, s) \/ (L /\ StrayInst(ni, s))
+\* A session whose instance alone moved is told in the server's log, never in its transcript (Glenn, 2026-11-29: "if
+\* the session is broken, just make the cursor red. the end."), by a reload's settle and an action's alike.
+SettledToldI(nl, np, ni, kn) ==
+    {s \in Ids : ~Out(kn, s) /\ (Stray(nl, s) \/ StrayInst(ni, s)
                                  \/ (ses[s].automatic /\ Len(Subs(nl[ses[s].ai], bill)) < 2)
                                  \/ (ses[s].made /\ ses[s].acct /= None /\ np[ses[s].acct] /= ses[s].harness))}
     \cup {s \in Ids : ses[s].made /\ ses[s].ai \in known \ kn}
-SettledToldI(nl, np, ni, kn) == SettledToldIL(nl, np, ni, kn, TRUE)
 \* An AI not set up has no instances.
 InstsFor(kn) == [f \in AIs |-> IF f \in kn THEN insts[f] ELSE << >>]
 Settled(nl, nd, np) == SettledI(nl, nd, np, insts, known)
 SettledTold(nl, np) == SettledToldI(nl, np, insts, known)
 
-\* The operations a window's action makes (Hub::apply); the rest are the server's own or an edit's.
-Actions == {"add", "remove", "ai", "link", "unlink", "default"}
 Done(op, f, a, s, ok) == last' = [op |-> op, f |-> f, a |-> a, s |-> s, ok |-> ok]
 Refused(op, f, a, s, notice) ==
     /\ Done(op, f, a, s, FALSE)
@@ -192,7 +187,7 @@ Refused(op, f, a, s, notice) ==
 BecomeIM(op, f, a, ac, np, kn, nl, nd, ni, mv) ==
     /\ acct' = ac /\ prov' = np /\ known' = kn /\ links' = nl /\ dflt' = nd /\ insts' = ni
     /\ ses' = SettledI(nl, nd, np, ni, kn)
-    /\ told' = SettledToldIL(nl, np, ni, kn, op \notin Actions) \cup {s \in Ids : ses[s].made /\ <<ses[s].ai, ses[s].inst>> \in mv}
+    /\ told' = SettledToldI(nl, np, ni, kn) \cup {s \in Ids : ses[s].made /\ <<ses[s].ai, ses[s].inst>> \in mv}
     /\ Done(op, f, a, 0, TRUE)
     \* An AI kept keeps its limit; one set up anew, or not set up, is limited. An account not set up bills "sub".
     /\ lim' = [g \in AIs |-> IF g \in kn /\ g \in known THEN lim[g] ELSE TRUE]
@@ -509,14 +504,11 @@ LimitSound ==
 -----------------------------------------------------------------------------
 \* Action properties, on the step's history.
 
-\* A session's account, harness or instance changes without telling it only when the person set its account, or when
-\* a window's action moved its instance alone: an action's settle keeps no report (Hub::apply), and an instance moved is
-\* never a transcript notice (Glenn, 2026-11-29).
+\* A session's account, harness or instance changes without telling it only when the person set its account.
 MovedIsTold ==
     [][\A s \in Ids : ses[s].made /\ (ses'[s].acct /= ses[s].acct \/ ses'[s].harness /= ses[s].harness
                                       \/ ses'[s].inst /= ses[s].inst)
                       /\ ~(last'.op = "set" /\ last'.s = s)
-                      /\ ~(last'.op \in Actions /\ ses'[s].acct = ses[s].acct /\ ses'[s].harness = ses[s].harness)
                         => s \in told']_vars
 
 \* A rotation always lands on a signed-in subscription. On reload auto may land on a signed-out

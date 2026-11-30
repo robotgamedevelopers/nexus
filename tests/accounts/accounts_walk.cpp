@@ -123,14 +123,13 @@ struct Walk {
         return hub.apply(sync::Action{++num, kind, session, aiName, text, account}, &why, "walk");
     }
 
-    // The sessions the step's report (the server's log of a reload) names: "session <id> (<AI>): ...". A moved
+    // The sessions the step's report (the server's log: a reload's, or an action's settle through settlesLogWith)
+    // names: "session <id> (<AI>): ...". A moved
     // instance, a default instance taken and a limit changed are told there, not in the transcript (Glenn,
     // 2026-11-29: "if the session is broken, just make the cursor red. the end.").
     std::set<sync::SessionId> reported;
 
-    bool edit(const accounts::Registry& next) {
-        std::vector<std::string> report;
-        const bool ok = hub.applyAccounts(next, "a hand edit (walk)", &report);
+    void tell(const std::vector<std::string>& report) {
         for (const std::string& line : report) {
             constexpr std::string_view prefix = "session ";
             if (line.rfind(prefix, 0) != 0) continue;
@@ -138,6 +137,12 @@ struct Walk {
             if (end == std::string::npos) continue;
             reported.insert(std::stoull(line.substr(prefix.size(), end - prefix.size())));
         }
+    }
+
+    bool edit(const accounts::Registry& next) {
+        std::vector<std::string> report;
+        const bool ok = hub.applyAccounts(next, "a hand edit (walk)", &report);
+        tell(report);
         return ok;
     }
 
@@ -256,6 +261,7 @@ int main(int argc, char** argv) {
     const long steps = std::strtol(args[1].c_str(), nullptr, 10);
 
     Walk w;
+    w.hub.settlesLogWith([&w](const std::string& line) { w.tell({line}); });
     w.hub.useAccounts(accounts::Registry{}, nullptr);
     std::vector<std::string> records;
     records.push_back("[op |-> \"init\", f |-> \"none\", a |-> \"none\", s |-> 0, p |-> \"none\", v |-> TRUE, "
