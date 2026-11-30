@@ -43,6 +43,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `server-policy`: the Python tests.
 - `claude-driver`: the Claude driver's own unit tests.
 - `schema-generated`: the checked-in generated code is what the schema pin makes.
+- `roadmap`: `docs/roadmap.sexp` parses and `docs/ROADMAP.md`'s tables are what it renders (the repository's own `tools/roadmap`), after a planted roadmap missing its last parenthesis is refused.
 
 By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and
 
