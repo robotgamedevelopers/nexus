@@ -33,6 +33,10 @@ namespace nexus::store {
 // When a whole record lies past the cut, the cut is not only a torn tail but damage inside the log (or a batch torn in
 // its middle), which the checksum cannot tell apart: before it cuts, open keeps the cut bytes in a side file,
 // log.cut.<last record kept>, synced and durably named, and says so (Recovery::aside). Nothing whole is cut unkept.
+// A log that ends before the snapshot's number only because it is damaged inside records the snapshot holds (a
+// compaction stopped before it replaced the log, and the log still ends with the snapshot's own last record, whole) is
+// not refused: nothing in it is lost, so open keeps it aside whole, empties it, and goes on from the snapshot
+// (Recovery::from_snapshot). Any other log that ends before its snapshot is refused.
 //
 // Durability: append() keeps the record in memory and writes nothing; sync() writes every record appended since the
 // last sync to the log in one write, then syncs it, so that a batch of records costs one write and one flush. A
@@ -72,7 +76,11 @@ public:
     //   NoFailCut   a failed write or flush leaves the batch in the log (main before the cut): a process started
     //               next reads it from the page cache as records, though it never reached the disk
     //   NoKeepAside open cuts whole records past a damaged one without keeping them aside (as it did before)
-    enum class Fault { None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside };
+    //   RefuseCovered open refuses a log damaged inside records its snapshot holds, as one that ends before the
+    //               snapshot (as it did before), though nothing is lost
+    enum class Fault {
+        None, AcceptTorn, CutTooFar, NoTruncate, NoSync, NoOpenSync, NoFailCut, NoKeepAside, RefuseCovered
+    };
 
     // Told what open() found, before it truncates: the last record number (k), the snapshot's (s) and the bytes of
     // the log kept (cut). For the trace walk.
@@ -93,6 +101,9 @@ public:
         std::string aside;
         std::uint64_t aside_records = 0;
         std::uint64_t aside_last = 0;
+        // The log was damaged inside records the snapshot holds (a compaction stopped before it replaced the log): the
+        // store opened from the snapshot, the old log kept aside whole and then emptied. Nothing was lost.
+        bool from_snapshot = false;
     };
 
     Journal(Fs& fs, std::string dir, Fault fault = Fault::None, Observer* observer = nullptr);

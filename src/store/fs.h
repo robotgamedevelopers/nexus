@@ -272,6 +272,9 @@ public:
     std::map<std::string, std::uint64_t> sizes(const std::string& dir) const;  // each name's size now
     // Damages one byte of a file's durable copy and its live copy (a disk fault the store must report, not hide).
     void corrupt(const std::string& path, std::uint64_t off);
+    // The same, as a damage that never undoes another at that byte (corrupt's twice does): for the trace walk, where
+    // the spec's damage is for good.
+    void rot(const std::string& path, std::uint64_t off);
 
 private:
     struct File {

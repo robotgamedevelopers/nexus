@@ -161,6 +161,8 @@ struct OpenReport {
     std::string aside;
     std::uint64_t aside_records = 0;
     std::uint64_t aside_last = 0;
+    // The log was damaged only inside records the snapshot holds: the store opened from the snapshot, nothing lost.
+    bool from_snapshot = false;
     std::uint64_t migrated = 0;  // sessions made from the AI tabs of an older format (then compacted into this one)
     std::uint64_t skipped = 0;   // unknown changes and frames with trailing fields from a later format skipped on replay
 };

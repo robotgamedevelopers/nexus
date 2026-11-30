@@ -645,4 +645,14 @@ void MemFs::corrupt(const std::string& path, std::uint64_t off) {
         f->dur[off] ^= 0x5A;
 }
 
+void MemFs::rot(const std::string& path, std::uint64_t off) {
+    File* f = file(path);
+    if (f == nullptr)
+        return;
+    if (off < f->data.size())
+        f->data[off] = std::uint8_t(f->data[off] + 1);
+    if (off < f->dur.size())
+        f->dur[off] = std::uint8_t(f->dur[off] + 1);
+}
+
 } // namespace nexus::store

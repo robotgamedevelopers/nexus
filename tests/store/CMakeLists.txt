@@ -143,10 +143,18 @@ store_tlc_test(tlc_journal_witness_no_open_sync   Journal witnesses/JNoOpenSync.
 store_tlc_test(tlc_journal_witness_no_fail_cut    Journal witnesses/JNoFailCut.cfg        invariant PROPERTY NoAckedLost)
 store_tlc_test(tlc_journal_witness_no_aside       Journal witnesses/JNoAside.cfg          invariant
                PROPERTY NoWholeRecordDestroyed)
+store_tlc_test(tlc_journal_witness_refuse_covered Journal witnesses/JRefuseCovered.cfg    invariant
+               PROPERTY RefusesOnlyWithCause)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
 foreach(seed 1 2 3 4 5)
     store_tlc_test(tlc_journal_trace_seed_${seed} JournalTrace JournalTrace.cfg pass WALK ${seed} 1000)
+endforeach()
+# The same with damage to the log's durable bytes (--rot), checked without the two properties damage may break.
+# Seeds whose walk opens from the snapshot at least once (Recovery::from_snapshot).
+foreach(seed 2 4 5 7 10)
+    store_tlc_test(tlc_journal_trace_rot_seed_${seed} JournalTrace JournalTraceRot.cfg pass
+                   WALK ${seed} 1000 --rot)
 endforeach()
 
 # The binding can fail: a faulty journal's trace must be rejected. A recovery that keeps a torn record or cuts too far
@@ -167,6 +175,8 @@ store_tlc_test(tlc_journal_trace_no_fail_cut_rejected JournalTrace JournalTrace.
                WALK 1 1000 --fault no-fail-cut)
 store_tlc_test(tlc_journal_trace_no_keep_aside_rejected JournalTrace JournalTrace.cfg deadlock
                WALK 1 1000 --fault no-keep-aside)
+store_tlc_test(tlc_journal_trace_refuse_covered_rejected JournalTrace JournalTraceRot.cfg invariant
+               PROPERTY TraceMatches WALK 5 1000 --rot --fault refuse-covered)
 
 # The store's lock and the start (models/store/StoreLock.tla): two servers and a reader with Serves under fairness,
 # two servers and a directory moved aside, three servers, two servers with failed steps (Serves and RefusedServes), and

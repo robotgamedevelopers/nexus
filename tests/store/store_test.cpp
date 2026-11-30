@@ -427,6 +427,61 @@ void test_journal() {
         CHECK(third.rec.aside == "log.cut.2.1" && third.rec.aside_records == 1 && third.rec.aside_last == 4);
         CHECK(d.durable("j/log.cut.2") == kept);
     }
+    // A compaction that stops after its snapshot is named, before log.new replaces the log, leaves the old log beside
+    // a snapshot that holds every record in it. Damage inside that log then leaves a log that ends before the
+    // snapshot's number though nothing is lost: open goes on from the snapshot, keeps the old log aside whole, and
+    // empties it. With a record past the snapshot in the old log (appended after that compaction stopped), the same
+    // damage would lose it, and open still refuses.
+    {
+        MemFs d;
+        std::uint64_t rec2_at = 0;
+        {
+            OpenedJournal o = open_journal(d);
+            CHECK_OK(o.j->append(span_of(rec_text(1))));
+            CHECK_OK(o.j->sync());
+            rec2_at = o.j->log_bytes();
+            CHECK_OK(o.j->append(span_of(rec_text(2))));
+            CHECK_OK(o.j->append(span_of(rec_text(3))));
+            CHECK_OK(o.j->sync());
+            d.fail_at(6);   // snapshot.tmp made, written, synced, renamed, the directory synced; then log.new
+            CHECK(!o.j->compact(span_of(rec_text(1) + "\n" + rec_text(2) + "\n" + rec_text(3) + "\n")).is_ok());
+        }
+        d.crash(d.plan_all(true));
+        CHECK(d.has("j/snapshot") && d.has("j/log") && !d.has("j/log.new"));
+        MemFs later = d;    // the same disk, where the next server appends record 4 before the damage
+        d.corrupt("j/log", rec2_at + Journal::kRecordHeader + 1);
+        const Bytes old_log = d.data("j/log");
+        {
+            MemFs refused = d;
+            Journal j(refused, "j", Journal::Fault::RefuseCovered);
+            Journal::Recovery rec;
+            CHECK(j.open(rec).code() == Status::Code::Failed);
+        }
+        OpenedJournal o = open_journal(d);
+        CHECK_OK(o.st);
+        CHECK(o.rec.from_snapshot && o.rec.snapshot_seq == 3 && o.rec.records.empty() && o.j->last_seq() == 3);
+        CHECK(contents(o.rec) == (std::vector<std::string>{rec_text(1), rec_text(2), rec_text(3)}));
+        CHECK(o.rec.aside == "log.cut.3" && o.rec.aside_records == 1 && o.rec.aside_last == 3);
+        CHECK(d.durable("j/log.cut.3") == old_log && d.data("j/log").empty());
+        CHECK_OK(o.j->append(span_of(rec_text(4))));
+        CHECK_OK(o.j->sync());
+        d.crash(d.plan_all(false));
+        OpenedJournal again = open_journal(d);
+        CHECK_OK(again.st);
+        CHECK(again.j->last_seq() == 4 && !again.rec.from_snapshot &&
+              (contents(again.rec) == std::vector<std::string>{rec_text(1), rec_text(2), rec_text(3), rec_text(4)}));
+
+        {
+            OpenedJournal o4 = open_journal(later);
+            CHECK_OK(o4.st);
+            CHECK_OK(o4.j->append(span_of(rec_text(4))));
+            CHECK_OK(o4.j->sync());
+        }
+        later.corrupt("j/log", rec2_at + Journal::kRecordHeader + 1);
+        OpenedJournal lost = open_journal(later);
+        CHECK(lost.st.code() == Status::Code::Failed);
+        CHECK(lost.st.message().find("snapshot stands for records to 3") != std::string::npos);
+    }
     // A cut whose side file cannot be written leaves the log as it is, and the open says why.
     {
         MemFs d;

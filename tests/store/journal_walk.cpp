@@ -18,7 +18,8 @@
 // spec's AppendRec once per record, bound to the one write); so are the recovery's decision (from Journal::Observer), each crash with its plan, and each acknowledgement. Each
 // record carries the size of every file in the directory after it, and the highest number acknowledged.
 //
-// --fault walks the journal with a test-only fault (Journal::Fault); TLC must reject its trace.
+// --fault walks the journal with a test-only fault (Journal::Fault); TLC must reject its trace. --rot also damages a
+// byte of the log's durable bytes now and then (the spec's Rot); a walk that meets a disk its open refuses stops there.
 
 #include "store/fs.h"
 #include "store/journal.h"
@@ -67,6 +68,7 @@ struct Walk {
     std::uint64_t acked = 0;
     std::set<std::uint64_t> rec_lens;
     std::set<std::uint64_t> snap_lens;
+    std::uint64_t from_snapshot = 0;    // opens that went on from the snapshot (Recovery::from_snapshot)
 
     // The journal's own files: a side file (log.cut.*) is outside the spec's names, and its size is not matched.
     void push(Step st) {
@@ -255,7 +257,11 @@ bool reopen(Walk& w, Journal& j, Rng& rng) {
         Status s = j.open(rec);
         w.mem.fail_at(0);
         if (s.is_ok())
+        {
+            if (rec.from_snapshot)
+                ++w.from_snapshot;
             return true;
+        }
         if (!w.mem.crashed()) {
             std::fprintf(stderr, "journal_walk: open refused the disk: %s\n", s.message().c_str());
             return false;
@@ -336,21 +342,26 @@ std::string fmt_step(const Step& st) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4 && argc != 6) {
-        std::fprintf(stderr, "usage: journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync|"
-                             "no-open-sync|no-fail-cut|no-keep-aside] "
-                             "<out.tla>\n");
+    const char* usage = "usage: journal_walk <seed> <steps> [--rot] [--fault accept-torn|cut-too-far|no-truncate|"
+                        "no-sync|no-open-sync|no-fail-cut|no-keep-aside|refuse-covered] <out.tla>\n";
+    if (argc < 4) {
+        std::fprintf(stderr, "%s", usage);
         return 2;
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     std::uint64_t count = std::strtoull(argv[2], nullptr, 10);
     Journal::Fault fault = Journal::Fault::None;
-    if (argc == 6) {
-        std::string f = argv[4];
-        if (std::strcmp(argv[3], "--fault") != 0) {
-            std::fprintf(stderr, "journal_walk: expected --fault, got %s\n", argv[3]);
+    bool rot = false;
+    for (int a = 3; a < argc - 1; ++a) {
+        if (std::strcmp(argv[a], "--rot") == 0) {
+            rot = true;
+            continue;
+        }
+        if (std::strcmp(argv[a], "--fault") != 0 || a + 1 >= argc - 1) {
+            std::fprintf(stderr, "journal_walk: unexpected %s\n%s", argv[a], usage);
             return 2;
         }
+        std::string f = argv[++a];
         if (f == "accept-torn")
             fault = Journal::Fault::AcceptTorn;
         else if (f == "cut-too-far")
@@ -365,6 +376,8 @@ int main(int argc, char** argv) {
             fault = Journal::Fault::NoFailCut;
         else if (f == "no-keep-aside")
             fault = Journal::Fault::NoKeepAside;
+        else if (f == "refuse-covered")
+            fault = Journal::Fault::RefuseCovered;
         else {
             std::fprintf(stderr, "journal_walk: unknown fault %s\n", f.c_str());
             return 2;
@@ -391,8 +404,19 @@ int main(int argc, char** argv) {
     // A faulty journal can leave a disk its own open refuses (a gap, a log behind its snapshot): the walk stops there
     // and the trace so far, which holds the faulty step, goes to TLC.
     bool stopped = false;
-    std::uint64_t crashes = 0, exits = 0, syncfails = 0, asides = 0, compactions = 0, torn = 0, longest = 0;
+    std::uint64_t rots = 0, crashes = 0, exits = 0, syncfails = 0, asides = 0, compactions = 0, torn = 0, longest = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
+        // --rot: now and then one byte the log holds durably is damaged (a bad sector, a badly restored file;
+        // MemFs::rot), the spec's Rot. The next open finds it.
+        if (rot && rng.below(16) == 0 && !w.mem.durable(std::string(kDir) + "/log").empty()) {
+            const std::uint64_t off = rng.below(w.mem.durable(std::string(kDir) + "/log").size());
+            w.mem.rot(std::string(kDir) + "/log", off);
+            Step st;
+            st.op = "rot";
+            st.n = off + 1;
+            w.push(std::move(st));
+            ++rots;
+        }
         std::uint64_t r = rng.below(100);
         bool armed = false;
         if (r >= 88) {
@@ -410,7 +434,7 @@ int main(int argc, char** argv) {
             exit_process(w);
             ++exits;
             if (!reopen(w, j, rng)) {
-                if (fault == Journal::Fault::None)
+                if (fault == Journal::Fault::None && !rot)
                     return 1;
                 stopped = true;
                 break;
@@ -431,7 +455,7 @@ int main(int argc, char** argv) {
             crash(w, rng);
             ++crashes;
             if (!reopen(w, j, rng)) {
-                if (fault == Journal::Fault::None)
+                if (fault == Journal::Fault::None && !rot)
                     return 1;
                 stopped = true;
                 break;
@@ -445,7 +469,7 @@ int main(int argc, char** argv) {
             exit_process(w);
             ++exits;
             if (!reopen(w, j, rng)) {
-                if (fault == Journal::Fault::None)
+                if (fault == Journal::Fault::None && !rot)
                     return 1;
                 stopped = true;
                 break;
@@ -454,7 +478,7 @@ int main(int argc, char** argv) {
             crash(w, rng);
             ++crashes;
             if (!reopen(w, j, rng)) {
-                if (fault == Journal::Fault::None)
+                if (fault == Journal::Fault::None && !rot)
                     return 1;
                 stopped = true;
                 break;
@@ -487,12 +511,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "journal_walk: could not write %s\n", out_path);
         return 1;
     }
-    std::printf("journal_walk: %zu trace steps, %llu crashes, %llu exits, %llu failed syncs, %llu torn tails cut, "
-                "%llu kept aside, %llu compactions, last record %llu, "
+    std::printf("journal_walk: %zu trace steps, %llu rots, %llu opened from the snapshot, %llu crashes, %llu exits, "
+                "%llu failed syncs, %llu torn tails cut, %llu kept aside, %llu compactions, last record %llu, "
                 "longest log %llu bytes%s\n",
-                w.steps.size(), (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
+                w.steps.size(), (unsigned long long)rots, (unsigned long long)w.from_snapshot,
+                (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
                 (unsigned long long)torn, (unsigned long long)asides,
                 (unsigned long long)compactions, (unsigned long long)j.last_seq(), (unsigned long long)longest,
-                stopped ? "; stopped where the faulty journal refused its own disk" : "");
+                stopped ? "; stopped where the journal refused its own disk" : "");
     return 0;
 }
