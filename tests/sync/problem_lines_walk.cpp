@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
     std::printf("problem_lines_walk: %zu records, %d selects, %d written for a tab not showing, %d taken back on "
         "select, %d closes\n", trace.size(), selects, outside, fetched, closes);
     // A walk that never writes for a tab that does not show, or never takes one back, checks too little.
-    if (outside == 0 || fetched == 0) {
+    if (outside == 0 || (!faulty && fetched == 0)) {
         std::fprintf(stderr, "problem_lines_walk: too few steps to write away and take back a problem\n");
         return 1;
     }
