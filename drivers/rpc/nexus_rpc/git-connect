@@ -1,0 +1,8 @@
+#!/bin/sh
+# Git's ext transport for an AI's GitHub URLs (git_grant.py): name the repository, then pass the Git protocol through.
+# usage: git-connect <grant directory> <git-upload-pack|git-receive-pack> <owner/repo[.git]>
+case "$2" in
+    git-upload-pack|git-receive-pack) ;;
+    *) exit 1 ;;
+esac
+{ printf '%s\n' "$3"; exec cat; } | exec /usr/bin/nc -U "$1/$2"

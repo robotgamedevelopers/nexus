@@ -217,12 +217,20 @@ class Accounts(unittest.TestCase):
         self.addCleanup(listener.close)
         tmp = self.root / "tmp"
         tmp.mkdir()
+        # The person's ssh host files are read; a private key and the GitHub login never are.
+        ssh, gh = self.operator / ".ssh", self.operator / ".config/gh"
+        ssh.mkdir()
+        gh.mkdir(parents=True)
+        for path in (ssh / "known_hosts", ssh / "config", ssh / "id_ed25519", gh / "hosts.yml"):
+            path.write_text("x\n")
         for limited in (False, True):
             opts = chat_command(BINARY, self.home, self.cwd, limited=limited, tmp_dir=str(tmp))[3:]
             env = process_env("codex", self.home)
             for script, success in (("touch .git/index.lock && rm .git/index.lock", True),
                                     ("touch .git/hooks/pre-commit", False), ("mktemp", True),
-                                    (f"/usr/bin/nc -U {stray} </dev/null", False)):
+                                    (f"/usr/bin/nc -U {stray} </dev/null", False),
+                                    (f"cat {ssh / 'known_hosts'} {ssh / 'config'}", True),
+                                    (f"cat {ssh / 'id_ed25519'}", False), (f"cat {gh / 'hosts.yml'}", False)):
                 with self.subTest(limited=limited, script=script):
                     res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],
                                          cwd=self.cwd, env=env, capture_output=True, timeout=20)

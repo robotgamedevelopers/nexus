@@ -131,12 +131,17 @@ class PersonalPolicy(unittest.TestCase):
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"], startup["writable_dirs"])
-        # A Codex AI takes its GitHub repository grant (git_grant.py); read-only directories stay Claude's.
+        # A Codex AI's git reaches GitHub through its driver on the person's login (git_grant.py), or on the AI's own
+        # ssh alias once it has one; read-only directories stay Claude's.
         startup["repository"] = "https://github.com/example/review"
+        publish()
+        flags, _ = json.loads(subprocess.check_output(command, text=True))
+        self.assertNotIn("--git-alias", flags)
+        self.assertNotIn("--git-remote", flags)
         startup["github_ssh_alias"] = "github-review"
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
-        self.assertEqual(flags[flags.index("--git-remote") + 1], "git@github-review:example/review.git")
+        self.assertEqual(flags[flags.index("--git-alias") + 1], "github-review")
         startup["readable_dirs"] = ["/shared/docs"]
         publish()
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)

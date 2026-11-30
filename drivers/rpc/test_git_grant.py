@@ -11,10 +11,12 @@ from pathlib import Path
 from unittest import mock
 
 from nexus_rpc import codex_account
-from nexus_rpc.git_grant import GitGrant, git_env, parse_remote, ssh_argv
+from nexus_rpc import broker_tools
+from nexus_rpc.git_grant import GitGrant, git_env, parse_alias, parse_repository, ssh_argv
 
 
 class FakeGrant:
+    directory = Path("/private/tmp/nexus-git-x")
     sockets = (Path("/private/tmp/nexus-git-x/git-upload-pack"), Path("/private/tmp/nexus-git-x/git-receive-pack"))
     env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user"}
 
@@ -81,27 +83,82 @@ class Profile(unittest.TestCase):
 
 
 class Grant(unittest.TestCase):
-    def test_only_a_github_repository_over_a_named_alias(self):
-        self.assertEqual(parse_remote("git@github-rowan:mas-bandwidth/stella.git"), ("github-rowan", "mas-bandwidth/stella"))
-        for bad in ("git@github.com:a/../b.git", "https://github.com/a/b", "git@-x:a/b.git", "git@x:a/b c.git", ""):
+    def test_any_github_repository_over_the_persons_login_or_the_ais_alias(self):
+        self.assertEqual(parse_alias("github.com"), "github.com")
+        self.assertEqual(parse_repository("mas-bandwidth/stella.git"), "mas-bandwidth/stella")
+        self.assertEqual(parse_repository("robotgamedevelopers/inky"), "robotgamedevelopers/inky")
+        for bad in ("a/../b", "a/b c", "-x/y", "a", "", "a/b/c"):
             with self.assertRaises(ValueError, msg=bad):
-                parse_remote(bad)
+                parse_repository(bad)
+        for bad in ("-oProxyCommand=x", "a..b", "", "A b"):
+            with self.assertRaises(ValueError, msg=bad):
+                parse_alias(bad)
 
-    def test_ssh_runs_one_service_for_one_repository_on_github(self):
-        argv = ssh_argv("github-rowan", "mas-bandwidth/stella", "git-receive-pack")
+    def test_ssh_reaches_only_github_and_only_gits_two_services(self):
+        argv = ssh_argv("github.com", "mas-bandwidth/stella", "git-receive-pack")
         self.assertIn("-oHostname=github.com", argv)
         self.assertIn("-oForwardAgent=no", argv)
-        self.assertEqual(argv[-2:], ["git@github-rowan", "git-receive-pack 'mas-bandwidth/stella.git'"])
+        self.assertEqual(argv[-2:], ["git@github.com", "git-receive-pack 'mas-bandwidth/stella.git'"])
         with self.assertRaises(ValueError):
-            ssh_argv("github-rowan", "mas-bandwidth/stella", "sh")
+            ssh_argv("github.com", "mas-bandwidth/stella", "sh")
 
-    def test_the_repositorys_urls_go_to_the_grant(self):
-        env = git_env(Path("/private/tmp/nexus-git-x"), "o/r")
+    def test_every_github_url_goes_to_the_grant(self):
+        env = git_env(Path("/private/tmp/nexus-git-x"))
         pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))}
-        base = "url.ext::/usr/bin/nc -U /private/tmp/nexus-git-x/%S.insteadOf"
+        base = "url.ext::/bin/sh /private/tmp/nexus-git-x/git-connect /private/tmp/nexus-git-x %S .insteadOf"
         self.assertIn(("protocol.ext.allow", "user"), pairs)
-        for url in ("git@github.com:o/r.git", "https://github.com/o/r", "https://github.com/o/r.git"):
+        for url in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
             self.assertIn((base, url), pairs)
+
+
+class Broker(unittest.TestCase):
+    """nexus_github and nexus_ssh: what they run, and what they refuse, with no process started."""
+
+    def test_gh_runs_on_the_persons_login_but_never_reaches_a_credential(self):
+        self.assertEqual(broker_tools.gh_argv(["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"],
+                                              gh="/gh")[1:], ["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"])
+        for bad in (["auth", "token"], ["auth", "status", "--show-token"], ["config", "get", "oauth_token"],
+                    ["secret", "list"], ["repo", "clone", "o/r"], ["pr", "checkout", "1"],
+                    ["api", "user", "-F", "x=@/Users/glenn/.ssh/id_ed25519"], ["api", "--input", "/etc/passwd", "x"],
+                    ["pr", "create", "--body-file", "/Users/glenn/.config/gh/hosts.yml"],
+                    ["api", "--hostname", "evil.example", "user"], ["extension", "install", "x"], []):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.gh_argv(bad, gh="/gh")
+
+    def test_ssh_runs_on_a_named_machine_and_copies_only_within_the_home(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        (root / ".git").mkdir()
+        (root / "out.txt").write_text("x")
+        argv = broker_tools.ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root)
+        self.assertEqual(argv[0], "/usr/bin/ssh")
+        self.assertEqual(argv[-3:], ["--", "hetzner2", "uptime"])
+        argv = broker_tools.ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"}, root)
+        self.assertEqual(argv[-2:], [str(root / "out.txt"), "mini-m5:/tmp/o"])
+        (root / "link").symlink_to("/etc/hosts")
+        for bad in ({"action": "run", "host": "-oProxyCommand=sh", "command": "x"},
+                    {"action": "copy_to", "host": "h", "path": "../escape", "remote": "/tmp"},
+                    {"action": "copy_to", "host": "h", "path": "/etc/hosts", "remote": "/tmp"},
+                    {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": "link", "remote": "/x"},
+                    {"action": "copy_to", "host": "h", "path": "out.txt", "remote": "-oProxyCommand=x"}):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.ssh_argv(bad, root)
+
+    def test_each_call_is_one_line_in_the_server_log(self):
+        async def runner(argv, cwd):
+            return 0, b"ok", False
+
+        with mock.patch("sys.stderr") as stderr:
+            result = asyncio.run(broker_tools.call("nexus_github", {"args": ["pr", "list", "--repo", "o/r"]},
+                                                   ai="stella", home=None, runner=runner))
+            refused = asyncio.run(broker_tools.call("nexus_github", {"args": ["auth", "token"]},
+                                                    ai="stella", home=None, runner=runner))
+        self.assertFalse(result["isError"])
+        self.assertTrue(refused["isError"])
+        lines = "".join(c.args[0] for c in stderr.write.call_args_list)
+        self.assertIn("nexus broker: ai=stella tool=nexus_github target=github.com command=pr list --repo o/r result=exit 0", lines)
+        self.assertIn("ai=stella tool=nexus_github target=- command=- result=refused", lines)
 
 
 class GrantFunctional(unittest.TestCase):
@@ -123,12 +180,13 @@ class GrantFunctional(unittest.TestCase):
 
         async def spawn(argv):
             seen.append(argv)
-            service = argv[-1].split()[0]
+            service, repository = argv[-1].split()
+            self.assertEqual(repository, "'o/r.git'")
             return await asyncio.create_subprocess_exec(service, str(bare), stdin=asyncio.subprocess.PIPE,
                                                         stdout=asyncio.subprocess.PIPE)
 
         async def run():
-            async with GitGrant("git@github-test:o/r.git", spawn=spawn, base=str(root)) as grant:
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as grant:
                 env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null"}
                 for args in (["push", "-q", "git@github.com:o/r.git", "main"],
                              ["fetch", "-q", "https://github.com/o/r", "main"]):

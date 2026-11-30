@@ -336,9 +336,13 @@ class Turn:
                 project = False
                 self.instructions += "\nThis Nexus server has no packaged sandbox, so you have no project shell."
             grant = None
-            if getattr(self, "git_remote", None) and (self.harness == "codex" or project):
+            if self.harness == "codex" or project:
+                # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
+                # has its own ssh alias (--git-alias), never a key or token in the sandbox.
                 from .git_grant import GitGrant
-                grant = await resources.enter_async_context(GitGrant(self.git_remote))
+                ai = (getattr(self, "bus_sender", None) or "").split("@")[0]
+                grant = await resources.enter_async_context(
+                    GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
                 if self.harness == "codex":
                     options["git_grant"] = grant
             native = getattr(self, "native_bus", False)
@@ -348,7 +352,10 @@ class Turn:
             cairn = getattr(self, "cairn", None)
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit:
+            # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
+            broker = ({"ai": (getattr(self, "bus_sender", None) or "").split("@")[0], "home": self.cwd}
+                      if self.harness == "codex" or project else None)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
@@ -356,7 +363,7 @@ class Turn:
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None),
                     inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None,
-                    git_grant=grant if project else None))
+                    git_grant=grant if project else None, broker=broker))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -632,7 +639,7 @@ def main():
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
     parser.add_argument("--bus-sender")
-    parser.add_argument("--git-remote", help="The AI's GitHub repository, git@<ssh alias>:<owner>/<repo>.git")
+    parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
     parser.add_argument("--resume")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -649,11 +656,9 @@ def main():
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         if args.write_dir and args.harness != "codex":
             raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
-        if args.git_remote:
-            if args.harness != "codex" and args.harness not in PROJECT_HARNESSES:
-                raise Failure("Invalid startup arguments: this harness takes no GitHub repository grant.", "other")
-            from .git_grant import parse_remote
-            parse_remote(args.git_remote)
+        if args.git_alias:
+            from .git_grant import parse_alias
+            parse_alias(args.git_alias)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         for excluded in args.keep_out:

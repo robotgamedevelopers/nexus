@@ -153,14 +153,16 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             for folder in (ssh_dir, view, root, scratch):
                 folder.mkdir()
             (ssh_dir / "config").write_text("Host fleet\n")
-            (ssh_dir / "key").write_text("key text\n")
+            (ssh_dir / "key").write_text("private key text\n")
+            (ssh_dir / "key.pub").write_text("public key text\n")
             (ssh_dir / "unnamed").write_text("not linked\n")
             ssh_view(view, ssh_dir, lambda host: {"identityfile": [str(ssh_dir / "key")]})
             setup = {"path": f"{view}/bin:{SYSTEM_PATH}", "reads": [view], "env": {}}
-            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key && command -v ssh", setup), 60)
+            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key.pub && command -v ssh", setup), 60)
             self.assertFalse(result["isError"], result)
-            self.assertIn("key text", result["content"][0]["text"])
+            self.assertIn("public key text", result["content"][0]["text"])
             self.assertIn(f"{view}/bin/ssh", result["content"][0]["text"])
+            self.assertFalse((view / "key").exists())
             for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
                 refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
                 self.assertTrue(refused["isError"], path)
@@ -183,7 +185,7 @@ class SshView(unittest.TestCase):
             ssh_dir.mkdir()
             view.mkdir()
             (ssh_dir / "config").write_text("Host macbook\nHost bare\n")
-            for name in ("rowan", "known_hosts", "fleet.known_hosts", "unnamed"):
+            for name in ("rowan", "rowan.pub", "known_hosts", "fleet.known_hosts", "unnamed"):
                 (ssh_dir / name).write_text(name)
             settings = {
                 "macbook": {"hostname": ["macbook.example"], "user": ["glenn"], "port": ["22"],
@@ -192,16 +194,18 @@ class SshView(unittest.TestCase):
                             "controlmaster": ["auto"]},
                 "bare": {"hostname": ["bare.example"], "identityfile": [str(ssh_dir / "rowan")]}}
             linked = ssh_view(view, ssh_dir, settings.get)
-            self.assertEqual(linked, [ssh_dir / "rowan", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
+            # A private key is never linked, only its public half (Glenn, 2026-11-29).
+            self.assertEqual(linked, [ssh_dir / "rowan.pub", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
             for source in linked:
                 self.assertTrue((view / source.name).samefile(source))
             self.assertFalse((view / "unnamed").exists())
+            self.assertFalse((view / "rowan").exists())
             self.assertEqual((view / "config").read_text(), (
                 f'Host macbook\n  hostname "macbook.example"\n  user "glenn"\n  port "22"\n'
-                f'  identityfile "{view}/rowan"\n'
+                f'  identityfile "{view}/rowan.pub"\n'
                 f'  userknownhostsfile "{view}/known_hosts" "{view}/fleet.known_hosts"\n'
                 '  controlmaster no\n  controlpath none\n  updatehostkeys no\n\n'
-                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan"\n'
+                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan.pub"\n'
                 '  userknownhostsfile "/dev/null"\n  controlmaster no\n  controlpath none\n  updatehostkeys no\n'))
             for program in ("ssh", "scp", "sftp"):
                 self.assertEqual((view / "bin" / program).read_text(),

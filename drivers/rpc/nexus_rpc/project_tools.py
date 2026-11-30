@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from . import broker_tools, bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
 from .antigravity_account import _AGENT
 
 COMMAND = "project_shell"
@@ -260,7 +260,8 @@ def ssh_settings(host, ssh="/usr/bin/ssh", timeout=10):
 
 def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
     """A private copy of the login's ssh setup, as a Claude room's shell uses it, in `view`: a flattened config for
-    every host alias, and a hard link to each identity, certificate and known-hosts file it names that exists. ssh
+    every host alias, and a hard link to each certificate and known-hosts file it names that exists and to each
+    identity's public key (never the private one). ssh
     scp and sftp on the shell's PATH (view/bin) use that config. The wall grants `view` read-only, never ~/.ssh: the
     wall grants only directories, and a hard link to a file is that file. Returns the files linked (their real paths), or None with no ssh config."""
     ssh_dir = Path(ssh_dir or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh")
@@ -299,7 +300,12 @@ def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
                 if value and value != "none" and "\n" not in value:
                     lines.append(f'  {key} "{value}"')
         for key in _SSH_FILES:
-            files = [f for f in map(link, settings.get(key, [])) if f]
+            values = settings.get(key, [])
+            if key == "identityfile":
+                # Never a private key in the wall (Glenn, 2026-11-29: keys stay unreadable): its public half only,
+                # and ssh to the fleet goes through the nexus_ssh tool (broker_tools.py).
+                values = [v + ".pub" for v in values]
+            files = [f for f in map(link, values) if f]
             if key == "userknownhostsfile":
                 files = files or ["/dev/null"]
                 lines.append(f"  {key} " + " ".join(f'"{f}"' for f in files))
@@ -364,7 +370,7 @@ async def shell(wall, root, scratch, command, setup=None):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, git_grant=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, git_grant=None, broker=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
@@ -406,6 +412,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             result = {}
                         elif method == "tools/list":
                             result = {"tools": [TOOL] if root else []}
+                            if broker:
+                                result["tools"] += broker_tools.TOOLS
                             if toolkit_path:
                                 result["tools"].append(toolkit.TOOL)
                             if reserve:
@@ -424,6 +432,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                                 result["tools"].append(bus_tool.NATIVE_TOOL)
                             elif sender:
                                 result["tools"] += bus_tool.respond(sender, msg)["tools"]
+                        elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
+                            # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
+                            result = await broker_tools.call(params["name"], params.get("arguments"), **broker)
                         elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                             result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                         elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:

@@ -61,6 +61,17 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
                 ".local/share/muse",
                 ".ssh",
                 "Library/Keychains",
+                # The person's GitHub and other logins, and the secret stores: the AI reaches GitHub through the
+                # driver's grant (git_grant.py), never with these.
+                ".config/gh",
+                ".config/sops",
+                ".config/nova-secrets",
+                ".local/share/nova",
+                ".git-credentials",
+                ".netrc",
+                ".aws",
+                ".docker",
+                ".kube",
             )
         ),
     ]
@@ -105,6 +116,12 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
             if (git / part).exists():
                 access[str(git / part)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
+    if git_grant:
+        access[str(git_grant.directory)] = "read"
+    # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
+    for name in ("known_hosts", "config", "config.d"):
+        if (operator / ".ssh" / name).exists():
+            access[str((operator / ".ssh" / name).resolve())] = "read"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
@@ -161,7 +178,9 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
                          'mcp_servers.nexus.tools.nexus_config.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_reserve.approval_mode="approve"',
                          'mcp_servers.nexus.tools.nexus_tools.approval_mode="approve"',
-                         'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"'])
+                         'mcp_servers.nexus.tools.nexus_bus_send.approval_mode="approve"',
+                         'mcp_servers.nexus.tools.nexus_github.approval_mode="approve"',
+                         'mcp_servers.nexus.tools.nexus_ssh.approval_mode="approve"'])
     elif bus_sender:
         import sys
         from .bus_tool import validate
