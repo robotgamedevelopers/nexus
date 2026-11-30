@@ -669,6 +669,7 @@ void FrameHost::pollLink() {
     heardMsAgo = s.heardMsAgo;
     view->connecting = s.phase == sync::LinkPhase::Connecting;
     view->status = sync::linkStatus(s.phase, host, s.heardMsAgo, s.problem);
+    view->refusal = s.refused && s.phase == sync::LinkPhase::Failed ? s.problem : std::string();
 }
 
 void LinkSecrets::closeVault() {

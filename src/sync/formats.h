@@ -32,8 +32,18 @@ namespace nexus::sync {
 //      sign-in actions only on a link of 5 or later, and while no linked window is, it asks for a login by a paste.
 //   6  format 5 without bus message folds (a bus message shows whole): SessionChange.folds, the table Fold and the
 //      action kind SetFold are out of the schema. Each end of 5 and 6 reads the other through (a SetFold from a window
-//      of 5 reads as an unknown kind, counted and refused alone; a server of 5's folds are skipped and counted), so
-//      kMinPeer stays 1; the number marks where folds left the wire (docs/formats.md).
+//      of 5 reads as an unknown kind, counted and refused alone; a server of 5's folds are skipped and counted), so a
+//      server's floor (kMinPeer) stays 1; the number marks where folds left the wire (docs/formats.md). Every server of
+//      6 was built after the last action kind (TakeQueue) and carries out every kind a window sends; a server of 5
+//      may predate one (SignOut's account, ResolveLimit, SignInCancel, SignInCode, Close, View, TakeQueue, each added
+//      within 5), read it as unknown, count it and drop it while the window goes on as if it took. So 6 is also the
+//      first format whose server acts on all a window sends (kActsFormat), and a window states it as its Hello's
+//      min_peer (kOldestServer): a server of 5 is refused in one line that says to update nexus-server. No number
+//      moved for that, nor for Hello.schema (below): both read through.
+//   From here on, every edit of schema/Nexus.schema moves schema's build version (kSchemaBuild, below), and the build
+//   fails until kSchemaBuild is set to the new one: the author of the edit decides, there, whether an older peer must
+//   be refused (a kind or a field the other end must act on: raise kStateFormat and the floor of the end that must act,
+//   so a new action kind raises kActsFormat with it) or reads through (the default: the number stays).
 constexpr std::uint32_t kStateFormat = 6;
 
 // The first format that carries secret requests down and secret answers up.
@@ -45,26 +55,46 @@ constexpr std::uint32_t kTablesFormat = 4;
 // The first format that carries sign-ins down and the sign-in actions up.
 constexpr std::uint32_t kSignInFormat = 5;
 
-// The oldest format of the other end this build still works with: its Hello's min_peer. A window refuses a server
-// below it, and a server a window below it, each with one plain line. Every format is, today.
+// The first format whose server carries out every action kind a window sends (format 6 above).
+constexpr std::uint32_t kActsFormat = 6;
+
+// The oldest format this build reads, and the oldest window a server of this build serves: the server's Hello's
+// min_peer. Every format is, today.
 constexpr std::uint32_t kMinPeer = 1;
 
-// What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto) and the oldest it
-// works with (minPeer). An end refuses the link only when the other's proto is below its own minPeer; otherwise the
-// link speaks the older of the two protos.
+// The oldest server a window of this build works with: the window's Hello's min_peer. A server below it would read
+// an action kind this window sends as unknown and drop it, so the window refuses it, and the server (from Hello on)
+// refuses the window, each with the one plain line that says to update nexus-server.
+constexpr std::uint32_t kOldestServer = kActsFormat;
+
+// schema's build version of schema/Nexus.schema (the generated nexuswire::BuildVersion, schema/gen/NexusTable.h):
+// the version of the tables this build speaks, which each end's Hello names. formats.cpp fails the build when the
+// generated one differs, so the link's format and the schema cannot drift apart (kStateFormat, above, says what to
+// decide). schema's tables carry no order between build versions and no mark of what a peer must act on, so the
+// refusal itself is decided on the formats; two ends of the same format whose build versions differ are compatible
+// (schema's read rule: a name a reader does not know is skipped and counted), and each end logs the two.
+constexpr std::uint64_t kSchemaBuild = 0x0ee7c613a4b57918ull;
+
+// What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
+// the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from
+// before it, which stated none). An end refuses the link only when the other's proto is below its own minPeer;
+// otherwise the link speaks the older of the two protos.
 struct Hello {
     std::uint32_t proto = 0;
     std::uint32_t minPeer = 0;
+    std::uint64_t schema = 0;
     bool operator==(const Hello&) const = default;
 };
 
-// This build's Hello.
-constexpr Hello kHello{kStateFormat, kMinPeer};
+// This build's Hello as a server says it: it serves every window from kMinPeer.
+constexpr Hello kHello{kStateFormat, kMinPeer, kSchemaBuild};
+// This build's Hello as a window says it: it works with a server from kOldestServer.
+constexpr Hello kWindowHello{kStateFormat, kOldestServer, kSchemaBuild};
 
 // The Hello of an end that sent none but stated a format, as an end from before Hello did: it speaks that format (0:
 // it stated none, so 1) and works with every older one.
 inline Hello statedFormat(std::uint32_t format) {
-    return Hello{format == 0 ? 1 : format, 1};
+    return Hello{format == 0 ? 1 : format, 1, 0};
 }
 
 // A Hello as schema's variable table, in lowercase hex, which goes in one word of a line (link/bootstrap.h).
@@ -103,6 +133,20 @@ std::string serverRefusal(std::uint32_t server, std::uint32_t oldest = kMinPeer)
 // that the window hears it at once rather than from its own check, a server whose proto is below the window's minPeer.
 std::string refusalOfWindow(const Hello& window, const Hello& server = kHello);
 // The window's decision on the server's Hello, against its own: empty, or the one plain line it shows.
-std::string refusalOfServer(const Hello& server, const Hello& window = kHello);
+std::string refusalOfServer(const Hello& server, const Hello& window = kWindowHello);
+
+// Which end a refusal (refusalOfWindow, refusalOfServer) says to update: the end whose proto is below the other's
+// minPeer. None when the two may link.
+enum class UpdateSide { None, Window, Server };
+UpdateSide sideToUpdate(const Hello& window, const Hello& server);
+
+// The refusal in a failed bootstrap's line (link/bootstrap.h: nexus-server new's last line, a server's ERROR line
+// after "nexus-server: "): the sentence from where windowRefusal or serverRefusal starts it (every server from Hello
+// on says it in the same words); empty when the line holds none.
+std::string refusalIn(const std::string& line);
+
+// Two Hellos that may link but name different schema build versions (both stated one): compatible, by schema's read
+// rule, and the one line each end logs; empty when they name the same, or either stated none.
+std::string schemaDifference(const Hello& window, const Hello& server);
 
 } // namespace nexus::sync

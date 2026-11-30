@@ -218,6 +218,21 @@ void disconnected() {
     }
 }
 
+// A link refused for its wire format (t-wire-version): its line in the same card, before the server was ever heard.
+// Plant: draw the refusal's card beneath the strip.
+void refusal() {
+    for (const auto size : kSizes) {
+        Window w(size);
+        w.link.state.phase = sync::LinkPhase::Failed;
+        w.link.state.problem = "nexus-server is too old for this window (it sends state format 5, and the window "
+            "reads 6 or later): update nexus-server, then run `nexus-server stop` so the next window starts the new one.";
+        w.link.state.refused = true;
+        w.link.changed = true;
+        w.frames(2);
+        CHECK(w.centred("refusal"));
+    }
+}
+
 // The session on an account that needs signing in: its sign-in card (the centred account menu in the shipped
 // profile, else the sign-in action). Plant: put the card back in the row above the prompt.
 void signIn() {
@@ -320,8 +335,9 @@ void lines() {
 // Every kind the window names (view.h kPopupKinds) is walked above: a popup added without a walk here fails. Plant: a
 // new kind in kPopupKinds. ("no_tabs", the window with no tab at all, is the model's own state, not reachable here.)
 void everyKindWalked() {
-    const std::set<std::string> walked = {"disconnected", "account_selector", "sign_in", "account_dialog",
-        "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting", "terminal_problem", "no_tabs"};
+    const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
+        "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
+        "terminal_problem", "no_tabs"};
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);
@@ -331,6 +347,7 @@ void everyKindWalked() {
 
 int main() {
     disconnected();
+    refusal();
     signIn();
     dialogs();
     lock();

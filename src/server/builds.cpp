@@ -1722,6 +1722,7 @@ std::string thisBuildFormats() {
         {"store-record", store::kRecordFormat, store::kRecordReader},
         {"store-snapshot", store::kSnapshotFormat, store::kSnapshotReader},
         {"config", std::uint32_t(accounts::kVersion), std::uint32_t(accounts::kVersion)},
+        // The link: the format this server speaks, and the oldest window it serves (its Hello's min_peer).
         {"link", sync::kStateFormat, sync::kMinPeer},
         {"driver-protocol", std::uint32_t(driver::kProtocolVersion), std::uint32_t(driver::kProtocolVersion)},
         // The swap record this build writes and adopts (docs/builds.md, "The swap"): a handover swaps only to a build

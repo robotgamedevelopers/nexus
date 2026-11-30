@@ -125,7 +125,8 @@ void ClientLink::run() {
     const std::string client = options_.client.empty() ? makeClientId() : options_.client;
     sync::Redial redial;
     std::unique_ptr<ClientSession> session;
-    bool refused = false;       // a server whose format this window no longer reads: no attempt after it
+    bool refused = false;       // a server that serves no window this old: no attempt after it
+    bool schemaLogged = false;  // the two schema build versions, when they differ, logged once
     bool failedLast = false;    // the latest attempt failed: the phase says so, with why
     bool lostLogged = false;
     std::uint64_t handed = 0;   // actions moved into a session (each once: one sent again is not counted again)
@@ -146,8 +147,17 @@ void ClientLink::run() {
         b.askRunning = !redial.mayStart();
         Connect connect;
         if (!bootstrap(b, run, &connect, problem)) {
+            // The server's own refusal of this window's Hello (its ERROR line, through nexus-server new) is the same
+            // card as the window's refusal of the server's: the sentence alone, from where it starts.
+            const std::string refusal = sync::refusalIn(*problem);
+            if (!refusal.empty()) {
+                refused = refused || refusal.compare(0, 11, "This window") == 0;
+                s.refused = true;
+                *problem = refusal;
+            }
             return false;
         }
+        s.refused = false;
         // The server's Hello, against the window's (sync/formats.h): a server whose proto is below the window's
         // min_peer is refused in one plain line, never a link that cannot be read. A server from before Hello states
         // only its format. The link uses the format the server answered with, which is never newer than the one the
@@ -156,15 +166,22 @@ void ClientLink::run() {
         if (!statesHello(b, &mine)) {
             mine = sync::statedFormat(b.stateFormat);
         }
+        // A refusal that says to update this window ends the attempts (only a new window can link); one that says
+        // to update nexus-server keeps them, so that the window links by itself once the server is updated. Either is
+        // the card the window shows (LinkState::refused).
         const std::string refusal = sync::refusalOfServer(connect.hello, mine);
         if (!refusal.empty()) {
             connect.key.assign(connect.key.size(), '\0');
-            refused = true;
+            refused = sync::sideToUpdate(mine, connect.hello) == sync::UpdateSide::Window;
+            s.refused = true;
             *problem = refusal;
-            if (session) {
-                std::fprintf(stderr, "nexus: link to %s: %s\n", host.c_str(), refusal.c_str());
-            }
+            std::fprintf(stderr, "nexus: link to %s: %s\n", host.c_str(), refusal.c_str());
             return false;
+        }
+        const std::string differs = sync::schemaDifference(mine, connect.hello);
+        if (!differs.empty() && !schemaLogged) {
+            schemaLogged = true;
+            std::fprintf(stderr, "nexus: link to %s: %s\n", host.c_str(), differs.c_str());
         }
         freezeClock();
         std::unique_ptr<ClientSession> made;

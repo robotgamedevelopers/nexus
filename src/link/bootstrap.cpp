@@ -127,7 +127,7 @@ bool statesHello(const Bootstrap& b, sync::Hello* out) {
     if (b.stateFormat < sync::kTablesFormat) {
         return false;
     }
-    *out = sync::Hello{b.stateFormat, sync::kMinPeer};
+    *out = b.stateFormat == sync::kStateFormat ? sync::kWindowHello : sync::Hello{b.stateFormat, 1, 0};
     return true;
 }
 

@@ -5039,14 +5039,17 @@ struct Builder {
 
     // The server is lost (View::disconnected): one card in the window's middle (popupLayer), the tab dimmed behind it.
     // Still: no pulse, no motion, nothing that asks for another frame, so consecutive frames are the same while it
-    // shows. The words are ui_text's disconnected_label; the card is the message_card's fill, ink and radius.
+    // shows. The words are ui_text's disconnected_label; the card is the message_card's fill, ink and radius. A refusal
+    // for the wire format (View::refusal, sync/formats.h) is the same card with its line in place of the label.
     void disconnectedCard() {
         const auto card = element(popupLayer(true), Part::MessageCard);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
-        ink(label(card, look.words.disconnected_label, large), look.messageCard.ink);
+        const bool refused = !view.refusal.empty();
+        ink(label(card, refused ? std::string_view(view.refusal) : std::string_view(look.words.disconnected_label),
+            large), look.messageCard.ink);
         view.disconnectedCard = card;
-        popupShown("disconnected", card);
+        popupShown(refused ? "refusal" : "disconnected", card);
     }
 
     void page(PrLayoutNode window, bool composing) {
@@ -5155,7 +5158,8 @@ struct Builder {
             goalBubble(element(window, Part::Footer));
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
-        if (view.disconnected && model.tab_count() && sync::disconnectCovers(model.tab(model.active()).kind))
+        if ((view.disconnected || !view.refusal.empty()) && model.tab_count() &&
+                sync::disconnectCovers(model.tab(model.active()).kind))
             disconnectedCard();
     }
 

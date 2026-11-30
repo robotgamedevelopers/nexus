@@ -1455,11 +1455,14 @@ std::string fixture(const std::string& name) {
 // Format 6 drops format 5's bus message folds (docs/formats.md), and each reads the other through: a format 5
 // server's state with folds in it (bytes main wrote at format 5, fixtures/main_folds_fixture.cpp) reads whole, the
 // folds skipped and counted; a format 5 window's SetFold reads as an unknown kind, which the server counts and
-// refuses alone, and the Send after it is applied. The two versions link: neither refuses the other's Hello.
+// refuses alone, and the Send after it is applied. The folds never stop a link: a server of 6 serves a window of 5,
+// and a window of 6 with a floor of 1 (one from before Hello.schema) links to a server of 5. This build's window
+// refuses a server of 5 for another reason, the action kinds it may drop (kOldestServer, formats_test.cpp).
 void folds_from_format_5() {
     CHECK(kStateFormat == 6 && kMinPeer == 1);
     CHECK(linkFormat(5, kStateFormat) == 5 && linkFormat(kStateFormat, 5) == 5);
-    CHECK(refusalOfWindow(Hello{5, 1}).empty() && refusalOfServer(Hello{5, 1}).empty());
+    CHECK(refusalOfWindow(Hello{5, 1}).empty() && refusalOfServer(Hello{5, 1}, Hello{6, 1}).empty());
+    CHECK(!refusalOfServer(Hello{5, 1}).empty());
     CHECK(refusalOfWindow(kHello, Hello{5, 1}).empty() && refusalOfServer(kHello, Hello{5, 1}).empty());
 
     Sessions state;
@@ -1798,9 +1801,12 @@ void hello_min_peer() {
     const std::string fromServer = refusalOfWindow(strictWindow, Hello{4, 1});
     CHECK(fromWindow.find("nexus-server is too old") == 0 && fromWindow == fromServer);
     CHECK(refusalOfServer(Hello{5, 1}, strictWindow).empty());
-    // An end from before Hello: it speaks the format it stated, and works with every older one.
+    // An end from before Hello: it speaks the format it stated, and works with every older one. This build's server
+    // serves such a window; this build's window refuses such a server (below kOldestServer), and a window as old
+    // as it links to it.
     CHECK(statedFormat(0) == (Hello{1, 1}) && statedFormat(3) == (Hello{3, 1}));
-    CHECK(refusalOfWindow(statedFormat(0)).empty() && refusalOfServer(statedFormat(3)).empty());
+    CHECK(refusalOfWindow(statedFormat(0)).empty() && !refusalOfServer(statedFormat(3)).empty());
+    CHECK(refusalOfServer(statedFormat(3), statedFormat(3)).empty());
     // The text form.
     Hello read;
     std::string why;

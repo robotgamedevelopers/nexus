@@ -56,6 +56,8 @@ public:
         bool acknowledged = true;           // the server has acknowledged every one
         bool loopback = false;              // the numeric address this session dials is on loopback
         std::uint64_t reconnects = 0;       // sessions made after the first (the bootstrap run again)
+        bool refused = false;               // with Failed: the latest attempt was refused for its wire format, and
+                                            // problem is the one line that says which side to update
     };
 
     explicit ClientLink(Options options);

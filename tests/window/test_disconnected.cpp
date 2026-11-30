@@ -355,6 +355,60 @@ void neverHeardShowsNoCard() {
     CHECK(shown == 0);
 }
 
+// A link refused for its wire format (t-wire-version: LinkState::refused, the line from sync/formats.h) shows that
+// line in the same centred card, at once and before the window ever heard its server, on the AI's and the dashboard's
+// tabs and never on a terminal's; it is still from frame to frame, and goes once the link is heard. Plant: drop the
+// refusal from View's card (it never shows), or show it on every failure.
+void aRefusalShowsItsLineCentred() {
+    Window w(false);
+    const std::string line = "nexus-server is too old for this window (it sends state format 5, and the window reads "
+        "6 or later): update nexus-server, then run `nexus-server stop` so the next window starts the new one.";
+    w.link.state.phase = sync::LinkPhase::Failed;
+    w.link.state.problem = line;
+    w.link.state.refused = true;
+    w.link.changed = true;
+    w.frame();
+    w.frame();
+    CHECK(w.shows());
+    const Looks l = w.looks();
+    CHECK(l.text == line);
+    const float middle = (l.card.left + l.card.right) / 2;
+    CHECK(middle > w.extent.x / 2 - 2 && middle < w.extent.x / 2 + 2);
+    CHECK(l.card.top >= w.view.headerHeight);
+    int changed = 0;
+    for (int i = 0; i < 120; ++i) {
+        w.frame();
+        changed += !(w.looks() == l);
+    }
+    CHECK(changed == 0);
+    w.model.add_terminal();
+    w.frame();
+    CHECK(!w.shows());
+    w.model.select_tab(w.tabOf(TabKind::AI));
+    w.frame();
+    CHECK(w.shows());
+    // Linked at last (the server updated): the card goes.
+    w.link.state.refused = false;
+    w.publish();
+    w.frame();
+    CHECK(!w.shows());
+}
+
+// A bootstrap that failed for any other reason (no ssh, no server) is the status line alone, never the card.
+void aFailureThatIsNoRefusalShowsNoCard() {
+    Window w(false);
+    w.link.state.phase = sync::LinkPhase::Failed;
+    w.link.state.problem = "`ssh studio nexus-server new` exited 255 without a CONNECT line";
+    w.link.state.refused = false;
+    w.link.changed = true;
+    int shown = 0;
+    for (int i = 0; i < 60; ++i) {
+        w.frame();
+        shown += w.shows();
+    }
+    CHECK(shown == 0);
+}
+
 } // namespace
 
 int main() {
@@ -365,6 +419,8 @@ int main() {
     handoverShowsNothing();
     dashboardYesTerminalNo();
     neverHeardShowsNoCard();
+    aRefusalShowsItsLineCentred();
+    aFailureThatIsNoRefusalShowsNoCard();
     if (failures) {
         std::fprintf(stderr, "disconnected window tests: %d failure(s)\n", failures);
         return 1;

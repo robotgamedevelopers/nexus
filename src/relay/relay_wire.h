@@ -32,7 +32,7 @@
 namespace nexus::relay {
 
 // The relay protocol's version: raised with any change to the frames below.
-constexpr std::uint32_t kRelayVersion = 1;
+constexpr std::uint32_t kRelayVersion = 2;   // 2: a state frame's flags byte carries refused
 // The longest body a frame may have; a longer one is refused as the stream gone wrong.
 constexpr std::uint32_t kMaxBody = 256u << 20;
 

@@ -1194,6 +1194,13 @@ void Server::control(int fd) {
         std::fprintf(stderr, "nexus-server: refused a window: %s\n", refused.c_str() + 6);
         return;
     }
+    // Two schema build versions that differ, at formats that may link, are compatible (schema's read rule): said once
+    // per window, so that a notice for a kind one end does not know has its cause in the log.
+    const std::string differs = sync::schemaDifference(helloOf(client), sync::kHello);
+    if (!differs.empty()) {
+        std::fprintf(stderr, "nexus-server: a window%s%s: %s\n", client.id.empty() ? "" : " ", client.id.c_str(),
+            differs.c_str());
+    }
     // A client's new session ends its earlier one: the window has left it.
     if (!client.id.empty()) {
         for (const Link& s : links_) {

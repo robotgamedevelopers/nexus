@@ -66,6 +66,7 @@ public:
         out->problem = latest_.problem;
         out->heardMsAgo = latest_.heardMsAgo;
         out->loopback = latest_.loopback;
+        out->refused = latest_.refused;
         out->sessions = std::move(sessions);
         return true;
     }
