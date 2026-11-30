@@ -34,7 +34,12 @@ add_executable(attention_test attention_test.cpp)
 target_link_libraries(attention_test PRIVATE nexus_sync)
 target_compile_options(attention_test PRIVATE ${warnings})
 
-add_dependencies(model_checks sync_test redial_test attention_test)
+# The "Disconnected" card's notice (src/sync/disconnected.h): logic only, so it builds everywhere sync_test does.
+add_executable(disconnected_test disconnected_test.cpp)
+target_link_libraries(disconnected_test PRIVATE nexus_sync)
+target_compile_options(disconnected_test PRIVATE ${warnings})
+
+add_dependencies(model_checks sync_test redial_test attention_test disconnected_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -72,7 +77,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(reconnect_walk PRIVATE nexus_sync)
     target_compile_options(reconnect_walk PRIVATE ${warnings})
 
-    add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk)
+    # The "Disconnected" card's walk (src/sync/disconnected.h), for DisconnectedTrace.tla.
+    add_executable(disconnected_walk disconnected_walk.cpp)
+    target_link_libraries(disconnected_walk PRIVATE nexus_sync)
+    target_compile_options(disconnected_walk PRIVATE ${warnings})
+
+    add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk)
 endif()
 
 add_test(NAME sync_unit COMMAND sync_test)
@@ -81,6 +91,8 @@ add_test(NAME sync_unit_redial COMMAND redial_test)
 set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
+set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 
 # Reconnect.tla (models/Reconnect.tla): the spec with every property on three servers in turn, its reversed witnesses
 # (the link that never makes a session again, the one that does only when its server says it ended, a backoff that
@@ -98,6 +110,25 @@ tlc_test(tlc_reconnect_trace_faulty_cached_rejected ReconnectTrace ReconnectTrac
          RECONNECTWALK SEED 1 STEPS 1000 FAULTY cached)
 tlc_test(tlc_reconnect_trace_faulty_no_reset_rejected ReconnectTrace ReconnectTrace.cfg deadlock
          RECONNECTWALK SEED 1 STEPS 1000 FAULTY no-reset)
+
+# Disconnected.tla (models/Disconnected.tla): the window's "Disconnected" card, with every property on every tab kind,
+# its reversed witnesses (a card with no grace, one that blinks while the loss lasts, one that a reconnect never clears,
+# one over terminal tabs too), and the code's walks (disconnected_walk) checked against it, with two faulty walks
+# rejected (no step of the spec reaches their next state: a deadlock).
+tlc_test(tlc_disconnected_spec Disconnected MCDisconnected.cfg pass)
+tlc_test(tlc_disconnected_witness_no_grace WDisconnectedNoGrace witnesses/WDisconnectedNoGrace.cfg action PROPERTY NoFlash)
+tlc_test(tlc_disconnected_witness_blink    WDisconnectedBlink   witnesses/WDisconnectedBlink.cfg   action PROPERTY NoBlink)
+tlc_test(tlc_disconnected_witness_sticky   WDisconnectedSticky  witnesses/WDisconnectedSticky.cfg  liveness)
+tlc_test(tlc_disconnected_witness_terminal WDisconnectedTerminal witnesses/WDisconnectedTerminal.cfg invariant
+         PROPERTY TerminalsFree)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_disconnected_trace_seed_${seed} DisconnectedTrace DisconnectedTrace.cfg pass
+             SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED ${seed} STEPS 1000)
+endforeach()
+tlc_test(tlc_disconnected_trace_faulty_no_grace_rejected DisconnectedTrace DisconnectedTrace.cfg deadlock
+         SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 1000 FAULTY no-grace)
+tlc_test(tlc_disconnected_trace_faulty_terminal_rejected DisconnectedTrace DisconnectedTrace.cfg deadlock
+         SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 1000 FAULTY terminal)
 
 # TLC (tlc_test is tests/model's): Link.tla on six instances, all properties (states and times on four workers in a
 # login session on the studio). MCLink.cfg is two windows sharing one AI's session, one send, queue or stop each,

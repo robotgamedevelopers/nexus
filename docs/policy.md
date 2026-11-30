@@ -613,4 +613,12 @@ The client window operation `["select_prompt", "start"|"end"]` extends the focus
 
 The connection presentation uses `ui_text.connecting_label` ("Connecting to nexus"), `ui_style.connecting_text_size` (56), and `ui_colors.connecting_ink` (white). While the link is connecting, it replaces the dashboard waiting captions with one centered label. It shares the prompt cursor's HDR pulse settings and respects reduced motion and display headroom. Connection failures retain their actionable diagnostics.
 
+Once a window has heard its server and then loses it (the server ended the session, as a stop or handover does, or it
+has not been heard for 6 s), every dashboard tab and every AI tab shows one centred card with `ui_text.disconnected_label`
+("Disconnected"), in the `message_card` fill, ink and radius over the tab dimmed by `message_card.backdrop_opacity`;
+the strip stays clear, and terminal tabs show nothing and keep working. The card waits one second after the loss is
+first seen (a handover's new server is heard sooner, so it shows nothing), never blinks while the loss lasts, and goes
+the frame the link is heard again; the link reconnects by itself meanwhile (`src/sync/disconnected.h`,
+`models/Disconnected.tla`).
+
 The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3). Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down, Escape and Enter to `previous`, `next`, `dismiss` and `quote` while an AI paragraph is selected; `quote` inserts the selection into the prompt as a Markdown quote through `Model::insert_text`. The reading keys (`find_keys`, `find_bar_keys`, `copy_message_keys`, `bus_fold_keys`) bind the window commands `find` (`open`, `next`, `previous`, `close`), `copy_message` and `bus_fold`, and the panel `find` stands before `transcript` while the find bar is open (`docs/ui-configuration.md`, "Reading the transcript").

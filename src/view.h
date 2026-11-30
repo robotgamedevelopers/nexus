@@ -41,6 +41,7 @@
 #include "cursor.h"
 #include "hitch.h"
 #include "model.h"
+#include "sync/disconnected.h"
 #include "sync/folds.h"
 #include "transcript_find.h"
 #include "window_app.h"
@@ -459,6 +460,10 @@ struct View {
     bool cutComing = false;
     bool cutFollow = false;
     bool connecting = false;                    // derived from the link phase, never from its status wording
+    // The server is lost (sync/disconnected.h, FrameHost::stepDisconnect): the dashboard and AI tabs show the
+    // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
+    bool disconnected = false;
+    PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
     bool promptOpen = true;                     // false: no prompt on an AI's tab (before the server is reached)
     std::string status;                         // one plain line where the prompt stands (the link's state); empty,
                                                 // none

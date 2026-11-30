@@ -412,6 +412,7 @@
     "dashboard_title": "Dashboard",
     "dashboard_unavailable": "this build has no dashboard",
     "connecting_label": "Connecting to nexus",
+    "disconnected_label": "Disconnected",
     "prompt_failure": "Prompt application: {reason}",
     "prompt_limit": "draft exceeds the prompt limit",
     "connect_sign_out": "Connect to the Nexus server to sign out.",

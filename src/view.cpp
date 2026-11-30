@@ -4519,7 +4519,29 @@ struct Builder {
         }
     }
 
+    // The server is lost (View::disconnected): one card, centred over the tab beneath the strip, the tab dimmed behind
+    // it, and the strip left clear so that a terminal can still be chosen. Still: no pulse, no motion, nothing that
+    // asks for another frame, so consecutive frames are the same while it shows. The words are ui_text's
+    // disconnected_label; the card is the message_card's fill, ink, radius and backdrop.
+    void disconnectedCard(PrLayoutNode window) {
+        const auto layer = element(window, Part::SelectorLayer);
+        dimBackdrop(layer);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.inset[PrRectSide_Top] = px(view.headerHeight);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
+        const auto card = element(layer, Part::MessageCard);
+        auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
+        large.wrap = PrKitWrap_Wrap;
+        ink(label(card, look.words.disconnected_label, large), look.messageCard.ink);
+        view.disconnectedCard = card;
+    }
+
     void page(PrLayoutNode window, bool composing) {
+        const PrLayoutNode outer = window;
+        view.disconnectedCard = kPrLayoutNodeNone;
         view.conversation = kPrLayoutNodeNone;
         view.controls.clear();
         updateApplication(); // A shortcut or the strip may have selected another tab this round.
@@ -4622,6 +4644,8 @@ struct Builder {
             goalBubble(element(window, Part::Footer));
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
+        if (view.disconnected && model.tab_count() && sync::disconnectCovers(model.tab(model.active()).kind))
+            disconnectedCard(outer);
     }
 
     // Reuse the shaping scratch space while measuring the titles of a newly arrived tab group.
