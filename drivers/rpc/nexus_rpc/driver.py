@@ -121,7 +121,8 @@ class Rpc:
     async def notify(self, method, params):
         await self.write({"method": method, "params": params})
 
-    async def read(self):
+    async def read(self, answered=None):
+        # answered: returns {} once it holds, after a steer's answer is routed (Turn.steered_end, which waits for them).
         while True:
             try:
                 line = await self.proc.stdout.readline()
@@ -161,6 +162,8 @@ class Rpc:
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
                     self.steered(int(msg["id"][len(STEER):]), "error" not in msg)
+                if answered and answered():
+                    return {}
                 continue
             return msg
 
@@ -346,7 +349,7 @@ class Turn:
         into it are answered), else wait for the next reader."""
         self.target = None
         while self.flight:
-            msg = await rpc.read()
+            msg = await rpc.read(answered=lambda: not self.flight)
             if "method" not in msg:
                 continue
             if handle:
