@@ -502,6 +502,8 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   by the build the child reports on `status`, never by the build it spawned, and looks again just before it drains
   (a swap may have finished between its look and the handover's lock coming free), so it never drains a swapped child
   that serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).
+  Its start takes a child it spawned serving whatever build the child reports, so a swap that comes before the start
+  has seen its child serve is kept, and a stop is answered at once (witness `SSpawnWaitsSpawned`).
   A drain it asks of a stale child ends the child only at a quiet point; past the drain's deadline a child that still
   answers SERVING withdrew it, and the supervisor watches on and kills nothing (`SupNeverCutsWork`, witness
   `SDrainKills`). Only a child that no longer answers is ended. A build whose supervisor does this states

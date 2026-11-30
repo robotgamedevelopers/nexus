@@ -835,7 +835,8 @@ if(NOT WIN32)
     add_dependencies(supervision_functional nexus_fake_build_server)
 
     set(supervision_func_base "/tmp/nexus-sup-${handover_build_hash}")
-    foreach(case start_and_stop drain_handover post_start_rollback dual_fail_halt units_and_locks swap_keeps_current)
+    foreach(case start_and_stop drain_handover post_start_rollback dual_fail_halt units_and_locks swap_keeps_current
+                 spawn_sees_swapped)
         add_test(NAME supervision_functional_${case} COMMAND supervision_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${supervision_func_base}-${case})
         set_tests_properties(supervision_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -904,6 +905,8 @@ if(NOT WIN32)
                          PROPERTY NeverDrainsCurrent)
     supervision_tlc_test(tlc_supervision_witness_drain_kills witnesses/SDrainKills.cfg Supervision invariant
                          PROPERTY SupNeverCutsWork)
+    supervision_tlc_test(tlc_supervision_witness_spawn_waits_spawned witnesses/SSpawnWaitsSpawned.cfg Supervision
+                         invariant PROPERTY SupNeverCutsWork)
 
     foreach(seed 1 2 3)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant

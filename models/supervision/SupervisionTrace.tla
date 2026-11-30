@@ -52,7 +52,10 @@ Step(r) ==
       [] r.op = "giveup"       -> S!SupLockGiveUp(r.p)
       [] r.op = "load"         -> S!SupLoad(r.p)
       [] r.op = "check"        -> S!SupCheck(r.p)
+      \* The code's spawn starts the child and waits for it (PosixChildPort::spawn); its hook "spawn_wait" marks the
+      \* wait's end, the spec's SupSpawnWait.
       [] r.op = "spawn"        -> S!SupSpawn(r.p)
+      [] r.op = "spawn_wait"   -> S!SupSpawnWait(r.p)
       [] r.op = "watch"        -> S!SupWatch(r.p)
       [] r.op = "reap"         -> S!SupReap(r.p)
       [] r.op = "backoff"      -> S!SupBackoff(r.p)

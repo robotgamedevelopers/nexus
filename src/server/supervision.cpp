@@ -587,6 +587,16 @@ public:
                 *out = ChildObs{ChildState::Serving, expectedBuild, 0};
                 return Status::ok();
             }
+            // The child it spawned (its status says this process) serving another build: a handover swapped it in
+            // place before this wait saw it serve the build it was spawned as. It serves, judged by the build it
+            // reports, as Watch judges it; waiting for the build it was spawned as would wait out start_wait_ms, deaf
+            // to a stop, and then kill it with its work (Supervision.tla SupSpawnWait, witness SSpawnWaitsSpawned).
+            if (directPid_ > 0 && already.serving && !already.legacy && !already.build.empty() &&
+                already.pid == directPid_) {
+                activeBuild_ = already.build;
+                *out = ChildObs{ChildState::Serving, already.build, 0};
+                return Status::ok();
+            }
             if (directPid_ > 0) {
                 int status = 0;
                 const pid_t done = ::waitpid(directPid_, &status, WNOHANG);
@@ -1467,6 +1477,7 @@ struct SupervisorLoop::Run {
                     break;
                 }
                 if (obs.state == ChildState::Serving) {
+                    at("spawn_wait");
                     servingSince = now();
                     next = Step::Watch;
                 } else {
