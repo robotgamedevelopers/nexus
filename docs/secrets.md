@@ -864,7 +864,12 @@ one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no san
    shell's ssh view and GitHub route follow once ssh and git go through the server's tools.
 2. **Network** (next): only the harness's own model API and the package registries and build needs measured for it;
    github.com and the fleet's hosts only through the server's tools.
-3. **Files** (next): writes only in the AI's own home and its temporary directory.
+3. **Files.** Every AI writes only in its own directory and its temporary directories (the session's `TMPDIR` and
+   `/tmp`, never one that holds HOME), limited or not. Claude: an AI that is not limited writes as a limited one does
+   (`wall.ts` `writableOf`), no longer anywhere in HOME; caches a tool keeps under HOME (`~/.cache`, `~/.npm`, Go's)
+   are pointed into the working or temporary directory, as for a limited AI. Codex writes only its workspace (and the
+   directories its registry row grants), and the project shell of Antigravity, Grok and Muse only its project and
+   scratch directory, as before.
 
 ## Real isolation: candidates
 

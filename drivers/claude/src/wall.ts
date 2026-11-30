@@ -362,7 +362,7 @@ export function wallOf(home: string, cwd: string, configDir: string, realpath: (
 /**
  * The sandbox every shell command runs in: on, with no way to run a command outside it, the accounts' directory
  * neither readable nor writable, the config files not writable, and the login variables unset. Writing stays open
- * wherever it was (`writable`: the person's home, the working directory and the temporary directories), but for the
+ * in `writable` (writableOf: the working directory and the temporary directories, never elsewhere in HOME), but for the
  * config files (`wall.config`: the settings Claude loads, nexus's own files and programs, and what the person's own
  * unsandboxed programs would run later). A command's only way out to the network is a proxy, and the proxy is the
  * driver's (`egressPort`, egress.ts): it refuses this machine's own addresses, so ssh and git reach the fleet while a
@@ -746,6 +746,19 @@ export type WallOptions = Required<Pick<Options, 'spawnClaudeCodeProcess' | 'san
 export const kDriverDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 /**
+ * Where an AI that is not limited writes (lockdown step 3): its own directory, and the session's temporary directory
+ * (TMPDIR) and /tmp, never one that holds HOME (as a limited AI's allowWrite, limitOf). Nowhere else in HOME.
+ */
+export function writableOf(home: string, cwd: string, env: Readonly<Record<string, string | undefined>>,
+    realpath: (p: string) => string = realpathSync): string[] {
+    const under = (p: string, r: string): boolean => p === r || p.startsWith(`${r}/`);
+    const tmps = [env['TMPDIR'] ?? tmpdir(), '/tmp', '/private/tmp'].filter((t) => t !== '')
+        .flatMap((p) => bothForms(p.replace(/\/+$/, ''), realpath));
+    const homes = bothForms(home, realpath);
+    return [...new Set([cwd, ...tmps.filter((t) => !homes.some((h) => under(h, t)))])];
+}
+
+/**
  * The wall for `account`, for a session working in `cwd`, with HOME `home`, its commands' network through the driver's
  * proxy on `egressPort` (egress.ts), and `env` the driver's (its PATH and NEXUS_SANDBOX_BIN name the programs it
  * protects). `limited` limits the AI to `cwd` (limitOf): the sandbox's reads and writes, Claude's own limit on its
@@ -760,7 +773,9 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     readDirs: readonly string[] = []): WallOptions {
     const programs = programsOf(home, process.execPath, kDriverDir, env);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
-    const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'])];
+    // Lockdown step 3 (docs/secrets.md, "Lockdown"): every AI writes only in its own directory and the temporary
+    // directories, limited or not; never elsewhere in HOME (writableOf).
+    const writable = writableOf(home, cwd, env);
     const limit = limited ? limitOf(home, cwd, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];

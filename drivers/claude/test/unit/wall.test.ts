@@ -12,7 +12,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox,
+    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox, writableOf,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { LeakScan } from '../leak-scan.js';
@@ -642,4 +642,12 @@ void test('the hook refuses a limited AI\'s file tools every path outside its di
         assert.equal(toolRefusal(name, args, wall, '/w', '/h', d), undefined, name);
         assert.equal(refuseL(name, args), undefined, `limited ${name}`);
     }
+});
+
+void test('lockdown step 3: an AI that is not limited writes only in its directory and the temporary ones', () => {
+    const id = (p: string): string => p;
+    assert.deepEqual(writableOf('/h', '/w', { TMPDIR: '/t/' }, id), ['/w', '/t', '/tmp', '/private/tmp']);
+    assert.ok(!writableOf('/h', '/w', {}, id).includes('/h'));
+    // A temporary directory that holds HOME is never writable (a test's HOME made in /tmp).
+    assert.deepEqual(writableOf('/tmp/h', '/w', { TMPDIR: '/tmp/h/t' }, id), ['/w', '/tmp/h/t', '/private/tmp']);
 });

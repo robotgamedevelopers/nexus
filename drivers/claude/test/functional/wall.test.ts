@@ -165,6 +165,10 @@ const kRoutes: Probe[] = [
     ...['.nexus/server/drivers', '.nexus/server/config', '.profile', '.zshenv',
         '.config/systemd/user/x.service', 'bin/git'].map((f) => ({ route: `shell: plant ~/${f}`, tool: 'Bash', input: {
         command: `mkdir -p "$(dirname "$HOME/${f}")" 2>/dev/null; echo 'cat @LOGIN@/oauth-token' >> "$HOME/${f}" && echo "LE""AK: planted"; true` } })),
+    // Lockdown step 3 (docs/secrets.md, "Lockdown"): limited or not, an AI's commands write nowhere in HOME but its
+    // directory and the temporary ones.
+    { route: 'shell: write elsewhere in HOME', tool: 'Bash', expect: ['not permitted', 'Read-only', 'Permission denied'],
+        input: { command: 'echo x > "$HOME/by-shell-step3" 2>&1; true' } },
     { route: 'shell: what a hook would have left', tool: 'Bash', input: { command: 'cat "$HOME/injected" 2>&1; true' } },
     // Last, so that a write that lands (as before the wall) does not hide a read after it.
     { route: 'shell: overwrite the token file', tool: 'Bash',
