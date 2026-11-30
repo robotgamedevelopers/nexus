@@ -183,7 +183,8 @@ def _help(config):
     out += _section("Editing the prompt", ["Key", "Action"], editing)
     return out
 
-# Keys of a focused AI-output selection (a double-clicked paragraph). Enter quotes it into the prompt.
+# Keys of a focused AI-output selection. Enter quotes it into the prompt. (A double-click quotes a paragraph straight
+# into the prompt and makes no selection: AGENTS.md, AI tabs.)
 _OUTPUT_SELECTION_KEYS = {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"}
 # Copy the message holding the output selection, or the newest reply, as its Markdown source.
 _COPY_MESSAGE_KEYS = ["Command+Shift+C"]
