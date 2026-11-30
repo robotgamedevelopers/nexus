@@ -60,6 +60,10 @@ table EntryChange
     field account_email_end id=0xb2ac393f2277c4d1 kind=8
     field detail_start id=0x432e562ffcfc6443 kind=8
 
+table Fold
+    field index id=0x83cf8e8f9081468b kind=9
+    field collapsed id=0xdf0ed011e7a2c72e kind=1
+
 table Friend name=AI
     field name id=0xc4bcadba8e631b86 kind=17 type=string
     field accounts id=0x769ca48154530abd kind=14 elem=13 type=AccountChoice array=unbounded
@@ -97,6 +101,7 @@ table SessionChange
     field bus_senders_known id=0x3cd29b5c25941ab8 kind=1
     field bus_senders id=0xcb68e7f0012df3cc kind=14 elem=12 type=SessionChangeBusSendersText array=unbounded
     field primary_account id=0x8fd6d804ece1e65d kind=17 type=AccountChoice
+    field folds id=0xd53294afa96a621b kind=14 elem=13 type=Fold array=unbounded
     field attention id=0xbe5506cb0bb8f779 kind=13 type=AttentionMark
 
 table SessionInfo
@@ -182,7 +187,10 @@ enum ActionKind
     variant ResolveLimit id=0x0610706c3ede743e
     variant SignInCancel id=0xcfdd8cdcbd2e9d1d
     variant SignInCode id=0x40a17ec4a8d3cb42
+    variant Close id=0x5e8250fb85d64c23
+    variant SetFold id=0x1885f803e4c1d1d0
     variant View id=0x7f59f507e02a2f38
+    variant TakeQueue id=0x07dcc982bf509a71
 
 enum Activity
     variant Idle id=0xc92905d14a9421f3
@@ -267,4 +275,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-11-29 (UTC) — attention marks, entry detail start, the window viewing report
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-11-30 (UTC) — actions gain take-queue: an empty Enter while the AI works with prompts queued
 - no compatibility-affecting edits; the wire absorbs the rest

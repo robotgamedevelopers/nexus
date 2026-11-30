@@ -56,6 +56,7 @@ const char* kindName(ActionKind kind) {
         case ActionKind::Close: return "close";
         case ActionKind::SetFold: return "set-fold";
         case ActionKind::View: return "view";
+        case ActionKind::TakeQueue: return "take-queue";
     }
     return "unknown";
 }

@@ -198,6 +198,14 @@ public:
     virtual std::string aiInfo(const std::string&) const { return {}; }
     virtual std::string catalog(const SessionInfo&) const { return {}; }
     virtual std::vector<SessionChange> stop(SessionId id) = 0;
+    // The changes an empty Enter makes when the server policy takes the queue (ActionKind::TakeQueue): the open turn
+    // stopped as by stop(), and the queued prompts, joined by `join`, the next turn's one prompt. None for a responder
+    // that runs no turns.
+    virtual std::vector<SessionChange> takeQueue(SessionId id, const std::string& join) {
+        (void)id;
+        (void)join;
+        return {};
+    }
     // Whether the store took the step of the send, queue or stop just given. Only once it did may the responder act
     // on it.
     virtual void sent(SessionId id, bool committed) = 0;
@@ -555,6 +563,7 @@ private:
     bool closeSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
     bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false);
+    bool takeQueueAction(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
     bool set(const Action& action, std::string* why, const std::string& client, bool announce = false, const std::optional<std::string>& effort = {});
     bool accountAction(const Action& action, std::string* why, const std::string& client);
     bool count(const Action& action, std::string* why, const std::string& client);

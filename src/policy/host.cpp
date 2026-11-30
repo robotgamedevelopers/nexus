@@ -256,6 +256,36 @@ int longTurnSeconds(Host& host, const std::string& path) {
     return seconds;
 }
 
+bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
+    std::string& why) {
+    join.clear();
+    why.clear();
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    prJsonWriterKey(w.get(), pr("turn_open"));
+    prJsonWriterBool(w.get(), turnOpen);
+    prJsonWriterKey(w.get(), pr("queued"));
+    prJsonWriterNumber(w.get(), static_cast<double>(queued));
+    prJsonWriterEndObject(w.get());
+    const auto ctx = prJsonWriterText(w.get());
+    const auto answer = host.decide(path, "take_queue", std::string(ctx.data, ctx.size), why);
+    if (!why.empty())
+        return false;
+    if (answer == "null")
+        return false;
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (prJsonParse(d, pr(answer), nullptr) && prJsonKind(d, 0) == PrJsonKind_Object && prJsonCount(d, 0) == 1) {
+        const auto value = prJsonString(d, prJsonMember(d, 0, pr("join")));
+        if (value.data && value.size <= 64) {
+            join.assign(value.data, value.size);
+            return true;
+        }
+    }
+    why = "take_queue must return None or {\"join\": <text of at most 64 bytes>}; see docs/policy.md";
+    return false;
+}
+
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high) {
     const auto context = "{\"current\":" + std::to_string(current) + ",\"delta\":" + std::to_string(delta) +
         ",\"min\":" + std::to_string(low) + ",\"max\":" + std::to_string(high) + "}";

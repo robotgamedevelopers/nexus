@@ -249,7 +249,8 @@ enum ActionKind
     SignInCode,
     Close,
     SetFold,
-    View
+    View,
+    TakeQueue
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,
@@ -261,7 +262,8 @@ enum ActionKind
 // before) is refused such a flow with a plain line rather than left to the flow's deadline. A Close names the session
 // it closes; a server from before it reads the kind as None and counts it. SetFold's: `session`, the
 // message's transcript index in `request`, and `collapsed` or `expanded` in `text` (sync/folds.h); a server from
-// before reads it as None, counted and not applied.
+// before reads it as None, counted and not applied. TakeQueue names its session and carries nothing else: an empty
+// Enter while the AI works with prompts queued (sync/actions.h); a server from before reads it as None and counts it.
 table Action
 {
     kind        ActionKind

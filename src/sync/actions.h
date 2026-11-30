@@ -79,10 +79,16 @@ enum class ActionKind : std::uint8_t {
     // (sync/attention.h). The server holds it per window, clears that session's attention mark, and tells the window
     // what it holds (Sessions::viewing). A server from before it reads it as Unknown and counts it.
     View = 26,
+    // Enter on an empty prompt while the AI of session `session` works with prompts queued (no text): the person wants
+    // the AI to stop and read them. The server decides (its policy's take_queue, sync/hub.h Hub::apply): with a turn
+    // open and prompts queued, the turn is stopped as by Stop, and the next turn carries every queued prompt, in order,
+    // as one prompt (server/supervisor.h Supervisor::takeQueue); otherwise nothing. A server from before it reads it as
+    // Unknown and counts it.
+    TakeQueue = 27,
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::View;
+constexpr ActionKind kLastActionKind = ActionKind::TakeQueue;
 
 struct Action {
     std::uint64_t num = 0;  // its place in the list, from 1, never reused
