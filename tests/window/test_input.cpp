@@ -1003,8 +1003,9 @@ void draftAndScrollStayWithTheirAI() {
     h.frame();
     const float scrolled = prLayoutUnitToPx(prLayoutNodeScroll(h.tree, h.view.transcript).y);
     CHECK(scrolled < -100 || scrolled > 100);
-    // Overflow reaches the divider, including both upper corners. The bottom corners stay rounded.
-    CHECK(near(port.top, h.bounds(prLayoutNodeParent(h.tree, h.view.transcript)).top));
+    // Overflow reaches the divider, including both upper corners, its top edge under the divider's last row. The bottom
+    // corners stay rounded.
+    CHECK(near(port.top + h.look.ui.output_border_width, h.bounds(prLayoutNodeParent(h.tree, h.view.transcript)).top));
     auto hitsConversation = [&](float x, float y) {
         PrLayoutNode hits[64]{};
         auto count = prLayoutTreeHitTest(h.tree, {prLayoutUnitFromPx(x), prLayoutUnitFromPx(y)}, hits, 64);
@@ -5243,6 +5244,18 @@ void headerSeparatorIsOneUniformLine(const char* png) {
             std::fprintf(stderr, "row %u under the divider: #%06x at x %u but #%06x %u rows lower\n", y, pixel(odd, y), odd,
                 pixel(odd, y + below), below);
         CHECK(odd == size.x);
+    }
+    // Still frames draw the line the same: from the divider's first row to the rows checked below it, nothing moves (the
+    // tab's glow and the cursor, above and below, animate).
+    const auto rowBytes = size_t(size.x) * 4;
+    for (int still = 0; still < 3; ++still) {
+        shot.frame();
+        std::vector<uint8_t> again;
+        CHECK(shot.pixels(again, false) && again.size() == bytes.size());
+        if (again.size() != bytes.size()) break;
+        const auto from = bytes.begin() + std::ptrdiff_t(first * rowBytes);
+        const auto to = bytes.begin() + std::ptrdiff_t((under + uint32_t(3 * ratio)) * rowBytes);
+        CHECK(std::equal(from, to, again.begin() + (from - bytes.begin())));
     }
 }
 
