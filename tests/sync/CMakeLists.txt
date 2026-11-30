@@ -285,6 +285,9 @@ tlc_test(tlc_secrets_trace_faulty_driver_rejected SecretsTrace SecretsTrace.cfg 
          SECWALK SEED 1 STEPS 2000 FAULTY driver)
 tlc_test(tlc_secrets_trace_faulty_driver-echo_rejected SecretsTrace SecretsTrace.cfg invariant
          PROPERTY CodeNoSecretToAsker SECWALK SEED 1 STEPS 2000 FAULTY driver-echo)
+# A retired login's refusals left out of the askers' sessions: the step's session lines are not the spec's.
+tlc_test(tlc_secrets_trace_faulty_retire-silent_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY TraceMatches
+         SECWALK SEED 1 STEPS 2000 FAULTY retire-silent)
 
 # Trace binding of in-app sign-in (models/SignInTrace.tla): the code's random walks (signin_walk), each a behaviour of
 # SignIn.tla with every safety property, the windows' views never holding a login and no log line any value. The

@@ -34,10 +34,13 @@
 (* connected, or only windows of a version before secret requests) is      *)
 (* refused ("no-client"). A server restart drops every open request with   *)
 (* no answer (its asker is gone with it), and loses every held value: the  *)
-(* one way a value that arrived is not stored (lost, and docs/secrets.md   *)
-(* says so). A window that loses its link or quits loses its dialog and    *)
-(* whatever was typed in it; the request stays open for the other windows, *)
-(* or until its deadline.                                                  *)
+(* one way a value that arrived is not stored unsaid (lost, and            *)
+(* docs/secrets.md says so). An account whose login is retired (it now     *)
+(* signs in in the browser, which verifies its email) has its open         *)
+(* requests refused and its held values discarded, each refused and said   *)
+(* in its asker's session (Retire). A window that loses its link or quits  *)
+(* loses its dialog and whatever was typed in it; the request stays open   *)
+(* for the other windows, or until its deadline.                           *)
 (*                                                                         *)
 (* A secret is an opaque token, one of Values. The places an asker or an   *)
 (* AI can see are replies (what each asker is answered), transcript (what  *)
@@ -81,14 +84,15 @@ VARIABLES
     failures,   \* how many times the disk started failing
     held,       \* each request's value the server holds in memory while its write is retried
     taken,      \* ghost: the value the server received for each request and must not drop
-    lost        \* ghost: the requests whose held value went with a restart
+    lost,       \* ghost: the requests whose held value went with a restart
+    retired     \* ghost: the requests whose held value was discarded, said, when its account's login was retired
 
 \* transcript and log hold only the last step's lines, so that a behaviour's whole session and log are the union over
 \* its steps: an invariant on them checks every line ever written, without the states growing with the history.
 vars == <<next, req, conn, view, dialog, done, up, file, stores, replies, transcript, log, restarts, disk, failures,
-          held, taken, lost>>
+          held, taken, lost, retired>>
 env == <<disk, failures>>
-mem == <<held, taken, lost>>
+mem == <<held, taken, lost, retired>>
 
 \* A step that writes no line.
 Quiet == transcript' = {} /\ log' = {}
@@ -128,6 +132,7 @@ Init ==
     /\ held = [r \in Ids |-> NoValue]
     /\ taken = [r \in Ids |-> NoValue]
     /\ lost = {}
+    /\ retired = {}
 
 ----------------------------------------------------------------------------
 \* The parts of a step.
@@ -286,7 +291,7 @@ ReceiveWith(St(_), Late(_), m) ==
        ELSE IF req[m.id].st = "open" /\ m.kind = "cancel"
             THEN RefuseOpen(m.id, "cancelled") /\ UNCHANGED <<file, stores, held>>
             ELSE Late(m)
-    /\ UNCHANGED <<next, conn, view, dialog, done, restarts, lost>> /\ UNCHANGED env
+    /\ UNCHANGED <<next, conn, view, dialog, done, restarts, lost, retired>> /\ UNCHANGED env
 
 Receive(m) == ReceiveWith(Accept, DropLate, m)
 
@@ -296,7 +301,7 @@ Retry(r) ==
     /\ req[r].st = "holding" /\ disk = "ok"
     /\ StoreValue(r, held[r])
     /\ held' = [held EXCEPT ![r] = NoValue]
-    /\ UNCHANGED <<next, conn, view, dialog, done, up, restarts, taken, lost>> /\ UNCHANGED env
+    /\ UNCHANGED <<next, conn, view, dialog, done, up, restarts, taken, lost, retired>> /\ UNCHANGED env
 
 RetryFails(r) ==
     /\ req[r].st = "holding" /\ disk = "failing"
@@ -337,9 +342,32 @@ RestartWith(N(_)) ==
     /\ held' = [r \in Ids |-> NoValue]
     /\ lost' = lost \cup HoldingIds
     /\ log' = {[id |-> r, event |-> "dropped"] : r \in OpenIds} \cup {[id |-> r, event |-> "lost"] : r \in HoldingIds}
-    /\ UNCHANGED <<conn, view, dialog, done, up, file, stores, replies, taken>> /\ UNCHANGED env /\ transcript' = {}
+    /\ UNCHANGED <<conn, view, dialog, done, up, file, stores, replies, taken, retired>> /\ UNCHANGED env
+    /\ transcript' = {}
 
 Restart == RestartWith(LAMBDA n : n)
+
+\* The account's login is retired: the registry now has it sign in in the browser, which verifies its email (the hub's
+\* take, SecretDesk::retireLogin), so a pasted login is not its login. Each open request for it is refused, cancelled;
+\* each held value is discarded, not written, its asker answered refused unless told "timeout" already; every one is
+\* said in its asker's session and the log, never dropped unsaid (RetiredIsSaid). An expired one is forgotten, so a late
+\* answer for it is late. Said(S) is what the asker's session is told of the requests S.
+RetireWith(Said(_, _), acct) ==
+    LET opens == {r \in OpenIds : req[r].acct = acct}
+        holds == {r \in HoldingIds : req[r].acct = acct}
+        ends == opens \cup holds \cup {r \in Ids : req[r].st = "expired" /\ req[r].acct = acct}
+    IN /\ req' = [r \in Ids |-> IF r \in ends THEN [req[r] EXCEPT !.st = "refused"] ELSE req[r]]
+       /\ replies' = replies \cup {Reply(r, "refused", "cancelled") : r \in {q \in opens \cup holds : ~Replied(q)}}
+       /\ held' = [r \in Ids |-> IF r \in holds THEN NoValue ELSE held[r]]
+       /\ retired' = retired \cup holds
+       /\ transcript' = Said(opens \cup holds, acct)
+       /\ log' = {[id |-> r, event |-> "cancelled"] : r \in opens} \cup
+                 {[id |-> r, event |-> "discarded"] : r \in holds}
+       /\ UNCHANGED <<next, conn, view, dialog, done, up, file, stores, restarts, taken, lost>> /\ UNCHANGED env
+
+SaidRefused(S, acct) == {[id |-> r, what |-> "refused", acct |-> acct] : r \in S}
+Retire(acct) == RetireWith(SaidRefused, acct)
+RetireNext == \E acct \in Accounts : Retire(acct)
 
 NextWith(A(_, _), S(_), R(_), T(_), Rs) ==
     \/ \E a \in Askers, acct \in Accounts : A(a, acct)
@@ -353,7 +381,7 @@ NextWith(A(_, _), S(_), R(_), T(_), Rs) ==
 RetryNext == \E r \in Ids : Retry(r) \/ RetryFails(r)
 DiskNext == DiskFails \/ DiskHeals
 
-Next == NextWith(Ask, Sync, Receive, Timeout, Restart) \/ RetryNext \/ DiskNext
+Next == NextWith(Ask, Sync, Receive, Timeout, Restart) \/ RetryNext \/ DiskNext \/ RetireNext
 
 \* Deadlines pass, windows receive the state, answers in flight arrive, a failing disk is fixed and a held value is
 \* written again. Nothing makes a person answer.
@@ -382,6 +410,7 @@ TypeOK ==
     /\ \A x \in replies : x.outcome \in {"stored", "refused"} /\ x.reason \in Reasons
     /\ disk \in {"ok", "failing"} /\ failures \in 0 .. MaxFailures
     /\ held \in [Ids -> Values \cup {NoValue}] /\ taken \in [Ids -> Values \cup {NoValue}] /\ lost \subseteq Ids
+    /\ retired \subseteq Ids
 
 \* The secret never reaches the asker: an asker hears "stored" or "refused" and a reason, nothing else.
 NoSecretToAsker == \A x \in replies : NoValueIn(x) /\ x.outcome \in {"stored", "refused"}
@@ -405,12 +434,19 @@ AnsweredWhenEnded ==
                    /\ req[r].st \in {"unused", "open"} => ~Replied(r)
 
 \* The one-chance rule (owner, 2026-11-14): a value of the right shape that the server received is never dropped while
-\* the server runs. It is stored, or held for its next write, or it went with a restart (lost: the one exception).
+\* the server runs. It is stored, or held for its next write, or it went with a restart (lost: the one exception), or
+\* its account's login was retired and it was discarded, refused and said (retired: RetiredIsSaid).
 ReceivedNeverDropped ==
     \A r \in Ids : taken[r] # NoValue =>
         \/ req[r].st = "stored" /\ stores[r] = 1
         \/ req[r].st = "holding" /\ held[r] = taken[r]
         \/ r \in lost
+        \/ r \in retired /\ req[r].st = "refused" /\ Replied(r)
+\* A held value discarded when its account's login is retired is said in its asker's session in that step (and its asker
+\* answered, AnsweredWhenEnded): never dropped unsaid.
+RetiredIsSaid ==
+    [][\A r \in Ids : r \notin retired /\ r \in retired' =>
+                          \E x \in transcript' : x.id = r /\ x.what = "refused"]_vars
 \* The asker hears "stored" only once the value is durable in its file.
 StoredOnlyDurable == \A x \in replies : x.outcome = "stored" => stores[x.id] = 1
 \* The server holds a value in memory only while its write is retried: once durable (or lost), the memory is wiped.
@@ -422,9 +458,10 @@ NoMalformedStored == \A a \in Accounts : file[a] \notin BadValues
 ClosedStaysClosed ==
     [][\A r \in Ids : req[r].st \in {"stored", "refused", "dropped"} =>
                           req'[r] = req[r] /\ stores'[r] = stores[r]]_vars
-\* A held value ends stored, or lost at a restart; an expired request is only stored, held, or forgotten at a restart.
+\* A held value ends stored, lost at a restart, or discarded, refused, when its account's login is retired (Retire); an
+\* expired request is only stored, held, or forgotten at a restart or a retire.
 HeldOnlyStored ==
-    [][\A r \in Ids : /\ req[r].st = "holding" => req'[r].st \in {"holding", "stored", "dropped"}
+    [][\A r \in Ids : /\ req[r].st = "holding" => req'[r].st \in {"holding", "stored", "dropped", "refused"}
                       /\ req[r].st = "expired" => req'[r].st \in {"expired", "holding", "stored", "refused"}]_vars
 
 \* A request opens only while some connected window can take it; otherwise its asker is told "no-client" at once.

@@ -5,7 +5,8 @@
 // over MemFs, and the values are fake ones the walk makes up.
 //
 //   secrets_walk <seed> <steps> [--format 3|4]
-//       [--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo] <out.tla>
+//       [--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo | --faulty-retire-silent]
+//       <out.tla>
 //
 // --format is the format of the windows that take requests and of their actions (3 unless given): CI walks both, so
 // both the hand-written codec and schema's tables carry the values the model checks.
@@ -28,7 +29,8 @@
 // unconfirmed; the desk holds the value and the walk runs its retry when its time comes (`retry`). One paste in five
 // is a value not of a token's shape (refused malformed, and nexus asks again: an `ask` by nexus). Each record also
 // holds the disk, its failures so far, the value the server received for each request (`taken`), the value held for
-// each, and the values lost at a restart.
+// each, the values lost at a restart, and those discarded when an account's login was retired (`retire`: the registry
+// has it sign in in the browser, SecretDesk::retireLogin), each refused and said in its asker's session.
 //
 // The bytes each place received are what the trace says of a value there: a log line, a `secret` line read on a
 // driver's standard input, a session line (and any entry of the store) or a diff sent to a window that holds a value
@@ -44,6 +46,8 @@
 //                         standard input never receives it (rejected by TraceMatches)
 //   --faulty-driver-echo  a stored answer's `secret` line written through Drivers::tellSecret carries the value on the
 //                         driver's standard input (rejected by CodeNoSecretToAsker)
+//   --faulty-retire-silent  a retired login's refusals are not said in the askers' sessions (rejected by
+//                         TraceMatches)
 
 #include <errno.h>
 
@@ -524,6 +528,7 @@ struct Walk {
     std::map<std::uint64_t, std::string> taken;   // the token of each value the server took (Secrets.tla taken)
     std::map<std::uint64_t, std::string> heldTok; // the token of each value the server holds while its state is holding
     std::set<std::uint64_t> lost;               // the requests whose held value went with a restart
+    std::set<std::uint64_t> retired;            // the requests whose held value was discarded: its login retired
     std::uint64_t num = 0;
     std::uint64_t driverNum = 0;
     std::map<sync::SessionId, std::string> askerNames{{0, "nexus"}};
@@ -621,16 +626,26 @@ struct Walk {
         }
     }
 
-    void configure() {
+    // The registry: each account a claude one; `verified`, if named, with an email, so that it signs in in the browser,
+    // which verifies it (accounts::Account::requiresVerifiedEmail).
+    static accounts::Registry registry(const std::string& verified = std::string()) {
         accounts::Registry r;
         for (const std::string& a : kAccts) {
-            r.accounts.push_back(accounts::Account{a, "claude"});
+            accounts::Account account{a, "claude"};
+            if (a == verified) {
+                account.email = "walk@example.com";
+            }
+            r.accounts.push_back(account);
         }
         // Both AIs linked to both accounts: their AIs may ask for either.
         for (const char* f : {"f", "g"}) {
             r.ais.push_back(accounts::AI{f, kAccts, kAccts[0]});
         }
-        hub->useAccounts(r, nullptr);
+        return r;
+    }
+
+    void configure() {
+        hub->useAccounts(registry(), nullptr);
         if (echoFault) {
             hub->injectSecretEchoFault();
         }
@@ -822,6 +837,13 @@ struct Walk {
             first = false;
         }
         o << "}";
+        o << ", retired |-> {";
+        first = true;
+        for (std::uint64_t id : retired) {
+            o << (first ? "" : ", ") << id;
+            first = false;
+        }
+        o << "}";
         return o.str();
     }
 
@@ -879,6 +901,8 @@ int main(int argc, char** argv) {
             faulty = "driver";
         } else if (std::strcmp(argv[i], "--faulty-driver-echo") == 0) {
             faulty = "driver-echo";
+        } else if (std::strcmp(argv[i], "--faulty-retire-silent") == 0) {
+            faulty = "retire-silent";
         } else if (std::strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             const unsigned long f = std::strtoul(argv[++i], nullptr, 10);
             if (f != sync::kSecretsFormat && f != sync::kTablesFormat && f != sync::kStateFormat) {
@@ -894,7 +918,8 @@ int main(int argc, char** argv) {
     if (args.size() != 3) {
         std::fprintf(stderr,
             "usage: secrets_walk <seed> <steps> [--format 3|4|5] "
-            "[--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo] <out.tla>\n");
+            "[--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo | --faulty-retire-silent] "
+            "<out.tla>\n");
         return 2;
     }
     rngState = std::strtoull(args[0].c_str(), nullptr, 10) * 0x9E3779B97F4A7C15ULL + 1;
@@ -1123,6 +1148,35 @@ int main(int argc, char** argv) {
             }
             op = "diskheal";
             w.keeper.failing = false;
+        } else if (choice >= 953 && choice < 956) {
+            // An account's login retired (Secrets.tla Retire): the registry gives it an email, so that it signs in in
+            // the browser (Hub::useAccounts, SecretDesk::retireLogin), then takes the email away again, which retires
+            // nothing, so that the walk asks for it as before.
+            op = "retire";
+            const std::string acct = kAccts[pick(kAccts.size())];
+            std::set<std::uint64_t> holding;
+            for (const sync::SecretRequest& r : w.hub->secrets().holding()) {
+                if (r.account == acct) {
+                    holding.insert(r.id);
+                }
+            }
+            w.holdBatch();
+            if (!w.hub->useAccounts(Walk::registry(acct), nullptr).empty() ||
+                    !w.hub->useAccounts(Walk::registry(), nullptr).empty()) {
+                fail("a registry change was refused");
+            }
+            w.releaseBatch();
+            for (std::uint64_t id : holding) {
+                if (w.hub->secrets().stateOf(id) != sync::SecretState::Refused) {
+                    fail("a held value of a retired login is still held");
+                }
+                w.retired.insert(id);
+            }
+            if (faulty == "retire-silent" && !w.events.notes.empty()) {
+                w.events.notes.clear();     // nothing said in the askers' sessions
+                ++faults;
+            }
+            fields = "acct |-> " + q(acct);
         } else {
             // A restart now and then, after the first third, so that most requests run their course first.
             if (w.restarts >= kMaxRestarts || choice >= 956 || step < steps / 3) {

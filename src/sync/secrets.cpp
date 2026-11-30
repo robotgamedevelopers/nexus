@@ -388,14 +388,25 @@ SecretEffects SecretDesk::satisfied(const std::string& account, const std::strin
 SecretEffects SecretDesk::retireLogin(const std::string& account, const std::string& what) {
     SecretEffects out;
     auto matches = [&](const SecretRequest& r) { return r.account == account && r.what == what; };
-    auto refuse = [&](const SecretRequest& r, const SecretAsker& asker, bool answered) {
+    // Every request it ends is said: its asker answered (unless told "timeout" already), its session told why, and the
+    // log. A value that arrived and was held is not written (the account now signs in in the browser, which verifies
+    // its email, so a pasted login is not its login) and is never dropped unsaid (models/Secrets.tla Retire,
+    // RetiredIsSaid): it is "discarded", with the cause.
+    auto refuse = [&](const SecretRequest& r, const SecretAsker& asker, bool answered, bool held, bool captured) {
         if (!answered) out.replies.push_back({r.id, asker, false, reason::kCancelled, account, what});
-        out.log.push_back({r.id, account, reason::kCancelled, "this account now requires verified sign-in"});
+        out.notes.push_back(SecretNote{r.id, r.asker, "refused", account,
+            note(r, held ? "that arrived was not stored: this account now requires verified sign-in, so sign it in in "
+                           "the browser instead" :
+                           "was not asked for any longer: this account now requires verified sign-in, so sign it in "
+                           "in the browser instead"), captured});
+        out.log.push_back({r.id, account, held ? "discarded" : reason::kCancelled,
+            held ? "the held value was not written: this account now requires verified sign-in" :
+                   "this account now requires verified sign-in"});
     };
     for (std::size_t i = 0; i < open_.size();) {
         const SecretRequest r = open_[i];
         if (matches(r)) {
-            refuse(r, askers_.at(r.id), false);
+            refuse(r, askers_.at(r.id), false, false, false);
             end(i, SecretState::Refused, out);
         } else {
             ++i;
@@ -404,7 +415,7 @@ SecretEffects SecretDesk::retireLogin(const std::string& account, const std::str
     for (auto it = held_.begin(); it != held_.end();) {
         const auto& h = it->second;
         if (matches(h.request)) {
-            refuse(h.request, h.asker, h.answered);
+            refuse(h.request, h.asker, h.answered, true, captured_.count(it->first) != 0);
             remember(h.request, SecretState::Refused, h.asker);
             captured_.erase(it->first);
             it = held_.erase(it);
