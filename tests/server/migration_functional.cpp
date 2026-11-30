@@ -213,12 +213,13 @@ void caseOldToNew() {
     {
         ConfigRepo repo(serverDir + "/nexus-config");
         CHECK(repo.open(&why));
-        CHECK(!repo.hasAccounts());
+        bool hasAccounts = true;
+        CHECK(repo.hasAccounts(&hasAccounts, &why) && !hasAccounts);
         const DriverTable dt = parseDriverTable(readAll(fs::path(serverDir) / "drivers"), home.string());
         CHECK(dt.errors.empty());
         const accounts::Registry seed = accountsFromDrivers(dt, "space");
         CHECK(repo.keepSeed(seed, "seed from migrated drivers", &why));
-        CHECK(repo.hasAccounts());
+        CHECK(repo.hasAccounts(&hasAccounts, &why) && hasAccounts);
         accounts::Registry committed;
         std::vector<std::string> report;
         CHECK(repo.committed(&committed, &report, false));

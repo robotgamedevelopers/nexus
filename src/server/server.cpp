@@ -649,7 +649,12 @@ bool Server::restoreAll(std::string* why) {
     if (!opened) {
         std::fprintf(stderr, "nexus-server: config: %s; the server holds no accounts and no AIs list, so no "
             "AI's driver starts and no prompt is sent; queued prompts are kept\n", configWhy.c_str());
-    } else if (!config_->hasAccounts() && !config_->pending(&configWhy)) {
+    } else if (bool has = false; !config_->hasAccounts(&has, &configWhy) || (!has && config_->pending(&configWhy))) {
+        if (!has) {
+            std::fprintf(stderr, "nexus-server: config: %s; so no accounts were made from the drivers file\n",
+                configWhy.c_str());
+        }
+    } else if (!has) {
         // A server from before accounts: its accounts are what the drivers file passed with --account, so that no
         // session moves (server/driver_table.h accountsFromDrivers), committed as an upgrade.
         std::string text;

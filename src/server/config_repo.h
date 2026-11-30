@@ -85,8 +85,9 @@ public:
     // What open() did to move the old file to ais.json; empty when there was nothing to move.
     const std::string& moved() const { return moved_; }
 
-    // Whether HEAD holds accounts.json: false for a repository made before any account was set up.
-    bool hasAccounts();
+    // Whether HEAD holds accounts.json (`has`): not for a repository made before any account was set up. False, with why,
+    // when git cannot say: a failed git call is never read as "no accounts".
+    bool hasAccounts(bool* has, std::string* why);
 
     // The registry HEAD holds: what the server applies at start. With `write`, an older file version is upgraded and
     // committed as "upgrade" (`report` says so), unless hand edits are pending, which are never written over: then the
