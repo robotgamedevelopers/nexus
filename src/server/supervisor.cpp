@@ -140,12 +140,24 @@ EntryKind entryKind(Effect::What what) {
 
 Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue)
     : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)) {
+    const bool interrupted = state_.working || state_.openTurn != 0;
     if (state_.openTurn != 0) {
         effect(Effect::What::Cut, "The reply was cut short: nexus-server restarted while " + config_.name +
             " was answering. Whether " + config_.name + " got the prompt is unknown; send it again if you still want "
             "an answer.", state_.openTurn);
         state_.openTurn = 0;
         clearContinuation();     // the interrupted send may already have run in its provider
+        out_.durable = true;
+    }
+    // Working when the server stopped: the AI is told to go on, as the person's prompt, before anything else that
+    // waits. A continuation still owed goes on by itself, and is the AI's next send already.
+    if (interrupted && state_.continuationPrompt.empty()) {
+        effect(Effect::What::Prompt, kInterruptedPrompt);
+        state_.waiting.insert(state_.waiting.begin(), kInterruptedPrompt);
+        out_.durable = true;
+    }
+    if (state_.working) {
+        state_.working = false;     // in this step, with the prompt: never told twice for one stop
         out_.durable = true;
     }
     advance(now);
@@ -1263,7 +1275,19 @@ void Supervisor::advance(Millis now) {
     writeNext();
 }
 
+// The durable mark of an AI at work (DriverState::working): a turn open, or background agents its driver reports.
+// Kept as it is once the server is stopping, so the stop's own ending of the driver leaves the mark the next server
+// reads; a driver that ends while the server runs clears it with its work.
+void Supervisor::markWorking() {
+    const bool working = state_.openTurn != 0 || childAgents_ != 0 || harnessBusy_;
+    if (!down_ && working != state_.working) {
+        state_.working = working;
+        out_.durable = true;
+    }
+}
+
 Output Supervisor::finish() {
+    markWorking();
     Output o = std::move(out_);
     out_ = Output{};
     return o;

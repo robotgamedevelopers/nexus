@@ -1437,6 +1437,7 @@ void test_instance() {
         d.driver.continuation_prompt = "finish the report";
         d.driver.exhausted_accounts = {"home", "work"};
         d.driver.model_limit_pending = true;
+        d.driver.working = true;
         CHECK_OK(o.s->commit(1, std::vector<Change>{c, d}, "w1", 5));
     }
     {
@@ -1464,6 +1465,7 @@ void test_instance() {
         driverFrame.str("home");
         driverFrame.str("work");
         driverFrame.u8(1);
+        driverFrame.u8(0xA6);     // the AI was working: last, after the continuation
         want.bytes(driverFrame.out());
         want.str("w1");
         want.u64(5);
@@ -1481,6 +1483,7 @@ void test_instance() {
               o.s->session(1)->driver.continuation_prompt == "finish the report" &&
               o.s->session(1)->driver.exhausted_accounts == std::vector<std::string>({"home", "work"}) &&
               o.s->session(1)->driver.model_limit_pending && o.s->session(1)->driver.session_account == "work" && o.s->session(1)->driver.session_dir == "/work/rocketnet");
+        CHECK(o.s != nullptr && o.s->session(1)->driver.working);
     }
     // Through a snapshot of this build's: a store that compacts at every step.
     StoreOptions small;
@@ -1500,6 +1503,7 @@ void test_instance() {
         d.driver.continuation_prompt = "finish the report";
         d.driver.exhausted_accounts = {"home", "work"};
         d.driver.model_limit_pending = true;
+        d.driver.working = true;
         CHECK_OK(o.s->commit(1, std::vector<Change>{c, d}));
     }
     fs2.crash(fs2.plan_all(false));
@@ -1511,6 +1515,7 @@ void test_instance() {
               o.s->session(1)->driver.exhausted_accounts == std::vector<std::string>({"home", "work"}) &&
               o.s->session(1)->driver.model_limit_pending && o.s->session(1)->driver.session_account == "work" && o.s->session(1)->driver.session_dir == "/work/rocketnet" &&
               o.s->session(1)->driver.session == "s-2");
+        CHECK(o.s != nullptr && o.s->session(1)->driver.working && o.s->session(1)->info.auto_account);
     }
 }
 

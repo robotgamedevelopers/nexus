@@ -89,6 +89,16 @@
 (* kept. The first list applied after that (Learn) says, from itself      *)
 (* alone, whether the AI is in or out: it is never diffed against an  *)
 (* empty list that would read as "it was out, and is back".                *)
+(*                                                                         *)
+(* A server that stops (Shutdown) or crashes while the AI works tells the *)
+(* next server so (mark, durable, the code's DriverState::working: a turn *)
+(* open; the code also counts background agents, which this spec does not *)
+(* model, models/ResumeInterrupted.tla does). The next server's start     *)
+(* (Restarted) puts its own prompt, "The session was interrupted. Please   *)
+(* continue", first among the waiting prompts, shown as the person's      *)
+(* entry, and clears the mark in the same step: one prompt per stop, only *)
+(* for an AI that was working, never for a driver's own exit. Its prompt  *)
+(* ids are Resumes, one per restart (the restart's number, negated).     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -126,6 +136,9 @@ TurnKinds == {"F", "T", "E", "K", "X"}
 Billings == {"subscription", "api-key", "none"}
 Outcomes == {"ok", "stopped", "error"}
 E(k, t, p) == [k |-> k, t |-> t, p |-> p]
+\* The server's own prompts, each "The session was interrupted. Please continue": the one restart r writes is -r.
+Resumes == {0 - r : r \in 1 .. MaxRestarts}
+ResumeOf(r) == 0 - r
 
 Init ==
     /\ sent = 0
@@ -134,10 +147,11 @@ Init ==
     /\ s = [phase |-> "none", stage |-> "none", open |-> 0, prompt |-> 0, next |-> 1, waiting |-> <<>>,
             queue |-> <<>>, session |-> "", gathered |-> FALSE, finished |-> FALSE, failed |-> 0, blocked |-> FALSE,
             nocred |-> FALSE, down |-> FALSE, crashed |-> FALSE, procs |-> 0, written |-> <<>>, stops |-> <<>>,
-            fate |-> [p \in 1 .. Prompts |-> "unsent"], fx |-> <<>>, resumed |-> "", asked |-> FALSE, signin |-> FALSE,
+            fate |-> [p \in (1 .. Prompts) \cup Resumes |-> "unsent"], fx |-> <<>>, resumed |-> "", asked |-> FALSE, signin |-> FALSE,
             setting |-> Default, told |-> Default, account |-> "", drv |-> "", retiring |-> FALSE,
             unconf |-> FALSE, dir |-> "", here |-> TRUE, ddir |-> "", sdir |-> "", owner |-> "", summary |-> FALSE,
-            lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE]
+            lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE,
+            mark |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -385,10 +399,11 @@ TimeoutWith(Starting(_), Stopping(_)) == TimeoutA(Starting, Stopping, Advance)
 Timeout == TimeoutWith(End, End)
 
 \* The server stops: every driver is ended, and none is started again. A driver with no turn open is ended quietly.
+\* Whether the AI was working is kept (mark) for the next server, which tells it to go on.
 Shutdown ==
     /\ ~s.down
     /\ Keep
-    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE] IN
+    /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0] IN
             CASE x.phase \in {"none", "ending"} -> x
               [] x.open # 0                     -> End(x)
               [] OTHER                          -> QuietEnd(x)
@@ -402,9 +417,17 @@ RestartA(R(_), A(_)) ==
     /\ UNCHANGED <<sent, switches>>
     /\ \E v \in BOOLEAN : s' = A(R([Fresh EXCEPT !.known = TRUE, !.absent = IF s.known THEN @ ELSE v]))
 RestartWith(R(_)) == RestartA(R, Advance)
+\* An AI working when the server stopped (the mark a Shutdown kept, or a turn a crash left open) is given the
+\* server's prompt for this restart first, shown as the person's entry, and the mark is cleared in the same step.
+Interrupted(x) == x.mark \/ x.open # 0
+\* Whether it was interrupted is read before the open turn is cut (the cut clears open).
+Resumed(x, was, r) ==
+    IF was
+    THEN [Fx(x, E("P", 0, r)) EXCEPT !.waiting = <<r>> \o @, !.fate[r] = "waiting"]
+    ELSE x
 Restarted(x) ==
-    LET y == IF x.open # 0 THEN CutOpen(x) ELSE x IN
-    [y EXCEPT !.phase = "none", !.stage = "none", !.gathered = FALSE, !.finished = FALSE, !.failed = 0,
+    LET y == Resumed(IF x.open # 0 THEN CutOpen(x) ELSE x, Interrupted(x), ResumeOf(restarts + 1)) IN
+    [y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE, !.finished = FALSE, !.failed = 0,
               !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "", !.told = Default,
               !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE]
 Restart == RestartWith(Restarted)
@@ -626,6 +649,7 @@ TypeOK ==
     \* A limit refusal waits only while the driver is starting, limited, and never on a driver that runs a turn.
     /\ s.refusing \in BOOLEAN
     /\ s.refusing => s.phase = "starting" /\ s.dlim
+    /\ s.mark \in BOOLEAN
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -653,7 +677,7 @@ QueueSound ==
 
 \* A prompt waits only while the driver cannot take it, and no more than the bound wait.
 WaitingSound ==
-    /\ Len(s.waiting) <= MaxWaiting
+    /\ Len(s.waiting) <= MaxWaiting + (IF s.waiting # <<>> /\ Head(s.waiting) \in Resumes THEN 1 ELSE 0)
     /\ s.phase = "idle" => s.waiting = <<>>
     /\ \A i \in 1 .. Len(s.waiting) : s.fate[s.waiting[i]] = "waiting"
 
@@ -863,7 +887,7 @@ AbsentStartsNothing == [][s'.absent => s'.procs <= s.procs /\ Len(s'.written) = 
 \* its return.
 AbsentKeepsPrompts ==
     [][s'.absent => /\ TakenBy(s, s') = {} /\ CancelledBy(s, s') = {}
-                    /\ \A p \in DOMAIN s'.fate : s'.fate[p] = "waiting" => s.fate[p] = "waiting"]_vars
+                    /\ \A p \in 1 .. Prompts : s'.fate[p] = "waiting" => s.fate[p] = "waiting"]_vars
 
 \* Once the AI is out, its driver is in time gone (its stopped turn ended, by its done or the stop's deadline), or
 \* the AI is back.
@@ -879,4 +903,23 @@ NoSendUnknown == [][Len(s'.written) > Len(s.written) => s.known /\ s'.known /\ ~
 \* While no list is held the AI reads out, and nothing runs for it.
 UnknownRunsNothing == ~s.known => s.absent /\ s.procs = 0 /\ s.open = 0
 
+----------------------------------------------------------------------------
+\* The interrupted AI told to go on (models/ResumeInterrupted.tla is the abstract model of the same rule).
+
+\* A restart writes the server's prompt exactly when the AI was working as the server before it stopped, as the
+\* person's entry, first among the waiting prompts; and only a restart writes it.
+ResumedOnRestart ==
+    [][LET r == ResumeOf(restarts') IN
+       /\ restarts' > restarts =>
+            /\ (\E i \in 1 .. Len(s'.fx) : s'.fx[i] = E("P", 0, r)) = Interrupted(s)
+            /\ Interrupted(s) => s'.fate[r] # "unsent"
+            /\ ~s'.mark
+       /\ restarts' = restarts => \A q \in Resumes : s'.fate[q] = "unsent" => s.fate[q] = "unsent"]_vars
+
+\* Each of the server's prompts is written at most once (AtMostOnce), and at most one waits or runs at a time.
+OneResumeAtATime ==
+    Cardinality({q \in Resumes : s.fate[q] \in {"waiting", "open"}}) <= 1
+
+\* The mark is only ever held while the server stops or after it stopped: a server that runs reads the work itself.
+MarkOnlyWhenStopped == s.mark => s.down
 =============================================================================
