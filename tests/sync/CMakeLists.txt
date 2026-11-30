@@ -33,7 +33,12 @@ add_executable(disconnected_test disconnected_test.cpp)
 target_link_libraries(disconnected_test PRIVATE nexus_sync)
 target_compile_options(disconnected_test PRIVATE ${warnings})
 
-add_dependencies(model_checks sync_test redial_test attention_test disconnected_test)
+# The wire version (src/sync/formats.h, t-wire-version): each end's Hello and decision.
+add_executable(formats_test formats_test.cpp)
+target_link_libraries(formats_test PRIVATE nexus_sync)
+target_compile_options(formats_test PRIVATE ${warnings})
+
+add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -81,8 +86,13 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(problem_lines_walk PRIVATE nexus_sync)
     target_compile_options(problem_lines_walk PRIVATE ${warnings})
 
+    # The wire version's walk (src/sync/formats.h, the decision on two Hellos), for HelloTrace.tla.
+    add_executable(hello_walk hello_walk.cpp)
+    target_link_libraries(hello_walk PRIVATE nexus_sync)
+    target_compile_options(hello_walk PRIVATE ${warnings})
+
     add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk
-        problem_lines_walk)
+        problem_lines_walk hello_walk)
 endif()
 
 add_test(NAME sync_unit COMMAND sync_test)
@@ -93,6 +103,8 @@ add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_formats COMMAND formats_test)
+set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
 
 # Reconnect.tla (models/Reconnect.tla): the spec with every property on three servers in turn, its reversed witnesses
 # (the link that never makes a session again, the one that does only when its server says it ended, a backoff that
@@ -142,6 +154,22 @@ tlc_test(tlc_disconnected_trace_faulty_no_grace_rejected DisconnectedTrace Disco
          SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 1000 FAULTY no-grace)
 tlc_test(tlc_disconnected_trace_faulty_terminal_rejected DisconnectedTrace DisconnectedTrace.cfg deadlock
          SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 1000 FAULTY terminal)
+
+# Hello.tla (models/Hello.tla): the wire version, each end's decision on the other's Hello, on four releases with every
+# property, its reversed witnesses (a window whose floor is the server's, kinds added within one format, a refusal
+# naming the wrong end), and the code's walks (hello_walk) checked against it, with two faulty walks rejected.
+tlc_test(tlc_hello_spec MCHello MCHello.cfg pass)
+tlc_test(tlc_hello_witness_no_floor   WHelloNoFloor   witnesses/WHelloNoFloor.cfg   invariant PROPERTY NoSilentDrop)
+tlc_test(tlc_hello_witness_no_raise   WHelloNoRaise   witnesses/WHelloNoRaise.cfg   invariant PROPERTY NoSilentDrop)
+tlc_test(tlc_hello_witness_wrong_side WHelloWrongSide witnesses/WHelloWrongSide.cfg invariant PROPERTY NamesOlder)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_hello_trace_seed_${seed} HelloTrace HelloTrace.cfg pass
+             SIMPLEWALK hello_walk DATA HelloTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_hello_trace_faulty_floor_rejected HelloTrace HelloTrace.cfg deadlock
+         SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY floor)
+tlc_test(tlc_hello_trace_faulty_side_rejected HelloTrace HelloTrace.cfg deadlock
+         SIMPLEWALK hello_walk DATA HelloTraceData SEED 1 STEPS 400 FAULTY side)
 
 # TLC (tlc_test is tests/model's): Link.tla on six instances, all properties (states and times on four workers in a
 # login session on the studio). MCLink.cfg is two windows sharing one AI's session, one send, queue or stop each,

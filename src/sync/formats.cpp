@@ -1,10 +1,19 @@
 #include "sync/formats.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "wire/tables.h"
 
 namespace nexus::sync {
+
+// The link's format and the schema cannot drift apart: an edit of schema/Nexus.schema moves the generated build
+// version, and this build stops here until formats.h says what the edit is (its kStateFormat comment).
+static_assert(kSchemaBuild == nexuswire::BuildVersion,
+    "schema/Nexus.schema changed: schema's build version is no longer sync::kSchemaBuild. Decide whether an older "
+    "peer must refuse the change (a kind or field the other end must act on: raise kStateFormat and that end's floor, "
+    "and add the row to docs/formats.md) or reads through it (the number stays), then set kSchemaBuild in "
+    "src/sync/formats.h to nexuswire::BuildVersion (schema/gen/NexusTable.h)");
 
 std::string windowRefusal(std::uint32_t window, std::uint32_t oldest) {
     if (window >= oldest) {
@@ -39,6 +48,51 @@ std::string refusalOfServer(const Hello& server, const Hello& window) {
     return windowRefusal(window.proto, server.minPeer);
 }
 
+std::string refusalIn(const std::string& line) {
+    static const char* const kOpeners[] = {
+        "This window is too old for nexus-server",
+        "nexus-server is too old for this window",
+    };
+    std::size_t first = std::string::npos;
+    for (const char* opener : kOpeners) {
+        first = std::min(first, line.find(opener));
+    }
+    return first == std::string::npos ? std::string() : line.substr(first);
+}
+
+UpdateSide sideToUpdate(const Hello& window, const Hello& server) {
+    if (window.proto < server.minPeer) {
+        return UpdateSide::Window;
+    }
+    if (server.proto < window.minPeer) {
+        return UpdateSide::Server;
+    }
+    return UpdateSide::None;
+}
+
+namespace {
+
+std::string hex64(std::uint64_t v) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out = "0x";
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        out += digits[(v >> shift) & 15];
+    }
+    return out;
+}
+
+} // namespace
+
+std::string schemaDifference(const Hello& window, const Hello& server) {
+    if (window.schema == 0 || server.schema == 0 || window.schema == server.schema ||
+            sideToUpdate(window, server) != UpdateSide::None) {
+        return std::string();
+    }
+    return "the window speaks schema build " + hex64(window.schema) + " and nexus-server " + hex64(server.schema) +
+        " (wire format " + std::to_string(linkFormat(window.proto, server.proto)) +
+        " on the link): compatible; a field or kind either does not know is skipped and counted";
+}
+
 namespace {
 
 const char kHex[] = "0123456789abcdef";
@@ -63,6 +117,7 @@ std::string helloText(const Hello& hello) {
     nexuswire::HelloBuilder b;
     b.GetRoot()->proto = hello.proto;
     b.GetRoot()->min_peer = hello.minPeer;
+    b.GetRoot()->schema = hello.schema;
     const int64_t need = nexuswire::HelloMeasure(b);
     if (need <= 0) {
         return std::string();
@@ -117,7 +172,7 @@ bool readHello(const std::string& text, Hello* out, std::string* why, int* unkno
     if (unknown != nullptr) {
         *unknown = report.unknown;
     }
-    *out = Hello{h->proto, h->min_peer};
+    *out = Hello{h->proto, h->min_peer, h->schema};
     return true;
 }
 

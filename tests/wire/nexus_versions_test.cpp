@@ -237,9 +237,10 @@ void test_hello() {
     CHECK(window.find("too old") != std::string::npos);
     CHECK(server != window);
 
-    // This build's Hello, read by a later end: whole, nothing unknown, and no build (this build never writes one).
+    // This build's Hello, read by a later end: whole, its schema build version the one field that later end does not
+    // declare (skipped and counted), and no build (this build never writes one).
     const wiretest::ReadHello ours = wiretest::nextReadHello(unhex(helloText(kHello)));
-    CHECK(ours.loaded && ours.unknown == 0 && !ours.buildPresent);
+    CHECK(ours.loaded && ours.unknown == 1 && !ours.buildPresent);
     CHECK(ours.proto == kStateFormat && ours.minPeer == kMinPeer);
 }
 
@@ -255,7 +256,8 @@ void test_signin() {
     int unknown = -1;
     CHECK(readHello(hex(wiretest::prevHello()), &prev, &why, &unknown));
     CHECK(prev == (Hello{kTablesFormat, 1}) && unknown == 0);
-    CHECK(refusalOfWindow(prev).empty() && refusalOfServer(prev).empty());
+    // A server of 4 serves this window no longer: this window's actions need a server of 6 (sync::kOldestServer).
+    CHECK(refusalOfWindow(prev).empty() && refusalOfServer(prev).find("nexus-server is too old") == 0);
     const std::uint32_t link = linkFormat(prev.proto, kStateFormat);
     CHECK(link == kTablesFormat && link == linkFormat(kStateFormat, prev.proto));
     CHECK(!takesSignIn(link) && takesSignIn(linkFormat(kStateFormat, kStateFormat)));

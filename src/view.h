@@ -232,8 +232,9 @@ struct AccountMenuView {
 
 // Every kind of popup the window draws (View::popups, view.cpp popupShown), each in the window's middle; the popup test
 // (tests/window/test_popups.cpp) walks each one. A new popup names its kind here.
-inline constexpr const char* kPopupKinds[] = {"disconnected", "account_selector", "sign_in", "account_dialog",
-    "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting", "terminal_problem", "no_tabs"};
+inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
+    "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
+    "terminal_problem", "no_tabs"};
 
 struct View {
     WindowCalendar calendar;
@@ -525,6 +526,10 @@ struct View {
         PrLayoutNode card = kPrLayoutNodeNone;
     };
     std::vector<Popup> popups;
+    // The server refused this window, or this window the server, for their wire formats (sync/formats.h, LinkState
+    // refused): the one line that says which side to update, shown in the same centred card over the dashboard and AI
+    // tabs (its node is disconnectedCard too); empty, none. It stands in place of the "Disconnected" card.
+    std::string refusal;
     bool promptOpen = true;                     // false: no prompt on an AI's tab (before the server is reached)
     std::string status;                         // one plain line where the prompt stands (the link's state); empty,
                                                 // none

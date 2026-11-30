@@ -25,6 +25,9 @@ struct LinkState {
     std::uint64_t heardMsAgo = 0;       // with Connected: since the server was last heard
     sync::Sessions sessions;            // the server's latest state
     bool loopback = false;              // link connected to a numeric loopback address
+    // With Failed: the latest attempt was refused for its wire format (sync/formats.h), and problem is the one line that
+    // says which side to update, which the window shows centred over the tabs of the server's state.
+    bool refused = false;
     // The numbers (send's) of actions the link lost before the server acknowledged them, oldest first, each in exactly
     // one poll: they may not have reached it, and were not sent again. Only the native window on Windows has a link
     // that can lose them (its link in WSL2 ended: relay/relay_life.h); a link that redials sends them again itself.

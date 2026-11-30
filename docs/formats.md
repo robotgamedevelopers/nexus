@@ -16,7 +16,13 @@ This page is the whole scheme. The code is `src/sync/formats.h` (the numbers, th
 3. A value a reader does not know (an entry kind, an activity) reads as the plainest thing it does know, never as an
    error.
 4. A writer can declare that an older reader must refuse it: the state by its Hello's `min_peer`, the store by the
-   oldest format a reader must know (a byte after the format). Nothing is declared incompatible today.
+   oldest format a reader must know (a byte after the format). A window that names schema's build version in its
+   Hello declares that a server below 6 must be refused (its action kinds would be dropped); nothing else is declared
+   incompatible today.
+5. Every edit of `schema/Nexus.schema` moves schema's build version, and the build stops (`src/sync/formats.cpp`,
+   a `static_assert` against `sync::kSchemaBuild`) until the edit is decided: read through (the default, no number
+   moves), or refused by an older peer because that peer must act on it (a kind or a field: a new format and the floor
+   of the end that must act, a row below). So the link's format and the schema cannot drift apart.
 
 Each installed build of the server records the formats it writes and reads in its `formats` file, and a build that
 cannot read what the current one writes is refused as current: `docs/builds.md`, "The formats rule".
@@ -30,7 +36,7 @@ cannot read what the current one writes is refused as current: `docs/builds.md`,
 | 3 | Format 2, then the open secret requests after the sessions (`docs/secrets.md`): a count, then each request framed by its length (its id, account, what is asked, the asker's session, the asker's AI, the asker's reason). The list is always written (count 0 for none), so a diff cut short before it is refused. Anything after a request's known fields, and after the list, is skipped. The actions up are framed from 3, with the secret dialog's answer (15) and cancel (16). A window of 2 receives no requests, and the server counts it as unable to take one; a secret action, which 2 cannot carry, is written as a stop naming session 0, refused by every server. |
 | 4 | schema's variable tables (`schema/Nexus.schema`): the state is a `SessionsDiff` and the actions an `ActionsDiff`, written and read by the generated code. Every field, enum value and union arm rides under the hash of its name, so rules 1 to 3 hold by construction: a field a reader does not know is skipped, an enum value it does not know reads None, and both are counted (`TableReport.unknown`), which the window logs when the count changes, for the state it receives. The server logs no such count: mosh hands it the actions re-encoded from those it kept, where an unknown field is already gone, and it refuses an unknown action kind with its reason instead. None reads as the plainest thing known: an entry kind as a Notice, an activity as Busy, an action kind as unknown (which the server refuses alone, never the link). It says the same as format 3. |
 | 5 | Format 4's tables with the in-app sign-in added (`docs/secrets.md` "Sign-in"): `SessionsDiff.signins`, the live sign-in flows as each window sees them (`SignInOffer`: its id, account, provider, the claim token of the window holding it or `*` to every other window, the server's host name, and its URL, set only in the holder's state), and the action kinds `SignInClaim`, `SignInOpened` and `SignInCallback`. A format 4 reader reads through all of it (rule 1: the field skipped and counted, the kinds read as unknown and refused alone), but a format 4 window would never act on a flow, so the server must know which windows do: that is why this is a new number rather than an added field. The server reads whether a window acts on flows at all from the window's Hello (the link's format, the older of the two protos) and nothing else; whether a window can take a pasted code, a later addition within format 5, it reads from that window's claim (`Action.pastes_code`, below). It writes `signins` only on a link of 5 or later, takes the three kinds only from one, and while no linked window is of 5 or later it asks for a claude account's login by a paste instead (`docs/secrets.md` "Versions"). The typed `SignOut` action adds an account name and session check on links of format 5 or later. Earlier servers on format 5 count the unfamiliar action as unknown. The hand-written codecs of 1 to 3 carry no sign-in. |
-| 6 | Format 5 without bus message folds: `SessionChange.folds`, the table `Fold` and the action kind `SetFold` are gone (below). Nothing else differs, and nothing is refused: a reader of 5 reads 6 (no folds: every message shows whole), and a reader of 6 reads 5 (the folds skipped and counted, a `SetFold` refused alone as an unknown kind). The number marks where folds left the wire, so a link's format and the builds' `formats` files say whether its ends still speak of folds; `min_peer` stays 1. |
+| 6 | Format 5 without bus message folds: `SessionChange.folds`, the table `Fold` and the action kind `SetFold` are gone (below). No byte is added, and a reader of 5 reads 6 (no folds: every message shows whole), and a reader of 6 reads 5 (the folds skipped and counted, a `SetFold` refused alone as an unknown kind). The number marks where folds left the wire, so a link's format and the builds' `formats` files say whether its ends still speak of folds; a server of 6 states `min_peer` 1 and serves every older window, at that window's format. Every server of 6 was built after the last action kind a window sends (`TakeQueue`), so 6 is also the first format whose server carries out every one (`sync::kActsFormat`): the kinds added within 5 (`SignOut`'s account, `ResolveLimit`, `SignInCancel`, `SignInCode`, `Close`, `View`, `TakeQueue`), which a server of 5 from before them read as unknown, counted and dropped while the window went on as if they took (a closed session, attention marks, a queue taken). A window that names schema's build version in its Hello (`Hello.schema`, below) states `min_peer` 6 (`sync::kOldestServer`), so a server below 6 is refused by the window, and by every server from Hello on (its own check of the window's `min_peer`), in one line that says to update nexus-server. No number moved for that floor or for `Hello.schema`: both read through (rule 5). |
 
 An account switch is a durable Notice whose text includes the destination address and label as they were when
 the switch succeeded. `EntryChange.account_email_end` and `StoreEntry.account_email_end` mark the byte just
@@ -152,9 +158,19 @@ bytes crafted as many tiny elements load into ten times or more, and those are w
 
 ### Agreeing on a format when the window connects: the Hello
 
-A Hello (`schema/Nexus.schema`) is two numbers: `proto`, the protocol an end speaks (its state format, 6 today), and
-`min_peer`, the oldest protocol of the other end it still works with (1 today). It travels as lowercase hex of its
-table bytes, so a later version can add to it like any table.
+A Hello (`schema/Nexus.schema`) is three numbers: `proto`, the protocol an end speaks (its state format, 6 today);
+`min_peer`, the oldest protocol of the other end it still works with (a window of this build: 6, the first whose server
+carries out all it sends; a server: 1, every window); and `schema`, schema's build version of `schema/Nexus.schema` as
+that end was built from it (`sync::kSchemaBuild`, the generated `nexuswire::BuildVersion`; absent, 0, from an end
+before it). It travels as lowercase hex of its table bytes, so a later version can add to it like any table.
+
+The build version is schema's own version of the tables (its VERSIONING.md: one digest that any table edit moves),
+and it is what each end names; but schema's table wire is versioned by name, not by number. Its build versions carry
+no order, and nothing in a table marks a kind or field the other end must act on: a reader that meets a name it does
+not know skips it and counts it, and that is all schema can say. So the refusal is decided on the formats (`proto`,
+`min_peer`), and two ends whose formats link but whose build versions differ are compatible by schema's read rule:
+each end logs the two versions once (`sync::schemaDifference`), so that a notice for a kind one end does not know has
+its cause in the log.
 
 1. The window runs `env NEXUS_STATE_FORMAT=<its format> NEXUS_HELLO=<its Hello> nexus-server new ...` over ssh. A
    server before formats ignores both variables; one before Hello ignores `NEXUS_HELLO`. A Hello that does not read
@@ -166,7 +182,13 @@ table bytes, so a later version can add to it like any table.
    is the older of the two protos: versions that differ work together. It adds `format <m>` only when the window
    stated one, and its Hello only when the window stated one. With no `format` in the answer, the link is format 1.
 4. The window decides the same on the server's Hello (a server from before Hello: its format, working with every
-   older window). A refusal is one plain line in the window, naming which end is too old and what to do.
+   older window). A refusal is one plain line, naming which end is too old and what to do: the window shows it
+   centred over its dashboard and AI tabs in the "Disconnected" card's place (`LinkState::refused`), whether the
+   window refused or the server did (the server's `ERROR` line reaches the window through `nexus-server new`, and
+   `sync::refusalIn` takes the sentence out of it). A refusal that says to update nexus-server keeps the window asking,
+   so it links by itself once the server is updated; one that says to update the window ends its attempts.
+   `models/Hello.tla` models the decision (`NoSilentDrop`, `NamesOlder`, `NeededOnly`), bound to the code by
+   `tests/sync/hello_walk.cpp` and `HelloTrace.tla`; `sync_unit_formats` and `disconnected_unit` test it.
 5. Both ends then read and write the state and the actions in `m`.
 
 A window or server from before Hello states only its format; the other end reads that as a Hello of that proto with

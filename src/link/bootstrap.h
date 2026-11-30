@@ -47,8 +47,10 @@ struct Bootstrap {
     std::vector<std::string> command = {"nexus-server", "new"}; // run there in the login shell
     int timeoutSeconds = 30;
     // The state format the window reads, stated to nexus-server new in its environment (sync/formats.h); 0 states
-    // none, as a window before formats did. From format 4 (kTablesFormat) the window also states its Hello, the format
-    // as its proto and sync::kMinPeer; a format below 4 states no Hello, as a window from before Hello did.
+    // none, as a window before formats did. From format 4 (kTablesFormat) the window also states its Hello: this
+    // build's (sync::kWindowHello) at this build's format, and at an older format (a test's window of that build) the
+    // format as its proto, 1 as its min_peer and no schema build version, as such a window did; a format below 4 states
+    // no Hello, as a window from before Hello did.
     std::uint32_t stateFormat = sync::kStateFormat;
     // The window's client id and the number of its first action in the session: `--client <id> --next <n>` after the
     // command (server/server.h), so that a session made again sends again, under their own numbers, the actions it has

@@ -68,6 +68,7 @@ table Friend name=AI
 table Hello
     field proto id=0xf94687246d893231 kind=8
     field min_peer id=0x6276593b48242efc kind=8
+    field schema id=0x758d17ff764667b6 kind=9
 
 table Record
     field session id=0x3ca2c49553a457d7 kind=9
@@ -291,4 +292,7 @@ union Change
 - retired enum-variant ActionKind.SetFold id=0x1885f803e4c1d1d0 — a re-added name or id is refused until this entry is acknowledged (issue #441)
 
 ### 2026-11-30 (UTC) — SessionChange: out_of_credits and credits_reset_at (the Out of credits bubble)
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-11-30 (UTC) — Hello.schema: each end names schema build version of the tables it speaks (t-wire-version)
 - no compatibility-affecting edits; the wire absorbs the rest

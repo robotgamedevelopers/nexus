@@ -143,10 +143,10 @@ void bootstrap_command_shape() {
     // before formats ignores, and one before Hello reads the format alone.
     const std::vector<std::string> want = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "studio", "--",
         remoteLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
-                    "NEXUS_HELLO=" + sync::helloText(sync::kHello), "nexus-server", "new"})};
+                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new"})};
     CHECK(c.arguments == want);
     sync::Hello stated;
-    CHECK(statesHello(b, &stated) && stated == sync::kHello);
+    CHECK(statesHello(b, &stated) && stated == sync::kWindowHello);
     b.stateFormat = 3;      // a window of format 3, from before Hello: the format alone
     CHECK(!statesHello(b, &stated));
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", "NEXUS_STATE_FORMAT=3", "nexus-server", "new"}));
@@ -164,7 +164,7 @@ void bootstrap_command_local() {
     CHECK(c.program == "/bin/sh");
     const std::vector<std::string> want = {"-c",
         remoteLine({"env", "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat),
-                    "NEXUS_HELLO=" + sync::helloText(sync::kHello), "nexus-server", "new", "--client",
+                    "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello), "nexus-server", "new", "--client",
                     "window-0123456789abcdef", "--next", "1"})};
     CHECK(c.arguments == want);
     CHECK(c.shown.find("ssh") == std::string::npos);
@@ -197,7 +197,7 @@ void bootstrap_command_reconnect() {
     b.next = 7;
     b.askRunning = true;
     const std::string format = "NEXUS_STATE_FORMAT=" + std::to_string(sync::kStateFormat);
-    const std::string hello = "NEXUS_HELLO=" + sync::helloText(sync::kHello);
+    const std::string hello = "NEXUS_HELLO=" + sync::helloText(sync::kWindowHello);
     CHECK(bootstrapCommand(b).arguments.back() == remoteLine({"env", format, hello, "NEXUS_ASK_RUNNING=1",
         "nexus-server", "new", "--client", "window-0123456789abcdef", "--next", "7"}));
     b.stateFormat = 3;

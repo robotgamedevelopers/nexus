@@ -183,13 +183,13 @@ bool readHistory(const std::string& body, sync::SessionId* id, std::uint64_t* ep
     return true;
 }
 
-// Body: phase (1), loopback (1), whole (1), format (4), heardMsAgo (8), the problem's length (4) and bytes, then the
+// Body: phase (1), flags (1: loopback 1, refused 2), whole (1), format (4), heardMsAgo (8), the problem's length (4) and bytes, then the
 // sessions' diff (whole: their init_diff).
 std::string StateWriter::frame(const LinkState& state) {
     const bool whole = !sent_ || last_.format() != state.sessions.format();
     std::string body;
     body.push_back(static_cast<char>(state.phase));
-    body.push_back(state.loopback ? 1 : 0);
+    body.push_back(static_cast<char>((state.loopback ? 1 : 0) | (state.refused ? 2 : 0)));
     body.push_back(whole ? 1 : 0);
     putU32(&body, state.sessions.format());
     putU64(&body, state.heardMsAgo);
@@ -204,14 +204,14 @@ std::string StateWriter::frame(const LinkState& state) {
 bool StateReader::apply(const std::string& body, std::string* why) {
     Cursor c{body};
     const auto phase = c.number(1);
-    const auto loopback = c.number(1);
+    const auto flags = c.number(1);
     const auto whole = c.number(1);
     const auto format = static_cast<std::uint32_t>(c.number(4));
     const auto heard = c.number(8);
     const auto problemSize = c.number(4);
     std::string problem = c.bytes(static_cast<std::size_t>(problemSize));
     const std::string diff = c.rest();
-    if (!c.ok || phase > static_cast<std::uint64_t>(sync::LinkPhase::Failed) || loopback > 1 || whole > 1) {
+    if (!c.ok || phase > static_cast<std::uint64_t>(sync::LinkPhase::Failed) || flags > 3 || whole > 1) {
         *why = "a state frame that does not parse";
         return false;
     }
@@ -235,7 +235,8 @@ bool StateReader::apply(const std::string& body, std::string* why) {
         }
     }
     state_.phase = static_cast<sync::LinkPhase>(phase);
-    state_.loopback = loopback != 0;
+    state_.loopback = (flags & 1) != 0;
+    state_.refused = (flags & 2) != 0;
     state_.heardMsAgo = heard;
     state_.problem = std::move(problem);
     state_.sessions = std::move(sessions);
