@@ -218,6 +218,18 @@ void testTarget() {
     CHECK(!swapTarget(serverDir, "", absent, &binary, &why));
     CHECK(contains(why, "cannot be swapped to"));
     CHECK(binary.empty());
+
+    // swapBackBinary: a refused swap goes back only to the nexus-server of the placed build the record came from.
+    const std::string goodBinary = serverDir + "/builds/" + good + "/bin/nexus-server";
+    CHECK(swapBackBinary(serverDir, good, goodBinary, &why));
+    CHECK(!swapBackBinary(serverDir, good, "/bin/sh", &why));
+    CHECK(contains(why, "is not build " + good + "'s nexus-server"));
+    CHECK(!swapBackBinary(serverDir, older, goodBinary, &why));  // another build's binary
+    CHECK(contains(why, "is not build " + older));
+    CHECK(!swapBackBinary(serverDir, "", goodBinary, &why));
+    CHECK(contains(why, "names no placed build"));
+    CHECK(!swapBackBinary(serverDir, absent, serverDir + "/builds/" + absent + "/bin/nexus-server", &why));
+    CHECK(contains(why, "does not check"));
     removeAll(work);
 }
 

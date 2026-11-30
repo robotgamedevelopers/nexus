@@ -2385,10 +2385,17 @@ int goBackFromSwap(const Paths& p, const std::string& why) {
     }
     std::string text;
     std::string readWhy;
-    const std::string binary = readSwapFile(p.swap, &text, &readWhy) ? swapRecordBinary(text) : std::string();
+    std::string from;
+    const std::string binary = readSwapFile(p.swap, &text, &readWhy) ? swapRecordBinary(text, &from) : std::string();
     if (binary.empty()) {
         std::fprintf(stderr, "nexus-server: the record names no binary to go back to%s: this image ends, and its "
             "drivers end with it as at a crash\n", readWhy.empty() ? "" : (" (" + readWhy + ")").c_str());
+        return kFailedExit;
+    }
+    std::string backWhy;
+    if (!swapBackBinary(p.dir, from, binary, &backWhy)) {
+        std::fprintf(stderr, "nexus-server: the record's binary to go back to is refused: %s: this image ends, and its "
+            "drivers end with it as at a crash\n", backWhy.c_str());
         return kFailedExit;
     }
     std::fprintf(stderr, "nexus-server: going back to %s, which adopts it all again and drains\n", binary.c_str());
