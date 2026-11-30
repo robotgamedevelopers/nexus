@@ -151,10 +151,20 @@ public:
     std::string superviseDir;   // <server dir>/supervise: an old server's `stop` writes supervise/stopped there
     std::string serverDir;      // the server's directory: the server's own check of a swap's target (server/swap.h)
     std::set<int> swaps;        // the builds that take a swap (TSwaps: their formats state server-swap)
+    std::set<int> supReads;     // the builds the launch agent's running supervisor can read (TSupReads)
 
     WalkServerPort(SimServer& s, const std::map<std::string, int>& toId, const std::map<int, std::string>& toHash,
                    const std::set<int>& brk, Fault f, bool agent)
         : srv(s), idByHash(toId), hashById(toHash), broken(brk), fault(f), throughAgent(agent) {}
+
+    bool starterReads(const std::string& hash, std::string* why) override {
+        const auto it = idByHash.find(hash);
+        if (!throughAgent || it == idByHash.end() || supReads.count(it->second) > 0) {
+            return true;
+        }
+        *why = "the launch agent's supervisor cannot read " + hash;
+        return false;
+    }
 
     nexus::store::Status probe(ServerSeen* out) override {
         *out = ServerSeen{};
@@ -423,6 +433,9 @@ Fault parseFault(const std::string& name) {
     if (name == "interrupt-swaps") {
         return Fault::InterruptSwaps;
     }
+    if (name == "starter-unread") {
+        return Fault::StarterUnread;
+    }
     throw std::runtime_error("unknown fault `" + name + "`");
 }
 
@@ -458,6 +471,9 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
     if (!swaps.empty() && seed % 2 == 1) {
         broken.clear();
     }
+    // Seed 11 (and starter-unread): the launch agent's running supervisor cannot read build 2 (Handover.tla SupReads).
+    const std::set<int> supReads =
+        (seed == 11 || fault == Fault::StarterUnread) ? std::set<int>{1, 3} : std::set<int>{1, 2, 3};
 
     std::map<int, std::string> hashOf;
     std::map<std::string, int> idOf;
@@ -515,6 +531,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
             port->superviseDir = superviseDir;
             port->serverDir = serverDir;
             port->swaps = swaps;
+            port->supReads = supReads;
             a.server = std::move(port);
         }
 
@@ -574,6 +591,19 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
             }
         }
         return "?";
+    };
+
+    // The build `current` names (0: none).
+    auto curNow = [&]() -> int {
+        std::error_code ec;
+        const fs::path active = fs::path(buildsDir) / "active";
+        std::string c;
+        std::string pv;
+        if (fs::is_symlink(fs::symlink_status(active, ec)) &&
+            builds::readPairName(fs::read_symlink(active, ec).string(), &c, &pv)) {
+            return idOf.count(c) ? idOf[c] : 0;
+        }
+        return 0;
     };
 
     std::vector<std::string> records;
@@ -750,9 +780,12 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
             // supervise/stopped holds only with no handover unfinished (supervise_state.h stopHolds); under stop-marks
             // it held over everything (the supervisor exited `stopped`).
             const bool marked = fs::exists(stoppedPath, ec);
-            const bool wants = fault == Fault::StopMarks
-                                   ? (!marked && (hasState || srv.b == 0))
-                                   : ((hasState || srv.b == 0) && !nexus::server::supervision::stopHolds(marked, hasState));
+            // One that cannot read `current` halts on it: it wants nothing (Handover.tla SupWants, SupReads).
+            const bool reads = supReads.count(curNow()) > 0;
+            const bool wants = reads && (fault == Fault::StopMarks
+                                              ? (!marked && (hasState || srv.b == 0))
+                                              : ((hasState || srv.b == 0) &&
+                                                 !nexus::server::supervision::stopHolds(marked, hasState)));
             if (lockHolder() == "none" && wants) {
                 a.clockMs = 0;
                 const bool yield = marked && hasState && fault != Fault::StopMarks;
@@ -821,6 +854,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
         << "TStartSrv == " << startSrv << "\n"
         << "TAgent == " << boolLiteral(agent) << "\n"
         << "TSwaps == " << setLiteral(swaps) << "\n"
+        << "TSupReads == " << setLiteral(supReads) << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "    " << records[i] << (i + 1 < records.size() ? "," : "") << "\n";

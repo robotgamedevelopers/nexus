@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
+#include <cstdlib>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -23,6 +25,9 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 
 extern char** environ;
 
@@ -49,6 +54,33 @@ std::uint64_t steadyMs() {
 
 void realSleep(std::uint64_t ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+// The placed build whose program the process `pid` runs (<serverDir>/builds/<hash>/...), or empty when it runs anything
+// else or cannot be read.
+std::string buildOfProcess(const std::string& serverDir, pid_t pid) {
+    std::string exe;
+#if defined(__APPLE__)
+    char buf[PROC_PIDPATHINFO_MAXSIZE];
+    if (pid > 0 && ::proc_pidpath(pid, buf, sizeof buf) > 0) {
+        exe = buf;
+    }
+#else
+    char buf[PATH_MAX];
+    const std::string link = "/proc/" + std::to_string(pid) + "/exe";
+    const ssize_t n = pid > 0 ? ::readlink(link.c_str(), buf, sizeof buf - 1) : -1;
+    if (n > 0) {
+        exe.assign(buf, static_cast<std::size_t>(n));
+    }
+#endif
+    char resolved[PATH_MAX];
+    const std::string buildsDir = serverDir + "/builds";
+    const std::string root = ::realpath(buildsDir.c_str(), resolved) != nullptr ? std::string(resolved) : buildsDir;
+    const std::string prefix = root + "/";
+    if (exe.rfind(prefix, 0) != 0) {
+        return std::string();
+    }
+    return exe.substr(prefix.size(), exe.find('/', prefix.size()) - prefix.size());
 }
 
 std::string uniqueSuffix() {
@@ -242,6 +274,34 @@ public:
 
     ~PosixServerPort() override {
         abortStarted();
+    }
+
+    bool starterReads(const std::string& hash, std::string* why) override {
+        bool supervising = false;
+        const std::optional<std::string> label =
+            launcher_.agentToStart(serverDir_, launcher_.seam().home, &supervising);
+        if (!label || !supervising) {
+            return true;
+        }
+        // None running: launchd starts the agent's program, `current`'s own, once the target is current.
+        const pid_t pid = launcher_.jobPid(*label);
+        const std::string build = pid > 0 ? buildOfProcess(serverDir_, pid) : std::string();
+        if (build.empty() || build == hash) {
+            return true;
+        }
+        const std::string program = serverDir_ + "/builds/" + build + "/" + builds::kProgram;
+        std::string out;
+        const int rc = launch::runTool({program, "builds", "verify", hash, "--dir", serverDir_}, &out);
+        if (rc == 0) {
+            return true;
+        }
+        std::string said = out.substr(0, out.find('\n'));
+        *why = "nothing was changed: the launch agent's supervisor (" + *label + ", pid " + std::to_string(pid) +
+               ") runs build " + build + ", which cannot read " + hash + " (" +
+               (said.empty() ? "its `builds verify` exited " + std::to_string(rc) : said) +
+               "), so it would not start it after the stop. `nexus-server install " + hash +
+               "` starts a supervisor of the target's own build";
+        return false;
     }
 
     Status probe(ServerSeen* out) override {
@@ -952,6 +1012,14 @@ struct Handover::Run {
                 builds::Result cr;
                 if (h.placement_.checkSwitch(requestedHash, cr, fault(Fault::AllowUntested)) != builds::kExitOk) {
                     adoptBuildsFailure(cr);
+                    break;
+                }
+                // Before anything changes: the supervisor that will start the target must be able to read it
+                // (Handover.tla Inspect `unread`; the studio, 2026-11-30: an older supervisor found the target damaged
+                // and halted).
+                if (std::string why; !fault(Fault::StarterUnread) && !h.server_.starterReads(requestedHash, &why)) {
+                    outcome = Status::refused(why);
+                    next = Step::Unlock;
                     break;
                 }
                 if (!fault(Fault::InMemoryOnly)) {

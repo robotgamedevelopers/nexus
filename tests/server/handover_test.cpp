@@ -130,8 +130,17 @@ struct FakeServer final : ServerPort {
     bool crashInGap = false;
     int swapRequests = 0;
     int swaps = 0;
+    std::set<std::string> starterUnreadable;  // builds the supervisor that would start them cannot read
 
     FakeServer(FakePlacement& p, std::uint64_t& clock) : placement(p), now(clock), build(kB1) {}
+
+    bool starterReads(const std::string& hash, std::string* why) override {
+        if (starterUnreadable.count(hash) > 0) {
+            *why = "the supervisor cannot read " + hash;
+            return false;
+        }
+        return true;
+    }
 
     void tick() {
         if (gapLeft > 0) {
@@ -838,6 +847,23 @@ void testRefusals() {
     // Incompatible formats.
     CHECK(h.to(kB3, r) == kExitRefused);
     CHECK(!fs.has("handover/state"));
+
+    // A target the supervisor that would start it cannot read: refused before anything changes (Handover.tla Inspect).
+    {
+        srv.starterUnreadable.insert(kB2);
+        const std::string curBefore = pl.cur;
+        Result ru;
+        CHECK(h.to(kB2, ru) == kExitRefused);
+        CHECK(pl.cur == curBefore && srv.build == kB1 && !srv.down && !srv.draining);
+        CHECK(srv.drainRequests == 0 && srv.stopCalls == 0 && srv.swapRequests == 0 && srv.startCalls == 0);
+        CHECK(!fs.has("handover/state"));
+        bool said = false;
+        for (const std::string& e : ru.err) {
+            said = said || e.find("the supervisor cannot read " + kB2) != std::string::npos;
+        }
+        CHECK(said);
+        srv.starterUnreadable.clear();
+    }
 
     // Lock busy for the entire lock_wait_ms (instant via fake clock).
     std::unique_ptr<store::FileLock> otherHold;

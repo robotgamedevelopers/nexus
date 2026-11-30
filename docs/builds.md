@@ -386,6 +386,11 @@ and inspects `handover/state` first:
 1. **Unfinished `handover/state` present**: whatever command acquired the lock finishes resuming that interrupted
    handover first before starting any new target, so `previous` (the last working build) is never overwritten by a
    broken build that never reached `SERVING`.
+   A new `handover <hash>`, before anything changes, asks whether the supervisor that will start the target can read
+   it: where a launchd agent's `supervise` job runs a build other than the target, that build's own
+   `builds verify <hash>` must pass. If it does not, the handover is refused, says so, and names `nexus-server install
+   <hash>`, which starts a supervisor of the target's own build. An older supervisor that cannot read a newer build
+   finds it damaged and halts, and then nothing serves (`ServingOrRestarting`, witness `HStarterUnread`).
 2. **`switching`**: switches `builds/active` atomically to `(target, previous)` (`Builds::makeCurrent`).
 3. **`draining`**: asks the running server on `server.sock` to `drain` (`nexus-server drain`). While draining, the
    server keeps answering `SERVING` (`build <hash> draining`) and serving open windows until it reaches a quiet point:

@@ -728,6 +728,8 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
     # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
     handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80)
+    # A launch agent's supervisor that cannot read build 2: a handover to 2 is refused before anything changes.
+    handover_tlc_test(tlc_handover_agent_unread HandoverAgentUnread.cfg Handover pass WORKERS 4 CAP 120)
     # The swap (docs/builds.md "The swap"): the running server execs the target in place with its drivers.
     handover_tlc_test(tlc_handover_swap HandoverSwap.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_swap_cut_resume HandoverSwapCutResume.cfg Handover pass WORKERS 4 CAP 80)
@@ -784,6 +786,8 @@ if(NOT WIN32)
                       PROPERTY NeverCutsWork)
     handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
                       PROPERTY StartServes)
+    handover_tlc_test(tlc_handover_witness_starter_unread witnesses/HStarterUnread.cfg Handover invariant
+                      PROPERTY ServingOrRestarting)
 
     foreach(seed 1 2 3 9)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
@@ -820,6 +824,11 @@ if(NOT WIN32)
                       WALK 1 600 --agent --fault hold-lock-start)
     handover_tlc_test(tlc_handover_trace_stop-marks_rejected HandoverTrace.cfg HandoverTrace pass
                       WALK 10 600 --agent --fault stop-marks)
+    # Seed 11: the launch agent's supervisor cannot read build 2 (Handover.tla SupReads); the handover refuses it.
+    handover_tlc_test(tlc_handover_trace_agent_seed_11 HandoverTrace.cfg HandoverTrace invariant
+                      PROPERTY TraceUnfinished WALK 11 600 --agent)
+    handover_tlc_test(tlc_handover_trace_starter-unread_rejected HandoverTrace.cfg HandoverTrace pass
+                      WALK 11 600 --agent --fault starter-unread)
 endif()
 
 # Supervision (src/server/supervision.h, src/server/supervise_state.h, docs/builds.md, models/supervision):
