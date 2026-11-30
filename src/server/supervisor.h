@@ -138,8 +138,6 @@ struct Config {
     bool present = true;                // the session's AI is in ais.json (setPresent): else nothing runs
     Timing timing;
     int maxFailedStarts = kMaxFailedStarts;
-    std::size_t maxWaiting = 8;             // prompts waiting, at most (the hub's queue limits)
-    std::size_t maxWaitingBytes = 32 * 1024;
     bool autoAccount = false;
     std::function<std::string()> continuationContext{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
@@ -209,10 +207,10 @@ public:
     Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue = {});
 
     // The person sent `text`: it is shown and waits, and is written as the next turn as soon as a driver is idle (a
-    // driver is started for it if none is alive). Refused with a notice past the bound, or if it cannot be written as
-    // a protocol line. A prompt lifts the hold that failed starts put on starting drivers.
+    // driver is started for it if none is alive). Any number may wait, of any total size; refused with a notice only
+    // if it cannot be written as a protocol line. A prompt lifts the hold that failed starts put on starting drivers.
     Output prompt(const std::string& text, Millis now);
-    // The person queued `text` for later, which the hub has put at the end of the session's queue (within its limits):
+    // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
     Output queued(const std::string& text, Millis now);
     // The session's account signed in (its login arrived through the secret dialog, docs/secrets.md): like a prompt,
@@ -390,9 +388,6 @@ private:
     Output into(const std::string& text, bool followUp, Millis now);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
     void giveBack();
-    // Whether one more message of text fits the waiting limits, counting the prompts waiting and what was written into
-    // the open turn and not seen taken in (any of which may wait again at done): empty when it fits, else why not.
-    std::string fits(const std::string& text) const;
     void cutWritten();
     void clearSteering();
     void clearContinuation();

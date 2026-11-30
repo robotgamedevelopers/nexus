@@ -635,6 +635,10 @@ When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
 
+Any number of prompts may be queued for an AI, or wait for it while it works, of any total size: none is refused for
+how many there are or how large they are together, only a single prompt past the 32 KiB text limit. They go to the AI
+in the order they were written.
+
 An empty Enter (the prompt empty or whitespace, nothing held to release) while the AI works with prompts queued stops
 what it is doing and reads the queue. The stock prompt handler returns the client-only operation `take_queue` when its
 `prompt_key` state has `busy`, `queued` above zero and `held` false; the window sends the server a `TakeQueue` action

@@ -46,8 +46,6 @@ Config config() {
     c.configured = "the test's table";
     c.timing = Timing{100, 200, 50, 60};
     c.maxFailedStarts = 3;
-    c.maxWaiting = 2;
-    c.maxWaitingBytes = 64;
     c.maxEntryBytes = 10;
     c.limited = false;      // the tests of the limit set it; a Config is limited by default (testLimit)
     c.maxRecoveries = 0;    // the recover group turns recovery on (testRecover); the others test their own rule
@@ -199,10 +197,6 @@ void testWaiting() {
     CHECK(whats(o) == std::vector<What>{What::Prompt} && o.commands.empty());
     o = s.prompt("three", kStart + 3);
     CHECK(o.commands.empty() && s.state().waiting.size() == 2);
-    // Past the bound: refused with a notice, the person's entry not shown, nothing durable.
-    o = s.prompt("four", kStart + 4);
-    CHECK(whats(o) == std::vector<What>{What::Notice} && !o.durable);
-    CHECK(contains(o.effects[0].text, "2 prompts already wait") && s.state().waiting.size() == 2);
     // In order, each when the turn before is done.
     o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
     CHECK(sends(o, 2, "two"));
@@ -215,17 +209,38 @@ void testWaiting() {
     o = t.prompt("b", kStart);
     CHECK(o.commands.empty() && t.state().waiting.size() == 2);
 
-    // The byte bound (64 here).
-    Supervisor b = working();
-    b.prompt(std::string(40, 'a'), kStart + 2);
-    o = b.prompt(std::string(30, 'b'), kStart + 3);
-    CHECK(whats(o) == std::vector<What>{What::Notice} && contains(o.effects[0].text, "KiB"));
-
     // A prompt that cannot be a protocol line (not UTF-8) is refused before it waits.
     Supervisor u = make();
     o = u.prompt("bad \xff", kStart);
     CHECK(whats(o) == std::vector<What>{What::Notice} && o.commands.empty() && u.state().waiting.empty());
     CHECK(contains(o.effects[0].text, "was not sent"));
+}
+
+// No limit on what waits for a busy AI (Glenn, 2026-11-30: "There should be no limit of queued messages"): 100
+// prompts sent while a turn runs, and 100 queued, each 400 bytes (40,000 bytes, past the 32 KiB the old limit held),
+// none refused, and each written in order as the turn before it is done.
+void testWaitingUnbounded() {
+    constexpr std::uint64_t kCount = 100;
+    for (const bool queue : {false, true}) {
+        Supervisor s = working("one");
+        std::vector<std::string> texts;
+        std::size_t bytes = 0;
+        for (std::uint64_t i = 0; i < kCount; ++i) {
+            std::string text = (queue ? "q" : "p") + std::to_string(i + 1) + " ";
+            text.resize(400, 'x');
+            bytes += text.size();
+            const Output o = queue ? s.queued(text, kStart + 2) : s.prompt(text, kStart + 2);
+            CHECK(o.commands.empty() && !noticeHas(o, ""));
+            texts.push_back(std::move(text));
+        }
+        CHECK(bytes > 32 * 1024);
+        CHECK((queue ? s.queue().size() : s.state().waiting.size()) == kCount);
+        for (std::uint64_t i = 0; i < kCount; ++i) {
+            const Output o = s.message(Done{i + 1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3 + i);
+            CHECK(sends(o, i + 2, texts[i]) && !noticeHas(o, ""));
+        }
+        CHECK(s.state().waiting.empty() && s.queue().empty() && s.state().openTurn == kCount + 1);
+    }
 }
 
 // ---- protocol: what ends a driver ----
@@ -2323,13 +2338,13 @@ void testSteering() {
         s.message(driver::Queue{1, {1}, {}}, kStart + 4);
         Output o = s.stop(kStart + 5);
         CHECK((written(o) == std::vector<ServerMessage>{Stop{1}}));
-        o = s.steer("while stopping", kStart + 6);     // the turn is stopping: it would wait, but a and b hold the limit
-        CHECK(written(o).empty() && noticeHas(o, "2 messages already wait"));
+        o = s.steer("while stopping", kStart + 6);     // the turn is stopping: it waits, behind nothing yet
+        CHECK(written(o).empty() && !noticeHas(o, "") && s.state().waiting == std::vector<std::string>{"while stopping"});
         s.message(Settled{1, true}, kStart + 7);
         o = s.message(doneOf(1, Outcome::Stopped), kStart + 8);
         CHECK(!noticeHas(o, "not taken in"));
         CHECK(sends(o, 2, "a"));
-        CHECK((s.state().waiting == std::vector<std::string>{"b"}));
+        CHECK((s.state().waiting == std::vector<std::string>{"b", "while stopping"}));
         CHECK(o.durable);
     }
     // A driver that names neither kind is never written one: the message waits as the next prompt, a steer with a
@@ -2421,36 +2436,31 @@ void testSteering() {
         CHECK(s.written().empty() && s.state().waiting.empty() && s.state().openTurn == 0);
         CHECK(written(o).empty());
     }
-    // The waiting limits (2 messages, 64 bytes here) count what was written into the turn and not taken in, since it
-    // waits again at the done: a steer that would not fit is refused when written, with a notice, and what the done
-    // gives back always fits. Nothing is dropped then.
+    // No limit on what waits counts what was written into the turn: a steer always goes in while fewer than kMaxQueued
+    // were written into the turn, and past that it waits for the next turn, with a notice; at the done what the
+    // driver never took in goes first, in the order written, then what waited. Nothing is refused or dropped.
     {
-        const std::string big(41, 'x');
         Supervisor s = steered();
         CHECK(written(s.prompt("p1", kStart + 2)).empty());
-        CHECK(written(s.steer(big, kStart + 3)).size() == 1);       // 1 waiting + 1 into the turn: the limit
-        Output o = s.steer(big + "y", kStart + 4);
-        CHECK(written(o).empty() && noticeHas(o, "was not sent") && noticeHas(o, "written into the turn"));
-        CHECK(s.written().size() == 1 && s.state().waiting == std::vector<std::string>{"p1"});
-        o = s.prompt("p2", kStart + 5);
-        CHECK(noticeHas(o, "2 messages already wait") && s.state().waiting.size() == 1);
+        for (std::uint64_t i = 1; i <= driver::kMaxQueued; ++i) {
+            CHECK(written(s.steer("s" + std::to_string(i), kStart + 3)).size() == 1);
+        }
+        Output o = s.steer("past", kStart + 4);
+        CHECK(written(o).empty() && noticeHas(o, "waits for the next turn") && !noticeHas(o, "not sent"));
+        CHECK(s.written().size() == driver::kMaxQueued &&
+              (s.state().waiting == std::vector<std::string>{"p1", "past"}));
+        o = s.followUp("after", kStart + 5);
+        CHECK(written(o).empty() && s.state().waiting.size() == 3);
         s.stop(kStart + 6);
         s.message(Settled{1, true}, kStart + 7);
         o = s.message(doneOf(1, Outcome::Stopped), kStart + 8);
-        CHECK(!noticeHas(o, "not taken in"));
-        CHECK(sends(o, 2, big) && s.state().waiting == std::vector<std::string>{"p1"});
-    }
-    {
-        // By bytes: 41 + 41 > 64, so the second steer is refused though the count would fit.
-        const std::string big(41, 'x');
-        Supervisor s = steered();
-        CHECK(written(s.steer(big, kStart + 2)).size() == 1);
-        const Output o = s.followUp(big, kStart + 3);
-        CHECK(written(o).empty() && noticeHas(o, "would hold more than") && s.state().waiting.empty());
-        // Once the harness takes the steer in, it no longer counts.
-        s.message(driver::Queue{1, {1}, {}}, kStart + 4);
-        s.message(driver::Queue{1, {}, {}}, kStart + 5);
-        CHECK(written(s.followUp(big, kStart + 6)).size() == 1);
+        CHECK(sends(o, 2, "s1"));
+        std::vector<std::string> want;
+        for (std::uint64_t i = 2; i <= driver::kMaxQueued; ++i) {
+            want.push_back("s" + std::to_string(i));
+        }
+        want.insert(want.end(), {"p1", "past", "after"});
+        CHECK(s.state().waiting == want);
     }
     // A driver that names nothing keeps working as before: done closes the turn with no settled.
     {
@@ -2465,6 +2475,7 @@ const Group kGroups[] = {
     {"start", testStart},
     {"turns", testTurns},
     {"waiting", testWaiting},
+    {"waiting_unbounded", testWaitingUnbounded},
     {"protocol", testProtocol},
     {"deadlines", testDeadlines},
     {"text", testText},

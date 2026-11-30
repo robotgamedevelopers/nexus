@@ -56,7 +56,6 @@ using nexus::server::Phase;
 using nexus::server::Supervisor;
 
 constexpr std::size_t kMaxIds = 80;
-constexpr std::size_t kMaxWaiting = 4;            // the supervisor's waiting limit in the walk, so that it is reached
 constexpr std::uint64_t kPlantedIds = 1000000;    // write-settled: the planted server's ids, above the real ones
 constexpr std::size_t kMaxStarts = 3;
 constexpr int kMaxTools = 2;
@@ -135,7 +134,6 @@ public:
         c.configured = "the drivers file";
         c.limited = false;
         c.maxFailedStarts = 1000;
-        c.maxWaiting = kMaxWaiting;
         server::Output out;
         sup_.emplace(c, sync::DriverState{}, 0, &out, std::vector<std::string>{});
         apply(out);
@@ -161,21 +159,13 @@ public:
 
     // A weighted choice, so that turns are steered: an exit or a stop ends the turn and what was written into it, so
     // each is drawn a sixth as often as a driver's or server's own step; a steer or follow-up is drawn mostly while a
-    // turn runs, and a prompt or a settle (which ends the turn's chance of one) seldom; at the waiting limit the person
-    // writes seldom, so that the messages are not all spent on refusals.
+    // turn runs, and a prompt or a settle (which ends the turn's chance of one) seldom. No limit holds what waits, so
+    // a long walk piles up many messages waiting at once.
     std::string pick(const std::vector<std::string>& ops) {
         const bool working = sup_->phase() == Phase::Working;
-        std::size_t held = sup_->state().waiting.size();
-        for (const Supervisor::Written& w : sup_->written()) {
-            held += sup_->taken(w.id) ? 0 : 1;
-        }
-        const bool full = held >= kMaxWaiting;
-        auto weight = [working, full](const std::string& op) -> std::size_t {
+        auto weight = [working](const std::string& op) -> std::size_t {
             if (op == "exit" || op == "stop") {
                 return 1;
-            }
-            if (full && (op == "prompt" || op == "steer" || op == "follow")) {
-                return 1;       // at the waiting limit: now and then, to see it refused
             }
             if (op == "steer" || op == "follow") {
                 return working ? 8 : 1;
@@ -206,7 +196,7 @@ public:
             << mode_ << ".\n"
             << "EXTENDS Naturals, Sequences\n"
             << "TraceMaxIds == " << kMaxIds << "\nTraceMaxStarts == " << kMaxStarts << "\nTraceMaxTools == "
-            << kMaxTools << "\nTraceMaxRetries == " << kMaxRetries << "\nTraceMaxWaiting == " << kMaxWaiting
+            << kMaxTools << "\nTraceMaxRetries == " << kMaxRetries << "\nTraceMaxInTurn == " << kMaxQueued
             << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) {
             out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
@@ -293,14 +283,14 @@ private:
             pendingPerson_ = id;
             apply(op == "prompt" ? s.prompt(text, 0) : op == "steer" ? s.steer(text, 0) : s.followUp(text, 0));
             pendingPerson_ = 0;
-            // Neither waiting, nor written into the turn, nor the turn's prompt: refused at the waiting limit.
+            // Waiting, written into the turn, or the turn's prompt: no message the person writes is ever refused.
             const auto& waiting = s.state().waiting;
             const bool held = std::find(waiting.begin(), waiting.end(), text) != waiting.end() ||
                 std::any_of(s.written().begin(), s.written().end(),
                     [&](const Supervisor::Written& w) { return w.text == text; }) ||
                 (s.state().openTurn != 0 && s.openPrompt() == text);
             if (!held) {
-                refused_.insert(id);
+                fail("the supervisor refused the person's message " + text);
             }
         } else if (op == "stop") {
             apply(s.stop(0));
@@ -542,7 +532,7 @@ private:
           << boolean(p == Phase::Stopping) << ", settled |-> " << boolean(s.settledTurn()) << ", waiting |-> "
           << seq(waiting) << ", inflight |-> " << seq(inflight) << ", rep |-> [steer |-> "
           << seq(persons(s.reported().steer)) << ", follow |-> " << seq(persons(s.reported().followUp))
-          << "], ever |-> " << set(ever) << ", cut |-> " << set(cut_) << ", refused |-> " << set(refused_)
+          << "], ever |-> " << set(ever) << ", cut |-> " << set(cut_)
           << ", broken |-> "
           << boolean(serverBroke_ || p == Phase::Ending) << "],\n d |-> [alive |-> " << boolean(d_.alive)
           << ", turn |-> " << d_.st.turn() << ", last |-> " << d_.st.lastTurn() << ", lastid |-> "
@@ -571,7 +561,6 @@ private:
     std::vector<std::string> kinds_;
     std::vector<std::uint64_t> hlog_;
     std::set<std::uint64_t> cut_;
-    std::set<std::uint64_t> refused_;              // the person's messages refused at the waiting limit
     std::map<std::uint64_t, std::uint64_t> persons_;   // the supervisor's written id -> the person's id
     std::uint64_t pendingPerson_ = 0;
     std::size_t starts_ = 0;

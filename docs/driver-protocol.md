@@ -240,10 +240,11 @@ the person's message waits as the next prompt.
   in (never queued, or still in the last queue) and puts it first among the waiting prompts, in the order written:
   each is the next turn's prompt, so nothing the person wrote is lost while the driver lives. If the driver exits with
   the turn open, what it had not taken in is cut with the turn, with a notice, and never written again.
-- **The waiting limit.** What the server writes into a turn counts against its limit on the prompts waiting for the
-  AI (8 messages, 32 KiB) until the driver reports it taken in, since it waits again if the turn ends first. A steer or
-  follow-up that would not fit is refused when the person writes it, with a notice saying why, so what the server
-  gives back at a turn's `done` always fits and is never cut short.
+- **No waiting limit.** Any number of prompts may wait for the AI, of any total size: a message the person writes is
+  never refused for how many wait or how large they are together, only when it alone is past the text limit. The
+  server writes at most 64 steers and follow-ups into one turn (the most a `queue` line names); past that a steer or
+  follow-up waits for the next turn as a prompt, with a notice saying so, and what the server gives back at a turn's
+  `done` goes first among the waiting prompts, whole.
 - **Refused.** A steer or follow-up to a driver whose hello did not name the kind, for a turn the driver never opened
   (above the last `send`), or whose `id` is not above the last, is the server's bug: the driver refuses the line (rule
   4), carrying its `turn`. A `queue` or `settled` from a driver that did not name it, for a turn that is not open, a

@@ -23,7 +23,7 @@ EXTENDS Naturals, Sequences, TLC, SteeringTraceData
 VARIABLES feats, kinds, s, d, s2d, d2s, hlog, l
 
 M == INSTANCE Steering WITH MaxIds <- TraceMaxIds, MaxStarts <- TraceMaxStarts, MaxTools <- TraceMaxTools,
-                            MaxRetries <- TraceMaxRetries, MaxWaiting <- TraceMaxWaiting,
+                            MaxRetries <- TraceMaxRetries, MaxInTurn <- TraceMaxInTurn,
                             FeatureSets <- {Trace[1].feats}, Fault <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -61,7 +61,7 @@ TraceMatches == LET r == Trace[l] IN
 \* The model's properties, on the trace (a cfg names no instance's operator).
 AtMostOnce == M!AtMostOnce
 NeverLost == M!NeverLost
-WaitingFits == M!WaitingFits
+InTurnFits == M!InTurnFits
 ViewMatches == M!ViewMatches
 NamedOnly == M!NamedOnly
 DriverKeptRules == M!DriverKeptRules

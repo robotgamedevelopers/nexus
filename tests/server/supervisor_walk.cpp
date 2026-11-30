@@ -11,8 +11,8 @@
 // The steps it records, each with the supervisor's whole state after it, the sends it wrote so far, and the entries
 // the step appended to the tab:
 //   prompt    the person sends the next prompt ("p1", "p2", ...)
-//   queue     the person queues the next prompt for later (the hub's limit, the waiting bound here, is kept: a queue
-//             past it is refused by the hub before the supervisor sees it, so the walk does not make one)
+//   queue     the person queues the next prompt for later (no limit holds the queue, nor what waits: TraceMaxWaiting
+//             is the walk's whole number of prompts, so the model's instance bound never stops a step of the code)
 //   stop      the person stops the AI's work
 //   message   the driver writes a message: mostly what the protocol allows where it is (hello, a turn's text, tools
 //             and done, a session id, the credential, an error), and at times what it does not (a message before
@@ -75,7 +75,6 @@ using namespace nexus::server;
 using test::Rng;
 
 constexpr std::size_t kPrompts = 100;
-constexpr std::size_t kMaxWaiting = 2;
 constexpr int kMaxFailed = 2;
 constexpr std::size_t kMaxRestarts = 3;
 constexpr std::size_t kMaxSwitches = 12;
@@ -177,7 +176,6 @@ Config config() {
     c.configured = "the walk";
     c.timing = Timing{100, 200, 50, 50};
     c.maxFailedStarts = kMaxFailed;
-    c.maxWaiting = kMaxWaiting;
     c.maxRecoveries = kMaxRecoveries;
     c.recoveryWindow = 1000;
     c.recoveryBackoff = {10, 20, 40};
@@ -217,7 +215,7 @@ public:
         if (r < 100 && sent_ < kPrompts && !s.shuttingDown() && !unconfigured_ && !absent_) {
             return prompt();
         }
-        if (r < 130 && sent_ < kPrompts && !s.shuttingDown() && s.queue().size() < kMaxWaiting) {
+        if (r < 130 && sent_ < kPrompts && !s.shuttingDown()) {
             return queue();
         }
         if (r < 160) {
@@ -793,7 +791,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
         << (churn ? ", AIs churn" : "") << faults[static_cast<int>(fault)] << ".\n";
     out << "TracePrompts == " << w.sent() << "\n";
-    out << "TraceMaxWaiting == " << kMaxWaiting << "\n";
+    out << "TraceMaxWaiting == " << kPrompts << "\n";
     out << "TraceMaxFailedStarts == " << kMaxFailed << "\n";
     out << "TraceMaxRestarts == " << kMaxRestarts << "\n";
     out << "TraceSessions == {\"a\", \"b\"}\n";

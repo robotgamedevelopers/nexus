@@ -628,8 +628,6 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     c.maxRecoveries = options_.maxRecoveries;
     c.recoveryWindow = options_.recoveryWindow;
     c.recoveryBackoff = options_.recoveryBackoff;
-    c.maxWaiting = hub_->limits().queue;
-    c.maxWaitingBytes = hub_->limits().queueBytes;
     c.maxEntryBytes = hub_->limits().text;
     return c;
 }

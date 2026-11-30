@@ -146,7 +146,7 @@ tlc_test(tlc_supervisor_steering_wide Steering SteeringWide.cfg pass WORKERS 8 N
 tlc_test(tlc_supervisor_steering_wide_rest Steering SteeringWideRest.cfg pass WORKERS 8 NIGHTLY)
 foreach(witness Twice:invariant:AtMostOnce Drop:invariant:NeverLost EarlyFollow:action:FollowAtRunEnd
                 Silent:invariant:ViewMatches Unnamed:invariant:NamedOnly Stale:invariant:AtMostOnce
-                SettleEarly:action:SettleEmpty SendAtSettled:invariant:DriverKeptRules Unbounded:invariant:WaitingFits
+                SettleEarly:action:SettleEmpty SendAtSettled:invariant:DriverKeptRules Unbounded:invariant:InTurnFits
                 Loop:liveness:)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)

@@ -149,16 +149,15 @@ private:
     SessionId next_ = 1;
 };
 
-// The bounds that keep every diff small (sync/sessions.h): no single text larger than `text` bytes, no queue longer
-// than `queue` prompts or `queueBytes` bytes, at most `sessions` sessions, and each transcript's tail by `tail`. With
-// the defaults a diff from the empty state is at most 16 sessions of (a 32 KiB closed entry or a 16 KiB tail), a 32 KiB
-// open entry and a 32 KiB queue: 96 KiB a session, about 1.5 MiB in all, under the 4 MiB mosh can carry (its
-// compressor's buffer, mosh src/network/compressor.h). These numbers follow from that limit and are not measured. A
+// The bounds that keep every diff small (sync/sessions.h): no single text larger than `text` bytes, at most `sessions`
+// sessions, and each transcript's tail by `tail`. A session's queue holds any number of prompts, each within `text`:
+// no prompt is refused for how many wait or their total size (Glenn, 2026-11-30). With the defaults a diff from the
+// empty state is at most 16 sessions of (a 32 KiB closed entry or a 16 KiB tail) and a 32 KiB open entry, about 1 MiB,
+// plus what the queues hold, under the 4 MiB mosh can carry (its compressor's buffer, mosh src/network/compressor.h)
+// until queues of more than about 3 MiB wait at once. These numbers follow from that limit and are not measured. A
 // session's account, model and effort are each at most `setting` bytes of printable ASCII.
 struct Limits {
     std::size_t text = 32 * 1024;
-    std::size_t queue = 8;
-    std::size_t queueBytes = 32 * 1024;
     std::size_t sessions = 16;
     std::size_t setting = 64;
     std::size_t aiName = 64;

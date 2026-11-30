@@ -843,8 +843,6 @@ void hub_limits() {
     MemoryStore store;
     Limits limits;
     limits.text = 10;
-    limits.queue = 2;
-    limits.queueBytes = 12;
     limits.sessions = 2;
     Hub hub(store, limits);
     withSessions(hub, {"ada", "bo"});
@@ -853,16 +851,18 @@ void hub_limits() {
     CHECK(why.find("limit") != std::string::npos);
     CHECK(hub.state().find(sid("ada"))->entries.back()->kind == EntryKind::Notice);
     CHECK(!hub.apply(Action{2, ActionKind::Send, sid("ada"), "", " \t\n", {}}, &why));
-    CHECK(hub.apply(Action{3, ActionKind::Queue, sid("ada"), "", "123456", {}}));
-    CHECK(!hub.apply(Action{4, ActionKind::Queue, sid("ada"), "", "1234567", {}}, &why));   // 13 bytes queued: over
-    CHECK(hub.apply(Action{5, ActionKind::Queue, sid("ada"), "", "12345", {}}));
-    CHECK(!hub.apply(Action{6, ActionKind::Queue, sid("ada"), "", "1", {}}, &why));         // a third prompt: over
-    CHECK(hub.state().find(sid("ada"))->queue.size() == 2);
-    CHECK(hub.apply(Action{7, ActionKind::Send, sid("bo"), "", "hi", {}}));
+    CHECK(!hub.apply(Action{3, ActionKind::Queue, sid("ada"), "", std::string(11, 'x'), {}}, &why));
+    CHECK(why.find("limit") != std::string::npos);  // one prompt past the text limit: refused, queued or sent
+    CHECK(hub.apply(Action{4, ActionKind::Queue, sid("ada"), "", "123456", {}}));
+    CHECK(hub.apply(Action{5, ActionKind::Queue, sid("ada"), "", "1234567", {}}));
+    CHECK(hub.apply(Action{6, ActionKind::Queue, sid("ada"), "", "12345", {}}));
+    CHECK(hub.apply(Action{7, ActionKind::Queue, sid("ada"), "", "1", {}}));
+    CHECK(hub.state().find(sid("ada"))->queue.size() == 4);   // no limit on how many wait, nor on their total size
+    CHECK(hub.apply(Action{8, ActionKind::Send, sid("bo"), "", "hi", {}}));
     // a third session: refused, and none made
-    CHECK(!hub.apply(ensure(8, "cy"), &why));
+    CHECK(!hub.apply(ensure(9, "cy"), &why));
     CHECK(why.find("limit") != std::string::npos);
-    CHECK(!hub.apply(create(9, "ada", 0), &why));
+    CHECK(!hub.apply(create(10, "ada", 0), &why));
     CHECK(why.find("limit") != std::string::npos);
     CHECK(store.size() == 2 && store.nextId() == 3 && hub.state().sessions().size() == 2);
 }
@@ -1318,6 +1318,31 @@ void hub_queue_goes_to_the_responder() {
     CHECK(t->queue == std::vector<std::string>{"now"});
     CHECK(t->entries.size() == 1 && t->entries[0]->kind == EntryKind::Person && t->entries[0]->text == "now");
     CHECK(r.sentTo.size() == 2 && r.sentTo[1] == "1 committed");
+}
+
+// No limit on the prompts queued for a busy AI (Glenn, 2026-11-30: "There should be no limit of queued messages"):
+// with the default limits, 100 prompts of 400 bytes each (40,000 bytes, past the 32 KiB the old limit held) are all
+// queued, none refused, in the order sent, in the hub's state and the store alike.
+void hub_queue_has_no_limit() {
+    MemoryStore store;
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    withSessions(hub, {"ada"});
+    std::vector<std::string> want;
+    std::size_t bytes = 0;
+    for (std::uint64_t i = 1; i <= 100; ++i) {
+        std::string text = "q" + std::to_string(i) + " ";
+        text.resize(400, 'x');
+        bytes += text.size();
+        std::string why;
+        CHECK(hub.apply(Action{i, ActionKind::Queue, sid("ada"), "", text, {}}, &why));
+        CHECK(why.empty());
+        want.push_back(std::move(text));
+    }
+    CHECK(bytes > 32 * 1024);
+    CHECK(hub.state().find(sid("ada"))->queue == want);
+    CHECK(store.find(sid("ada"))->queue == want);
+    CHECK(hub.state().find(sid("ada"))->entries.empty());     // no notice: nothing was refused
 }
 
 void memory_store_take_refusals() {
@@ -3284,6 +3309,7 @@ const Case kCases[] = {
     {"sessions_through_mosh_bookkeeping", sessions_through_mosh_bookkeeping},
     {"hub_send_and_queue", hub_send_and_queue},
     {"hub_limits", hub_limits},
+    {"hub_queue_has_no_limit", hub_queue_has_no_limit},
     {"hub_shares_untouched_sessions", hub_shares_untouched_sessions},
     {"mirror_appends_in_order_once", mirror_appends_in_order_once},
     {"mirror_bus_grants_reconcile_cached_history", mirror_bus_grants_reconcile_cached_history},

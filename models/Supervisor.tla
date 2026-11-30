@@ -122,7 +122,8 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
     Prompts,          \* how many prompts the person sends, numbered 1..Prompts
-    MaxWaiting,       \* how many prompts may wait (the hub's queue limit)
+    MaxWaiting,       \* an instance bound only, to keep the check finite: the person sends or queues no more while
+                      \* this many wait or are queued. The code holds any number (Glenn, 2026-11-30), refusing none
     MaxFailedStarts,  \* consecutive failed starts before the supervisor stops starting drivers
     MaxRestarts,      \* how many times the server restarts in a behaviour
     Sessions,         \* the harness session ids a driver may report
@@ -150,7 +151,7 @@ Default == [m |-> "", e |-> ""]
 
 Phases == {"none", "starting", "idle", "working", "stopping", "ending"}
 Stages == {"none", "closed", "termed", "killed"}   \* while ending: input closed, then TERM sent, then KILL sent
-Fates == {"unsent", "refused", "queued", "waiting", "open", "answered", "cut"}
+Fates == {"unsent", "queued", "waiting", "open", "answered", "cut"}
 Kinds == {"P", "F", "T", "E", "K", "X", "N"}
 TurnKinds == {"F", "T", "E", "K", "X"}
 Billings == {"subscription", "api-key", "none"}
@@ -357,7 +358,8 @@ Messages(x) ==
 
 Keep == UNCHANGED <<sent, restarts, switches>>
 
-\* The person sends prompt p: refused with a notice past the bound; otherwise it shows, waits, and goes out when it can.
+\* The person sends prompt p: it shows, waits, and goes out when it can, however many wait (never refused for that;
+\* MaxWaiting only bounds the instance).
 \* A prompt also lifts the hold that failed starts put on starting drivers. With no driver configured the server
 \* refuses it before it reaches the supervisor (Drivers::send): no step here; so it does while the AI is out of
 \* ais.json.
@@ -366,18 +368,17 @@ PromptWith(Adv(_)) ==
     /\ ~s.unconf
     /\ ~s.absent
     /\ sent < Prompts
+    /\ Len(s.waiting) < MaxWaiting
     /\ sent' = sent + 1
     /\ UNCHANGED <<restarts, switches>>
     /\ LET p == sent + 1
            x == Fresh
-       IN s' = IF Len(x.waiting) >= MaxWaiting
-               THEN [Fx(x, E("N", 0, 0)) EXCEPT !.fate[p] = "refused"]
-               ELSE Adv([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
-                                                     !.blocked = FALSE, !.failed = IF x.blocked THEN 0 ELSE @])
+       IN s' = Adv([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
+                                                !.blocked = FALSE, !.failed = IF x.blocked THEN 0 ELSE @])
 Prompt == PromptWith(Advance)
 
-\* The person queues prompt p for later. The hub refuses one past its limit before it reaches the supervisor, so the
-\* queue holds at most MaxWaiting (the code's limit for both). Like a prompt, it lifts the hold on starting drivers.
+\* The person queues prompt p for later, however many are queued (the hub refuses none for that; MaxWaiting only
+\* bounds the instance). Like a prompt, it lifts the hold on starting drivers.
 QueuePromptWith(Adv(_)) ==
     /\ ~s.down
     /\ sent < Prompts
@@ -747,15 +748,13 @@ TurnsIncrease ==
 \* Each prompt is written to a driver at most once, ever.
 AtMostOnce == \A i, j \in 1 .. Len(s.written) : i # j => s.written[i].p # s.written[j].p
 
-\* The queue: within the bound, each prompt in it once and queued, and every queued prompt in it.
+\* The queue: each prompt in it once and queued, and every queued prompt in it.
 QueueSound ==
-    /\ Len(s.queue) <= MaxWaiting
     /\ \A i, j \in 1 .. Len(s.queue) : i # j => s.queue[i] # s.queue[j]
     /\ \A p \in DOMAIN s.fate : (s.fate[p] = "queued") = (\E i \in 1 .. Len(s.queue) : s.queue[i] = p)
 
-\* A prompt waits only while the driver cannot take it, and no more than the bound wait.
+\* A prompt waits only while the driver cannot take it.
 WaitingSound ==
-    /\ Len(s.waiting) <= MaxWaiting + (IF s.waiting # <<>> /\ Head(s.waiting) \in ServerPrompts THEN 1 ELSE 0)
     /\ s.phase = "idle" => s.waiting = <<>>
     /\ \A i \in 1 .. Len(s.waiting) : s.fate[s.waiting[i]] = "waiting"
 
