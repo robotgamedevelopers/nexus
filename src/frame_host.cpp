@@ -564,10 +564,10 @@ void FrameHost::pollLink() {
     if (link == nullptr || !link->poll(&s))
         return;
     if (!s.cut.empty()) showCut(s.cut);
-    // The first dashboard's address, as the server says it (empty: none), for the sprint tab's page, until the strip
-    // holds a tab for each dashboard.
+    // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
+    // sprint tab's page, until the strip holds a tab for each dashboard.
     if (board != nullptr && s.phase == sync::LinkPhase::Connected)
-        board->offer(s.sessions.dashboards().empty() ? std::string() : s.sessions.dashboards().front().url);
+        board->offer(sync::boardAddress(s.sessions.dashboards()));
     // The AIs first, so that an AI's new tab shows its session in this same state.
     if (s.phase == sync::LinkPhase::Connected) {
         for (const auto& [name, owner] : signIn.claimSessions) {

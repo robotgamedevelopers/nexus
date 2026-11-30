@@ -12,11 +12,27 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 struct PrApp;
 
 namespace nexus {
+
+// Whether the window hands `url` to the system at all: an http:// or https:// address (the scheme in any case), as chat
+// links are (chat_markdown.cpp). Every other scheme (a file, an app's own) is never opened from the window: the opener
+// drops it, and the board neither opens nor follows it. Pure.
+inline bool webLink(std::string_view url) {
+    const auto starts = [&](std::string_view scheme) {
+        if (url.size() <= scheme.size()) return false;
+        for (std::size_t i = 0; i < scheme.size(); ++i) {
+            const char c = url[i] >= 'A' && url[i] <= 'Z' ? char(url[i] - 'A' + 'a') : url[i];
+            if (c != scheme[i]) return false;
+        }
+        return true;
+    };
+    return starts("https://") || starts("http://");
+}
 
 class UrlOpener {
 public:

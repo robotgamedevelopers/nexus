@@ -95,6 +95,12 @@ UrlOpener::~UrlOpener() {
 }
 
 void UrlOpener::open(std::string url) {
+    // Only a web address goes to the system (webLink): any other scheme is dropped here, said by its length alone.
+    if (!webLink(url)) {
+        std::fprintf(stderr, "nexus: a link of %zu bytes is not http or https and was not opened\n", url.size());
+        sync::wipeBytes(url);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(shared_->mutex);
         shared_->queue.push_back(std::move(url));

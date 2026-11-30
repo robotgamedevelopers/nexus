@@ -66,4 +66,10 @@ std::string dashboardsProblem(const std::vector<Dashboard>& list) {
     return {};
 }
 
+std::string boardAddress(const std::vector<Dashboard>& list) {
+    for (const Dashboard& d : list)
+        if (dashboardProblem(d).empty()) return d.url;
+    return {};
+}
+
 } // namespace nexus::sync
