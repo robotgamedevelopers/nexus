@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Run one start directory's Python unittests for one tier, and fail on anything that is not a pass.
 
-    python .github/python-tests.py --tier pr|native --start <dir> [--list .github/python-native-tests.txt]
+    python .github/python-tests.py --tier pr|native --start <dir> [--list <file>]...
+
+The lists name the tests that are not the pr tier's: by default .github/python-mac-tests.txt (a real Mac, every pull
+request), .github/python-vendor-tests.txt (a vendor's CLI, the nightly) and .github/python-no-runner-tests.txt
+(a harness no CI machine carries: no job runs them). --tier native runs the tests the lists
+given name; --tier pr every other test of the start directory, so a test lives in exactly one tier.
 
 The same rules as .github/ctest.sh: a skipped test fails the run, and so does an empty run, an expected failure, an
 unexpected success, a module that does not import, and a row in the list that names a test which does not exist.
-The list (.github/python-native-tests.txt) names the tests of the native tier; the pr tier is every other test of
-the start directory, so a test lives in exactly one tier.
 """
 
 import argparse
@@ -42,17 +45,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tier", choices=["pr", "native"], required=True)
     parser.add_argument("--start", required=True)
-    parser.add_argument("--list", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "python-native-tests.txt"))
+    parser.add_argument("--list", action="append")
     args = parser.parse_args()
     start = os.path.normpath(args.start)
 
-    native = read_list(args.list, start)
+    here = os.path.dirname(os.path.abspath(__file__))
+    lists = args.list or [os.path.join(here, name) for name in
+                         ("python-mac-tests.txt", "python-vendor-tests.txt", "python-no-runner-tests.txt")]
+    native = set()
+    for path in lists:
+        native |= read_list(path, start)
     tests = list(flatten(unittest.TestLoader().discover(start)))
     ids = {t.id() for t in tests}
     unknown = sorted(native - ids)
     if unknown:
         for name in unknown:
-            print(f"python-tests.py: {args.list} names {start} {name}, which is not a test there", file=sys.stderr)
+            print(f"python-tests.py: {', '.join(lists)} names {start} {name}, which is not a test there", file=sys.stderr)
         return 1
     picked = [t for t in tests if (t.id() in native) == (args.tier == "native")]
     if not picked:

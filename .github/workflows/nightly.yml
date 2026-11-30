@@ -11,7 +11,14 @@ name: nightly
 on:
   schedule:
     - cron: "17 9 * * *"
+  # By hand: every job, or only the jobs `only` names (space-separated job ids), to prove a fix to one job without
+  # starting the whole nightly: gh workflow run nightly.yml --ref main -f only=python-native
   workflow_dispatch:
+    inputs:
+      only:
+        description: the job ids to run, space-separated (empty runs every job)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -26,6 +33,7 @@ jobs:
   # configure with NEXUS_TLC_UNCAPPED (CMakeLists.txt), so no check has a cap, and each job's 7200 minutes is the
   # platform's most, not a budget.
   model-large:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model-large '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -62,6 +70,7 @@ jobs:
         run: bash .github/ctest.sh --test-dir build -L '^model_nightly$' -j "$TEST_JOBS" --output-on-failure
 
   model:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model '))
     # Every shard on the fleet's TLC benches (amd-1's nexus-nightly runners: Java and the pinned jar are the machine's).
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     timeout-minutes: 7200
@@ -396,6 +405,7 @@ jobs:
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
   model-window:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model-window '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -471,7 +481,7 @@ jobs:
   # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows, ios-nightly) runs by
   # hand only (workflow_dispatch) until Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch-speech:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' watch-speech '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -501,7 +511,7 @@ jobs:
   # and socat), all but the window. The first step refuses to run anywhere but WSL2.
   # Caches as ci.yml's build-linux's, under ~/.cache/nexus-ci inside the distro.
   wsl2-functional:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-functional '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     env:
@@ -572,6 +582,7 @@ jobs:
         run: if command -v ccache >/dev/null && [ -f "$CCACHE_STATSLOG" ]; then ccache --show-log-stats; fi
 
   server-lock:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' server-lock '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -587,7 +598,7 @@ jobs:
   # The Claude driver's token wall inside captain's WSL2 (claude-driver-wall-linux below runs it on the fleet's Ubuntu
   # benches).
   claude-driver-wall-wsl2:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
     strategy:
       fail-fast: false
       matrix:
@@ -704,7 +715,7 @@ jobs:
   # (captain's Windows side) as ci.yml's windows job builds them (.github/actions/windows-build, the runner's own build
   # directory; no limit here).
   windows-wsl2-test:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
@@ -740,7 +751,7 @@ jobs:
   # WSL2 runners, through WSL interop, which starts it on Windows as the user whose WSL2 distribution that is. It cannot
   # run in the windows job: those runners run as NETWORK SERVICE, which has no WSL2 distribution.
   wsl2-terminal:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-terminal '))
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -778,7 +789,7 @@ jobs:
   # under /tmp (--local, no ssh) and keeps mosh's session to it; the test ensures ada's session, sends a prompt and
   # reads it and ada's reply back from the server's state, then queues six and finds each once.
   wsl2-link:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-link '))
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -838,6 +849,7 @@ jobs:
   # link, as ci.yml's build-macos, then run alone, with every nova-reserve slot on this host when it can have them
   # within 20 s; else shared.
   frame-budget:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' frame-budget '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -876,7 +888,7 @@ jobs:
   # The Tailscale shim on Windows (tailscale-windows.yml), with no time limit, on captain's Windows runners: no
   # per-commit workflow calls it (docs/tailscale.md), so it runs here, in the runner's own key directory.
   tailscale-windows:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' tailscale-windows '))
     uses: ./.github/workflows/tailscale-windows.yml
     permissions:
       contents: read
@@ -887,6 +899,7 @@ jobs:
   # build and run do not fit beside the arm64 one in a per-commit job, so ci.yml runs macOS arm64 and Linux and this
   # runs both slices. It saves the primed caches again when the pins changed.
   tailscale-rosetta:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' tailscale-rosetta '))
     uses: ./.github/workflows/tailscale.yml
     permissions:
       contents: read
@@ -905,6 +918,7 @@ jobs:
   # and journal_walk). Configured without the link's transport (NEXUS_LINK=OFF: mosh and protobuf), which these programs
   # do not use.
   sanitizers-macos:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' sanitizers-macos '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     name: sanitizers-macos (${{ matrix.part }}${{ matrix.half && format(' {0} of 4', matrix.half) || '' }})
@@ -1165,6 +1179,7 @@ jobs:
           echo "$launched of $listed walks passed (quarter $HALF; the other three jobs run the rest)"
 
   claude-driver-macos:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-macos '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -1220,6 +1235,7 @@ jobs:
   # wall, the wall without its hook, and together an AI limited to its directory with the hook and without it (two
   # short runs in one job: the setup is the cost).
   claude-driver-wall-macos:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-macos '))
     strategy:
       fail-fast: false
       matrix:
@@ -1281,6 +1297,7 @@ jobs:
   # budget and the server lock under contention have their own jobs above. Hosted caches are made by Xcode 26 and do not
   # fit this Mac's Xcode, so it starts from what is on this machine.
   macos-release:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-release '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -1325,6 +1342,7 @@ jobs:
   # `ssh localhost` as the runner's login, which this Mac allows. The watch's speech test runs in watch-speech, never
   # here.
   macos-debug:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' macos-debug '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -1352,6 +1370,7 @@ jobs:
   # Linux, as ci.yml's linux job builds it (all of it here, not tier_pr_build), on the fleet's Ubuntu benches (amd-1's
   # nexus-nightly runners), in the runner's own build directory outside the checkout (.github/actions/fleet-build).
   linux-nightly:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' linux-nightly '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     timeout-minutes: 7200
     env:
@@ -1411,6 +1430,7 @@ jobs:
   # repeats it. No ssh: the window's bootstrap runs nexus-server new on this machine. Its own job, as the model checks
   # have, so the tier_nightly jobs leave it out (-LE soak). No time limit, as every nightly job.
   agents-soak:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' agents-soak '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     timeout-minutes: 7200
     env:
@@ -1450,7 +1470,7 @@ jobs:
   # iOS, the simulator build whole (ios.yml's builds only what its tier_pr tests run), on the fleet Mac: the shots,
   # their reversed witnesses and the in-app ssh end to end, on a simulator device.
   ios-nightly:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' ios-nightly '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -1478,7 +1498,7 @@ jobs:
   # Windows, as ci.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-nightly '))
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
@@ -1501,6 +1521,7 @@ jobs:
   # as claude-driver-macos runs them on the fleet Mac; ci.yml's claude-driver runs the driver's own unit tests per pull
   # request.
   claude-driver-linux:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-linux '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     timeout-minutes: 7200
     steps:
@@ -1558,6 +1579,7 @@ jobs:
   # here the profile for this runner's bwrap must already be loaded; "The AppArmor profile" step fails by name when it
   # is not (loading one lets the runner's login make user namespaces with a program it builds: held for Glenn).
   claude-driver-wall-linux:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-linux '))
     strategy:
       fail-fast: false
       matrix:
@@ -1686,6 +1708,7 @@ jobs:
   # checkout (.github/actions/fleet-build; ccache keeps a second part on the same machine short). From ci.yml (the happy
   # path per pull request leaves it here).
   sanitizers-linux:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' sanitizers-linux '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
     timeout-minutes: 7200
     env:
@@ -1967,11 +1990,13 @@ jobs:
           echo "$launched of $listed walks passed (half $HALF; the other job runs the rest)"
 
 
-  # The Python tests that need a real Mac (.github/python-native-tests.txt): macOS Seatbelt, APFS's case-insensitive
-  # file system, and the vendors' own CLIs (codex, grok, agy, and Muse through NEXUS_TEST_MUSE_BINARY), which the
-  # fleet installs on its Mac runners. server-policy runs every other Python test on each PR. No test here needs a key
+  # The Python tests that need a vendor's own CLI on a real Mac (.github/python-vendor-tests.txt: codex, which the fleet
+  # Mac has). Those that need agy, grok or Muse run nowhere: no CI machine carries them
+  # (.github/python-no-runner-tests.txt). The Mac tests that need no CLI run on every pull request (ci.yml python-macos),
+  # and server-policy runs every other Python test. No test here needs a key
   # or a sign-in. .github/python-tests.py fails on any skip, so a CLI missing from the runner fails this job by name.
   python-native:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' python-native '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -1983,13 +2008,12 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for cli in codex grok agy muse; do
+          for cli in codex; do
             if path=$(command -v "$cli"); then echo "$cli: $path"; else missing+=("$cli"); fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error title=python-native::no ${missing[*]} on $(hostname -s)'s runner PATH: the fleet installs them on its Mac runners; their tests below fail by name"
           fi
-          if path=$(command -v muse); then echo "NEXUS_TEST_MUSE_BINARY=$path" >> "$GITHUB_ENV"; fi
       - name: The native tests
         shell: bash
         run: |
@@ -1998,4 +2022,4 @@ jobs:
           trap 'rm -rf "$runtime"' EXIT
           python3 -m venv "$runtime"
           "$runtime/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
-          "$runtime/bin/python" .github/python-tests.py --tier native --start drivers/rpc
+          "$runtime/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-vendor-tests.txt

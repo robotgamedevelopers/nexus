@@ -83,10 +83,12 @@ The server probes the account-specific enrollment receipt on restart. The driver
 checks the actual subscription before sending the prompt.
 
 Run `python3 .github/python-tests.py --tier pr --start drivers/rpc` from the repository
-root (each PR runs this), and `--tier native` on a Mac with the vendors' CLIs (the nightly
-runs this). The tests run real adapter processes and scripted vendor peers with temporary
-account homes. A skipped test fails the run; `.github/python-native-tests.txt` lists the
-tests that need a real Mac.
+root (each PR runs this on Linux), `--tier native --list .github/python-mac-tests.txt` on a
+Mac (each PR runs this too: the tests that need a real Mac and no vendor CLI), and
+`--tier native --list .github/python-vendor-tests.txt` on a Mac with codex (the nightly runs
+this). The tests in `.github/python-no-runner-tests.txt` need agy, grok or Muse, which no CI
+machine carries, and no job runs them. The tests run real adapter processes and scripted vendor peers with
+temporary account homes. A skipped test fails the run.
 
 ### Subscription exhaustion
 
