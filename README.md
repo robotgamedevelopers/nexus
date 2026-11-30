@@ -4,7 +4,7 @@
 
 Bring a supported subscription to use a connected AI. [Build and platform details](docs/README.md)
 
-**Point your AI at this repo and as them to “Set up nexus on this machine so I can talk with you there.”**
+**Point your AI at this repo and ask them to “Set up nexus on this machine so I can talk with you there.”**
 
 Your AI follows the [setup instructions](docs/setup.md) and checks the running system with you.
 
