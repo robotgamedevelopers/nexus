@@ -55,14 +55,12 @@ func statusWithin(n *node, timeoutMs C.int) (context.Context, context.CancelFunc
 	return within(n, timeoutMs)
 }
 
-// peersOf is the node's peers, sorted by DNS name.
-func peersOf(n *node, timeoutMs C.int) ([]*ipnstate.PeerStatus, error) {
+// peersOf is the node's peers, sorted by DNS name, asked for within ctx.
+func peersOf(ctx context.Context, n *node) ([]*ipnstate.PeerStatus, error) {
 	client, err := n.server.LocalClient()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := statusWithin(n, timeoutMs)
-	defer cancel()
 	status, err := client.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -75,12 +73,21 @@ func peersOf(n *node, timeoutMs C.int) ([]*ipnstate.PeerStatus, error) {
 	return list, nil
 }
 
-// target is where a dial or datagram to address from n goes (lifecycle.DialTarget over n's peers), or why none.
-func target(n *node, address string, timeoutMs C.int) (netip.AddrPort, error) {
-	list, err := peersOf(n, timeoutMs)
+// peersWithin is the node's peers, asked for within timeoutMs as statusWithin gives it.
+func peersWithin(n *node, timeoutMs C.int) ([]*ipnstate.PeerStatus, error) {
+	ctx, cancel := statusWithin(n, timeoutMs)
+	defer cancel()
+	return peersOf(ctx, n)
+}
+
+// target is where a dial or datagram to address from n goes (lifecycle.DialTarget over n's peers), or why none. ctx
+// is the calling dial's or send's own: the time spent here counts against its one timeout.
+func target(ctx context.Context, n *node, address string) (netip.AddrPort, error) {
+	list, err := peersOf(ctx, n)
 	if err != nil {
 		return netip.AddrPort{}, fmt.Errorf("tsnet's status: %v", err)
 	}
+	testDelay("target")
 	peers := make([]lifecycle.Peer, 0, len(list))
 	for _, p := range list {
 		peers = append(peers, lifecycle.Peer{Name: p.DNSName, Addrs: p.TailscaleIPs})
@@ -141,7 +148,7 @@ func nts_peers(id C.int, out *C.nts_peer, max C.int, timeoutMs C.int, errOut *C.
 	if n == nil {
 		return -1
 	}
-	list, err := peersOf(n, timeoutMs)
+	list, err := peersWithin(n, timeoutMs)
 	if err != nil {
 		failf(errOut, errSize, "nts_peers", "tsnet's status: %v", err)
 		return -1
@@ -169,7 +176,7 @@ func nts_peer_find(id C.int, name *C.char, out *C.nts_peer, timeoutMs C.int, err
 	if n == nil {
 		return -1
 	}
-	list, err := peersOf(n, timeoutMs)
+	list, err := peersWithin(n, timeoutMs)
 	if err != nil {
 		failf(errOut, errSize, "nts_peer_find", "tsnet's status: %v", err)
 		return -1
@@ -334,13 +341,22 @@ func dial(name string, id C.int, network string, address *C.char, timeoutMs C.in
 			"negative one to wait without limit")
 		return 0
 	}
-	to, err := target(n, C.GoString(address), timeoutMs)
-	if err != nil {
-		failf(errOut, errSize, name, "%v", err)
-		return 0
-	}
+	// One deadline for the whole call: finding the peer and connecting to it.
 	ctx, cancel := within(n, timeoutMs)
 	defer cancel()
+	to, err := target(ctx, n, C.GoString(address))
+	if err != nil {
+		if ctx.Err() != nil && n.ctx.Err() == nil {
+			failf(errOut, errSize, name, "timed out: %v", err)
+		} else {
+			failf(errOut, errSize, name, "%v", err)
+		}
+		return 0
+	}
+	if ctx.Err() != nil && n.ctx.Err() == nil {
+		failf(errOut, errSize, name, "timed out while finding %s among the node's peers", to)
+		return 0
+	}
 	netCalls.Add(1)
 	c, err := dialPeer(ctx, n, network, to)
 	if err != nil {
@@ -592,12 +608,31 @@ func nts_send_to(id C.int, buf unsafe.Pointer, size C.size_t, address *C.char, t
 		return C.NTS_ERROR
 	}
 	defer h.writing.Store(false)
-	to, err := target(h.node, C.GoString(address), timeoutMs)
+	// One deadline for the whole call above 0: finding the peer and sending to it. At 0 the peer is found from the
+	// node's own state with no limit, and the send then waits up to 1 ms (ioDeadline).
+	deadline := ioDeadline(timeoutMs)
+	ctx, cancel := statusWithin(h.node, timeoutMs)
+	if timeoutMs > 0 {
+		cancel()
+		ctx, cancel = context.WithDeadline(h.node.ctx, deadline)
+	}
+	defer cancel()
+	to, err := target(ctx, h.node, C.GoString(address))
 	if err != nil {
+		if timeoutMs > 0 && ctx.Err() != nil && h.node.ctx.Err() == nil {
+			write(errOut, errSize, "nts_send_to: timed out")
+			return C.NTS_TIMEOUT
+		}
 		failf(errOut, errSize, "nts_send_to", "%v", err)
 		return C.NTS_ERROR
 	}
-	h.pc.SetWriteDeadline(ioDeadline(timeoutMs))
+	if timeoutMs == 0 {
+		deadline = ioDeadline(0)
+	} else if timeoutMs > 0 && !time.Now().Before(deadline) {
+		write(errOut, errSize, "nts_send_to: timed out")
+		return C.NTS_TIMEOUT
+	}
+	h.pc.SetWriteDeadline(deadline)
 	netCalls.Add(1)
 	count, err := h.pc.WriteTo(unsafe.Slice((*byte)(buf), int(size)), net.UDPAddrFromAddrPort(to))
 	return ioResult("nts_send_to", h, count, err, false, errOut, errSize)

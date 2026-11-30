@@ -413,7 +413,9 @@ are not dialable through this API.
 **Timeouts.** A negative timeout waits without limit. 0: `nts_status_wait` does not wait; peers, peer find and who-is
 answer from the node's own state (no limit; they never wait on the network); `nts_accept` takes a connection already
 waiting or times out at once; reads, writes and datagrams wait up to 1 ms (the embedded stack fails a deadline already
-past before it looks for data); a dial is refused, since it must wait for the peer.
+past before it looks for data); a dial is refused, since it must wait for the peer. A dial's or a datagram send's
+timeout is one deadline for the whole call: finding the peer among the node's peers counts against it, and the
+connect or send gets only what is left.
 
 **UDP truncation.** A datagram read (`nts_recv_from`, `nts_read` on a `nts_dial_udp` socket) goes through a 64 KiB
 buffer of the shim's and returns the datagram's whole length: more than the caller's size means it was cut, and the

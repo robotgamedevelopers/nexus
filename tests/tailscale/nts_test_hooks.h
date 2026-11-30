@@ -68,6 +68,10 @@ NTS_API long long nts_test_host_trap_count(void);
 NTS_API int nts_test_dial_after_target(int node, const char* network, const char* addr_port, int timeout_ms, char* err,
                                        size_t err_size);
 
+// Makes the step named where ("target": a dial's or a send's finding of its peer) take ms milliseconds longer on every
+// later call, until called again with NULL.
+NTS_API void nts_test_inject_delay(const char* where, int ms);
+
 // Stops the control server, its relay and its STUN server.
 NTS_API int nts_test_control_stop(char* err, size_t err_size);
 

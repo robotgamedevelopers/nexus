@@ -1651,6 +1651,18 @@ void tailnet() {
               has(err, "above the most"));
         CHECK(nts_read(udpA, one, SIZE_MAX, 0, err, sizeof err) == NTS_ERROR && has(err, "above the most"));
         CHECK(nts_write(udpA, one, SIZE_MAX, 0, err, sizeof err) == NTS_ERROR && has(err, "above the most"));
+
+        // One deadline per call: the time a send or a dial spends finding its peer counts against its timeout, so
+        // a call that took longer than its timeout to find the peer times out rather than starting a full timeout
+        // of its own to send or connect.
+        nts_test_inject_delay("target", 300);
+        CHECK(nts_send_to(sockB, "late", 4, from.c_str(), 100, err, sizeof err) == NTS_TIMEOUT);
+        int late = nts_dial_tcp(a, (dnsOf("nexus-b") + ":7000").c_str(), 100, err, sizeof err);
+        CHECK(late == 0 && has(err, "timed out"));
+        if (late > 0) {
+            nts_handle_close(late, err, sizeof err);
+        }
+        nts_test_inject_delay(nullptr, 0);
     }
 
     // Dials and datagrams go only to the tailnet's peers: loopback (a trap listening there), a private address, an
