@@ -35,3 +35,4 @@ window_functional_goal                     pr       NEXUS_WINDOW
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC
 frame_trace_rotation                      pr       NEXUS_WINDOW_LOGIC
 window_functional_foreground_priority      pr       NEXUS_WINDOW+APPLE
+window_input                                pr       NEXUS_WINDOW        # TEMPORARY baseline
