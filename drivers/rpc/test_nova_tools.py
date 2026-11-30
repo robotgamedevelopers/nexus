@@ -49,6 +49,22 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(calls, [(command, arguments)])
                 self.assertEqual(result, {"isError": False, "content": [{"type": "text", "text": "Exit 0\nok\n"}]})
 
+    async def test_nexus_fleet_tells_the_helper_the_admin_mark_and_the_grants_from_the_server(self):
+        binding = ("/srv/nexus/bin/nexus-config", "/srv/nexus/server/fleet-config", "stella", "/work", "1.main")
+        self.assertEqual(nova_tool.fleet_context(False, None), [])
+        self.assertEqual(nova_tool.fleet_context(True, None), ["--admin"])
+        self.assertEqual(nova_tool.fleet_context(False, binding), ["/srv/nexus/server/fleet-config", "stella"])
+        self.assertEqual(nova_tool.fleet_context(True, binding), ["--admin", "/srv/nexus/server/fleet-config", "stella"])
+        fleet = nova_tool.fleet_context(True, binding)
+        for name, command in (("nexus_fleet", [HELPER, "mcp-call", "fleet", *fleet]),
+                              ("nexus_sandbox", [HELPER, "mcp-call", "sandbox", WALL]),
+                              ("nexus_go_cache_clean", [HELPER, "mcp-call", "go-cache-clean"])):
+            with self.subTest(name=name):
+                run = Recorder(0, ["ok"])
+                with mock.patch.object(nova_tool.sys, "stderr", io.StringIO()):
+                    await nova_tool.call(HELPER, WALL, name, {"action": "plays"}, None, run, fleet=fleet)
+                self.assertEqual(run.calls[0][0], command)
+
     async def test_the_command_exit_and_message_pass_through(self):
         for code, line in ((1, "nova-fleet: health: ansible-playbook exit 2"), (2, "nexus-nova: fleet: action: bad"),
                            (125, "SANDBOX REFUSED landlock unavailable")):

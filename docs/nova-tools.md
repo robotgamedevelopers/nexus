@@ -120,32 +120,32 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | available | nexus_fleet audit | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `audit` | available | nexus_fleet audit | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `check` | available | nexus_fleet check | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `ci-rules` | available | nexus_fleet ci-rules | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `commit-guard` | available | nexus_fleet commit-guard | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `github-runners` | available | nexus_fleet github-runners | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `health` | available | nexus_fleet health | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `ci-rules` | available | nexus_fleet ci-rules | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `commit-guard` | available | nexus_fleet commit-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `github-runners` | available | nexus_fleet github-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `health` | available | nexus_fleet health | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `help` | available | nexus_fleet help | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `install` | available | nexus_fleet install | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `join` | available | nexus_fleet join | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `netwatch` | available | nexus_fleet netwatch | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `install` | available | nexus_fleet install | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `join` | available | nexus_fleet join | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `netwatch` | available | nexus_fleet netwatch | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `plays` | available | nexus_fleet plays | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `postgres` | available | nexus_fleet postgres | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `prompt` | available | nexus_fleet prompt | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `push-guard` | available | nexus_fleet push-guard | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `redis` | available | nexus_fleet redis | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `postgres` | available | nexus_fleet postgres | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `prompt` | available | nexus_fleet prompt | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `push-guard` | available | nexus_fleet push-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `redis` | available | nexus_fleet redis | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `rented` | available | nexus_fleet rented | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `runner-packages` | available | nexus_fleet runner-packages | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `seat` | available | nexus_fleet seat | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `secrets-refresh` | available | nexus_fleet secrets-refresh | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `services` | available | nexus_fleet services | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `runner-packages` | available | nexus_fleet runner-packages | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `seat` | available | nexus_fleet seat | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `secrets-refresh` | available | nexus_fleet secrets-refresh | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `services` | available | nexus_fleet services | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `show` | available | nexus_fleet show | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `ssh-names` | available | nexus_fleet ssh-names | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `tailscale` | available | nexus_fleet tailscale | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `up` | available | nexus_fleet up | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `windows-runners` | available | nexus_fleet windows-runners | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `ssh-names` | available | nexus_fleet ssh-names | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `tailscale` | available | nexus_fleet tailscale | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `up` | available | nexus_fleet up | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `windows-runners` | available | nexus_fleet windows-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 
 ## nova-go-cache-clean
 

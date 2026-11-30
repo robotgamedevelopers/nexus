@@ -474,6 +474,8 @@ def keep_room(room, sid):
 async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None):
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
+    # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
+    nova_fleet = nova_tool.fleet_context(admin, fleet_config)
     root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
     if admin:
         wall = None
@@ -545,7 +547,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
                               and (params["name"] != "nexus_sandbox" or sandbox)):
                             result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
-                                                          progress_to(writer, params))
+                                                          progress_to(writer, params), fleet=nova_fleet)
                         elif method == "tools/call" and root and params.get("name") == COMMAND:
                             result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
                         elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:

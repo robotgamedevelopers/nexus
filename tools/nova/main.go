@@ -19,6 +19,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"nexus.local/capabilities"
 )
 
 // The environment a nova-* command gets: what it needs to find its tools, the login's ssh agent and the fleet's
@@ -113,6 +115,37 @@ func execRunner(ctx context.Context, path string, args, env []string, out io.Wri
 	return 0, nil
 }
 
+// fleetCapability is what an AI other than the admin needs in the server's tool-grants (tools/capabilities) to run a
+// play, up, commit-guard or any arguments beyond the read-only shapes (readOnlyFleet).
+const fleetCapability = "fleet.run"
+
+// fleetAllowed decides a nexus_fleet call from what the driver (never the AI) put in the helper's context:
+//
+//	[--admin] [<server's fleet-config directory> <the AI's name>]
+//
+// --admin is ais.json's admin mark, which the server gives the driver as --no-sandbox; the directory and name are the
+// server's own fleetStore and toolPrincipal, whose parent holds tool-grants. A read-only call needs neither.
+func fleetAllowed(cmd command, context []string) error {
+	admin := len(context) > 0 && context[0] == "--admin"
+	if admin {
+		context = context[1:]
+	}
+	switch {
+	case len(context) == 0:
+	case len(context) == 2 && filepath.IsAbs(context[0]) && filepath.Base(context[0]) == "fleet-config" && context[1] != "":
+	default:
+		return errors.New("context: [--admin] [<fleet-config directory> <AI>]")
+	}
+	if cmd.ReadOnly || admin {
+		return nil
+	}
+	if len(context) == 2 && capabilities.Granted(filepath.Dir(context[0]), context[1], fleetCapability) {
+		return nil
+	}
+	return errors.New("only plays, show, check, rented and help, with their own arguments, run without the admin mark " +
+		"or an explicit " + fleetCapability + " capability")
+}
+
 // mcpCall runs one tool call: its arguments decoded, its command found and run. The exit status is the command's,
 // or 2 with one "nexus-nova:" line when the call cannot be run.
 func mcpCall(ctx context.Context, tool string, context []string, raw []byte, self string, env []string, run runner, out io.Writer) int {
@@ -142,10 +175,17 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		// own final resolution: a link swapped in after this check is refused there, never granted.
 		cmd.Args = resolvedGrants(cmd.Args)
 		cmd.Env = append(cmd.Env, wallEnv(env)...)
+	} else if tool == "fleet" {
+		if err := fleetAllowed(cmd, context); err != nil {
+			return refuse(err)
+		}
 	} else if len(context) != 0 {
 		return refuse(errors.New("takes no context"))
-	} else if path, err = resolve(cmd.Program, self, env); err != nil {
-		return refuse(err)
+	}
+	if path == "" {
+		if path, err = resolve(cmd.Program, self, env); err != nil {
+			return refuse(err)
+		}
 	}
 	code, err := run(ctx, path, cmd.Args, commandEnv(env, cmd.Env), out)
 	if err != nil {

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { callNova, novaArgv, type NovaName, type NovaRun } from '../../src/nova.js';
+import { line, started } from './host.js';
 
 const kHelper = '/srv/nexus/bin/nexus-nova', kWall = '/srv/nexus/bin/nexus-sandbox';
 
@@ -57,4 +58,25 @@ void test('output streams as progress notifications on the caller\'s token, and 
     sent.length = 0;
     await call('nexus_fleet', {action: 'up'}, 0, ['PLAY [join]'], {sendNotification});
     assert.deepEqual(sent, []);
+});
+
+void test('nexus_fleet tells the helper the admin mark and the AI\'s grants from the server, never from the AI', async () => {
+    const server = {kind: 'server', features: [], nova: kHelper, fleetConfig: '/srv/nexus/bin/nexus-config',
+        fleetStore: '/srv/nexus/server/fleet-config', toolPrincipal: 'stella'};
+    for (const [args, fleet] of [
+        [{}, ['/srv/nexus/server/fleet-config', 'stella']],
+        [{noSandbox: true}, ['--admin', '/srv/nexus/server/fleet-config', 'stella']],
+    ] as const) {
+        const {host, driver} = await started(args);
+        driver.feed(line(server));
+        const context = host.harness.start.nova?.() ?? {helper: ''};
+        assert.deepEqual(context, {helper: kHelper, fleet});
+        assert.deepEqual(novaArgv(context, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet', ...fleet]);
+        assert.deepEqual(novaArgv(context, 'nexus_go_cache_clean'), [kHelper, 'mcp-call', 'go-cache-clean']);
+    }
+    // No fleet binding and no admin mark: the helper gets no context, and runs only the read-only calls.
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: [], nova: kHelper}));
+    assert.deepEqual(host.harness.start.nova?.(), {helper: kHelper});
+    assert.deepEqual(novaArgv({helper: kHelper}, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet']);
 });

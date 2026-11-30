@@ -57,8 +57,6 @@ func TestFleetArgumentMapping(t *testing.T) {
 		{`{"action":"show","args":["tailscale-acl"]}`, []string{"show", "tailscale-acl"}},
 		{`{"action":"check","args":["--runners","https://github.com/o"]}`, []string{"check", "--runners", "https://github.com/o"}},
 		{`{"action":"rented","args":["--json"]}`, []string{"rented", "--json"}},
-		{`{"action":"health","args":["--check","--diff","--","-l","hetzner2"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2"}},
-		{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
 		{`{"action":"help","args":["up"]}`, []string{"help", "up"}},
 	} {
 		var got ran
@@ -69,15 +67,110 @@ func TestFleetArgumentMapping(t *testing.T) {
 	}
 }
 
+// The driver's context for ais.json's admin (started with --no-sandbox).
+var admin = []string{"--admin"}
+
+// A server directory whose tool-grants (owner-only, as tools/capabilities requires) holds rows; its fleet-config
+// directory is what the driver passes beside the AI's name.
+func grants(t *testing.T, rows string) string {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tool-grants"), []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "fleet-config")
+}
+
+// Every play, up, commit-guard and anything beyond the read-only shapes: what an AI with neither the admin mark nor
+// the fleet.run capability may no longer run.
+var fleetChanges = []string{
+	`{"action":"health"}`,
+	`{"action":"health","args":["--check"]}`,
+	`{"action":"join","args":["newbox"]}`,
+	`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`,
+	`{"action":"commit-guard","args":["HEAD"]}`,
+	`{"action":"plays","args":["--inventory","/tmp/inv"]}`,
+	`{"action":"show","args":["--","-e","x=1"]}`,
+	`{"action":"show","args":["a","b"]}`,
+	`{"action":"check","args":["--runners","http://127.0.0.1/"]}`,
+	`{"action":"check","args":["--","-i","/tmp/x"]}`,
+	`{"action":"rented","args":["--inventory","/tmp/x"]}`,
+	`{"action":"help","args":["-e"]}`,
+}
+
+func TestFleetChangesNeedTheAdminOrACapability(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	never := func(context.Context, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a refused fleet call")
+		return 0, nil
+	}
+	store := grants(t, "other fleet.run\nbot secrets.exec.x\n")
+	for _, ctx := range [][]string{nil, {store, "bot"}} {
+		for _, raw := range fleetChanges {
+			code, out := call(t, "fleet", ctx, raw, env, never)
+			if code != 2 || !strings.Contains(out, "fleet.run capability") || strings.Count(out, "\n") != 1 {
+				t.Errorf("%v %s: exit %d %q", ctx, raw, code, out)
+			}
+		}
+	}
+}
+
+func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
+	dir := bin(t, "nova-fleet")
+	env := []string{"PATH=" + dir}
+	store := grants(t, "# the operator's grants\nbot fleet.run\n")
+	for _, ctx := range [][]string{admin, {"--admin", store, "rowan"}, {store, "bot"}} {
+		for _, c := range []struct {
+			raw  string
+			args []string
+		}{
+			{`{"action":"health","args":["--check","--diff","--","-l","hetzner2","-e","name=value"]}`, []string{"health", "--check", "--diff", "--", "-l", "hetzner2", "-e", "name=value"}},
+			{`{"action":"join","args":["newbox"]}`, []string{"join", "newbox"}},
+			{`{"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]}`, []string{"up", "--check", "--tools", "v1", "box=10.0.0.1"}},
+			{`{"action":"plays"}`, []string{"plays"}},
+		} {
+			var got ran
+			code, out := call(t, "fleet", ctx, c.raw, env, fake("PLAY RECAP\n", 0, &got))
+			if code != 0 || out != "PLAY RECAP\n" || !reflect.DeepEqual(got.args, c.args) {
+				t.Errorf("%v %s: ran %v, exit %d %q", ctx, c.raw, got.args, code, out)
+			}
+		}
+	}
+}
+
+func TestFleetGrantIsTheOperatorsFileOnly(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	never := func(context.Context, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a fleet call the grants file does not allow")
+		return 0, nil
+	}
+	loose := grants(t, "bot fleet.run\n")
+	if err := os.Chmod(filepath.Join(filepath.Dir(loose), "tool-grants"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range [][]string{
+		{loose, "bot"},                      // a grants file others can read is no grant
+		{grants(t, "bot fleet.run\n"), "x"}, // another AI's grant
+		{"/srv/nexus/vault", "bot"},         // not the fleet-config directory
+		{"relative/fleet-config", "bot"},    // not absolute
+		{"--admin", "/srv/fleet-config"},    // a half context
+		{"/srv/fleet-config", "bot", "--admin"},
+	} {
+		code, out := call(t, "fleet", ctx, `{"action":"health"}`, env, never)
+		if code != 2 || strings.Count(out, "\n") != 1 {
+			t.Errorf("%v: exit %d %q", ctx, code, out)
+		}
+	}
+}
+
 func TestFleetErrorsPassThrough(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-fleet")}
 	// The play failed: nova-fleet's own exit and its message, untouched.
 	var got ran
-	code, out := call(t, "fleet", nil, `{"action":"health"}`, env, fake("FAILED ansible-playbook exit 2\n", 1, &got))
+	code, out := call(t, "fleet", admin, `{"action":"health"}`, env, fake("FAILED ansible-playbook exit 2\n", 1, &got))
 	if code != 1 || out != "FAILED ansible-playbook exit 2\n" {
 		t.Errorf("play failure became exit %d %q", code, out)
 	}
-	code, out = call(t, "fleet", nil, `{"action":"nonesuch"}`, env, fake("nova-fleet: unknown play nonesuch\n", 2, &got))
+	code, out = call(t, "fleet", admin, `{"action":"nonesuch"}`, env, fake("nova-fleet: unknown play nonesuch\n", 2, &got))
 	if code != 2 || out != "nova-fleet: unknown play nonesuch\n" {
 		t.Errorf("unknown play became exit %d %q", code, out)
 	}
