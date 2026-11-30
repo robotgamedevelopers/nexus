@@ -283,6 +283,8 @@ struct BoxRecipe {
                 if (look.transcriptStyle.conversationPanel) {
                     box.width = prLayoutLengthPercent(look.prompt.width);
                     if (!flushTop) box.margin[PrRectSide_Top] = px(look.ui.footer_padding * k);
+                    // Overflowing, the panel meets the divider: its top edge slides under the divider, which is the one line.
+                    else box.margin[PrRectSide_Top] = px(-look.ui.output_border_width);
                     box.margin[PrRectSide_Left] = box.margin[PrRectSide_Right] = prLayoutLengthAuto();
                 }
                 // At the end, the transcript follows it (prUiFollowEnd), and the items in sight slide as entries arrive:
@@ -396,6 +398,12 @@ struct BoxRecipe {
                 break;
             case Part::TabDivider:
                 box.height = px(look.ui.tab_divider_height);
+                // The tab strip's own rule (Prax's kit) lies one px into the divider's top: the divider's top is that same
+                // rule, so the line is one line across the width, under the tabs and the clock alike; it stands over
+                // the panel's top edge when the panel meets it.
+                box.border[PrRectSide_Top] = prLayoutUnitFromPx(look.ui.strip_border_height);
+                box.position = PrLayoutPosition_Relative;
+                box.zIndexed = 1;
                 break;
             case Part::StripRow:
                 box.display = PrLayoutDisplay_Flex;
@@ -473,6 +481,8 @@ struct DecorationRecipe {
                 break;
             case Part::TabDivider:
                 d.background = prColor16FromColor(rgb(look.tabs.divider));
+                d.borderStyle[PrRectSide_Top] = PrDrawBorderStyle_Solid;
+                d.borderColor[PrRectSide_Top] = prColor16FromColor(rgb(look.colors.control_divider));
                 break;
             case Part::StripRow:
                 d.background = prColor16FromColor(faded(rgb(look.tabs.fill), look.tabs.opacity));
@@ -636,6 +646,8 @@ PrLayoutStyleIndex style(PrUi* ui, const Look& look, Part p, bool flushTop = fal
         return pr::uiStyle(ui, look, BoxRecipe{p, s}, DecorationRecipe{p, s}, StackLevel{-1});
     if (p == Part::PendingBubble || p == Part::Bubble || p == Part::PersonBubble)
         return pr::uiStyle(ui, look, BoxRecipe{p, s}, DecorationRecipe{p, s}, StackLevel{1});
+    if (p == Part::TabDivider)
+        return pr::uiStyle(ui, look, BoxRecipe{p, s}, DecorationRecipe{p, s}, FlexRecipe{p, s}, StackLevel{2});
     return pr::uiStyle(ui, look, BoxRecipe{p, s, flushTop}, DecorationRecipe{p, s, flushTop}, FlexRecipe{p, s});
 }
 
