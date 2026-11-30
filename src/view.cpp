@@ -398,10 +398,7 @@ struct BoxRecipe {
                 break;
             case Part::TabDivider:
                 box.height = px(look.ui.tab_divider_height);
-                // The tab strip's own rule (Prax's kit) lies one px into the divider's top: the divider's top is that same
-                // rule, so the line is one line across the width, under the tabs and the clock alike; it stands over
-                // the panel's top edge when the panel meets it.
-                box.border[PrRectSide_Top] = prLayoutUnitFromPx(look.ui.strip_border_height);
+                // It stands over the panel's top edge when the panel meets it (Part::Transcript).
                 box.position = PrLayoutPosition_Relative;
                 box.zIndexed = 1;
                 break;
@@ -481,8 +478,6 @@ struct DecorationRecipe {
                 break;
             case Part::TabDivider:
                 d.background = prColor16FromColor(rgb(look.tabs.divider));
-                d.borderStyle[PrRectSide_Top] = PrDrawBorderStyle_Solid;
-                d.borderColor[PrRectSide_Top] = prColor16FromColor(rgb(look.colors.control_divider));
                 break;
             case Part::StripRow:
                 d.background = prColor16FromColor(faded(rgb(look.tabs.fill), look.tabs.opacity));
@@ -1643,7 +1638,23 @@ struct Builder {
             record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
             prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
         }
-        if (model.tab_count() > 0 || clock || obstructed) element(window, Part::TabDivider);
+        if (model.tab_count() > 0 || clock || obstructed) {
+            const auto divider = element(window, Part::TabDivider);
+            // In the header's row the tab strip (Prax's kit) is a px taller than the row, so its rule lies over the
+            // divider's top, but only as far as the tabs reach: the divider draws that rule as its own top, so the line
+            // is one line across the width, under the tabs and the clock alike.
+            if (row != window) {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, divider));
+                auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                box.border[PrRectSide_Top] = prLayoutUnitFromPx(look.ui.strip_border_height);
+                record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+                decoration.borderStyle[PrRectSide_Top] = PrDrawBorderStyle_Solid;
+                decoration.borderColor[PrRectSide_Top] = prColor16FromColor(rgb(look.colors.control_divider));
+                record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+                prLayoutTreeFrameSetStyle(tree, divider, prLayoutStyleIntern(tree, &record));
+            }
+        }
         if (!prUiDragging(ui)) view.draggingTab = 0;
         keepFocusOnTheActiveTab();
     }
