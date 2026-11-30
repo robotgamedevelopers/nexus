@@ -23,6 +23,7 @@ window_ios_state_shot_iphone                pr       NEXUS_IOS           # iOS: 
 reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an image a reply names: only from its AI's directory
 store_functional_adopt_lock                 pr       NEXUS_SERVER_PARTS  # the swap: the store's lock taken back across an exec
 supervision_functional_swap_keeps_current   pr       NEXUS_SERVER_PARTS  # the swap: a supervised server swapped in place is never drained
+link_e2e_install_swap                       pr       NEXUS_LINK          # install mid-turn: swapped in place, the same driver and service, the turn done after (11.7 s Linux Debug)
 
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison
