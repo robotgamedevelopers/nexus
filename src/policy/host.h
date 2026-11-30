@@ -80,7 +80,8 @@ struct ProcessWall {
 ProcessWall processWall(Host& host, const std::string& path, const WallContext& context, std::string& why);
 // What no policy can grant: a path that is not absolute and plain (no empty, `.` or `..` part, no trailing slash),
 // holds a colon (the lists are colon-joined), is the root, is `home` or above it, or is in ~/.ssh, or in ~/.nexus
-// anywhere but its server's builds and harness directories. Each dropped path goes to `dropped`.
+// anywhere but its server's builds and harness directories, or is ~/.config/nova-bus, in it or above it (nova-bus's mark there says its
+// caller is nexus-server). Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
     std::vector<std::string>* dropped = nullptr);
 // The wall of a driver started limited to its directory (`--limit cwd` in `argv`): writable, its own directory (`--cwd`),

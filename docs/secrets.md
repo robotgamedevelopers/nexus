@@ -587,7 +587,9 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    held to the process wall: every AI it starts but the admin) writes nothing in `~/.nexus` at all, by the shell or a
    file tool, whatever its directory, a session working in HOME included (unit-tested, `wall.test.ts`): nexus-server
    and the helpers it runs read and obey what is kept there (its services, its policy bundle, the registry it is
-   pointed at), and a name not listed today is theirs all the same.
+   pointed at), and a name not listed today is theirs all the same. Nor does it read, make or write anything
+   under `~/.config/nova-bus`: nova-bus takes a mark there as word that its caller is nexus-server, and the server's
+   wall floor drops that directory, and any above it, from every process wall.
 6. *A PreToolUse hook* (a backstop, never the wall). It refuses a call whose command, pattern, URL or path names the
    accounts' directory by an absolute spelling; a path that resolves into it or onto a file of layer 5, judged by
    every spelling (doubled slashes and `..` normalised), where it is on disk (a file not made yet is judged by its
