@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
-import { kModelName, modelAfterStart, startModel } from './catalog.js';
+import { catalogOf, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { harnessEnv, scrub } from './env.js';
 import { runProcess } from './run.js';
@@ -167,16 +167,11 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         },
     });
     const catalogReady = stream.supportedModels().then(async (rows) => {
-        const valid = kModelName;
-        const models = Object.fromEntries(rows.filter(row => row.value !== "default" && valid.test(row.value))
-            .map(row => [row.value, row.supportedEffortLevels ?? []]));
-        if (Object.keys(models).length === 0) return;
-        const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && valid.test(row.resolvedModel) && row.value in models
-            ? [[row.value, row.resolvedModel]] : []));
-        const order = Object.keys(models);
-        const after = modelAfterStart(start.model, model, order);
+        const catalog = catalogOf(rows);
+        if (catalog === undefined) return;
+        const after = modelAfterStart(start.model, model, catalog.order);
         if (after !== undefined) await stream.setModel(after);
-        const data = JSON.stringify({ order, models, resolved });
+        const data = JSON.stringify(catalog);
         if (data.length > 16384) return;
         const directory = join(homedir(), '.nexus', 'server', 'catalogs');
         await mkdir(directory, { recursive: true, mode: 0o700 });

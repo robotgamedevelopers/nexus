@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { firstCatalogModel, modelAfterStart, onDefault, startModel } from '../../src/catalog.js';
+import { catalogOf, firstCatalogModel, modelAfterStart, onDefault, startModel } from '../../src/catalog.js';
 
 const catalog = JSON.stringify({ order: ['sonnet', 'opus'], models: { sonnet: [], opus: [] }, resolved: {} });
 
@@ -40,4 +40,31 @@ void test('a session on the default starts on the catalog it knows, and sets not
     assert.equal(startModel(undefined, undefined), undefined);
     assert.equal(modelAfterStart(undefined, undefined, ['sonnet']), 'sonnet');
     assert.equal(modelAfterStart(undefined, undefined, []), undefined);
+});
+
+void test('an account that lists Fable with a context suffix keeps it in the catalog', () => {
+    // The rows Claude reported on 2026-11-29 for an account given Fable: no bare fable row, only the suffixed one.
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const rows = [
+        { value: 'default', supportedEffortLevels: efforts },
+        { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: efforts },
+        { value: 'opus', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: efforts },
+        { value: 'haiku', resolvedModel: 'claude-haiku-5-5', supportedEffortLevels: efforts },
+        { value: 'claude-fable-5-2[1m]', resolvedModel: 'claude-fable-5-2', supportedEffortLevels: efforts },
+    ];
+    assert.deepEqual(catalogOf(rows), {
+        order: ['sonnet', 'opus', 'haiku', 'claude-fable-5-2[1m]'],
+        models: { sonnet: efforts, opus: efforts, haiku: efforts, 'claude-fable-5-2[1m]': efforts },
+        resolved: { sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5', haiku: 'claude-haiku-5-5', 'claude-fable-5-2[1m]': 'claude-fable-5-2' },
+    });
+    assert.equal(firstCatalogModel('{"order":["claude-fable-5-2[1m]"]}'), 'claude-fable-5-2[1m]');
+});
+
+void test('a catalog takes only names Claude could mean, and nothing when no row is usable', () => {
+    for (const bad of ['-bad', 'x[1m', 'x]', 'x[]', 'x[1m][2m]', 'x[1 m]', '[1m]', 'x`y', 'x y']) {
+        assert.equal(catalogOf([{ value: bad }]), undefined, bad);
+    }
+    assert.equal(catalogOf([{ value: 'default' }]), undefined);
+    assert.equal(catalogOf([]), undefined);
+    assert.deepEqual(catalogOf([{ value: 'opus', resolvedModel: 'x]' }]), { order: ['opus'], models: { opus: [] }, resolved: {} });
 });

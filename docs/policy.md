@@ -519,7 +519,7 @@ drivers, sessions and services keep running. It works while signed out.
 ### Conversation commands and the activity indicator
 
 The server handles `/info` and `/model [model [effort]]` in the conversation Starlark module.
-A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
+A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties. The catalog keeps a name with a context suffix as Claude reports it, such as `claude-fable-5-2[1m]` for an account given Fable, so `/model fable high` selects it.
 A combined selection returns one `set_model` operation with `text` and an optional `effort`.
 Both settings share a durable commit. Submitting bare `/model` or `/effort` in the window
 opens the centered selector, as do Command-M and Command-E on an AI's open prompt (client `config.json`'s

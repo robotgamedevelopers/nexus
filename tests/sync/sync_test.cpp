@@ -952,7 +952,7 @@ public:
 void conversation_commands() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {
-            return R"({"default":"m0","models":{"m0":["low"],"m1":["high"],"m2":[],"x-6.2-astra":["high"],"x-6.10-astra":["high"],"vendor-opus-4-8":["low"]}})";
+            return R"({"default":"m0","models":{"m0":["low"],"m1":["high"],"m2":[],"x-6.2-astra":["high"],"x-6.10-astra":["high"],"vendor-opus-4-8":["low"],"claude-fable-5-2[1m]":["high"]},"resolved":{"claude-fable-5-2[1m]":"claude-fable-5-2"}})";
         }
     } responder;
     MemoryStore store;
@@ -964,6 +964,9 @@ void conversation_commands() {
     CHECK(store.find(1)->transcript.back()->text.find("` m0 ` **(current)**") != std::string::npos);
     CHECK(send("/model astra high") && store.find(1)->info.model == "x-6.10-astra" && store.find(1)->info.effort == "high");
     CHECK(send("/model opus low") && store.find(1)->info.model == "vendor-opus-4-8");
+    // Fable as an account lists it: under its context-suffixed name, reached by its family name.
+    CHECK(send("/model fable high") && store.find(1)->info.model == "claude-fable-5-2[1m]" && store.find(1)->info.effort == "high");
+    CHECK(send("/model glimmer high") && store.find(1)->transcript.back()->text.find("Unknown model.") != std::string::npos && store.find(1)->info.model == "claude-fable-5-2[1m]");
     CHECK(send("/model m1 low") && store.find(1)->info.model != "m1");
     CHECK(send("/model m1 high") && store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(send("/info") && store.find(1)->transcript.back()->text.find("**AI:** ada") != std::string::npos);

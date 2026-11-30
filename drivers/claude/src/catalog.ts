@@ -3,8 +3,29 @@
 // known: Claude shows a model set after its start in the conversation as the person's /model, so a driver started again
 // (a handover, a resume) would look like the person switching models (docs/roadmap.sexp, t-takeover-no-interrupt).
 
-/** What a model name in the catalog may be (main.ts writes only such names). */
-export const kModelName = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+/**
+ * What a model name in the catalog may be (main.ts writes only such names). Claude names a model with a context window
+ * other than its default by a bracketed suffix, as in claude-fable-5-2[1m]: an account given Fable that way lists it
+ * only under that name, and Claude then offers no bare fable row.
+ */
+export const kModelName = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(?:\[[A-Za-z0-9]{1,16}\])?$/u;
+
+/** A row of Claude's supportedModels(), as far as the catalog reads it. */
+export interface ModelRow {
+    value: string;
+    resolvedModel?: string;
+    supportedEffortLevels?: string[];
+}
+
+/** The catalog Claude's model rows make (order, effort levels and resolved names), or nothing when no row is usable. */
+export function catalogOf(rows: readonly ModelRow[]): { order: string[]; models: Record<string, string[]>; resolved: Record<string, string> } | undefined {
+    const models = Object.fromEntries(rows.filter(row => row.value !== 'default' && kModelName.test(row.value))
+        .map(row => [row.value, row.supportedEffortLevels ?? []]));
+    if (Object.keys(models).length === 0) return undefined;
+    const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && kModelName.test(row.resolvedModel) && row.value in models
+        ? [[row.value, row.resolvedModel]] : []));
+    return { order: Object.keys(models), models, resolved };
+}
 
 /** Whether `model` (the start's --model) leaves the session on Claude's default. */
 export function onDefault(model: string | undefined): boolean {
