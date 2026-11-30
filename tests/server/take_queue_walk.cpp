@@ -65,8 +65,6 @@ Config config() {
     c.limited = false;
     c.maxFailedStarts = 1000;           // the walk's exits never hold starting back: the model has no hold
     c.maxEntryBytes = 32 * 1024;        // the hub's text limit: the walk's queues always fit one prompt
-    c.maxWaiting = 1000;                // nor do the waiting limits ever refuse what goes into a turn: the model has
-    c.maxWaitingBytes = 1 << 20;        // none
     return c;
 }
 

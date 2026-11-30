@@ -235,9 +235,9 @@ public:
     // and never ends the AI's sub-agents or background work (models/TakeQueue.tla KeepsAgents; Glenn, 2026-11-30:
     // "just to wake up his primary session"). With a turn open and prompts queued:
     //  - a driver that takes a message into the turn (its hello named steer; the turn open, not settled, with room in
-    //    it and in the waiting limits) is written the queue, oldest first, the prompts joined by `join`, as one steer:
-    //    the AI reads it at its next tool boundary, and nothing is stopped. What does not fit the hub's text limit
-    //    stays queued, and goes joined at the turn's end;
+    //    it, and no prompt waiting ahead of the queue) is written the queue, oldest first, the prompts joined by
+    //    `join`, as one steer: the AI reads it at its next tool boundary, and nothing is stopped. What does not fit
+    //    the hub's text limit stays queued, and goes joined at the turn's end;
     //  - otherwise, with child agents running, the turn runs on and the next take is joined: at the turn's end every
     //    queued prompt leaves the queue as one prompt, shown as the person's one entry and written as the next turn
     //    (take());

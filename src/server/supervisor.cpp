@@ -496,9 +496,6 @@ bool Supervisor::queueIntoTurn(const std::string& join) {
         joined += next;
         ++parts;
     }
-    if (!fits(joined).empty()) {
-        return false;
-    }
     const std::uint64_t id = nextWritten_;
     const Encoded line = encode(driver::Steer{state_.openTurn, id, joined});
     if (!line.error.empty()) {
