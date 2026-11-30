@@ -252,7 +252,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="nexus-chat-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         try:
-            exercise(root, *(Path(arg).resolve() for arg in sys.argv[1:]))
+            exercise(root, *(Path(arg).absolute() for arg in sys.argv[1:]))
         except Exception:
             sys.stderr.write(read(root / "server-output"))
             raise

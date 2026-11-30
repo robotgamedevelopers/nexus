@@ -106,8 +106,14 @@ void testDecisions() {
     // swapArgv.
     CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
            std::vector<std::string>{"/s/builds/h/bin/nexus-server", "serve", "--dir", "/s", "--swap", "7"}));
-    CHECK((swapArgv("/b", "/s", 12, true) ==
-           std::vector<std::string>{"/b", "serve", "--dir", "/s", "--swap", "12", "--swap-back"}));
+    CHECK((swapArgv("/b/nexus-server", "/s", 12, true) ==
+           std::vector<std::string>{"/b/nexus-server", "serve", "--dir", "/s", "--swap", "12", "--swap-back"}));
+    // The one program's own executable, as a record names it: the server word, or the exec back would be the window.
+    CHECK((swapArgv("/s/builds/h/Nexus.app/Contents/MacOS/Nexus", "/s", 12, true) ==
+           std::vector<std::string>{"/s/builds/h/Nexus.app/Contents/MacOS/Nexus", "server", "serve", "--dir", "/s",
+                                    "--swap", "12", "--swap-back"}));
+    CHECK((swapArgv("/s/builds/h/bin/nexus", "/s", 7, false) ==
+           std::vector<std::string>{"/s/builds/h/bin/nexus", "server", "serve", "--dir", "/s", "--swap", "7"}));
 }
 
 void writeFile(const fs::path& p, const std::string& text, bool exec) {

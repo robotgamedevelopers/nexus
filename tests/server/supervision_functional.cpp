@@ -94,6 +94,8 @@ std::string placeFakeBuild(const fs::path& work, const fs::path& serverDir, cons
     fs::create_directories(stage / "drivers/claude/dist");
     fs::copy_file(fakeBin, stage / "bin/nexus-server", fs::copy_options::overwrite_existing);
     fs::permissions(stage / "bin/nexus-server", fs::perms(0755));
+    // The one program's name in bin/, which the systemd unit names (supervision.h systemdProgramPath).
+    fs::create_symlink("nexus-server", stage / "bin/nexus");
 
     {
         std::ofstream m(stage / "drivers/mode.txt", std::ios::binary);
@@ -767,7 +769,7 @@ void caseUnitsAndLocks(const std::string& fakeBin, const fs::path& work) {
     CHECK(unitText.find("KillMode=process\n") != std::string::npos);
     CHECK(unitText.find("Restart=on-failure\n") != std::string::npos);
     CHECK(unitText.find("RestartPreventExitStatus=3 78\n") != std::string::npos);
-    CHECK(unitText.find(" supervise --dir ") != std::string::npos);
+    CHECK(unitText.find("/current/bin/nexus\" server supervise --dir ") != std::string::npos);
 
     const fs::path unitFile = unitScratch / "nexus-server.service";
     {
@@ -814,8 +816,8 @@ void caseUnitsAndLocks(const std::string& fakeBin, const fs::path& work) {
         plistText += l + "\n";
     }
     CHECK(plistText.find("<string>com.robotgamedevelopers.nexus-server</string>") != std::string::npos);
-    CHECK(plistText.find("<string>supervise</string>") != std::string::npos);
-    CHECK(plistText.find("<string>--launchd</string>") != std::string::npos);
+    CHECK(plistText.find("/current/Nexus.app/Contents/MacOS/Nexus</string>\n        <string>server</string>\n"
+                         "        <string>supervise</string>\n        <string>--launchd</string>") != std::string::npos);
     const fs::path plistFile = unitScratch / "com.robotgamedevelopers.nexus-server.plist";
     {
         std::ofstream out(plistFile, std::ios::binary);

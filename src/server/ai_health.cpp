@@ -2,6 +2,7 @@
 
 #include "server/ai_health.h"
 
+#include <cctype>
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -377,7 +378,13 @@ std::string fingerprint(const Subject& s) {
 
 std::string privacyFix(const std::string& path, Place place, const std::string& serverPath, const std::string& name,
                        const std::string& home) {
+    // The one program's grant is made to its application, Nexus.app (docs/builds.md "The privacy grant"): a server
+    // whose path is inside an application names that application; any other, the program itself.
+    std::string lower = serverPath;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string::size_type app = lower.rfind(".app/contents/macos/");
     const std::string server = serverPath.empty() ? std::string("nexus-server") :
+        app != std::string::npos ? "Nexus (" + serverPath.substr(0, app + 4) + ")" :
         "nexus-server (" + serverPath + ")";
     std::string grant;
     if (place == Place::ProtectedFolder) {

@@ -1237,7 +1237,7 @@ void seedDemo(Model& model, std::size_t tab) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int nexusClientMain(int argc, char** argv) {
     // No core file holds a secret typed into the dialog (no_core.h).
     if (!nexus::noCoreDumps()) {
         std::fprintf(stderr, "nexus: core dumps could not be turned off: %s\n", std::strerror(errno));

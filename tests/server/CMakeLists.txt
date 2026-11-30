@@ -99,8 +99,9 @@ if(NOT WIN32)
         set_tests_properties(claude_auth_verified PROPERTIES LABELS functional TIMEOUT 120)
         if(NEXUS_LINK)
             add_test(NAME managed_services_functional COMMAND ${Python3_EXECUTABLE} -I
-                ${CMAKE_CURRENT_SOURCE_DIR}/managed_services_functional.py $<TARGET_FILE:nexus-server>)
-            set_tests_properties(managed_services_functional PROPERTIES LABELS functional TIMEOUT 45)
+                ${CMAKE_CURRENT_SOURCE_DIR}/managed_services_functional.py ${NEXUS_SERVER_PROGRAM})
+            set_tests_properties(managed_services_functional PROPERTIES LABELS functional TIMEOUT 45
+                NEXUS_NEEDS nexus-server)
         endif()
     endif()
 
@@ -192,7 +193,7 @@ if(NOT WIN32)
                  forwarded_v6 quick_exit group enrollment enrollment_failure account_spelling gate_cancel)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/signin-${case})
         add_test(NAME signin_functional_${case}
-                 COMMAND signin_functional $<TARGET_FILE:nexus_fake_claude> $<TARGET_FILE:nexus-signin-open> ${case}
+                 COMMAND signin_functional $<TARGET_FILE:nexus_fake_claude> ${NEXUS_SIGNIN_OPEN_PROGRAM} ${case}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/signin-${case})
         set_tests_properties(signin_functional_${case} PROPERTIES LABELS functional TIMEOUT 60)
     endforeach()
@@ -211,9 +212,9 @@ if(NEXUS_LINK)
         target_compile_options(bus_chat_probe PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(bus_chat_probe PRIVATE nexus_link)
         add_test(NAME bus_chat_functional COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server>
+            ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py ${NEXUS_SERVER_PROGRAM}
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe>)
-        set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60)
+        set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
     endif()
 endif()
 
@@ -474,7 +475,7 @@ if(NOT WIN32)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})
     foreach(case place_and_switch crash_place crash_switch crash_prune two_places two_switches refusals
-                 prune_in_use disk_full unkept_locks hold help)
+                 prune_in_use disk_full unkept_locks hold help one_program)
         add_test(NAME builds_functional_${case} COMMAND builds_functional ${case}
                  ${CMAKE_CURRENT_BINARY_DIR}/builds-${case})
         set_tests_properties(builds_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)

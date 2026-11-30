@@ -52,6 +52,9 @@ constexpr std::uint64_t kPollMs = 20;
 
 inline const char* const kDefaultLaunchdLabel = "com.robotgamedevelopers.nexus-server";
 inline const char* const kDefaultSystemdUnit = "nexus-server";
+// The one program's signing identifier and bundle identifier on macOS (cmake/macos_signing.cmake NEXUS_SIGN_ID): the
+// launch agent names it as its associated bundle, so System Settings shows the agent as Nexus's.
+inline const char* const kBundleIdentifier = "com.robotgamedevelopers.nexus";
 
 // Deterministic OS service unit paths and file contents (never invokes launchctl or systemctl).
 struct ServiceUnitPaths {
@@ -59,13 +62,18 @@ struct ServiceUnitPaths {
     std::string launchdPlistPath;
     std::string systemdUnitName;
     std::string systemdUnitPath;
-    std::string programPath;
+    // What each service file starts: the one program in the current build (build_manifest.h kAppProgram, the
+    // application's executable, for the launch agent; kBinProgram for the systemd unit), with the server word.
+    std::string launchdProgramPath;
+    std::string systemdProgramPath;
     std::string logPath;
 };
 
 ServiceUnitPaths serviceUnitPaths(const std::string& serverDir, const std::string& home,
                                   const std::string& defaultServerDir);
 
+// The launch agent (and below the systemd unit) that runs `<program> server supervise` for `serverDir`: `program` is
+// the one program, which the server word (launch_mode.h) puts in server mode.
 std::string launchdPlist(const std::string& label, const std::string& program, const std::string& serverDir,
                          const std::string& log, const std::string& home, const std::string& path);
 

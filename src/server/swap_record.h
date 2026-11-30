@@ -72,7 +72,10 @@ struct SwapService {
 
 struct SwapRecord {
     std::string from;               // the build swapped from (its hash; empty for a server run from no placed build)
-    std::string binary;             // its nexus-server, which a refusing image execs back (--swap-back)
+    // Its program (the one program's resolved path, or an older build's nexus-server), which a refusing image execs back
+    // (--swap-back); swapArgv (server/swap.h) puts the server word before the verb unless the name is nexus-server, so
+    // the exec back is the server and never the window (docs/builds.md, "Staging a build of the one program").
+    std::string binary;
     int storeLock = -1;             // the store's lock: the open descriptor of the store's directory, flock held
     int dir = -1;                   // the server's directory, held (Server::dirFd_)
     std::vector<SwapSession> sessions;

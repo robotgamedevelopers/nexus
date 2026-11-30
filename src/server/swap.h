@@ -72,6 +72,9 @@ int writeSwapFile(const std::string& dir, const std::string& text, std::string* 
 bool readSwapFile(int fd, std::string* text, std::string* why);
 
 // The command line a swap execs: `<binary> serve --dir <dir> --swap <fd>`, and `--swap-back` for the image exec'd back.
+// A binary not named nexus-server (the one program's own executable, as a record's `binary` is: Server::paths_.self)
+// gets the server word first, `<binary> server serve ...`, so it runs as the server and never as the window
+// (launch_mode.h, docs/builds.md "One program").
 std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd, bool back);
 
 // Execs `argv` with this process's environment. Returns only when the exec failed, with why.

@@ -1,5 +1,6 @@
 #include "server/signin_runner.h"
 
+#include "launch_mode.h"
 #include "server/login_life.h"
 
 #include <errno.h>
@@ -35,8 +36,9 @@ constexpr std::uint64_t kReplayMs = 5000;
 // The program's terminal: wide enough that no line it prints (a URL is about 600 bytes) is wrapped.
 constexpr unsigned short kColumns = 4000;
 constexpr unsigned short kRows = 50;
-// The names the helper answers to on the program's PATH.
-const char* const kBrowserNames[] = {"open", "xdg-open", "wslview", "sensible-browser", "www-browser", "x-www-browser"};
+// The names the helper answers to on the program's PATH: launch_mode.h kBrowserNames, by which the one program,
+// linked under them, knows it is the helper.
+using nexus::kBrowserNames;
 
 std::string randomWord() {
     std::random_device rd;
@@ -228,9 +230,18 @@ bool SignInRunner::open(std::string* why) {
         *why = "cannot make " + bin_ + ": " + std::strerror(errno);
         return false;
     }
+    // Each link names the helper's resolved file, one hop: the helper is a link to the one program (bin/nexus-signin-open
+    // -> nexus -> Nexus.app/Contents/MacOS/Nexus, and in a build tree through bin -> .), and nexus-claude-auth's macOS
+    // sandbox lets its sign-in read only this directory and the resolved opener, so a chain through the build's folders
+    // (under the login's home, which it walls off) could not be followed and the browser would never open.
+    std::string target = options_.helper;
+    if (char* resolved = ::realpath(options_.helper.c_str(), nullptr)) {
+        target = resolved;
+        std::free(resolved);
+    }
     for (const char* name : kBrowserNames) {
         const std::string link = bin_ + "/" + name;
-        if (::symlink(options_.helper.c_str(), link.c_str()) != 0) {
+        if (::symlink(target.c_str(), link.c_str()) != 0) {
             *why = "cannot link " + link + ": " + std::strerror(errno);
             return false;
         }

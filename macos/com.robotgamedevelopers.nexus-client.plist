@@ -17,7 +17,7 @@
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>exec "$HOME/Applications/nexus.app/Contents/MacOS/nexus"</string>
+        <string>exec "$HOME/Applications/Nexus.app/Contents/MacOS/Nexus"</string>
     </array>
 </dict>
 </plist>

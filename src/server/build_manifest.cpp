@@ -130,13 +130,45 @@ std::string pathProblem(const std::string& path) {
         }
     }
     if (std::find(kTopLevel.begin(), kTopLevel.end(), parts[0]) == kTopLevel.end()) {
-        return path + ": a build holds only bin/, drivers/, formats and nexus.app/ at its top";
+        return path + ": a build holds only bin/, drivers/, formats and Nexus.app/ at its top";
     }
     if (parts[0] == kFormatsFile && parts.size() > 1) {
         return path + ": formats is a file";
     }
     return std::string();
 }
+
+namespace {
+
+// Where the link at `path` to the relative `target` leads, lexically from the link's own directory, as a path inside
+// the build; false when it leads above the build's top.
+bool linkLeadsTo(const std::string& path, const std::string& target, std::string* out) {
+    std::vector<std::string> at = split(path, '/');
+    at.pop_back();
+    for (const std::string& p : split(target, '/')) {
+        if (p.empty() || p == ".") {
+            continue;
+        }
+        if (p == "..") {
+            if (at.empty()) {
+                return false;
+            }
+            at.pop_back();
+        } else {
+            at.push_back(p);
+        }
+    }
+    out->clear();
+    for (const std::string& p : at) {
+        if (!out->empty()) {
+            out->push_back('/');
+        }
+        *out += p;
+    }
+    return true;
+}
+
+} // namespace
 
 std::string linkProblem(const std::string& path, const std::string& target) {
     if (target.empty() || target.size() > 1024 || hasControl(target)) {
@@ -146,22 +178,34 @@ std::string linkProblem(const std::string& path, const std::string& target) {
         return path + " -> " + target + ": a link to an absolute path, outside the build (make it relative)";
     }
     // Lexically, from the link's own directory: never above the build's top.
-    std::vector<std::string> at = split(path, '/');
-    at.pop_back();
-    for (const std::string& p : split(target, '/')) {
-        if (p.empty() || p == ".") {
-            continue;
-        }
-        if (p == "..") {
-            if (at.empty()) {
-                return path + " -> " + target + ": a link that leads outside the build";
-            }
-            at.pop_back();
-        } else {
-            at.push_back(p);
-        }
+    std::string leads;
+    if (!linkLeadsTo(path, target, &leads)) {
+        return path + " -> " + target + ": a link that leads outside the build";
     }
     return std::string();
+}
+
+std::string programProblem(const std::vector<Entry>& entries) {
+    std::string at = kProgram;
+    for (int hops = 0; hops <= 8; ++hops) {
+        const auto e = std::find_if(entries.begin(), entries.end(), [&](const Entry& x) { return x.path == at; });
+        if (e == entries.end()) {
+            return hops == 0 ? std::string("no ") + kProgram
+                             : std::string(kProgram) + " leads to " + at + ", which the build does not hold";
+        }
+        if (e->kind == EntryKind::File) {
+            return e->exec ? std::string() : at + " is not executable";
+        }
+        if (e->kind != EntryKind::Link) {
+            return std::string(kProgram) + " leads to " + at + ", a directory";
+        }
+        std::string next;
+        if (!linkLeadsTo(e->path, e->target, &next)) {
+            return std::string(kProgram) + " leads outside the build";
+        }
+        at = next;
+    }
+    return std::string(kProgram) + " is a chain of more than 8 links";
 }
 
 const Format* findFormat(const Formats& formats, const std::string& name) {
@@ -479,13 +523,21 @@ std::vector<std::string> pruneCandidates(std::vector<Placed> builds, const std::
     return out;
 }
 
+std::string folderOfProgram(const std::string& path) {
+    for (const char* place : {kAppProgram, kBinProgram, kProgram}) {
+        const std::string tail = std::string("/") + place;
+        if (path.size() > tail.size() && path.compare(path.size() - tail.size(), tail.size(), tail) == 0) {
+            return path.substr(0, path.size() - tail.size());
+        }
+    }
+    return std::string();
+}
+
 std::string buildOfProgram(const std::string& path) {
-    const std::string tail = std::string("/") + kProgram;
-    if (path.size() < tail.size() + 64 + 1 + 7 ||
-        path.compare(path.size() - tail.size(), tail.size(), tail) != 0) {
+    const std::string folder = folderOfProgram(path);
+    if (folder.size() < 64 + 1 + 7) {
         return std::string();
     }
-    const std::string folder = path.substr(0, path.size() - tail.size());
     const std::size_t slash = folder.rfind('/');
     if (slash == std::string::npos) {
         return std::string();

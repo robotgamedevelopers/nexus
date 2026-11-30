@@ -32,7 +32,7 @@ include(cmake/test_targets.cmake)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
-# The identity nexus.app and nexus-server are signed with, so a macOS privacy grant lasts across builds.
+# The identity Nexus.app, the one program, is signed with, so a macOS privacy grant lasts across builds.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(cmake/macos_signing.cmake)
 endif()
@@ -335,15 +335,17 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(nexus_services PUBLIC nexus_supervisor PRIVATE nexus_accounts prax::json)
 
     # In-app sign-in's processes (src/server/signin_runner.h): `claude setup-token` under a pty, the helper's socket,
-    # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser.
+    # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser: a mode
+    # of the one program (src/launch_mode.h), linked into it below.
     add_library(nexus_signin_runner STATIC src/server/signin_runner.cpp)
     target_include_directories(nexus_signin_runner PUBLIC src)
     target_compile_options(nexus_signin_runner PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_signin_runner PUBLIC nexus_sync PRIVATE nexus_durable)
     configure_file(src/server/nexus-claude-auth ${CMAKE_CURRENT_BINARY_DIR}/nexus-claude-auth COPYONLY)
     add_custom_target(nexus-claude-auth)
-    add_executable(nexus-signin-open src/server/signin_open.cpp)
-    target_compile_options(nexus-signin-open PRIVATE ${NEXUS_WARNINGS})
+    add_library(nexus_signin_open STATIC src/server/signin_open.cpp)
+    target_include_directories(nexus_signin_open PUBLIC src)
+    target_compile_options(nexus_signin_open PRIVATE ${NEXUS_WARNINGS})
 
     # The accounts and AIs' config repository (src/server/config_repo.h): the files, and git as a child process.
     add_library(nexus_config_repo STATIC src/server/config_repo.cpp)
@@ -366,7 +368,7 @@ if(NEXUS_SERVER_PARTS)
                 src/server/launch_agent.cpp src/server/swap.cpp)
     target_include_directories(nexus_handover PUBLIC src)
     target_compile_options(nexus_handover PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_handover PUBLIC nexus_builds nexus_store nexus_supervisor PRIVATE prax::json)
+    target_link_libraries(nexus_handover PUBLIC nexus_builds nexus_store nexus_supervisor PRIVATE prax::json nexus_launch_mode)
 
     # Supervision (src/server/supervision.h, docs/builds.md): keeps the current placed build serving across boots,
     # drain handovers (exit 75), intentional stops (exit 0), and post-start crashes, and generates OS unit files.
@@ -385,6 +387,12 @@ if(NEXUS_SERVER_PARTS)
         target_link_libraries(nexus_install PUBLIC "-framework Security")
     endif()
 endif()
+
+# Which mode a start of the one program, nexus, is (src/launch_mode.h): the window, the server, or a helper, from its
+# name and its first argument. Pure; built everywhere, as the program is.
+add_library(nexus_launch_mode STATIC src/launch_mode.cpp)
+target_include_directories(nexus_launch_mode PUBLIC src)
+target_compile_options(nexus_launch_mode PRIVATE ${NEXUS_WARNINGS})
 
 # The window's gate for in-app sign-in with the server on another machine (src/signin_gate.h): one loopback listener
 # for one callback, on a thread of its own. Built everywhere, Windows included, where the window runs.
@@ -576,26 +584,15 @@ if(NEXUS_LINK)
         add_custom_target(nexus_${dep}_bin DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep})
         add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
     endforeach()
-    add_executable(nexus-server src/server/main.cpp)
-    add_dependencies(nexus-server nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool)
-    target_compile_options(nexus-server PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus-server PRIVATE nexus_server)
-    if(NEXUS_SANDBOX_TOOLS)
-        add_dependencies(nexus-server nexus_sandbox_tools)
-    endif()
-    # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h).
-    add_executable(nexus-link-relay src/link/relay_main.cpp)
-    target_compile_options(nexus-link-relay PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus-link-relay PRIVATE nexus_link nexus_relay_wire)
-    # The helper goes beside nexus-server: the server finds it there.
-    add_dependencies(nexus-server nexus-signin-open)
-    # Signed with a stable identifier and team, so Full Disk Access granted once lasts across builds
-    # (cmake/macos_signing.cmake).
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        nexus_sign_server(nexus-server)
-        # And nexus-server.app, the copy the launchd supervisor runs as, so the grant is the bundle's.
-        nexus_server_bundle(nexus-server)
-    endif()
+    # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
+    add_library(nexus_server_main STATIC src/server/main.cpp)
+    target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode)
+    # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
+    # the one program under the name nexus-link-relay.
+    add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
+    target_compile_options(nexus_link_relay_main PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_link_relay_main PUBLIC nexus_link nexus_relay_wire)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
@@ -604,17 +601,53 @@ if(NEXUS_LINK)
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
-    add_executable(nexus-server-leaky EXCLUDE_FROM_ALL src/server/main.cpp)
+    add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
+    target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode)
+    add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus-server-leaky PRIVATE nexus_server_leaky)
-    add_dependencies(nexus-server-leaky nexus-signin-open)
+    target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)
 endif()
 
+# The one program, nexus (docs/builds.md "One program", src/nexus_main.cpp): the window by default, the server with
+# the server word (`nexus server <verb>`) or under the name nexus-server, and the helpers under theirs
+# (src/launch_mode.h). Where there is a window (macOS, Windows) it is the app; where there is none (Linux, and inside
+# WSL2) it is the server alone, a plain program.
+set(NEXUS_PROGRAM_CLIENT OFF)
 if(NEXUS_WINDOW AND (APPLE OR WIN32))
-    # The app: on macOS a real bundle, nexus.app; on Windows a GUI program (no console window opens at launch, so
-    # launch shows nothing), which still starts at main(). The system's part of the overlay is src/platform.h.
+    set(NEXUS_PROGRAM_CLIENT ON)
+endif()
+if(NEXUS_PROGRAM_CLIENT)
+    # The app: on macOS a real bundle, Nexus.app, whose executable is Nexus; on Windows a GUI program (no console window
+    # opens at launch, so launch shows nothing), which still starts at main(). The system's part of the overlay is
+    # src/platform.h.
     if(APPLE)
-        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm src/key_forward_mac.mm)
+        # A build tree that built the window before the one program holds nexus.app, and on a case-insensitive disk
+        # (macOS's default) the build writes Nexus.app into it and the folder keeps its old name: the program's resolved
+        # path is then .../nexus.app/Contents/MacOS/Nexus, and a placed build staged from it would be the same. The
+        # bundle gets its name's case here, before anything is built into it (CI's build directories are kept across
+        # main and pull requests).
+        file(GLOB nexus_tree_apps RELATIVE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/*.app")
+        foreach(app IN LISTS nexus_tree_apps)
+            string(TOLOWER "${app}" app_lower)
+            if(app_lower STREQUAL "nexus.app" AND NOT app STREQUAL "Nexus.app")
+                file(RENAME "${CMAKE_CURRENT_BINARY_DIR}/${app}" "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app.renaming")
+                file(RENAME "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app.renaming" "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app")
+                message(STATUS "Renamed the build tree's ${app} to Nexus.app")
+            endif()
+        endforeach()
+        if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app/Contents/MacOS")
+            file(GLOB nexus_tree_programs RELATIVE "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app/Contents/MacOS"
+                "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app/Contents/MacOS/*")
+            foreach(program IN LISTS nexus_tree_programs)
+                if(program STREQUAL "nexus")
+                    # The window's executable from before the one program: the link writes Nexus in its place.
+                    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/Nexus.app/Contents/MacOS/nexus")
+                endif()
+            endforeach()
+        endif()
+        add_executable(nexus MACOSX_BUNDLE src/nexus_main.cpp src/main.cpp src/platform_mac.mm src/lock_mac.mm
+            src/key_forward_mac.mm)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
@@ -623,17 +656,19 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
         # UserNotifications: the system notifications of the sessions that need the person (platform.h).
         target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication"
             "-framework UserNotifications")
-        # The app's name is nexus: the bundle's name and display name (cmake/Info.plist.in, CMake's
-        # template with CFBundleDisplayName added), the executable (the process's name in Activity Monitor and the app
-        # menu's About, Hide and Quit) and the window's title (main.cpp).
+        # The app is Nexus.app and its executable Nexus (the process's name in Activity Monitor), one program for the
+        # window and the server, signed as one identity (cmake/macos_signing.cmake NEXUS_SIGN_ID). The bundle's name
+        # and display name (cmake/Info.plist.in, CMake's template with CFBundleDisplayName added) stay nexus, as the
+        # app menu's About, Hide and Quit and the window's title (main.cpp) say it.
         set_target_properties(nexus PROPERTIES
+            OUTPUT_NAME Nexus
             MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/cmake/Info.plist.in
-            MACOSX_BUNDLE_GUI_IDENTIFIER com.robotgamedevelopers.nexus
+            MACOSX_BUNDLE_GUI_IDENTIFIER ${NEXUS_SIGN_ID}
             MACOSX_BUNDLE_BUNDLE_NAME nexus
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
     else()
-        add_executable(nexus WIN32 src/main.cpp src/platform_win.cpp src/lock_win.cpp)
+        add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).
         target_compile_definitions(nexus PRIVATE NEXUS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_relay_port)
@@ -684,6 +719,70 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
         target_compile_definitions(nexus PRIVATE NEXUS_LINK=1)
         target_link_libraries(nexus PRIVATE nexus_link nexus_sync)
     endif()
+elseif(NEXUS_LINK)
+    add_executable(nexus src/nexus_main.cpp)
+    target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_sign_program(nexus)
+    endif()
+endif()
+if(TARGET nexus)
+    target_link_libraries(nexus PRIVATE nexus_launch_mode)
+    if(NEXUS_PROGRAM_CLIENT)
+        target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=1)
+    else()
+        target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=0)
+    endif()
+    if(NEXUS_LINK)
+        # The server, in-app sign-in's helper and the relay are modes of this program. The helpers it starts on demand
+        # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
+        target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
+        target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
+        add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool
+            nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool)
+        if(NEXUS_SANDBOX_TOOLS)
+            add_dependencies(nexus nexus_sandbox_tools)
+        endif()
+        # The program's other names in the build tree, links to it (launch_mode.h): nexus-server (the server, and what
+        # the tests, the mock and the scripts run), nexus-signin-open (the server finds it among its helpers) and
+        # nexus-link-relay. Each is a target of that name, which builds the program and makes the link. A build is
+        # staged with the same links in its bin/ (docs/builds.md "The layout").
+        if(NEXUS_PROGRAM_CLIENT AND APPLE)
+            set(nexus_program_in_tree "Nexus.app/Contents/MacOS/Nexus")
+        else()
+            set(nexus_program_in_tree "nexus")
+        endif()
+        set(NEXUS_SERVER_PROGRAM "${CMAKE_BINARY_DIR}/nexus-server")
+        foreach(name IN ITEMS nexus-server nexus-signin-open nexus-link-relay)
+            add_custom_target(${name} ALL
+                COMMAND ${CMAKE_COMMAND} -E rm -f "${CMAKE_BINARY_DIR}/${name}"
+                COMMAND ${CMAKE_COMMAND} -E create_symlink "${nexus_program_in_tree}" "${CMAKE_BINARY_DIR}/${name}"
+                VERBATIM)
+            add_dependencies(${name} nexus)
+        endforeach()
+        # The application's executable finds the helpers in bin/ beside Nexus.app (server/home.h helperDirOf), as in a
+        # placed build; in the build tree they are beside it, so bin is a link to the tree itself.
+        if(NEXUS_PROGRAM_CLIENT AND APPLE)
+            add_custom_target(nexus_tree_bin ALL
+                COMMAND ${CMAKE_COMMAND} -E rm -f "${CMAKE_BINARY_DIR}/bin"
+                COMMAND ${CMAKE_COMMAND} -E create_symlink "." "${CMAKE_BINARY_DIR}/bin"
+                VERBATIM)
+            add_dependencies(nexus-server nexus_tree_bin)
+            add_dependencies(nexus-signin-open nexus_tree_bin)
+        endif()
+        add_dependencies(nexus-server-leaky nexus-signin-open)
+        set(NEXUS_SIGNIN_OPEN_PROGRAM "${CMAKE_BINARY_DIR}/nexus-signin-open")
+    else()
+        target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=0 NEXUS_HAS_RELAY=0)
+    endif()
+endif()
+if(NEXUS_SERVER_PARTS AND NOT TARGET nexus-signin-open)
+    # Without the one program (a configure without the link, as the sanitizer builds are), in-app sign-in's helper is
+    # built on its own for its tests (tests/server signin_functional); never staged.
+    add_executable(nexus-signin-open tests/server/signin_open_main.cpp)
+    target_compile_options(nexus-signin-open PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus-signin-open PRIVATE nexus_signin_open)
+    set(NEXUS_SIGNIN_OPEN_PROGRAM "$<TARGET_FILE:nexus-signin-open>")
 endif()
 
 if(WIN32 AND NOT NEXUS_WINDOW)
@@ -731,18 +830,26 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
 endif()
-# nexus-server.app, the copy the launchd supervisor runs as on macOS, is a sealed background bundle of the same link
-# (tests/build/server_bundle_check.cmake).
-if(TARGET nexus-server AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    add_test(NAME server_unit_bundle
-        COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:nexus-server> -DAPP=$<TARGET_FILE_DIR:nexus-server>/nexus-server.app
-            -DID=${NEXUS_SERVER_SIGN_ID} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/server_bundle_check.cmake)
-    set_tests_properties(server_unit_bundle PROPERTIES LABELS unit TIMEOUT 30)
-    add_test(NAME server_unit_bundle_detects
-        COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:nexus-server> -DAPP=$<TARGET_FILE_DIR:nexus-server>
-            -DID=${NEXUS_SERVER_SIGN_ID} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/server_bundle_check.cmake)
-    set_tests_properties(server_unit_bundle_detects PROPERTIES LABELS unit TIMEOUT 30
-        PASS_REGULAR_EXPRESSION "server_bundle:FAIL")
+# Which mode a start of the one program is, and the arguments it takes (src/launch_mode.h). Pure logic.
+add_executable(launch_mode_test tests/build/launch_mode_test.cpp)
+target_link_libraries(launch_mode_test PRIVATE nexus_launch_mode)
+target_compile_options(launch_mode_test PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME build_unit_launch_mode COMMAND launch_mode_test)
+set_tests_properties(build_unit_launch_mode PROPERTIES LABELS unit TIMEOUT 30)
+# Nexus.app, the one program, is sealed with the one identifier and its Info.plist, as an agent application (no Dock
+# icon of its own; the server mode makes no application at all), and the build tree's nexus-server is a link to its
+# executable, so the launch agent's supervisor is known to macOS privacy by the bundle's identifier
+# (tests/build/app_identity_check.cmake, docs/builds.md "The privacy grant").
+if(TARGET nexus-server AND NEXUS_PROGRAM_CLIENT AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_test(NAME build_unit_app_identity
+        COMMAND ${CMAKE_COMMAND} -DPROGRAM=${NEXUS_SERVER_PROGRAM} -DAPP=$<TARGET_BUNDLE_DIR:nexus> -DID=${NEXUS_SIGN_ID}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/app_identity_check.cmake)
+    set_tests_properties(build_unit_app_identity PROPERTIES LABELS unit TIMEOUT 30 NEXUS_NEEDS nexus-server)
+    add_test(NAME build_unit_app_identity_detects
+        COMMAND ${CMAKE_COMMAND} -DPROGRAM=${NEXUS_SERVER_PROGRAM} -DAPP=${CMAKE_BINARY_DIR} -DID=${NEXUS_SIGN_ID}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/app_identity_check.cmake)
+    set_tests_properties(build_unit_app_identity_detects PROPERTIES LABELS unit TIMEOUT 30 NEXUS_NEEDS nexus-server
+        PASS_REGULAR_EXPRESSION "app_identity:FAIL")
 endif()
 # NEXUS_LTO reaches Prax's targets (tests/build/lto_check.cmake): a configure-time record, checked in a moment.
 add_test(NAME build_unit_lto COMMAND ${CMAKE_COMMAND} "-DRECORD=${CMAKE_BINARY_DIR}/prax-ipo.txt"

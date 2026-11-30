@@ -42,7 +42,10 @@ struct Paths {
                             // (server/home.h accountsDir)
     std::string build;      // serve: the placed build this program runs from (server/builds.h holdBuild), learnt from
                             // its own resolved path; empty for a program outside one (a build tree)
-    std::string self;       // this program's path (serve): in-app sign-in's helper, nexus-signin-open, is beside it
+    std::string self;       // this program's resolved path (serve): what a server process it starts runs
+                            // (server/home.h serverCommand)
+    std::string bin;        // its helpers' folder (serve; server/home.h helperDirOf): nexus-signin-open, nexus-roadmap,
+                            // nexus-secrets and the rest
     // serve --swap <fd> (docs/builds.md, "The swap"): the descriptor of the swap record the image before this one wrote,
     // whose drivers, services and store lock this image adopts; -1 for an ordinary start. --swap-back: this image is
     // the build swapped from, exec'd back by a new image that refused the record: it adopts it all again and drains.

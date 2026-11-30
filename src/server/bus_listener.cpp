@@ -1,6 +1,7 @@
 #include "server/bus_listener.h"
 
 #include "driver/protocol.h"
+#include "launch_mode.h"
 #include "server/bus_attachment.h"
 #include "sync/bus_peer.h"
 
@@ -295,7 +296,8 @@ struct BusListeners::Hook {
         } else {
             args = {launcher};
         }
-        args.insert(args.end(), {"hook", "--as", name, "--exec", "exec " + quote(self) + " bus-deliver " + quote(path)});
+        args.insert(args.end(), {"hook", "--as", name, "--exec", "exec " + quote(self) + " " + std::string(kServerModeWord) +
+                                                   " bus-deliver " + quote(path)});
         std::array<std::string, 4> env{"HOME=" + home, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
                                        "NOVA_BUS_REDIS=" + address, "NOVA_BUS_USER=bus"};
         std::vector<char*> argv, envp;
