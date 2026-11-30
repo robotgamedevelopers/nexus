@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/require"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -87,4 +88,50 @@ func TestInspectionCorpus(t *testing.T) {
 	}
 	_, err := noteCall(root, map[string]any{"action": "verify", "files": map[string]string{"a.md": "# Note\n\n[[missing]]\n"}})
 	require.Error(t, err)
+}
+
+// The supplied documents are built under the server's own state, beside the session store, never in the shared
+// temporary directory, and nothing of them is left after the call.
+func TestSuppliedCorpusIsBuiltBesideTheStore(t *testing.T) {
+	tmp := t.TempDir()
+	require.NoError(t, os.Chmod(tmp, 0o500))
+	defer os.Chmod(tmp, 0o700)
+	t.Setenv("TMPDIR", tmp)
+	state := t.TempDir()
+	store := filepath.Join(state, "7")
+	docs := map[string]string{"nested/lantern.md": "# Workshop\n\nAmber lantern lights the workshop bench.\n"}
+	for _, action := range []string{"stats", "verify", "check", "document-search"} {
+		out, err := noteCall(store, map[string]any{"action": action, "files": docs, "query": "amber lantern", "text": "Amber lantern lights the workshop bench."})
+		require.NoError(t, err, action)
+		if action == "document-search" {
+			require.Contains(t, out, "lantern.md")
+		}
+	}
+	left, err := os.ReadDir(state)
+	require.NoError(t, err)
+	require.Len(t, left, 1, "only the store is left in the server's state")
+	require.Equal(t, "7", left[0].Name())
+	// The store's own notes never take in the supplied documents.
+	out, err := noteCall(store, map[string]any{"action": "document-search", "query": "amber lantern"})
+	require.True(t, err != nil || !strings.Contains(out, "lantern.md"), out)
+}
+
+// A document is written only as a new regular file in a directory the call made: a link already in the tree, to a
+// directory or a file, is never written through.
+func TestCorpusNeverWritesThroughALink(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "sub")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "x.md"), filepath.Join(root, "x.md")))
+	for _, name := range []string{"sub/a.md", "sub/deeper/a.md", "x.md"} {
+		require.Error(t, writeCorpus(root, map[string]string{name: "planted"}), name)
+	}
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	// Nested names in a fresh tree still work.
+	fresh := t.TempDir()
+	require.NoError(t, writeCorpus(fresh, map[string]string{"a/b/c.md": "# C\n", "a/d.md": "# D\n", "e.md": "# E\n"}))
+	data, err := os.ReadFile(filepath.Join(fresh, "a", "b", "c.md"))
+	require.NoError(t, err)
+	require.Equal(t, "# C\n", string(data))
 }
