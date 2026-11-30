@@ -114,6 +114,8 @@ enum class Fault {
     SwapAsPerson,
     InterruptSwaps,  // a handover with --interrupt asks a swap (the code before 2026-11-30; interrupt_swaps)
     StarterUnread,   // a handover goes on when the launch agent's supervisor cannot read the target (before 2026-11-30)
+    AwaitSupersededFails,  // the code before 2026-11-30: a handover the launch agent finished, superseded by a later one
+                           // before it looked, reported as failed (await_superseded_fails)
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.

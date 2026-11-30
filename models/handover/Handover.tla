@@ -110,7 +110,8 @@ ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev"
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
-                "interrupt_swaps", "swap_present_first", "swap_refused_ends", "starter_unread"}
+                "interrupt_swaps", "swap_present_first", "swap_refused_ends", "starter_unread",
+                "await_superseded_fails"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -545,7 +546,11 @@ Await(a) ==
     /\ IF ~HasState
        THEN IF didOwn[a]
             THEN /\ pc' = [pc EXCEPT ![a] = "idle"]
-                 /\ StartFails(a, ~(srv.b \in {rtgt[a], rprev[a]} \ {0} /\ ~srv.draining))
+                 \* A handover a later one has superseded (`cur` moved past its target and previous: only a handover
+                 \* moves it so) did finish; what serves is the later one's doing. "await_superseded_fails" (the code
+                 \* before 2026-11-30) reports it failed.
+                 /\ StartFails(a, ~(srv.b \in {rtgt[a], rprev[a]} \ {0} /\ ~srv.draining)
+                                  /\ (cur \in {rtgt[a], rprev[a]} \/ Bug = "await_superseded_fails"))
                  /\ ResetLocals(a)
             ELSE /\ pc' = [pc EXCEPT ![a] = "lock"]
                  /\ UNCHANGED <<Locals, failed>>

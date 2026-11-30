@@ -1439,6 +1439,14 @@ struct Handover::Run {
             }
 
             case Step::Await: {
+                // `current` as it is now (empty when it does not read).
+                const auto currentNow = [&] {
+                    std::string c;
+                    std::string p;
+                    builds::Result cbr;
+                    if (h.placement_.active(&c, &p, cbr) != builds::kExitOk) c.clear();
+                    return c;
+                };
                 // The launch agent's supervisor resumes `handover/state` under the lock this run released; the run
                 // takes no step on disk or on the server until that record is gone (Handover.tla Await).
                 const std::uint64_t awaitBegan = now();
@@ -1481,6 +1489,15 @@ struct Handover::Run {
                                 explicitExit = true;
                                 explicitCode = kExitRolledBack;
                             }
+                        } else if (const std::string laterCur = currentNow();
+                                   !fault(Fault::AwaitSupersededFails) && !laterCur.empty() && laterCur != rtgt &&
+                                   laterCur != rprev) {
+                            // `current` is neither this handover's target nor its previous: a later handover has made
+                            // another build current since the launch agent finished this one (only a handover moves
+                            // it past both), so what serves now is that one's doing, not a failure of this one
+                            // (Handover.tla Await, StartServes).
+                            r.out.push_back("build " + rtgt + " was put in place by the launch agent; a later handover "
+                                            "has since made " + laterCur + " current");
                         } else {
                             outcome = Status::failed(
                                 "the launch agent finished the handover to " + rtgt + " but " +
