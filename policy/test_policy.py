@@ -151,13 +151,22 @@ class PersonalPolicy(unittest.TestCase):
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
         self.assertNotIn("--bus-listener", flags)
         self.assertEqual(flags[flags.index("--bus-sender") + 1], "review@127.0.0.1:6379")
+        # The registry's old startup.no_sandbox grants nothing: the driver is limited as any other.
         startup["no_sandbox"] = True
+        startup["writable_dirs"] = [str(root)]
         publish()
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
+        self.assertNotIn("--no-sandbox", flags)
+        self.assertEqual(flags[flags.index("--limit") + 1], "cwd")
+        # The server's --no-sandbox (ais.json's "admin") is the one mark: no limit and no grants are added.
+        flags, _ = json.loads(subprocess.check_output([*claude, "--no-sandbox"], text=True))
         self.assertIn("--no-sandbox", flags)
         self.assertNotIn("--limit", flags)
         self.assertNotIn("--write-dir", flags)
+        refused = subprocess.run([*claude, "--no-sandbox", "--limit", "cwd"], capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
         startup.pop("no_sandbox")
+        startup.pop("writable_dirs")
         startup.pop("bus_owner")
         startup.pop("bus_listener")
         fixture["items"][0]["fields"]["harness"] = "codex"

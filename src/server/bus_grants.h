@@ -30,10 +30,8 @@ public:
     // Only for projecting history: keep each recipient's most recent complete roster during outages.
     const std::map<std::string, std::set<std::string>>& knownSenders() const { return knownSenders_; }
 
-    const std::set<std::string>& unsandboxed() const { return unsandboxed_; }
 
 private:
-    std::set<std::string> unsandboxed_;
     struct AI {
         std::string harness, address;
         bool noSandbox;

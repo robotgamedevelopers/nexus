@@ -96,7 +96,6 @@ int main() {
     revision = Updated;
     releaseOld.set_value();
     CHECK(decision(31001, "review", "200-0", "new-peer", BusPeer::AI));
-    CHECK(subscriptions.unsandboxed().contains("admin"));
     CHECK(!subscriptions.addresses().contains("new-peer"));  // enabled in nova-config, no local inbox or driver
     CHECK(subscriptions.knownSenders().at("review").contains("new-peer"));
     CHECK(!subscriptions.knownSenders().at("review").contains("former"));
@@ -132,7 +131,6 @@ int main() {
     CHECK(subscriptions.sender("review", "204-0", "new-peer") == BusPeer::Pending);
     CHECK(decision(43001, "review", "204-0", "new-peer", BusPeer::Other));
 
-    CHECK(subscriptions.unsandboxed().empty());
 
     // Changing a fork's launcher must release inboxes that the fixed launcher arguments no longer cover.
     table.drivers.at("codex")[6] = "author";

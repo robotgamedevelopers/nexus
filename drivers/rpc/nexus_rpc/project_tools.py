@@ -320,6 +320,10 @@ def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
 
 def shell_command(wall, root, scratch, command, setup=None):
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
+    if wall is None:
+        # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
+        env = {**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"}
+        return ["/bin/sh", "-c", command], env
     env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "en_US.UTF-8",
            **setup["env"]}
     argv = [str(wall)]
@@ -360,11 +364,14 @@ async def shell(wall, root, scratch, command, setup=None):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None):
-    root = workspace_root(cwd, keep_out) if cwd else None
-    if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False):
+    root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
+    if admin:
+        wall = None
+    elif root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
-    setup = await asyncio.to_thread(room_setup, keep_out, home, routes) if root else None
+    setup = (({"path": await asyncio.to_thread(login_path), "reads": [], "env": {}} if admin else
+              await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
@@ -372,7 +379,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         dir=room_base, prefix="project-") as room_name, tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
         # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
-        if setup:
+        if setup and not admin:
             view = Path(view).resolve()
             if await asyncio.to_thread(ssh_view, view) is not None:
                 setup = {**setup, "path": f"{view}/bin:{setup['path']}", "reads": [*setup["reads"], view]}

@@ -1416,8 +1416,7 @@ PassOrder::Outcome Server::hold(bool holdDrivers, std::string* why) {
 
 PassOrder::Outcome Server::apply(std::string* why) {
     bool changed = pass_.busRosterRefreshed && hub_->setBusSenders(bus_->knownSenders());
-    if ((pass_.busRosterRefreshed && !drivers_->refreshSandbox(bus_->unsandboxed())) ||
-        !drivers_->serve(nowMs(), &changed)) {
+    if (!drivers_->serve(nowMs(), &changed)) {
         *why = "the store failed; stopping without acknowledging the actions since";
         return PassOrder::Outcome::Failed;
     }

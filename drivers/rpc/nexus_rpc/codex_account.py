@@ -27,7 +27,19 @@ def login_command(binary, home):
     return [binary, "login", *_AUTH]
 
 
-def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None):
+def admin_settings():
+    """ais.json's admin (--no-sandbox): Codex's own full access, no permission profile, nothing asked."""
+    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"']
+
+
+def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
+                 admin=False):
+    if admin:
+        settings = admin_settings()
+        if project_socket:
+            settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
+                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)])])
+        return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
     workspace = Path(cwd).resolve(strict=True)

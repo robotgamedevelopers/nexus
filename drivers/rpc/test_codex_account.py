@@ -45,6 +45,12 @@ class Accounts(unittest.TestCase):
         file.chmod(0o600)
         return file
 
+    def test_admin_has_full_access_and_no_profile(self):
+        command = chat_command("/codex", Path("/h"), "/w", admin=True)
+        settings = command[command.index("--stdio") + 1:]
+        self.assertIn('sandbox_mode="danger-full-access"', settings)
+        self.assertFalse(any(s.startswith("default_permissions") or s.startswith("permissions.") for s in settings))
+
     def test_personal_workspace_and_email_before_promotion(self):
         server = self.operator / ".nexus/server"
         for directory, name, config in [

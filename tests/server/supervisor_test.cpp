@@ -892,15 +892,49 @@ void testLimit() {
     o = s.prompt("three", kStart + 11);
     CHECK(hasArgs(o, {"--limit", "cwd"}) && s.driverLimited() && s.failedStarts() == 0);
 
-    for (bool tighten : {false, true}) {
-        Supervisor running = make();
-        running.prompt("one", kStart);
-        running.message(Hello{1, "h"}, kStart + 1);
-        running.refreshSandbox(tighten, kStart + 2);
-        CHECK(running.phase() == (tighten ? Phase::Stopping : Phase::Working));
-        auto done = running.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
-        CHECK(ended(running, done) && running.retiring());
+    // ais.json's admin (accounts::adminFor): `--no-sandbox` at each start, never with a limit. Given while a turn runs,
+    // the turn finishes as it started and the driver is ended; taken away, the turn is stopped now, as a tightening.
+    {
+        auto noSandbox = [](const Output& out) {
+            return !out.commands.empty() && std::find(out.commands[0].argv.begin(), out.commands[0].argv.end(),
+                                                      "--no-sandbox") != out.commands[0].argv.end();
+        };
+        Config ac = config();
+        ac.admin = true;
+        Output ao;
+        Supervisor as(ac, {}, kStart, &ao);
+        ao = as.prompt("one", kStart);
+        CHECK(noSandbox(ao) && !hasArgs(ao, {"--limit", "cwd"}));
+        as.message(Hello{1, "h"}, kStart + 1);
+        ao = as.setAdmin(false, kStart + 2);
+        CHECK(as.phase() == Phase::Stopping && ao.commands.size() == 1 &&
+              contains(ao.commands[0].line, "\"kind\":\"stop\"") &&
+              contains(ao.effects[0].text, "no longer admin in ais.json"));
+        ao = as.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(ended(as, ao) && as.retiring());
+        as.exited("exited with status 0", kStart + 4);
+        ao = as.prompt("two", kStart + 5);
+        CHECK(kinds(ao) == std::vector<Kind>{Kind::Start} && !noSandbox(ao));
+        as.message(Hello{1, "h"}, kStart + 6);
+        // Given while working: no stop; the driver is ended at the turn's end and the next has no sandbox.
+        ao = as.setAdmin(true, kStart + 7);
+        CHECK(ao.commands.empty() && as.phase() == Phase::Working);
+        ao = as.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 8);
+        CHECK(ended(as, ao) && as.retiring());
+        as.exited("exited with status 0", kStart + 9);
+        ao = as.prompt("three", kStart + 10);
+        CHECK(noSandbox(ao));
+        // A limited session is never started with no sandbox, whatever admin says.
+        Config lc = config();
+        lc.admin = true;
+        lc.limited = true;
+        Output lo;
+        Supervisor ls(lc, {}, kStart, &lo);
+        lo = ls.prompt("one", kStart);
+        CHECK(!noSandbox(lo) && hasArgs(lo, {"--limit", "cwd"}));
     }
+    // A Config is not admin unless the server says so.
+    CHECK(!Config{}.admin);
 
     // A Config is limited unless the server says otherwise.
     CHECK(Config{}.limited);

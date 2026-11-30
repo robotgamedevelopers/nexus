@@ -54,7 +54,7 @@ bool BusGrants::read(const std::string& text, Roster& roster) {
         const auto third = line.find('\t', second + 1);
         const auto address = line.substr(second + 1, third == line.npos ? line.npos : third - second - 1);
         const auto mode = third == line.npos ? std::string_view("sandbox") : line.substr(third + 1);
-        if (mode != "sandbox" && !(mode == "no-sandbox" && harness == "claude")) return false;
+        if (mode != "sandbox" && mode != "no-sandbox") return false;
         // External peers can use a harness with no local driver. It only has to be a registry identifier.
         constexpr std::string_view identifiers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:/-";
         if (!sync::busPeerName(name) || harness.empty() || harness.size() > 128 ||
@@ -162,13 +162,9 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs) {
     }
     if (rosterChanged) {
         knownSenders_.clear();
-        unsandboxed_.clear();
         for (const auto& [recipient, program] : owners_) {
             const auto& roster = queries_.at(program).roster;
             if (!roster) continue;
-            auto own = roster->find(recipient);
-            if (own != roster->end() && own->second.noSandbox &&
-                wanted.at(program).at(recipient) == own->second.harness) unsandboxed_.insert(recipient);
             auto& names = knownSenders_[recipient];
             for (const auto& row : *roster) names.insert(row.first);
         }

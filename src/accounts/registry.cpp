@@ -379,9 +379,20 @@ std::vector<std::string> problems(const Registry& r) {
                               "keep one");
             }
         }
+        if (f.admin && f.limit) {
+            out.push_back("ais.json: the AI \"" + f.name + "\" has \"admin\": true and \"limit\": true; an admin "
+                          "runs with no sandbox, so it cannot be limited to its directory: take \"limit\" out of \"" +
+                          f.name + "\", or set \"admin\" to false");
+        }
         // A session on an account billed at API rate is always limited: so its AI may not say otherwise.
         for (const std::string& a : f.accounts) {
             const Account* acc = r.account(a);
+            if (f.admin && acc != nullptr && acc->billing == Billing::Api) {
+                out.push_back("ais.json: the AI \"" + f.name + "\" has \"admin\": true and links to the account \"" +
+                              a + "\", which accounts.json bills at API rate; an AI on an API-billed account is always "
+                              "sandboxed, so set \"" + f.name + "\"'s \"admin\" to false, or take \"" + a +
+                              "\" out of its \"accounts\"");
+            }
             if (!f.limit && acc != nullptr && acc->billing == Billing::Api) {
                 out.push_back("ais.json: the AI \"" + f.name + "\" has \"limit\": false and links to the "
                               "account \"" + a + "\", which accounts.json bills at API rate (\"billing\": \"api\"); a "
@@ -465,7 +476,7 @@ std::string aisText(const Registry& r) {
     for (std::size_t i = 0; i < r.ais.size(); ++i) {
         const AI& f = r.ais[i];
         s += std::string(i == 0 ? "\n" : ",\n") + "    {\n      \"name\": " + quoted(f.name) +
-             ",\n      \"limit\": " + (f.limit ? "true" : "false") + ",\n      \"accounts\": [";
+             (f.admin ? ",\n      \"admin\": true" : "") + ",\n      \"limit\": " + (f.limit ? "true" : "false") + ",\n      \"accounts\": [";
         for (std::size_t k = 0; k < f.accounts.size(); ++k) {
             s += std::string(k == 0 ? "\n" : ",\n") + "        " + quoted(f.accounts[k]);
         }
@@ -617,14 +628,17 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
             continue;
         }
         AI f;
-        bool ok = onlyKeys(r, e, {"name", "limit", "accounts", "default", "instances"}, "an AI");
+        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "accounts", "default", "instances"}, "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
+        // Absent: not admin. An admin's "limit" defaults to false: it runs with no sandbox (problems() refuses an
+        // admin that says "limit": true).
+        ok = boolField(r, e, "admin", named, false, &f.admin) && ok;
         // Absent: limited, for an AI written since the field (version 2); not limited in a version 1 file, whose
         // AIs ran unlimited, so that nothing changes under a person until the file says so. An AI the committed
         // files do not hold never ran: limited, whatever the file's version.
         const bool known = committed == nullptr || committed->aiNamed(f.name) != nullptr;
-        ok = boolField(r, e, "limit", named, r.read.version >= 2 || !known, &f.limit) && ok;
+        ok = boolField(r, e, "limit", named, !f.admin && (r.read.version >= 2 || !known), &f.limit) && ok;
         ok = stringField(r, e, "default", named, false, true, &f.preferred) && ok;
         const PrJsonValueIndex l = prJsonMember(r.doc(), e, pr("accounts"));
         if (l != kPrJsonMissing && prJsonKind(r.doc(), l) != PrJsonKind_Array) {
@@ -751,6 +765,21 @@ bool limitedFor(const Registry* registry, std::string_view aiName, std::string_v
     return a == nullptr || a->billing == Billing::Api;
 }
 
+bool adminFor(const Registry* registry, std::string_view aiName, std::string_view account) {
+    if (registry == nullptr) {
+        return false;
+    }
+    const AI* f = registry->aiNamed(aiName);
+    if (f == nullptr || !f->admin || f->limit) {
+        return false;
+    }
+    if (account.empty()) {
+        return true;
+    }
+    const Account* a = registry->account(account);
+    return a != nullptr && a->billing != Billing::Api;
+}
+
 std::vector<std::string> changes(const Registry& before, const Registry& after) {
     std::vector<std::string> out;
     for (const Account& a : after.accounts) {
@@ -798,8 +827,12 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
             }
             out.push_back("AI " + f.name + " set up, accounts " + list(f.accounts) + ", default " +
                           (f.preferred.empty() ? std::string("none") : f.preferred) + ", instances " + list(names) +
-                          ", limit " + (f.limit ? "true" : "false"));
+                          ", limit " + (f.limit ? "true" : "false") + (f.admin ? ", admin true" : ""));
             continue;
+        }
+        if (was->admin != f.admin) {
+            out.push_back("AI " + f.name + "'s admin " + (was->admin ? "true" : "false") + " -> " +
+                          (f.admin ? "true" : "false"));
         }
         if (was->limit != f.limit) {
             out.push_back("AI " + f.name + "'s limit " + (was->limit ? "true" : "false") + " -> " +
