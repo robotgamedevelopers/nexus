@@ -813,7 +813,7 @@ void Server::swapNow() {
     record.services = services_->snapshot();
     std::string why;
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
-    if (fd >= 0 && closeOnExec(record.descriptors(), false, &why)) {
+    if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
         std::fflush(stderr);
         execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
     }
@@ -2401,7 +2401,7 @@ int goBackFromSwap(const Paths& p, const std::string& why) {
     std::fprintf(stderr, "nexus-server: going back to %s, which adopts it all again and drains\n", binary.c_str());
     std::fflush(stderr);
     std::string execWhy;
-    execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
+    if (closeOnExec({p.swap}, false, &execWhy)) execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
     std::fprintf(stderr, "nexus-server: %s: this image ends, and its drivers end with it as at a crash\n",
         execWhy.c_str());
     return kFailedExit;

@@ -58,6 +58,8 @@
 #include <unistd.h>
 #endif
 
+#include <fcntl.h>
+
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -176,6 +178,10 @@ int nexusServerMain(int argc, char** argv) {
             if (end == argv[i] || *end != 0 || fd < 0 || fd > 1000000)
                 return usage();
             swapFd = static_cast<int>(fd);
+            // Close-on-exec at once: nothing this image starts (a config git, a helper) inherits the record; only an exec
+            // back with it (goBackFromSwap) clears it again.
+            const int flags = ::fcntl(swapFd, F_GETFD);
+            if (flags >= 0) (void)::fcntl(swapFd, F_SETFD, flags | FD_CLOEXEC);
         } else if (command == "serve" && std::strcmp(argv[i], "--swap-back") == 0) {
             swapBack = true;
         } else if (command == "new" && std::strcmp(argv[i], "--client") == 0 && i + 1 < argc) {

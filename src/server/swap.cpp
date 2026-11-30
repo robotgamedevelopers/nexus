@@ -145,7 +145,11 @@ int writeSwapFile(const std::string& dir, const std::string& text, std::string* 
         *why = "cannot make the swap record's file in " + dir + ": " + std::strerror(errno);
         return -1;
     }
-    ::unlink(path.c_str());
+    if (::unlink(path.c_str()) != 0) {
+        *why = "cannot unlink the swap record's file " + path + ": " + std::strerror(errno);
+        ::close(fd);
+        return -1;
+    }
     std::size_t done = 0;
     while (done < text.size()) {
         const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
@@ -162,8 +166,10 @@ int writeSwapFile(const std::string& dir, const std::string& text, std::string* 
         ::close(fd);
         return -1;
     }
+    // Close-on-exec until the exec that carries it (Server::swapNow clears it just before): nothing else started
+    // meanwhile inherits it.
     std::string ignored;
-    if (!closeOnExec({fd}, false, &ignored)) {
+    if (!closeOnExec({fd}, true, &ignored)) {
         *why = ignored;
         ::close(fd);
         return -1;
