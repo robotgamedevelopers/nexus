@@ -49,7 +49,7 @@ ASSUME MaxRots \in Nat
 
 Bugs == {"none", "accepttorn", "cuttoofar", "notruncate", "ackbeforesync", "renamebeforesync", "nodirsync",
          "compactnosync", "noskip", "truncoffbyone", "nosizecheck", "noopensync", "nofailcut",
-         "noaside"}
+         "noaside", "refusecovered"}
 ASSUME Bug \in Bugs
 
 Names == {"log", "snapshot", "snapshot.tmp", "log.new"}
@@ -176,6 +176,16 @@ SnapWhole(f) ==
 \* The offsets past the cut where a whole record numbered past k starts (the code's whole_after, which tries every
 \* offset: the damage may have hit a header). Any at all, and the cut is not only a torn tail.
 WholePast(f, cut, k) == {o \in (cut + 1)..Len(f) : Whole(f, o) /\ f[o][2] > k}
+
+\* The log a compaction was replacing when it stopped (its snapshot named, log.new not yet renamed over it), damaged
+\* inside records the snapshot holds: the run of records ends before the snapshot's number S, and past the cut every
+\* whole record is one the snapshot holds, the last of them S itself, ending at the log's very end (the code's
+\* covered_by_snapshot). Every record in such a log is in the snapshot.
+CoveredLog(f, recs, cut, S) ==
+    /\ recs # <<>> /\ Last(recs).s < S /\ cut < Len(f)
+    /\ LET W == {o \in (cut + 1)..Len(f) : Whole(f, o) /\ f[o][2] > Last(recs).s}
+       IN /\ \A o \in W : f[o][2] <= S
+          /\ \E o \in W : f[o][2] = S /\ o + f[o][4] - 1 = Len(f)
 
 -----------------------------------------------------------------------------
 Init ==
@@ -405,8 +415,14 @@ Recover ==
            ch == Chain(lf, 1, 0, <<>>)
            \* BROKEN (cuttoofar): a torn tail takes the last whole record with it
            trim == Bug = "cuttoofar" /\ ch.cut < Len(lf) /\ ch.recs # <<>>
-           recs == IF trim THEN SubSeq(ch.recs, 1, Len(ch.recs) - 1) ELSE ch.recs
-           cut == IF trim THEN Last(ch.recs).at - 1 ELSE ch.cut
+           recs0 == IF trim THEN SubSeq(ch.recs, 1, Len(ch.recs) - 1) ELSE ch.recs
+           cut0 == IF trim THEN Last(ch.recs).at - 1 ELSE ch.cut
+           \* A log damaged only inside records the snapshot holds (CoveredLog): nothing in it is lost, so the store
+           \* opens from the snapshot and the log is emptied, kept aside first (BROKEN refusecovered: refused as a log
+           \* that ends before the snapshot)
+           cov == Bug # "refusecovered" /\ hasSnap /\ snapOK /\ CoveredLog(lf, recs0, cut0, S)
+           recs == IF cov THEN <<>> ELSE recs0
+           cut == IF cov THEN 0 ELSE cut0
            \* BROKEN (noskip): the records the snapshot stands for are replayed again, and nothing is checked
            after == IF Bug = "noskip" THEN recs ELSE SelectSeq(recs, LAMBDA r : r.s > S)
            bad == \/ ~snapOK \/ ~hasLog
@@ -428,7 +444,7 @@ Recover ==
                \* synced, cut or not (BROKEN noopensync: only when cut; BROKEN notruncate: the torn tail stays and
                \* the next record goes after it)
                /\ pc' = IF cut < Len(lf) /\ Bug # "notruncate"
-                        THEN IF WholePast(lf, cut, k) # {} /\ Bug # "noaside" THEN "aside" ELSE "trunc"
+                        THEN IF (WholePast(lf, cut, k) # {} /\ Bug # "noaside") \/ cov THEN "aside" ELSE "trunc"
                         ELSE IF Bug = "noopensync" THEN "up" ELSE "truncsync"
                /\ UNCHANGED broken
     /\ UNCHANGED <<data, dur, dnow, ddur, dpend, whist, acked, writes, crashes, compacts, lost, damage>>
@@ -505,5 +521,14 @@ CutExact == pc = "truncsync" => Len(data[LogI]) = found.cut
 \* No whole record is ever cut away unkept: every whole record past a cut is in a side file first. (Damage to durable
 \* records still loses them from the store, NoAckedLost; this is what keeps them on the disk.)
 NoWholeRecordDestroyed == ~destroyed
+
+\* The code refuses to open only a disk where something would be lost: never one whose log is damaged only inside
+\* records its whole snapshot holds.
+CoveredDisk ==
+    LET sf == IF dnow["snapshot"] # 0 THEN data[dnow["snapshot"]] ELSE <<>>
+        lf == IF dnow["log"] # 0 THEN data[dnow["log"]] ELSE <<>>
+        ch == Chain(lf, 1, 0, <<>>)
+    IN dnow["snapshot"] # 0 /\ SnapWhole(sf) /\ CoveredLog(lf, ch.recs, ch.cut, sf[1][2])
+RefusesOnlyWithCause == pc = "dead" => ~CoveredDisk
 
 =============================================================================

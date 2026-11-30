@@ -17,7 +17,8 @@
 (*     which pending directory changes it kept, and each changed file's    *)
 (*     fate), each sync that failed with an I/O error the process survived *)
 (*     (op syncfail), each end of the process with no crash (op exit),    *)
-(*     each side file written before a cut (op aside) and                 *)
+(*     each side file written before a cut (op aside), each damaged byte  *)
+(*     of the log under --rot (op rot: its offset, 1-based) and           *)
 (*     each acknowledgement (op ack: the record number); and              *)
 (*     after each, the size of every file in the journal's directory and   *)
 (*     the highest number acknowledged. Trace[1] is the journal just made  *)
@@ -46,7 +47,7 @@ Unbounded == 1000000
 \* fits under either, and Unbounded stands for it.
 J == INSTANCE Journal WITH Hdr <- 16, SnapHdr <- 24, RecLens <- TraceRecLens, SnapLens <- TraceSnapLens,
                            SnapCap <- Unbounded,
-                           MaxRots <- 0,
+                           MaxRots <- Unbounded,
                            MaxWrites <- Unbounded, MaxCrashes <- Unbounded, MaxCompacts <- Unbounded, Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -82,6 +83,7 @@ Step(r) ==
     ELSE IF r.op = "syncfail" THEN r.name = "log" /\ J!SyncFail
     ELSE IF r.op = "exit" THEN J!Exit
     ELSE IF r.op = "aside" THEN J!KeepAside
+    ELSE IF r.op = "rot" THEN J!Rot(r.n)
     ELSE IF r.op = "recover" THEN J!Recover
     ELSE IF r.op = "crash" THEN J!CrashWith(r.keep, FateOf(r.fates))
     ELSE IF r.op = "ack" THEN J!Ack(r.n)
@@ -119,5 +121,6 @@ RecoveredWritten == J!RecoveredWritten
 NoAckedLost == J!NoAckedLost
 CutExact == J!CutExact
 NoWholeRecordDestroyed == J!NoWholeRecordDestroyed
+RefusesOnlyWithCause == J!RefusesOnlyWithCause
 
 =============================================================================
