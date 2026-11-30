@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <vector>
 
 #include "pr/app_display.h"
 #include "pr/font_set.h"
@@ -37,6 +39,10 @@ public:
     // Renders the last frame on the CPU and writes it to `path` as a PNG, over coloured stripes with `stripes` (in
     // place of the screen behind a see-through overlay). False, having printed why on stderr, if it could not.
     bool write(const char* path, bool stripes);
+
+    // Renders the last frame on the CPU into `rgba`: premultiplied RGBA8, the extent times the ratio, row by row. False,
+    // having printed why on stderr, if it could not.
+    bool pixels(std::vector<uint8_t>& rgba, bool stripes);
 
 private:
     View& view_;
