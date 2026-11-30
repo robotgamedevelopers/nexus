@@ -3,7 +3,7 @@
 // tlc_tailscale_trace_* tests, through tests/model/tlc.cmake).
 //
 //	walk <seed> <steps> <out.tla> [--faulty-ready | --faulty-url | --faulty-close | --faulty-table | --faulty-down |
-//	                               --faulty-stale]
+//	                               --faulty-stale | --faulty-sticky]
 //
 // The walk plays Tailscale.tla's world: the host (starts, held in a lifecycle.Table or refused while another node
 // holds the directory, each with an auth key or not and a trusted certificate or not; closes; new logins), and tsnet,
@@ -265,7 +265,24 @@ func (w *walker) actions() []action {
 				w.apply(n, lifecycle.Event{Kind: lifecycle.Backend, Text: "Starting"})
 			}})
 		}
-		if w.enrolledNode(n) && in(backend, "NoState", "Starting") {
+		if w.reach(n) && w.w.refusals < maxRefusals && w.enrolledNode(n) && in(backend, "NoState", "Starting") {
+			add(action{op: "TsMachineAuth", n: n, d: d, weight: 2, do: func() {
+				w.w.refusals++
+				w.apply(n, lifecycle.Event{Kind: lifecycle.Backend, Text: "NeedsMachineAuth"})
+			}})
+		}
+		if w.reach(n) && w.w.refusals < maxRefusals && backend == "Running" {
+			add(action{op: "TsControlStopped", n: n, d: d, weight: 1, do: func() {
+				w.w.refusals++
+				w.apply(n, lifecycle.Event{Kind: lifecycle.Backend, Text: "Stopped"})
+			}})
+		}
+		if !w.w.up && !w.w.badCert[n] && r.Down && r.Refusal == lifecycle.ReasonNone {
+			add(action{op: "TsCertBlip", n: n, d: d, do: func() {
+				w.apply(n, lifecycle.Event{Kind: lifecycle.Logged, Text: w.pick(certificateErrors)})
+			}})
+		}
+		if w.enrolledNode(n) && in(backend, "NoState", "Starting", "NeedsMachineAuth") {
 			add(action{op: "TsRunning", n: n, d: d, do: func() {
 				w.apply(n, lifecycle.Event{Kind: lifecycle.Backend, Text: "Running"})
 			}})
@@ -373,7 +390,7 @@ func (w *walker) step() bool {
 func main() {
 	if len(os.Args) < 4 || len(os.Args) > 5 {
 		fmt.Fprintln(os.Stderr, "usage: walk <seed> <steps> <out.tla> "+
-			"[--faulty-ready|--faulty-url|--faulty-close|--faulty-table|--faulty-down|--faulty-stale]")
+			"[--faulty-ready|--faulty-url|--faulty-close|--faulty-table|--faulty-down|--faulty-stale|--faulty-sticky]")
 		os.Exit(2)
 	}
 	seed, err1 := strconv.ParseInt(os.Args[1], 10, 64)
@@ -396,6 +413,8 @@ func main() {
 			lifecycle.Faults.PollClosedIgnored = true
 		case "--faulty-stale":
 			lifecycle.Faults.StaleApplied = true
+		case "--faulty-sticky":
+			lifecycle.Faults.CertSticky = true
 		default:
 			fmt.Fprintf(os.Stderr, "walk: unknown flag %s\n", os.Args[4])
 			os.Exit(2)

@@ -170,6 +170,17 @@ var Faults struct {
 	TableIgnores      bool // Table.Reserve claims a directory another node holds
 	PollClosedIgnored bool // the map poll closing leaves the node shown as reaching control
 	StaleApplied      bool // an observation from an earlier login is applied as a current one
+	CertSticky        bool // a certificate refusal outlives the next answer from control
+}
+
+// answered is a node's refusal once control answered (a sign-in URL, a network map: both come over control's TLS): a
+// certificate refusal from an earlier try is over, since that answer came with a trusted certificate. tsnet logs a
+// certificate error from whatever answered in control's place (a captive portal, a middlebox) and retries by itself.
+func answered(n Node) Node {
+	if n.Refusal == ReasonCertificate && !Faults.CertSticky {
+		n.Refusal, n.RefusalText = ReasonNone, ""
+	}
+	return n
 }
 
 // Step is the node after e. It never fails: an event that makes no sense in a state changes nothing it should not.
@@ -212,6 +223,7 @@ func Step(n Node, e Event) Node {
 		if e.Text != "" {
 			// Control answered.
 			n.Down, n.DownText = false, ""
+			n = answered(n)
 		}
 	case LoginFinished:
 		if !Faults.URLKept {
@@ -235,6 +247,9 @@ func Step(n Node, e Event) Node {
 			n.Down, n.DownText = true, e.Text
 		}
 	case Poll:
+		if e.Flag {
+			n = answered(n)
+		}
 		switch {
 		case e.Flag && !n.KeyExpired:
 			// A map for an expired key brings no peers: the node must sign in again first.
