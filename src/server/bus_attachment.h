@@ -16,9 +16,17 @@ struct BusBody {
 struct BusMessage;
 
 // Run on a worker. The borrowed fd anchors the server state even during a directory move.
-// A filtered envelope is safe to acknowledge only after this write and the normal receipt flush.
+// A filtered envelope is safe to acknowledge once this returns true: the envelope and its directories are on disk.
+// The retained envelope is the delivery's receipt, never a store record: a filtered message writes nothing to the
+// store. Writing it again for the same (address, recipient, id) keeps the same bytes and syncs again.
 bool retainFilteredBus(int serverDirFd, const std::string& address, const std::string& recipient,
                        const BusMessage& message, std::string& why);
+
+// Whether a filtered envelope for (address, recipient, id) was retained: the message was decided filtered once, and a
+// replay of it (an acknowledgement lost, a restart) stays filtered even if its sender has since become an AI
+// (models/BusPeerFilter.tla, receipts). A replay is retained again before it is acknowledged, which syncs it again.
+bool filteredBusRetained(int serverDirFd, const std::string& address, const std::string& recipient,
+                         const std::string& id);
 
 // workspace is the receiving session's registered directory on this server, never a path from the bus.
 // Successful staging of the same (recipient, messageId) reuses the same durable attachment after a crash.

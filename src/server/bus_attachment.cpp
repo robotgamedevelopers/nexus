@@ -150,13 +150,26 @@ bool prepareBusBody(const std::string& workspace, const std::string& recipient, 
     return true;
 }
 
+namespace {
+std::string retainedKey(const std::string& address, const std::string& recipient, const std::string& id) {
+    return sha256Hex(address + '\0' + recipient + '\0' + id);
+}
+} // namespace
+
+bool filteredBusRetained(int serverDirFd, const std::string& address, const std::string& recipient,
+                         const std::string& id) {
+    const std::string path = "bus-filtered/" + retainedKey(address, recipient, id) + "/envelope.bin";
+    struct stat st {};
+    return ::fstatat(serverDirFd, path.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode);
+}
+
 bool retainFilteredBus(int serverDirFd, const std::string& address, const std::string& recipient,
                        const BusMessage& message, std::string& why) {
     why.clear();
     const Fd mail(childDirectory(serverDirFd, "bus-filtered"));
     if (mail.fd < 0) return problem("open the private retained mail directory", why);
     if (!privateNode(mail.fd, true, why)) return false;
-    const auto key = sha256Hex(address + '\0' + recipient + '\0' + message.id);
+    const auto key = retainedKey(address, recipient, message.id);
     const Fd dest(childDirectory(mail.fd, key.c_str()));
     if (dest.fd < 0) return problem("open the retained message directory", why);
     if (!privateNode(dest.fd, true, why)) return false;

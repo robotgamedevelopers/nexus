@@ -77,8 +77,13 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     const auto source = grants_.addresses().find(recipient);
     if (workspace == workspaces_.end() || source == grants_.addresses().end()) return BusAccept::Retry;
     const auto& address = source->second;
+    // A receipt a server from before 2026-11-30 wrote to the store for a filtered message: read, never written now.
     if (hub.hasIgnoredBusReceipt(recipient, message.id, address)) return BusAccept::Admit;
-    const auto peer = grants_.sender(recipient, message.id, message.from);
+    // A filtered message's receipt is its retained envelope, not a store record: on the studio, mail filtered out of a
+    // busy inbox was 423 of 598 store records, one write a second. A replay of one retained stays filtered, whatever
+    // its sender is now, and is retained again (the same bytes, synced again) before it is acknowledged.
+    const bool retained = filteredBusRetained(serverDirFd_, address, recipient, message.id);
+    const auto peer = retained ? BusPeer::Other : grants_.sender(recipient, message.id, message.from);
     if (peer == BusPeer::Pending) return BusAccept::Wait;
     const bool filtered = peer == BusPeer::Other;
     if (!filtered && hub.hasBusReceipt(recipient, message.id)) return BusAccept::Admit;
@@ -114,8 +119,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
         if (!current) return BusAccept::Wait;
         if (!prepared.problem.empty()) return refuse(recipient, prepared.problem);
         if (filtered) {
-            std::string why;
-            if (!hub.ignoreBus(recipient, message.id, &why, address)) return refuse(recipient, why);
+            // Retained and synced: the envelope is the receipt, and the store is not touched.
             errors_.erase(recipient);
             return BusAccept::Admit;
         }

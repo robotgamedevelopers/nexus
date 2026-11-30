@@ -220,6 +220,10 @@ def exercise(home, binary, driver, probe):
                       "both AI turns without a window")
                 assert read(home / "acknowledged").splitlines() == ids * run
                 check_private_envelopes(home, messages[1:3])
+                # A filtered message's receipt is its retained envelope: nothing of it goes into the store.
+                store = home / ".nexus/server/store"
+                assert not any(b":filtered:" in f.read_bytes() for f in store.rglob("*") if f.is_file()), \
+                    "a filtered message wrote a receipt to the store"
                 files = list((workspace / "incoming").glob("*/*"))
                 assert len(files) == 1 and files[0].name == "message.txt", files
                 assert files[0].read_bytes() == large.encode("utf-8")

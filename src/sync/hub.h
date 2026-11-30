@@ -321,10 +321,10 @@ public:
     std::string sendBus(SessionId from, const std::string& nonce, const std::string& to,
                         const std::string& subject, const std::string& body, const std::string& replyTo,
                         std::string& why);
-    // Includes receipts admitted in the current batch. The bus acknowledgement still waits for its flush.
-    // Record an authoritative non-AI delivery as handled; it creates no session, transcript or driver turn.
-    bool ignoreBus(const std::string& recipient, const std::string& id, std::string* why, const std::string& source);
+    // A filtered (non-AI) delivery handled by a server from before 2026-11-30, which wrote its receipt to the store; a
+    // filtered delivery's receipt is now its retained envelope (server/bus_attachment.h), and nothing writes this.
     bool hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const;
+    // Includes receipts admitted in the current batch. The bus acknowledgement still waits for its flush.
     bool hasBusReceipt(const std::string& recipient, const std::string& id) const;
 
     // Changes that come from the server rather than a client (an AI's reply), in one step of the store, to a session
