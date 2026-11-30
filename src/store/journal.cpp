@@ -36,14 +36,14 @@ Bytes snapshot_bytes(std::uint64_t seq, std::span<const std::uint8_t> payload) {
     return out;
 }
 
-bool has(const std::vector<std::string>& names, const char* name) {
+bool has(const std::vector<std::string>& names, const std::string& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
 } // namespace
 
-Journal::Journal(Fs& fs, std::string dir, Fault fault, Observer* observer)
-    : fs_(fs), dir_(std::move(dir)), fault_(fault), observer_(observer) {}
+Journal::Journal(Fs& fs, std::string dir, Fault fault, Observer* observer, std::string prefix)
+    : fs_(fs), dir_(std::move(dir)), fault_(fault), observer_(observer), prefix_(std::move(prefix)) {}
 
 Status Journal::fail(Status s) {
     if (!s.is_ok())
@@ -76,14 +76,14 @@ Status Journal::open(Recovery& out) {
         return fail(s);
 
     // RemoveTmp: a compaction that did not finish.
-    if (has(names, "snapshot.tmp") && !(s = fs_.remove(path("snapshot.tmp"))).is_ok())
+    if (has(names, name("snapshot.tmp")) && !(s = fs_.remove(path("snapshot.tmp"))).is_ok())
         return fail(s);
-    if (has(names, "log.new") && !(s = fs_.remove(path("log.new"))).is_ok())
+    if (has(names, name("log.new")) && !(s = fs_.remove(path("log.new"))).is_ok())
         return fail(s);
 
     // Recover: the snapshot, then the longest run of whole records in the log.
     std::uint64_t snap_seq = 0;
-    if (has(names, "snapshot")) {
+    if (has(names, name("snapshot"))) {
         Bytes b;
         if (!(s = fs_.read_all(path("snapshot"), b)).is_ok())
             return fail(s);
@@ -103,8 +103,8 @@ Status Journal::open(Recovery& out) {
     }
     out.snapshot_seq = snap_seq;
 
-    if (!has(names, "log")) {
-        if (has(names, "snapshot"))
+    if (!has(names, name("log"))) {
+        if (has(names, name("snapshot")))
             return fail(Status::failed("journal " + dir_ + ": the snapshot is there but the log is missing; restore "
                                        "the store directory from a backup"));
         // A new journal: the log, durably named.

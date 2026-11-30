@@ -281,7 +281,7 @@ if(NEXUS_SERVER_PARTS)
     # filesystem seam (src/store/fs.h) so that its tests run in memory. No Prax, no OS beyond the files. The real
     # filesystem (make_posix_fs) is POSIX, as nexus-server is.
     add_library(nexus_store STATIC src/store/codec.cpp src/store/journal.cpp src/store/mem_fs.cpp src/store/store.cpp
-        src/store/posix_fs.cpp)
+        src/store/posix_fs.cpp src/store/tables.cpp)
     target_include_directories(nexus_store PUBLIC src)
     target_compile_options(nexus_store PRIVATE ${NEXUS_WARNINGS})
 

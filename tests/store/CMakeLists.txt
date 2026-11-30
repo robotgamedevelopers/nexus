@@ -16,6 +16,10 @@ add_executable(store_test store_test.cpp)
 target_link_libraries(store_test PRIVATE nexus_store)
 target_compile_options(store_test PRIVATE ${warnings})
 
+add_executable(tables_test tables_test.cpp)
+target_link_libraries(tables_test PRIVATE nexus_store)
+target_compile_options(tables_test PRIVATE ${warnings})
+
 add_executable(durable_test durable_test.cpp)
 target_link_libraries(durable_test PRIVATE nexus_durable)
 target_compile_options(durable_test PRIVATE ${warnings})
@@ -43,13 +47,17 @@ endif()
 
 # The programs the unit and model tests run, built with the model's (cmake --build <dir> --target model_checks), so
 # the sanitizer and model jobs build them without the app.
-add_custom_target(store_checks DEPENDS store_test durable_test journal_walk store_lock_walk session_close_walk)
+add_custom_target(store_checks DEPENDS store_test tables_test durable_test journal_walk store_lock_walk session_close_walk)
 add_dependencies(model_checks store_checks)
 
 foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats instance closed lock
               start_order)
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
+endforeach()
+foreach(group basic ops log archive log_import crash faults)
+    add_test(NAME tables_unit_${group} COMMAND tables_test ${group})
+    set_tests_properties(tables_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
 foreach(group restart resend crash batch batch_flush take migrate kinds switch_notice_reconnect bus_reconnect bus_history native_bus
               close close_batch)

@@ -73,7 +73,9 @@ public:
         std::uint64_t cut_bytes = 0;    // the torn tail removed from the log
     };
 
-    Journal(Fs& fs, std::string dir, Fault fault = Fault::None, Observer* observer = nullptr);
+    // `prefix` names the journal's files within `dir` (prefix + "log", prefix + "snapshot", ...), so that more than one
+    // journal can live in one held directory (the sessions' journal has none; the tables' is "tables.": tables.h).
+    Journal(Fs& fs, std::string dir, Fault fault = Fault::None, Observer* observer = nullptr, std::string prefix = {});
 
     Status open(Recovery& out);
     Status append(std::span<const std::uint8_t> payload);
@@ -89,12 +91,14 @@ public:
 private:
     Status fail(Status s);
     Status check() const;
-    std::string path(const char* name) const { return dir_ + "/" + name; }
+    std::string name(const char* n) const { return prefix_ + n; }
+    std::string path(const char* n) const { return dir_ + "/" + prefix_ + n; }
 
     Fs& fs_;
     std::string dir_;
     Fault fault_;
     Observer* observer_;
+    std::string prefix_;
     std::unique_ptr<AppendFile> log_;   // the log, open while the journal is
     Bytes unwritten_;                   // the records appended since the last sync, back to back
     std::uint64_t last_ = 0;
