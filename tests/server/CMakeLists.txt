@@ -334,9 +334,10 @@ tlc_test(tlc_resume_interrupted_witness_stop_clears WResumeStopClears WResumeSto
 foreach(seed 1 2 3 4 12)
     tlc_test(tlc_supervisor_trace_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SEED ${seed} STEPS 600)
 endforeach()
-# With the AI taken out of ais.json and put back among the other steps. Seed 13 restarts once holding no
-# AIs list, then applies one with the AI in it; seed 15 also applies one without it, and restarts again after.
-foreach(seed 13 14 15)
+# With the AI taken out of ais.json and put back among the other steps. Seed 15 restarts holding no AIs list, then
+# applies one without the AI in it; seed 19 applies lists without it, with it, and without it again (seeds as the walk
+# draws since the recovery's steps joined it, 2026-11-30).
+foreach(seed 13 14 15 19)
     tlc_test(tlc_supervisor_trace_ais_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK CHURN
              SEED ${seed} STEPS 600)
 endforeach()
@@ -375,7 +376,7 @@ tlc_test(tlc_supervisor_trace_faulty_remove_rejected SupervisorTrace SupervisorT
          PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY remove)
 # A restart holding no AIs list that starts the supervisor with its AI in it is rejected.
 tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace SupervisorTrace.cfg invariant
-         PROPERTY TraceMatches SUPWALK CHURN SEED 13 STEPS 600 FAULTY unknown)
+         PROPERTY TraceMatches SUPWALK CHURN SEED 15 STEPS 600 FAULTY unknown)
 # A supervisor that runs no recovery (a broken session stays broken) must be rejected: the model owes one.
 tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY recover)
