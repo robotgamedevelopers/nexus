@@ -21,6 +21,8 @@ export function nativeBusStatus(query: BusStatus) {
     });
 }
 
+const busId = /^\d+-\d+$/u;
+
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
     return tool(sendName, 'Send to another Nexus AI. Use the received message ID to reply into its original chat.',
         {to: z.string().regex(name), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
@@ -28,7 +30,15 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
         async (args, extra) => {
             if (legacy && supportsNative && !supportsNative())
                 return legacy.handler(args, extra);
-            const {receipt, error} = await send(args);
+            // A reply to a nova-bus message ("1796003830024-0") goes back over the nova-bus with --re when this AI
+            // has a sender grant; without one it is delivered natively with the id kept in the text.
+            let message: PeerMessage = args;
+            if (args.reply_to && busId.test(args.reply_to)) {
+                if (legacy) return legacy.handler(args, extra);
+                const {reply_to, ...rest} = args;
+                message = {...rest, body: `In reply to message bus id ${reply_to}\n\n${rest.body}`};
+            }
+            const {receipt, error} = await send(message);
             return {isError: Boolean(error), content: [{type: 'text' as const, text: error || receipt}]};
         });
 }

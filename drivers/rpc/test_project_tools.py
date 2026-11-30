@@ -265,6 +265,67 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
                     await writer.wait_closed()
             self.assertFalse(socket.exists())
 
+    async def test_a_reply_to_a_bus_message_goes_back_over_the_bus_or_keeps_its_id(self):
+        import asyncio
+        import json
+        from unittest import mock
+        from nexus_rpc import bus_tool
+        from nexus_rpc.project_tools import project_tools
+
+        calls, bus = [], []
+
+        async def send(args):
+            calls.append(args)
+            return {"content": [{"type": "text", "text": "receipt"}]}
+
+        def over_bus(grant, args):
+            bus.append((grant, args))
+            return "rowan 1796003958800-0"
+
+        native = "nx-2-" + "a" * 32
+        for sender in ("stella@127.0.0.1:6379", None):
+            calls.clear()
+            bus.clear()
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bus_tool, "send", over_bus):
+                async with project_tools(Path(tmp), None, [], sender, native_send=send) as (_, socket):
+                    reader, writer = await asyncio.open_unix_connection(str(socket))
+
+                    async def call(args):
+                        writer.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                 "params": {"name": "nexus_bus_send", "arguments": args}}).encode() + b"\n")
+                        await writer.drain()
+                        return json.loads(await asyncio.wait_for(reader.readline(), 3))
+
+                    try:
+                        reply = {"to": "rowan", "subject": "Re: check", "body": "All pass.", "reply_to": "1796003958742-0"}
+                        answer = await call(reply)
+                        self.assertNotIn("isError", answer["result"])
+                        if sender:
+                            self.assertEqual(bus, [(sender, reply)])
+                            self.assertEqual(calls, [])
+                            self.assertEqual(answer["result"]["content"][0]["text"], "rowan 1796003958800-0")
+                        else:
+                            self.assertEqual(bus, [])
+                            self.assertEqual(calls, [{"to": "rowan", "subject": "Re: check",
+                                                      "body": "In reply to message bus id 1796003958742-0\n\nAll pass."}])
+                        calls.clear()
+                        bus.clear()
+                        mine = {"to": "emma", "subject": "Re", "body": "Yes.", "reply_to": native}
+                        await call(mine)
+                        self.assertEqual((calls, bus), ([mine], []))
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+
+    def test_the_native_schema_accepts_both_id_forms(self):
+        import re
+        from nexus_rpc import bus_tool
+        pattern = bus_tool.NATIVE_SCHEMA["properties"]["reply_to"]["pattern"]
+        for ok in ("1796003830024-0", "nx-2-" + "f" * 32):
+            self.assertIsNotNone(re.fullmatch(pattern, ok), ok)
+        for bad in ("", "1796003830024", "nx-0-" + "f" * 32, "-0", "a-1"):
+            self.assertIsNone(re.fullmatch(pattern, bad), bad)
+
 class Roadmap(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("NEXUS_TEST_ROADMAP"), "requires built roadmap helper")
     async def test_roadmap_without_project_or_bus_grant(self):

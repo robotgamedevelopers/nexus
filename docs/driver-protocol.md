@@ -95,6 +95,9 @@ standard input first, and ends a driver that does not exit.
 
 A driver advertises `native-bus` in its hello and enables delivery when the server echoes that feature.
 The `nexus_bus_send` MCP tool accepts `to`, a one-line `subject`, a `body` and an optional `reply_to`.
+`reply_to` is a Nexus id (`nx-<session>-<nonce>`) or a nova-bus id (`1796003830024-0`). A reply to a
+nova-bus id goes back over the nova-bus with `--re` when the AI holds a bus sender grant, so it
+threads where it came from; without one it is sent natively with the id at the head of the body.
 The driver writes `bus-send` with those fields, the last `turn` the server sent it and a random
 32-character lowercase hex `nonce`. That turn may be done: a harness can begin a turn of its own with
 no Nexus turn open (Claude does, to deliver a background agent's result), and its sends are the

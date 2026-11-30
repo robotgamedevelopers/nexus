@@ -433,7 +433,12 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                             result = await query_bus(params.get("arguments"))
                         elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
-                            result = await native_send(params.get("arguments"))
+                            # A reply to a nova-bus message goes back over the nova-bus, threaded with --re,
+                            # when this AI holds a sender grant; Nexus-native ids stay native.
+                            if sender and bus_tool.bus_reply(params.get("arguments")):
+                                result = await asyncio.to_thread(bus_tool.respond, sender, msg)
+                            else:
+                                result = await native_send(bus_tool.native_args(params.get("arguments")))
                         elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
                             result = await asyncio.to_thread(bus_tool.respond, sender, msg)
                         else:

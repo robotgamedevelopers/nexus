@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import type { NativeSend } from '../../src/bus-sender.js';
+import { busSendTool, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
 import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
@@ -1262,4 +1262,31 @@ void test('a malformed, duplicate or late server line, or a malformed secret lin
     await settle();
     assert.equal(errorOf(late.host.take()).code, 'protocol');
     assert.equal(late.host.exitCode, 3);
+});
+
+void test('a reply to a nova-bus id goes back over the nova-bus, or natively with the id in the text', async () => {
+    const sent: unknown[] = [];
+    const send: NativeSend = args => { sent.push(args); return Promise.resolve({receipt: 'nx-1-' + 'a'.repeat(32), error: ''}); };
+    const legacyCalls: unknown[] = [];
+    const legacy = {handler: (args: unknown) => {
+        legacyCalls.push(args);
+        return Promise.resolve({content: [{type: 'text' as const, text: 'rowan 1796003958800-0'}]});
+    }} as unknown as ReturnType<typeof busSendTool>;
+    const reply = {to: 'rowan', subject: 'Re: check', body: 'All pass.', reply_to: '1796003958742-0'};
+    const schema = nativeBusTool(send).inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}}>;
+    assert.ok(schema['reply_to']?.safeParse('1796003958742-0').success);
+
+    const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
+    assert.deepEqual(legacyCalls, [reply]);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(over.content, [{type: 'text', text: 'rowan 1796003958800-0'}]);
+
+    await nativeBusTool(send).handler(reply, {});
+    assert.deepEqual(sent, [{to: 'rowan', subject: 'Re: check', body: 'In reply to message bus id 1796003958742-0\n\nAll pass.'}]);
+
+    sent.length = 0;
+    const native = {...kPeer, reply_to: 'nx-2-' + 'b'.repeat(32)};
+    await nativeBusTool(send, legacy, () => true).handler(native, {});
+    assert.deepEqual(sent, [native]);
+    assert.equal(legacyCalls.length, 1);
 });
