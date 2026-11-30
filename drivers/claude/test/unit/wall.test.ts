@@ -798,6 +798,7 @@ void test('the hook judges a list of paths and nested ones, of any tool, and ref
     const out = await hook({ session_id: 's', transcript_path: '/t', cwd: '/w', hook_event_name: 'PreToolUse', tool_use_id: 'u',
         tool_name: 'Read', tool_input: { file_path: '/w/a.c' } }, 'u', { signal: new AbortController().signal });
     const decided = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput;
-    assert.equal(decided?.permissionDecision, 'deny');
-    assert.match(decided?.permissionDecisionReason ?? '', /could not check this call \(no such device\)/);
+    assert.ok(decided !== undefined);
+    assert.equal(decided.permissionDecision, 'deny');
+    assert.match(decided.permissionDecisionReason ?? '', /could not check this call \(no such device\)/);
 });
