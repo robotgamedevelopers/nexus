@@ -59,6 +59,9 @@ jobs:
         run: bash .github/nightly-no-limit-check.sh --selftest
       - name: The nightly has no time limit
         run: bash .github/nightly-no-limit-check.sh
+      # With NEXUS_TLC_UNCAPPED=ON every test's TIMEOUT is 0, and without it the caps stay.
+      - name: The nightly's tests have no timeout, as planted
+        run: bash .github/test-timeouts-selftest.sh
       # A build directory sees the shared checkout's sources with the times it last saw them (fleet-build).
       - name: Source times, as planted
         run: bash .github/source-times.sh --selftest
