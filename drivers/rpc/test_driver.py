@@ -559,6 +559,47 @@ class Protocol(unittest.TestCase):
             methods = (home / "methods.log").read_text().split()
             self.assertEqual(methods.count("initialize"), 2)
 
+    def test_settings_changed_between_turns_reach_a_kept_host(self):
+        # A model or effort the person chooses between turns takes effect on the next turn, also when that turn runs on
+        # the host the last one kept for its sub-agents. Each harness is kept by a sub-agent still running (or a result
+        # held) as its first turn ends; Antigravity's host is never kept, and its next turn starts with the settings.
+        def lines(home, name):
+            path = home / name
+            return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+        _, _, codex_script = self.codex_in_turn(waited=False)
+        reminder = [{"method": "item/started", "params": {"sessionId": "provider-session", "viewCursor": "c", "item": {
+            "itemId": "r", "turnId": "t", "kind": "reminderChild", "status": "inProgress"}}}]
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.88-task-leave.json").read_text())
+        grok_script = json.loads(json.dumps([{"method": m, "params": p} for m, p in recorded["notifications"]])
+                                 .replace(recorded["session"], "provider-session"))
+        kept = {"codex": ("codex-events.json", codex_script), "muse": ("muse-events.json", reminder),
+                "grok": ("acp-events.json", grok_script), "antigravity": None}
+        cases = [("codex", "model", "two"), ("codex", "effort", "high"), ("muse", "model", "two"),
+                 ("muse", "effort", "high"), ("grok", "model", "two"), ("grok options", "model", "gemini-4-carbon"),
+                 ("grok options", "effort", "high"), ("antigravity", "model", "gemini-4-carbon"),
+                 ("antigravity", "effort", "high")]
+        for kind, setting, value in cases:
+            harness = kind.split()[0]
+            with self.subTest(kind=kind, setting=setting), self.driver(harness) as (p, home):
+                (home / "any-prompt").touch()
+                if kind.endswith("options"):
+                    (home / "acp-config-options").touch()
+                if kept[harness]:
+                    (home / kept[harness][0]).write_text(json.dumps(kept[harness][1]))
+                self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                self.send(p, "settings", **{setting: value})
+                self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+                methods = (home / "methods.log").read_text().split()
+                self.assertEqual(methods.count("initialize"), 1 if kept[harness] else 2)
+                if harness in ("codex", "muse") and setting == "effort":
+                    self.assertEqual(lines(home, "turn-efforts.jsonl"), [None, value])
+                elif kind.endswith("options") or harness == "antigravity":
+                    self.assertEqual(lines(home, "config-calls.jsonl")[-1], {
+                        "prompt": value if setting == "model" else "gemini-4-neon",
+                        "effort": value if setting == "effort" else None})
+                else:
+                    self.assertEqual(lines(home, "model-calls.jsonl")[-1:], [value])
+
     def test_antigravity_reports_its_sub_agents(self):
         # Antigravity 1.5.16's own notifications during the prompt (fixtures/antigravity-1.5.16-subagent-*.json), on
         # the fake's session: a nexus-worker it started, counted until the prompt ends (agy keeps the prompt open
