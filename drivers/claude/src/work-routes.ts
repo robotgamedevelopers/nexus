@@ -4,7 +4,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
-import {gitGrant} from './git-grant.js';
+import {gitGrant, kSocketRoot} from './git-grant.js';
 
 interface Routes { repository: string; githubAlias: string; ghConfig: string; bench: string; benchUser: string; benchKey: string }
 
@@ -48,7 +48,7 @@ export function workRoutes(configuration: string, env: Record<string,string>, se
         !/^[a-z_][a-z0-9_-]*$/.test(routes.benchUser) || !routes.benchKey.startsWith('/') || !routes.ghConfig.startsWith('/')) throw Error('Invalid work routes in the server profile.');
     const git = gitGrant('git@' + routes.githubAlias + ':' + routes.repository + '.git', env,
         'git@github.com:' + routes.repository + '.git', true);
-    const directory = mkdtempSync('/private/tmp/nexus-work-');
+    const directory = mkdtempSync(kSocketRoot + '/nexus-work-');
     const path = join(directory, 'commands');
     const bin = join(driver, 'bin/work');
     const listener = createServer({allowHalfOpen: true}, socket => {

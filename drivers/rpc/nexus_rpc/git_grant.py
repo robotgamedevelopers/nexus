@@ -61,10 +61,16 @@ def git_env(directory):
     return env
 
 
+# Where the drivers keep their sockets (this grant's, and the project tools' MCP socket): never /tmp or TMPDIR, which every
+# sandbox may write (docs/policy.md "The process wall"), so no AI's sandbox can remove another session's socket or reach
+# it through a grant. Each sandbox is given its own sockets by name.
+SOCKET_ROOT = "/var/tmp"
+
+
 class GitGrant:
     """Serves the two sockets while open (`async with`); `directory`, `sockets` and `env` are what the sandbox gets."""
 
-    def __init__(self, alias="github.com", *, ai="", spawn=None, base="/tmp"):
+    def __init__(self, alias="github.com", *, ai="", spawn=None, base=SOCKET_ROOT):
         self.alias = parse_alias(alias)
         self.ai = ai
         self._spawn = spawn or self._ssh

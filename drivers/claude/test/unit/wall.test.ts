@@ -4,7 +4,8 @@
 // against the real Claude, is the functional test (test/functional/wall.test.ts).
 
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 
@@ -15,6 +16,7 @@ import {
     bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox,
     type Wall, type WallFs,
 } from '../../src/wall.js';
+import { kSocketRoot } from '../../src/git-grant.js';
 import { LeakScan } from '../leak-scan.js';
 
 const scratch = mkdtempSync(join(process.cwd(), '.wall-unit-'));
@@ -673,4 +675,14 @@ void test('the wall refuses a home, directory or keep-out holding a wildcard cha
     assert.throws(start('/h', '/w/[ab]'), /\/w\/\[ab\] holds a wildcard character/);
     assert.throws(start('/h[1]', '/w'), /\/h\[1\] holds a wildcard character/);
     assert.throws(start('/h', '/w', ['/data/*']), /\/data\/\* holds a wildcard character/);
+});
+
+// The driver's sockets (the git grant's, the work routes' and the bus listener's) live where no sandbox writes: /tmp
+// and the temporary directories are every sandbox's to write, so a socket there could be removed by any AI's command.
+void test('the driver keeps its sockets outside every directory a sandbox writes', () => {
+    const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+    const root = real(kSocketRoot);
+    for (const shared of ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders', tmpdir()].map(real)) {
+        assert.ok(root !== shared && !root.startsWith(shared + '/') && !shared.startsWith(root + '/'), `${root} and ${shared}`);
+    }
 });

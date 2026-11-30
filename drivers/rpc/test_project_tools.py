@@ -134,9 +134,9 @@ class RoomEnvironment(unittest.TestCase):
 
     def test_shell_command_writes_the_github_grant_directory(self):
         # The wall reaches a unix socket only inside a --write: the grant's sockets (git_grant.py).
-        setup = {"path": "/usr/bin", "reads": [], "env": {"GIT_CONFIG_COUNT": "1"}, "writes": [Path("/private/tmp/nexus-git-x")]}
+        setup = {"path": "/usr/bin", "reads": [], "env": {"GIT_CONFIG_COUNT": "1"}, "writes": [Path("/private/var/tmp/nexus-git-x")]}
         argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
-        self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", "/private/tmp/nexus-git-x"])
+        self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", "/private/var/tmp/nexus-git-x"])
         self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
 
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):

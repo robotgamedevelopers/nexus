@@ -13,7 +13,8 @@ from unittest import mock
 
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
-from nexus_rpc.git_grant import GitGrant, git_env, parse_alias, parse_repository, ssh_argv
+from nexus_rpc import project_tools
+from nexus_rpc.git_grant import SOCKET_ROOT, GitGrant, git_env, parse_alias, parse_repository, ssh_argv
 
 
 FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
@@ -33,8 +34,8 @@ def fleet_ssh_argv(arguments, home, cwd):
 
 
 class FakeGrant:
-    directory = Path("/private/tmp/nexus-git-x")
-    sockets = (Path("/private/tmp/nexus-git-x/git-upload-pack"), Path("/private/tmp/nexus-git-x/git-receive-pack"))
+    directory = Path("/private/var/tmp/nexus-git-x")
+    sockets = (Path("/private/var/tmp/nexus-git-x/git-upload-pack"), Path("/private/var/tmp/nexus-git-x/git-receive-pack"))
     env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user"}
 
 
@@ -100,6 +101,16 @@ class Profile(unittest.TestCase):
 
 
 class Grant(unittest.TestCase):
+    def test_the_sockets_live_where_no_sandbox_writes(self):
+        # /tmp and the temporary directories are written by every sandbox: a socket there could be removed by any AI
+        # or reached through its grants. The grant's and the project tools' sockets live elsewhere.
+        root = Path(SOCKET_ROOT).resolve()
+        for shared in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tempfile.gettempdir()):
+            shared = Path(shared).resolve()
+            self.assertFalse(root == shared or shared in root.parents or root in shared.parents, (root, shared))
+        self.assertEqual(GitGrant()._base, SOCKET_ROOT)
+        self.assertIs(project_tools.SOCKET_ROOT, SOCKET_ROOT)
+
     def test_any_github_repository_over_the_persons_login_or_the_ais_alias(self):
         self.assertEqual(parse_alias("github.com"), "github.com")
         self.assertEqual(parse_repository("mas-bandwidth/stella.git"), "mas-bandwidth/stella")
@@ -120,9 +131,9 @@ class Grant(unittest.TestCase):
             ssh_argv("github.com", "mas-bandwidth/stella", "sh")
 
     def test_every_github_url_goes_to_the_grant(self):
-        env = git_env(Path("/private/tmp/nexus-git-x"))
+        env = git_env(Path("/private/var/tmp/nexus-git-x"))
         pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))}
-        base = "url.ext::/bin/sh /private/tmp/nexus-git-x/git-connect /private/tmp/nexus-git-x %S .insteadOf"
+        base = "url.ext::/bin/sh /private/var/tmp/nexus-git-x/git-connect /private/var/tmp/nexus-git-x %S .insteadOf"
         self.assertIn(("protocol.ext.allow", "user"), pairs)
         for url in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
             self.assertIn((base, url), pairs)

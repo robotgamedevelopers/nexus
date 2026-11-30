@@ -15,6 +15,7 @@ import tempfile
 from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
 from .account_runtime import nova_stand_ins
 from .antigravity_account import write_project_agents
+from .git_grant import SOCKET_ROOT
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -492,7 +493,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     room_base.mkdir(mode=0o700, exist_ok=True)
     # A conversation's room is kept for its life, and its configuration written again at each turn's start.
     room = resumed_room(room_base, resume) or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="nxm-") as ipc, \
+    with tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
             tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
         # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
