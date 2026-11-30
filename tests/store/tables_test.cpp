@@ -237,7 +237,11 @@ bool crash_run(std::uint64_t k, TablesOptions::Fault fault, bool all, bool retry
     fs.fail_at(0);
     Status s;
     t = open(fs, o, &s);
-    if (!t) return false;
+    if (!t) {
+        if (fault == TablesOptions::Fault::None)
+            std::fprintf(stderr, "crash at call %llu (all %d): open: %s\n", (unsigned long long)k, all, s.message().c_str());
+        return false;
+    }
     if (retry) {
         for (std::size_t i = acked; i < run.steps.size(); ++i) {
             Status r = t->commit(run.steps[i]);
@@ -254,6 +258,9 @@ bool crash_run(std::uint64_t k, TablesOptions::Fault fault, bool all, bool retry
         for (const std::string& op : e.ops) ops_ok = ops_ok && t->receipt(op) != nullptr;
         if (t->tables() == e.tables && log == e.log && ops_ok && t->ops() == e.ops.size()) return true;
     }
+    if (fault == TablesOptions::Fault::None)
+        std::fprintf(stderr, "crash at call %llu (all %d retry %d): acked %zu, log %zu entries, ops %zu: no prefix\n",
+                     (unsigned long long)k, all, retry, acked, log.size(), t->ops());
     return false;
 }
 
