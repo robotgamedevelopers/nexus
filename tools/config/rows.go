@@ -593,6 +593,7 @@ func fetchOnClock(argv []string) (fetcher, loop string) {
 
 func checkService(r Row) error {
 	var p, argv []string
+	p = append(p, unplain("service", r)...)
 	_ = json.Unmarshal([]byte(r.F["argv"]), &argv) // ignored: canonical checked the field; a bad value has no words
 	every, _ := strconv.Atoi(r.F["every"])
 	if f, loop := fetchOnClock(argv); f != "" && (loop != "" || every > 0) {
@@ -613,6 +614,15 @@ func checkService(r Row) error {
 // checkMachine refuses an admin runner whose account is the machine's login, or whose label another runner of the
 // machine carries (adminClashes). A field that does not parse is left to its own refusal.
 func checkMachine(r Row) error {
+	p := unplain("machine", r)
+	if err := checkAdmins(r); err != nil {
+		p = append(p, err.Error())
+	}
+	return joined(p)
+}
+
+// checkAdmins is checkMachine's rule for admin runners alone, as the inventory checks a stored row.
+func checkAdmins(r Row) error {
 	admins, err := parseAdmins(r.F["windows_admin_runners"])
 	if err != nil {
 		return nil
@@ -863,4 +873,49 @@ func related(ctx context.Context, st Store, k *kind, op, name string, after Row)
 	}
 	api := speaks[named[0].F["harness"]]
 	return refused("provider %s keeps api %s while models %s run on it with a harness that speaks %s; remove them first; run: nova-config model remove %s --actor <you>", name, api, rowNames(named), api, named[0].Name)
+}
+
+// The machine and service facts the inventory prints as plain strings (inventory.go build): Ansible would render a
+// {{, {% or {# in one as a template on the control node, and the plays write the login into a sudoers line and the
+// address into ssh's. A write takes each only in its plain shape; build refuses a stored one that could do either.
+var plainFacts = []struct {
+	kind, field string
+	shape       *regexp.Regexp
+	what        string
+}{
+	{"machine", "address", regexp.MustCompile(`^[A-Za-z0-9\[][A-Za-z0-9.:%\[\]_-]{0,252}$`), "a host name or an IP address"},
+	{"machine", "user", regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\$?$`), "a login name"},
+	{"machine", "os", regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), "one word"},
+	{"machine", "arch", regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), "one word"},
+	{"service", "seat", regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), "a seat's name"},
+}
+
+// unplain are the plain facts of r a write refuses: each not empty and not in its shape.
+func unplain(kind string, r Row) []string {
+	var p []string
+	for _, f := range plainFacts {
+		if v := r.F[f.field]; f.kind == kind && v != "" && !f.shape.MatchString(v) {
+			p = append(p, fmt.Sprintf("%s %s: --%s %q is not %s", kind, r.Name, f.field, v, f.what))
+		}
+	}
+	return p
+}
+
+// templated is the first plain fact of a stored row that Ansible would render or that would break out of its line:
+// a template marker anywhere, or any space or control character in a login, address or seat.
+func templated(kind string, r Row) string {
+	for _, f := range plainFacts {
+		v := r.F[f.field]
+		if f.kind != kind || v == "" {
+			continue
+		}
+		bad := strings.Contains(v, "{{") || strings.Contains(v, "{%") || strings.Contains(v, "{#")
+		if f.field != "os" && f.field != "arch" {
+			bad = bad || strings.IndexFunc(v, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0
+		}
+		if bad {
+			return f.field
+		}
+	}
+	return ""
 }
