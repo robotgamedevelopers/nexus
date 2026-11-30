@@ -4005,6 +4005,8 @@ struct Builder {
         }
         // Each leaf gets the part of the highlights that lies in its text, in its own offsets.
         for (const auto& part : leaves.parts) {
+            // A leaf of the last layout that this round has not declared (the runs changed) waits for the next round.
+            if (prLayoutTreeFrameOrder(tree, part.node) == kPrLayoutFrameNotCreated) continue;
             std::vector<PrLayoutHighlight> mine;
             for (auto h : highlights) {
                 const auto from = std::max<uint32_t>(h.start, part.base), to = std::min<uint32_t>(h.end, part.base + part.size);
@@ -4160,6 +4162,8 @@ struct Builder {
                 uint32_t offset = 0;
                 textNodes(tree, edit, [&](PrLayoutNode leaf) {
                     const auto box = prLayoutNodeParent(tree, leaf);
+                    const auto size = uint32_t(prLayoutNodeText(tree, leaf).size);
+                    if (prLayoutTreeFrameOrder(tree, box) == kPrLayoutFrameNotCreated) { offset += size; return; }
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
                     auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
                     font.whiteSpaceCollapse = outer.whiteSpaceCollapse;
@@ -4181,7 +4185,7 @@ struct Builder {
                         prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &frame));
                     }
                     boldFace(box, look.prompt.bold && !quoteText);
-                    offset += uint32_t(prLayoutNodeText(tree, leaf).size);
+                    offset += size;
                 });
             } else if (look.prompt.bold) {
                 boldFace(value, true);
