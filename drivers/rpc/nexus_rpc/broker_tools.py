@@ -200,6 +200,7 @@ def api_args(args):
     elif not any(method in methods and pattern.fullmatch(path) for methods, pattern in API_WRITES):
         raise ValueError(f"gh api: {method} {path} is not offered. Writes offered are those of pull requests, reviews, "
                          "issues, comments, labels, milestones, releases, Actions runs and git data.")
+    return f"{method} {path}"
 
 
 def graphql_mutations(document):
@@ -265,6 +266,14 @@ def release_assets(args, home, cwd):
         path, mark, label = arg.partition("#") if arg.find("#") > 0 else (arg, "", "")
         out[index] = str(copy_out_of_home(home, path, cwd)) + mark + label
     return out
+
+
+def gh_operation(args):
+    """What a gh call is, for the server log: the command and subcommand, or gh api's method and endpoint path
+    (no query); never a flag's value or a body. `args` are ones gh_argv accepted."""
+    if args[0] == "api":
+        return "api " + api_args(args[1:])[:160]
+    return " ".join(args[:1] if GH_SUBCOMMANDS[args[0]] is None else args[:2])
 
 
 def gh_argv(args, gh=None, *, home=None, cwd=None):
@@ -520,24 +529,25 @@ async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_
             finish = None
             if name == GITHUB:
                 argv = gh_argv(arguments.get("args"), home=home, cwd=cwd)
-                target, command = "github.com", " ".join(argv[1:])[:300]
+                target, command = "github.com", gh_operation(arguments["args"])
             else:
                 if not home:
                     raise ValueError("This conversation has no home for ssh copies.")
                 argv, finish = await ssh(arguments, home, cwd, registry)
-                target, command = arguments["host"], (arguments.get("command") or arguments.get("action"))[:300]
+                target, command = arguments["host"], arguments["action"]
         except (ValueError, OSError) as error:
-            log(ai, name, "-", "-", f"refused: {error}")
+            # The log names the operation, never an argument, a body or a command's text (they stay in the transcript).
+            log(ai, name, "-", "-", "refused")
             return refused(str(error))
         try:
             code, output, truncated = await runner(argv, cwd)
             if code == 0 and finish:
                 finish()
         except ValueError as error:
-            log(ai, name, target, command, f"refused: {error}")
+            log(ai, name, target, command, "refused")
             return refused(str(error))
         except (OSError, TimeoutError) as error:
-            log(ai, name, target, command, f"failed: {error}")
+            log(ai, name, target, command, f"failed: {type(error).__name__}")
             return refused(f"The call did not finish: {error}")
-    log(ai, name, target, " ".join(command.split()), f"exit {code}")
+    log(ai, name, target, command, f"exit {code}")
     return text(code, output, truncated)
