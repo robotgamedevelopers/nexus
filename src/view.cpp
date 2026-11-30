@@ -2600,17 +2600,18 @@ struct Builder {
         prLayoutTreeFrameText(tree, paragraph, 0, sv(text.substr(end)));
     }
 
-    float scannerMargin(const Tab& tab, float panelInset) const {
-        const float iconSpace = showsPromptPlus(tab) ? look.ui.plus_size + look.prompt.gap : 0;
-        return 1 + (look.prompt.paddingX + iconSpace - panelInset + look.transcriptStyle.scannerOffset) * k();
+    // Where an AI's reply text starts, from the left edge of its row: the same distance in as the text of the bubbles
+    // above it (a bus message's), so the replies are not indented. The scanner (the AI's cursor) starts here too.
+    float replyInset() const {
+        return look.ui.bubble_padding_x * k();
     }
 
-    PrLayoutNode assistantMessage(PrLayoutNode row, const Tab& tab) {
+    PrLayoutNode assistantMessage(PrLayoutNode row) {
         const auto message = element(row, Part::AssistantMessage);
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, message));
         auto& group = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, group);
-        box.margin[PrRectSide_Left] = px(scannerMargin(tab, view.conversation ? look.ui.bubble_padding_x : 0));
+        box.margin[PrRectSide_Left] = px(replyInset());
         group = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, message, prLayoutStyleIntern(tree, &record));
         return message;
@@ -2660,7 +2661,7 @@ struct Builder {
             case EntryKind::AI:
             case EntryKind::Notice: {
                 PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry : Part::ReplyRow, 0, key);
-                PrLayoutNode bubble = e.kind == EntryKind::AI ? assistantMessage(entry, tab) :
+                PrLayoutNode bubble = e.kind == EntryKind::AI ? assistantMessage(entry) :
                     e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) : element(entry, Part::CaptionBubble);
                 if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
@@ -2896,7 +2897,7 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
-            message(assistantMessage(element(column, Part::ReplyRow), tab), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
+            message(assistantMessage(element(column, Part::ReplyRow)), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -2964,9 +2965,8 @@ struct Builder {
             view.breathing |= !reduced && (view.scannerSpread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
             PrKitBoxStyle strip{.direction = PrKitDirection_Row};
             strip.place.align = PrKitAlign_Start;
-            // The prompt border and its configurable inset locate the first typing column.
-            const float panelInset = view.conversation == column ? look.ui.bubble_padding_x : 0;
-            strip.place.margin.left = scannerMargin(tab, panelInset);
+            // The scanner starts where the reply text starts, moved by its own offset.
+            strip.place.margin.left = replyInset() + look.transcriptStyle.scannerOffset * k();
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
