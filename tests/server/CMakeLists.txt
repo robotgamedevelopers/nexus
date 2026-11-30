@@ -202,7 +202,8 @@ if(NOT WIN32)
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved
-                 instance_default instance_removed held secret_ask secret_sign_in secret_leak_witness closed)
+                 instance_default instance_removed held secret_ask secret_sign_in secret_leak_witness closed
+                 isolation)
         add_test(NAME ais_functional_${case} COMMAND drivers_functional $<TARGET_FILE:nexus_fake_driver>
                  ${CMAKE_CURRENT_BINARY_DIR}/ais-${case} ${case})
         set_tests_properties(ais_functional_${case} PROPERTIES LABELS functional TIMEOUT 60)
