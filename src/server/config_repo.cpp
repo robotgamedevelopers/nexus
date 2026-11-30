@@ -126,6 +126,18 @@ std::string gitWhy(const std::string& what, const GitResult& r) {
         " (git: " + trimmed(r.err.empty() ? r.out : r.err) + ")");
 }
 
+// Whether commit `rev` holds the file `name`: 1 it does, 0 it does not, -1 git could not say (why says why). Read
+// from the commit's tree alone, so a git that fails (missing, ended at its deadline, objects lost) is never taken for a
+// file that is not there.
+int holdsFile(const std::string& dir, const std::string& rev, const std::string& name, std::string* why) {
+    const GitResult g = runGit(dir, {"ls-tree", "--name-only", rev, "--", name});
+    if (g.status != 0) {
+        *why = gitWhy("looking for " + name + " at " + rev, g);
+        return -1;
+    }
+    return trimmed(g.out) == name ? 1 : 0;
+}
+
 std::string parentOf(const std::string& dir) {
     std::string d = dir;
     while (d.size() > 1 && d.back() == '/') {
@@ -410,8 +422,10 @@ bool ConfigRepo::moveOldAIsFile(std::string* why) {
     return true;
 }
 
-bool ConfigRepo::hasAccounts() {
-    return runGit(dir(), {"cat-file", "-e", "HEAD:accounts.json"}).status == 0;
+bool ConfigRepo::hasAccounts(bool* has, std::string* why) {
+    const int held = holdsFile(dir(), "HEAD", "accounts.json", why);
+    *has = held == 1;
+    return held >= 0;
 }
 
 bool ConfigRepo::readAt(const std::string& rev, accounts::Registry* out, std::vector<std::string>* errors,
@@ -429,15 +443,18 @@ bool ConfigRepo::readAt(const std::string& rev, accounts::Registry* out, std::ve
             continue;
         }
         std::string name = names[i];
-        GitResult g = runGit(dir(), {"cat-file", "-e", rev + ":" + name});
-        if (g.status != 0 && i == 1 && runGit(dir(), {"cat-file", "-e", rev + ":" + kOldAIsFile}).status == 0) {
+        int held = holdsFile(dir(), rev, name, &why);
+        if (held == 0 && i == 1 && (held = holdsFile(dir(), rev, kOldAIsFile, &why)) == 1) {
             name = kOldAIsFile;   // a commit from before ais.json: the AIs under the file's old name
-            g.status = 0;
         }
-        if (g.status != 0) {
+        if (held < 0) {
+            errors->push_back(why);
+            return false;
+        }
+        if (held == 0) {
             continue;   // not in that commit: none
         }
-        g = runGit(dir(), {"show", rev + ":" + name});
+        GitResult g = runGit(dir(), {"show", rev + ":" + name});
         if (g.status != 0) {
             errors->push_back(gitWhy("reading " + std::string(names[i]) + " at " + rev, g));
             return false;

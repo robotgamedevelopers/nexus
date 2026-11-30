@@ -447,6 +447,33 @@ int main(int argc, char** argv) {
         std::filesystem::remove(olddir + "/friends.json");
     }
 
+    // A git that fails is never read as "no accounts" (which would seed the registry again from the drivers file, or
+    // apply an empty one): accounts.json's contents lost from the object store, then the commit's tree itself.
+    {
+        const std::string lostdir = work + "/lost-config";
+        ConfigRepo lost(lostdir);
+        CHECK(lost.open(&why));
+        CHECK(lost.keep(sample(), "accounts set up", &why));
+        bool held = false;
+        CHECK(lost.hasAccounts(&held, &why) && held);
+        const auto object = [&](const std::string& rev) {
+            const std::string out = runGit(lostdir, {"rev-parse", rev}).out;
+            const std::string hash = out.substr(0, out.find('\n'));
+            return lostdir + "/.git/objects/" + hash.substr(0, 2) + "/" + hash.substr(2);
+        };
+        CHECK(std::filesystem::remove(object("HEAD:accounts.json")));
+        held = false;
+        CHECK(lost.hasAccounts(&held, &why) && held);        // the tree still names it: there, and unreadable
+        Registry got;
+        std::vector<std::string> said;
+        CHECK(!lost.committed(&got, &said, false) && has(said, "reading accounts.json at HEAD failed"));
+        CHECK(std::filesystem::remove(object("HEAD^{tree}")));
+        why.clear();
+        CHECK(!lost.hasAccounts(&held, &why) && why.find("looking for accounts.json at HEAD failed") != std::string::npos);
+        said.clear();
+        CHECK(!lost.committed(&got, &said, false) && has(said, "looking for accounts.json at HEAD failed"));
+    }
+
     // What a driver tells its AI.
     const std::string brief = server::configBrief("/srv/.nexus/server");
     CHECK(brief.find("/srv/.nexus/server/nexus-config/accounts.json") != std::string::npos);
