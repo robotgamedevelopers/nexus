@@ -62,12 +62,19 @@ def home_for(provider, account, create=False):
     return root.joinpath(*parts)
 
 
+def nova_stand_ins():
+    """The launcher's nova-* stand-ins (policy/nova_steer.py), to go first on a harness's PATH, or None."""
+    here = os.environ.get("NEXUS_NOVA_STAND_INS", "")
+    return here if os.path.isabs(here) and ":" not in here and os.path.isdir(here) else None
+
+
 def process_env(provider, home):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider.")
+    stand_ins = nova_stand_ins()
     env = {
         "HOME": str(home),
-        "PATH": os.defpath,
+        "PATH": f"{stand_ins}:{os.defpath}" if stand_ins else os.defpath,
         "LANG": "en_US.UTF-8",
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local/share"),

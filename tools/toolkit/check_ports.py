@@ -61,7 +61,15 @@ def page(rows):
     lines = ["# Nova-tools in Nexus", "", f"Reference: [nova-tools at {REV[:10]}](https://github.com/mas-bandwidth/nova-tools/tree/{REV}).",
              "", "The MCP catalog and this page use the same manifest. Available means the operation is exposed. Adapted means Nexus supplies its own session, storage or delivery semantics. Partial means only the described subset works. Pending verbs have no qualified Nexus equivalent.",
              "", "Shared infrastructure changes require a capability granted to the specific AI by the operator. Discovery and upstream manuals do not confer permissions. See [the driver protocol](driver-protocol.md).",
-             "", "To compare the packaged catalog with upstream, build the eight pinned commands, then run \x60python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries\x60. The check compares manuals, verbs, all shipped fleet resources and the config schema.", ""]
+             "", "To compare the packaged catalog with upstream, build the eight pinned commands, then run \x60python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries\x60. The check compares manuals, verbs, all shipped fleet resources and the config schema.", "",
+             "## Adding a nova-* command as a Nexus MCP tool", "",
+             "Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every harness. Each command moves in one PR with these parts:", "",
+             "1. The helper: \x60tools/<name>\x60, a Go program built beside nexus-server that answers \x60mcp-call <context>\x60 with a JSON request on standard input, calling the pinned nova-tools code rather than rewriting it, and keeping its exit codes and messages.",
+             "2. The tool: \x60drivers/rpc/nexus_rpc/<name>_tool.py\x60 (Codex, Antigravity, Grok, Muse) and \x60drivers/claude/src/<name>.ts\x60 (Claude), each a schema and a call through the shared helper caller (\x60tool_helper.py\x60, \x60tool-helper.ts\x60), which logs one line per call to the server log: \x60nexus-mcp: <helper> <action> exit <code>\x60, never an argument's value.",
+             "3. The binding: the server passes the helper's path to the driver in its server message (\x60src/server/drivers.cpp\x60, \x60src/driver/protocol.cpp\x60).",
+             "4. The steering: a row in \x60policy/nova_steer.py\x60. Every session's instructions then carry the command's tool, and the command run in a session's shell answers with one line naming the tool and exits 2. Verbs without a row still run the real command.",
+             "5. The record: its rows in \x60tools/toolkit/assets/ports.json\x60, then \x60python3 tools/toolkit/check_ports.py --write-page\x60 for this page.",
+             "6. The tests: a unit test per tool with a fake runner (argument mapping, error pass-through, and for secrets that no value reaches the AI or the log), red when planted; no real time, sockets, network or outside services.", ""]
     for tool in sorted({row["tool"] for row in rows}):
         lines += [f"## nova-{tool}", "", "| Upstream verb | Status | Nexus operation | Scope | Evidence |", "| --- | --- | --- | --- | --- |"]
         for row in rows:

@@ -75,6 +75,21 @@ class RoomEnvironment(unittest.TestCase):
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
             self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}})
 
+    def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
+        from nexus_rpc.account_runtime import process_env
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp).resolve() / "stand-ins"
+            here.mkdir()
+            with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": str(here)}):
+                setup = room_setup([], None, None, path="/usr/bin")
+                harness = process_env("codex", Path(tmp))
+            self.assertEqual(setup["path"], f"{here}:/usr/bin")
+            self.assertIn(here, setup["reads"])
+            self.assertEqual(harness["PATH"], f"{here}:{os.defpath}")
+            with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": "relative"}):
+                self.assertEqual(room_setup([], None, None, path="/usr/bin")["path"], "/usr/bin")
+                self.assertEqual(process_env("codex", Path(tmp))["PATH"], os.defpath)
+
     def test_github_route_is_the_ai_gh_login_and_its_repository_over_https(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
@@ -289,6 +304,26 @@ class Roadmap(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+class HelperLog(unittest.TestCase):
+    def test_each_helper_call_logs_its_action_and_exit_never_an_argument(self):
+        import io
+        import subprocess
+        from nexus_rpc import tool_helper
+        for code, out, err in ((0, b"done", b""), (3, b"", b"REFUSED reason=x")):
+            with self.subTest(code=code):
+                ran = subprocess.CompletedProcess([], code, out, err)
+                log = io.StringIO()
+                with mock.patch.object(tool_helper.subprocess, "run", return_value=ran) as run, \
+                        mock.patch.object(tool_helper.sys, "stderr", log):
+                    result = tool_helper.call("/srv/nexus-secrets", {"action": "exec", "name": "hunter2-job"}, "/ctx")
+                self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/ctx"])
+                self.assertEqual(run.call_args.kwargs["input"], b'{"action":"exec","name":"hunter2-job"}')
+                self.assertEqual(log.getvalue(), f"nexus-mcp: nexus-secrets exec exit {code}\n")
+                self.assertEqual(result, {"isError": bool(code), "content": [{"type": "text",
+                                          "text": "REFUSED reason=x" if code else "done"}]})
+        self.assertEqual(tool_helper.log_line("/x/h", {"action": "rm -rf /; $(x)"}, 1), "nexus-mcp: h - exit 1")
 
 
 class Cairn(unittest.IsolatedAsyncioTestCase):

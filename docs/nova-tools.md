@@ -8,6 +8,17 @@ Shared infrastructure changes require a capability granted to the specific AI by
 
 To compare the packaged catalog with upstream, build the eight pinned commands, then run `python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries`. The check compares manuals, verbs, all shipped fleet resources and the config schema.
 
+## Adding a nova-* command as a Nexus MCP tool
+
+Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every harness. Each command moves in one PR with these parts:
+
+1. The helper: `tools/<name>`, a Go program built beside nexus-server that answers `mcp-call <context>` with a JSON request on standard input, calling the pinned nova-tools code rather than rewriting it, and keeping its exit codes and messages.
+2. The tool: `drivers/rpc/nexus_rpc/<name>_tool.py` (Codex, Antigravity, Grok, Muse) and `drivers/claude/src/<name>.ts` (Claude), each a schema and a call through the shared helper caller (`tool_helper.py`, `tool-helper.ts`), which logs one line per call to the server log: `nexus-mcp: <helper> <action> exit <code>`, never an argument's value.
+3. The binding: the server passes the helper's path to the driver in its server message (`src/server/drivers.cpp`, `src/driver/protocol.cpp`).
+4. The steering: a row in `policy/nova_steer.py`. Every session's instructions then carry the command's tool, and the command run in a session's shell answers with one line naming the tool and exits 2. Verbs without a row still run the real command.
+5. The record: its rows in `tools/toolkit/assets/ports.json`, then `python3 tools/toolkit/check_ports.py --write-page` for this page.
+6. The tests: a unit test per tool with a fake runner (argument mapping, error pass-through, and for secrets that no value reaches the AI or the log), red when planted; no real time, sockets, network or outside services.
+
 ## nova-bus
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
