@@ -267,12 +267,12 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 
 	// stella is on the bus as Nexus keeps her, and hooks in to the sprint only through the tool.
 	stop := s.busHook("stella")
-	if r := s.mcp("stella", map[string]any{"verb": "hook", "args": []string{"--role", "worker"}}); r.Code != 0 || !strings.Contains(string(r.Output), "HOOKED stella role=worker") {
+	if r := s.mcp("stella", map[string]any{"action": "hook", "args": []string{"--role", "worker"}}); r.Code != 0 || !strings.Contains(string(r.Output), "HOOKED stella role=worker") {
 		t.Fatalf("hook through the tool: exit %d\n%s", r.Code, r.Output)
 	}
 
 	// A refusal passes through with nova-sprint's own exit status and text.
-	if r := s.mcp("stella", map[string]any{"verb": "take", "args": []string{"nothing@1"}}); r.Code != 1 || !strings.Contains(string(r.Output), "SPRINT REFUSED take") {
+	if r := s.mcp("stella", map[string]any{"action": "take", "args": []string{"nothing@1"}}); r.Code != 1 || !strings.Contains(string(r.Output), "SPRINT REFUSED take") {
 		t.Fatalf("a take of no card: exit %d\n%s", r.Code, r.Output)
 	}
 
@@ -280,10 +280,10 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 	var ref string
 	for deadline := time.Now().Add(90 * time.Second); ref == ""; time.Sleep(500 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			r := s.mcp("stella", map[string]any{"verb": "next"})
+			r := s.mcp("stella", map[string]any{"action": "next"})
 			t.Fatalf("no card was dealt to stella; next says:\n%s\nrun's log:\n%s", r.Output, s.runLog())
 		}
-		r := s.mcp("stella", map[string]any{"verb": "next", "args": []string{"--json"}})
+		r := s.mcp("stella", map[string]any{"action": "next", "args": []string{"--json"}})
 		var v struct {
 			Ready, Working []struct {
 				ID, Kind string
@@ -303,7 +303,7 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 	// Her bus hook starts again (a server restart or handover): the take still works, the tool hooking her in first.
 	stop()
 	s.busHook("stella")
-	r := s.mcp("stella", map[string]any{"verb": "take", "args": []string{ref, "--json"}})
+	r := s.mcp("stella", map[string]any{"action": "take", "args": []string{ref, "--json"}})
 	out := string(r.Output)
 	if r.Code != 0 || !strings.Contains(out, "bus hook had started again") || !strings.Contains(out, "HOOKED stella role=worker") {
 		t.Fatalf("take after the bus hook started again: exit %d\n%s", r.Code, out)
@@ -329,7 +329,7 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 	s.sh("git", "-C", clone, "push", "-q", "origin", receipt.Branch)
 	head := s.sh("git", "-C", clone, "rev-parse", "HEAD")
 	id := strings.SplitN(ref, "@", 2)[0]
-	r = s.mcp("stella", map[string]any{"verb": "finish", "args": []string{ref, "--head", head, "--epoch", fmt.Sprint(receipt.Epoch)}})
+	r = s.mcp("stella", map[string]any{"action": "finish", "args": []string{ref, "--head", head, "--epoch", fmt.Sprint(receipt.Epoch)}})
 	if r.Code != 0 || !strings.Contains(string(r.Output), "FINISHED "+id) {
 		t.Fatalf("finish through the tool: exit %d\n%s", r.Code, r.Output)
 	}

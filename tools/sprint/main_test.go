@@ -91,13 +91,13 @@ func TestVerbMapsToItsArgvAsTheCaller(t *testing.T) {
 		body string
 		tail []string
 	}{
-		{`{"verb":"take","args":["c1@2"]}`, []string{"take", "c1@2", "--as", "stella"}},
-		{`{"verb":"finish","args":["c1@2","--head","abc","--epoch","3"]}`, []string{"finish", "c1@2", "--head", "abc", "--epoch", "3", "--as", "stella"}},
-		{`{"verb":"stream add","args":["s","--repo","o/r"]}`, []string{"stream", "add", "s", "--repo", "o/r", "--as", "stella"}},
-		{`{"verb":"policy activate","args":["4"]}`, []string{"policy", "activate", "4", "--as", "stella"}},
-		{`{"verb":"next"}`, []string{"next", "--as", "stella"}},
-		{`{"verb":"help","args":["take"]}`, []string{"help", "take"}},
-		{`{"verb":"version"}`, []string{"version"}},
+		{`{"action":"take","args":["c1@2"]}`, []string{"take", "c1@2", "--as", "stella"}},
+		{`{"action":"finish","args":["c1@2","--head","abc","--epoch","3"]}`, []string{"finish", "c1@2", "--head", "abc", "--epoch", "3", "--as", "stella"}},
+		{`{"action":"stream add","args":["s","--repo","o/r"]}`, []string{"stream", "add", "s", "--repo", "o/r", "--as", "stella"}},
+		{`{"action":"policy activate","args":["4"]}`, []string{"policy", "activate", "4", "--as", "stella"}},
+		{`{"action":"next"}`, []string{"next", "--as", "stella"}},
+		{`{"action":"help","args":["take"]}`, []string{"help", "take"}},
+		{`{"action":"version"}`, []string{"version"}},
 	}
 	for _, c := range cases {
 		f := &fake{}
@@ -122,25 +122,25 @@ func TestVerbMapsToItsArgvAsTheCaller(t *testing.T) {
 
 func TestStdinGoesToWake(t *testing.T) {
 	f := &fake{}
-	if _, err := callWith(t, f, "emma", `{"verb":"wake","stdin":"DEAL c1@1\n"}`); err != nil {
+	if _, err := callWith(t, f, "emma", `{"action":"wake","stdin":"DEAL c1@1\n"}`); err != nil {
 		t.Fatal(err)
 	}
 	if f.calls[0].stdin != "DEAL c1@1\n" {
 		t.Fatalf("stdin %q", f.calls[0].stdin)
 	}
-	if _, err := callWith(t, &fake{}, "emma", `{"verb":"take","args":["c"],"stdin":"x"}`); err == nil {
+	if _, err := callWith(t, &fake{}, "emma", `{"action":"take","args":["c"],"stdin":"x"}`); err == nil {
 		t.Fatal("stdin for take was not refused")
 	}
 }
 
 func TestRefusalsBeforeAnyRun(t *testing.T) {
 	for _, body := range []string{
-		`{"verb":"run"}`, `{"verb":"worker"}`, `{"verb":"dash"}`, `{"verb":"rm"}`,
-		`{"verb":"take","args":["c1@1","--as","rowan"]}`,
-		`{"verb":"take","args":["--as=rowan"]}`,
-		`{"verb":"show","args":["--internal-store-setup"]}`,
-		`{"verb":"show","unknown":1}`,
-		`{"verb":"show","args":["a\u0000b"]}`,
+		`{"action":"run"}`, `{"action":"worker"}`, `{"action":"dash"}`, `{"action":"rm"}`,
+		`{"action":"take","args":["c1@1","--as","rowan"]}`,
+		`{"action":"take","args":["--as=rowan"]}`,
+		`{"action":"show","args":["--internal-store-setup"]}`,
+		`{"action":"show","unknown":1}`,
+		`{"action":"show","args":["a\u0000b"]}`,
 		`nope`,
 	} {
 		f := &fake{}
@@ -148,7 +148,7 @@ func TestRefusalsBeforeAnyRun(t *testing.T) {
 			t.Fatalf("%s: err %v, %d runs", body, err, len(f.calls))
 		}
 	}
-	if _, err := callWith(t, &fake{}, "-x", `{"verb":"next"}`); err == nil {
+	if _, err := callWith(t, &fake{}, "-x", `{"action":"next"}`); err == nil {
 		t.Fatal("a caller that is not a bus name was not refused")
 	}
 }
@@ -156,13 +156,13 @@ func TestRefusalsBeforeAnyRun(t *testing.T) {
 func TestExitAndTextPassThrough(t *testing.T) {
 	for _, code := range []int{1, 2} {
 		f := &fake{answers: []result{{Output: []byte("SPRINT REFUSED take: not dealt to this row\nnext: nova-sprint next --as stella\n"), Code: code}}}
-		r, err := callWith(t, f, "stella", `{"verb":"take","args":["c1@1"]}`)
+		r, err := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
 		if err != nil || r.Code != code || !strings.HasPrefix(string(r.Output), "SPRINT REFUSED take: not dealt") || len(f.calls) != 1 {
 			t.Fatalf("exit %d: %v %+v (%d runs)", code, err, r, len(f.calls))
 		}
 	}
 	f := &fake{err: errors.New("nova-sprint could not be run: no such file")}
-	if _, err := callWith(t, f, "stella", `{"verb":"next"}`); err == nil || !strings.Contains(err.Error(), "could not be run") {
+	if _, err := callWith(t, f, "stella", `{"action":"next"}`); err == nil || !strings.Contains(err.Error(), "could not be run") {
 		t.Fatalf("a run that failed to start: %v", err)
 	}
 }
@@ -170,7 +170,7 @@ func TestExitAndTextPassThrough(t *testing.T) {
 func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 	refused := result{Output: []byte("SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
 	f := &fake{answers: []result{refused, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
-	r, err := callWith(t, f, "stella", `{"verb":"take","args":["c1@1"]}`)
+	r, err := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
 	if err != nil || r.Code != 0 || len(f.calls) != 3 {
 		t.Fatalf("%v %+v (%d runs)", err, r, len(f.calls))
 	}
@@ -188,7 +188,7 @@ func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 
 	// A refused hook is returned, with the first refusal, and the verb is not run again.
 	f = &fake{answers: []result{refused, {Output: []byte("SPRINT REFUSED hook: stella is not on the bus\n"), Code: 1}}}
-	r, err = callWith(t, f, "stella", `{"verb":"take","args":["c1@1"]}`)
+	r, err = callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
 	if err != nil || r.Code != 1 || len(f.calls) != 2 || !strings.Contains(string(r.Output), "not on the bus") {
 		t.Fatalf("refused hook: %v %+v (%d runs)", err, r, len(f.calls))
 	}
@@ -199,14 +199,14 @@ func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 		"SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role boss\n",
 	} {
 		f = &fake{answers: []result{{Output: []byte(text), Code: 1}}}
-		r, _ = callWith(t, f, "stella", `{"verb":"take","args":["c1@1"]}`)
+		r, _ = callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
 		if len(f.calls) != 1 || string(r.Output) != text {
 			t.Fatalf("%q: %d runs, %q", text, len(f.calls), r.Output)
 		}
 	}
 	// hook itself is never retried.
 	f = &fake{answers: []result{refused}}
-	if _, _ = callWith(t, f, "stella", `{"verb":"hook","args":["--role","worker"]}`); len(f.calls) != 1 {
+	if _, _ = callWith(t, f, "stella", `{"action":"hook","args":["--role","worker"]}`); len(f.calls) != 1 {
 		t.Fatalf("hook retried: %d runs", len(f.calls))
 	}
 }

@@ -1,0 +1,50 @@
+"""nexus_sprint (nexus_rpc/sprint_tool.py): the server's binding becomes nexus-sprint's context, the request goes as
+given, nova-sprint's refusal comes back as written, and the call logs its verb and exit. The helper is a fake: the
+subprocess call is replaced, so nothing runs."""
+import io
+import subprocess
+import unittest
+from unittest import mock
+
+from nexus_rpc import sprint_tool, tool_helper
+
+
+class SprintTool(unittest.TestCase):
+    def call(self, code, out, err, arguments):
+        ran = subprocess.CompletedProcess([], code, out, err)
+        log = io.StringIO()
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ran) as run, \
+                mock.patch.object(tool_helper.sys, "stderr", log):
+            result = sprint_tool.call(("/srv/bin/nexus-sprint", "stella", "/srv/services.json"), arguments)
+        return run, log.getvalue(), result
+
+    def test_the_binding_is_the_context_and_the_request_goes_as_given(self):
+        run, log, result = self.call(0, b"TAKEN c1@2\n", b"", {"action": "take", "args": ["c1@2", "--json"]})
+        self.assertEqual(run.call_args.args[0], ["/srv/bin/nexus-sprint", "mcp-call", "stella", "/srv/services.json"])
+        self.assertEqual(run.call_args.kwargs["input"], b'{"action":"take","args":["c1@2","--json"]}')
+        self.assertEqual(run.call_args.kwargs["env"], {})
+        self.assertEqual(run.call_args.kwargs["timeout"], 615)
+        self.assertEqual(log, "nexus-mcp: nexus-sprint take exit 0\n")
+        self.assertEqual(result, {"isError": False, "content": [{"type": "text", "text": "TAKEN c1@2\n"}]})
+
+    def test_a_refusal_comes_back_as_nova_sprint_wrote_it(self):
+        err = b"SPRINT REFUSED take: not dealt to this row\nnova-sprint exited 1\n"
+        _, log, result = self.call(1, b"", err, {"action": "take", "args": ["c9@1"]})
+        self.assertEqual(log, "nexus-mcp: nexus-sprint take exit 1\n")
+        self.assertEqual(result, {"isError": True, "content": [{"type": "text", "text": err.decode().strip()}]})
+
+    def test_a_two_word_verb_is_logged_whole_and_never_its_arguments(self):
+        _, log, _ = self.call(0, b"", b"", {"action": "stream add", "args": ["secret-stream", "--repo", "o/r"]})
+        self.assertEqual(log, "nexus-mcp: nexus-sprint stream add exit 0\n")
+
+    def test_the_schema_offers_no_service_verb_and_no_acting_name(self):
+        verbs = sprint_tool.TOOL["inputSchema"]["properties"]["action"]["enum"]
+        for service in ("run", "worker", "dash"):
+            self.assertNotIn(service, verbs)
+        for verb in ("take", "finish", "next", "hook", "land", "judge", "stream add", "policy set"):
+            self.assertIn(verb, verbs)
+        self.assertEqual(set(sprint_tool.TOOL["inputSchema"]["properties"]), {"action", "args", "stdin"})
+
+
+if __name__ == "__main__":
+    unittest.main()

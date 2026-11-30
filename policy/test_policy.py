@@ -72,7 +72,8 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertIn("use the nexus MCP tools, not the nova-* commands", instructions)
                 for command, tool in (("nova-bus send", "nexus_bus_send"), ("nova-bus who", "nexus_bus_status"),
                                       ("nova-cairn", "nexus_cairn"), ("nova-roadmap", "nexus_roadmap"),
-                                      ("nova-reserve", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets"), ("nova-config", "nexus_registry")):
+                                      ("nova-reserve", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets"), ("nova-config", "nexus_registry"),
+                                      ("nova-sprint", "nexus_sprint")):
                     self.assertIn(f"`{command}` -> {tool}", instructions)
                 here = environ["NEXUS_NOVA_STAND_INS"]
                 self.assertEqual(environ["PATH"].split(":")[0], here)
@@ -82,7 +83,8 @@ class PersonalPolicy(unittest.TestCase):
         def run(*argv):
             return subprocess.run(list(argv), env={"PATH": environ["PATH"]}, capture_output=True, text=True)
         for argv, tool in ((["nova-bus", "send", "--to", "x"], "nexus_bus_send"), (["nova-bus", "pending"], "nexus_bus_status"),
-                           (["nova-cairn", "append", "--text", "x"], "nexus_cairn")):
+                           (["nova-cairn", "append", "--text", "x"], "nexus_cairn"),
+                           (["nova-sprint", "take", "c1@1", "--as", "x"], "nexus_sprint")):
             steered = run(*argv)
             self.assertEqual(steered.returncode, 2)
             self.assertEqual(steered.stdout, "")

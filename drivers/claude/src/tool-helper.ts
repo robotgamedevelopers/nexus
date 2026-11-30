@@ -7,11 +7,14 @@ export interface SessionToolContext {helper: string; store: string}
 export const kLongCalls: Readonly<Record<string, Readonly<Record<string, number | undefined>> | undefined>> = {
     'nexus-reserve': {run: 10815, sandbox: 10815},
     'nexus-secrets': {exec: 615, registry: 615},
+    // Every nova-sprint verb: nexus-sprint ends one itself at 10 minutes (tools/sprint kDeadline).
+    'nexus-sprint': {'*': 615},
 };
 
 /** How long the driver waits for a call of `helper` (s). */
 export function helperWait(helper: string, action: string): number {
-    return kLongCalls[basename(helper)]?.[action] ?? 15;
+    const calls = kLongCalls[basename(helper)];
+    return calls?.[action] ?? calls?.['*'] ?? 15;
 }
 
 /** The server log's line for one tool call: the helper, its action and its exit, never an argument's value. */

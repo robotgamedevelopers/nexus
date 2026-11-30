@@ -43,6 +43,8 @@ export interface ServerInfo {
     cairnStore?: string;
     reserve?: string;
     reserveContext?: string;
+    sprint?: string;
+    sprintServices?: string;
     toolkit?: string;
     sandbox?: string;
     toolPrincipal?: string;
@@ -278,7 +280,13 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof reserve !== 'string' || !reserve.startsWith('/') || typeof reserveContext !== 'string' || !reserveContext.startsWith('/'))
                     return field('has an invalid reservation configuration');
             }
+            const sprint = member(value, 'sprint'), sprintServices = member(value, 'sprintServices');
+            if (sprint !== undefined || sprintServices !== undefined) {
+                if (typeof sprint !== 'string' || !sprint.startsWith('/') || typeof sprintServices !== 'string' || !sprintServices.startsWith('/'))
+                    return field('has an invalid sprint configuration');
+            }
             return { message: { kind: 'server', features,
+                ...(typeof sprint === 'string' && typeof sprintServices === 'string' ? {sprint, sprintServices} : {}),
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
                 ...(typeof toolPrincipal === 'string' ? {toolPrincipal} : {}),
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),

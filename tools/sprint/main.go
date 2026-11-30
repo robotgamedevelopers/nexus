@@ -7,7 +7,7 @@
 // directory) and runs `nova-sprint <verb> <args> --as <caller>` the same way. No value from that record reaches the AI;
 // only nova-sprint's own output does.
 //
-//	nexus-sprint mcp-call <ai> <services.json>    the MCP request ({"verb", "args", "stdin"}) on standard input
+//	nexus-sprint mcp-call <ai> <services.json>    the MCP request ({"action": the verb, "args", "stdin"}) on standard input
 //
 // Both context arguments are the server's: the calling AI's name and the path of its own services.json.
 //
@@ -55,7 +55,7 @@ const kMaxOutput = 1 << 20
 var aiName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 type request struct {
-	Verb  string   `json:"verb"`
+	Verb  string   `json:"action"`
 	Args  []string `json:"args"`
 	Stdin *string  `json:"stdin"`
 }
@@ -106,8 +106,8 @@ func (r request) check() error {
 			return errors.New("an argument holds a NUL byte")
 		}
 	}
-	if r.Stdin != nil && r.Verb != "wake" && r.Verb != "add" && r.Verb != "policy set" && r.Verb != "policy check" {
-		return fmt.Errorf("stdin is only for wake, add, policy set and policy check, not %s", r.Verb)
+	if r.Stdin != nil && r.Verb != "wake" {
+		return fmt.Errorf("stdin is only for wake (the bus message it reads), not %s", r.Verb)
 	}
 	return nil
 }

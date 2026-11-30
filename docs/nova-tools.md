@@ -173,3 +173,51 @@ Glenn, 2026-11-29: Nexus re-implements what AIs use of nova-tools and nova-sprin
 | `seat list` | available | nexus_secrets seat list | Selected AI and account | tests/driver/vault_package.py |
 | `seat remove` | available | nexus_secrets seat remove | Selected AI and account; explicit secrets.seat.remove capability | tests/driver/vault_package.py |
 | `set` | adapted | nexus_secrets set directs the owner to the masked /secrets set NAME popup | Selected AI and account | tests/driver/vault_package.py |
+
+## nova-sprint
+
+| Upstream verb | Status | Nexus operation | Scope | Evidence |
+| --- | --- | --- | --- | --- |
+| `next` | adapted | nexus_sprint next | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/functional_test.go |
+| `check` | adapted | nexus_sprint check | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `up` | adapted | nexus_sprint up | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `hook` | adapted | nexus_sprint hook | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/functional_test.go |
+| `wake` | adapted | nexus_sprint wake | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `unhook` | adapted | nexus_sprint unhook | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `help` | adapted | nexus_sprint help | Read-only, any AI | tools/sprint/main_test.go |
+| `version` | adapted | nexus_sprint version | Read-only, any AI | tools/sprint/main_test.go |
+| `take` | adapted | nexus_sprint take | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/functional_test.go |
+| `finish` | adapted | nexus_sprint finish | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/functional_test.go |
+| `read` | adapted | nexus_sprint read | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `report` | adapted | nexus_sprint report | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `release` | adapted | nexus_sprint release | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `beat` | adapted | nexus_sprint beat | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `show` | adapted | nexus_sprint show | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `queue` | adapted | nexus_sprint queue | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `stream add` | adapted | nexus_sprint stream add | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `stream set` | adapted | nexus_sprint stream set | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `stream remove` | adapted | nexus_sprint stream remove | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `add` | adapted | nexus_sprint add | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `judge` | adapted | nexus_sprint judge | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `land` | adapted | nexus_sprint land | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `hold` | adapted | nexus_sprint hold | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `unhold` | adapted | nexus_sprint unhold | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `retire` | adapted | nexus_sprint retire | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `priority` | adapted | nexus_sprint priority | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `drop` | adapted | nexus_sprint drop | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `relink` | adapted | nexus_sprint relink | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `replace` | adapted | nexus_sprint replace | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `policy set` | adapted | nexus_sprint policy set | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `policy activate` | adapted | nexus_sprint policy activate | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `policy show` | adapted | nexus_sprint policy show | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `policy check` | adapted | nexus_sprint policy check | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `stop` | adapted | nexus_sprint stop | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `start` | adapted | nexus_sprint start | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `stats reset` | adapted | nexus_sprint stats reset | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `identity` | adapted | nexus_sprint identity | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `backup` | adapted | nexus_sprint backup | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `restore` | adapted | nexus_sprint restore | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `clear` | adapted | nexus_sprint clear | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `run` | pending | — | A server service (services.json), never an AI's call | docs/service-migration.md |
+| `worker` | pending | — | A server service (services.json), never an AI's call | docs/service-migration.md |
+| `dash` | pending | — | A server service (services.json), never an AI's call | docs/service-migration.md |
