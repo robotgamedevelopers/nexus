@@ -2377,23 +2377,26 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
     if (failures != 0) return 1;
 
-    Window w;
-    {
-        link::Bootstrap b = stopper.bootstrap("localhost");
-        b.local = true;
-        b.askRunning = true;
-        b.client = "window-1";
-        b.next = 1;
-        link::Connect connect;
-        std::string why;
-        if (!link::bootstrap(b, runCommand, &connect, &why)) {
-            std::fprintf(stderr, "link_e2e: %s\n", why.c_str());
-            return 1;
+    // The window's own link thread, as the app runs it: the swap ends its link session with the old image (a link is
+    // not carried across the exec), and it reconnects to the same process by itself, as after any takeover.
+    Model model(kAIs, {"sprint"});
+    sync::Mirror mirror;
+    link::ClientLink::Options linkOptions;
+    linkOptions.bootstrap = stopper.bootstrap("localhost");
+    linkOptions.bootstrap.local = true;
+    link::ClientLink link(linkOptions);
+    link::ClientLink::Snapshot s;
+    auto pump = [&] {
+        if (link.poll(&s)) {
+            mirror.apply(model, s.sessions);
         }
-        w.session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port, 1);
-    }
-    std::vector<Window*> ws{&w};
-    auto adaView = [&]() -> const sync::SessionView* { return w.session->state().find(sid("ada")); };
+    };
+    auto until = [&](const std::function<bool()>& done) {
+        return whileProgressing([&] { pump(); return done(); },
+            [&] { return s.stateNum * 2 + (s.acknowledged ? 1 : 0); },
+            [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); });
+    };
+    auto adaView = [&]() -> const sync::SessionView* { return s.sessions.find(sid("ada")); };
     auto adaText = [&] {
         std::string out;
         if (const sync::SessionView* v = adaView()) {
@@ -2402,11 +2405,15 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         }
         return out;
     };
-    for (const sync::Action& a : ensures()) w.session->add(a);
-    w.session->add(act(sync::ActionKind::Send, sid("ada"), "go"));
+    CHECK(waitFor([&] { pump(); return s.phase == sync::LinkPhase::Connected; }, 10 + kStallSeconds * 2));
+    if (s.phase != sync::LinkPhase::Connected) {
+        std::fprintf(stderr, "link_e2e: the link did not connect: %s\n", s.problem.c_str());
+        return 1;
+    }
+    for (const sync::Action& a : ensures()) link.send(a);
+    link.send(act(sync::ActionKind::Send, sid("ada"), "go"));
     // The turn open, a few words in.
-    CHECK(whileProgressing([&] { return adaText().find("w3") != std::string::npos; },
-        [&] { return w.session->stateNum(); }, [&] { step(ws, nullptr, 20); }));
+    CHECK(until([&] { return adaText().find("w3 ") != std::string::npos; }));
 
     std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
     server::install::Processes before;
@@ -2418,7 +2425,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     const pid_t driver = before.drivers.at(sid("ada"));
     const pid_t board = before.services.at("board");
 
-    // The install, on a thread, while the window goes on stepping.
+    // The install, on a thread, while the window's link runs on.
     ::setenv("HOME", (dir + "/home").c_str(), 1);
     ThisProcessJob job;
     server::install::Result result;
@@ -2432,16 +2439,18 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
-    while (!installed) step(ws, nullptr, 20);
+    while (!installed) {
+        pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     installer.join();
-    const std::string textAtSwap = adaText();
-    const bool openAtSwap = adaView() != nullptr && adaView()->activity != sync::Activity::Idle;
     for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
     for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
     CHECK(rc == server::install::kExitOk);
     CHECK(job.starts == 0);
     bool saidSwapped = false;
-    for (const std::string& line : result.out) saidSwapped = saidSwapped || line.find("swapped in place: 1 drivers and 1 services") == 0;
+    for (const std::string& line : result.out)
+        saidSwapped = saidSwapped || line.find("swapped in place: 1 drivers and 1 services") == 0;
     CHECK(saidSwapped);
 
     // The same process, now of the second build, with the same driver and service.
@@ -2453,43 +2462,48 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(after.services.count("board") == 1 && after.services.at("board") == board);
     CHECK(::kill(driver, 0) == 0 && ::kill(board, 0) == 0);
 
-    // The turn goes on after the swap and its done arrives: every word, then idle.
-    std::printf("ada after the install: %zu bytes, %s\n", textAtSwap.size(), openAtSwap ? "open" : "idle");
-    CHECK(openAtSwap && textAtSwap.find("w30") == std::string::npos);
-    CHECK(whileProgressing([&] {
+    // The turn was open at the swap, and goes on after it: every word, then its done (idle).
+    const std::string log = readFile(dir + "/server.log");
+    const std::size_t swapped = log.find("swapped from " + hashA + ": 1 driver, 1 service adopted");
+    CHECK(swapped != std::string::npos);
+    const std::string atSwap = adaText();
+    std::printf("ada's turn when the install ended: %zu bytes shown\n", atSwap.size());
+    CHECK(atSwap.find("w30 ") == std::string::npos);
+    CHECK(until([&] {
         const sync::SessionView* v = adaView();
-        return v != nullptr && adaText().find("w30") != std::string::npos && v->activity == sync::Activity::Idle;
-    }, [&] { return w.session->stateNum(); }, [&] { step(ws, nullptr, 20); }));
-    std::printf("the turn's text at the swap: %zu bytes; at its done: %zu bytes\n", textAtSwap.size(), adaText().size());
+        return v != nullptr && adaText().find("w30 ") != std::string::npos && v->activity == sync::Activity::Idle;
+    }));
+    std::printf("ada's turn at its done: %zu bytes shown, after %llu reconnects\n", adaText().size(),
+        static_cast<unsigned long long>(s.reconnects));
+    CHECK(adaText() == words);
 
-    // Sent once; nothing sent after the swap: no prompt again, no settings line, no "please continue".
+    // Sent once: nothing written to the driver after the swap (no prompt again, no settings line, no "please continue").
     const std::string sentText = readFile(sent);
     CHECK(count(sentText, "send ") == 1 && count(sentText, "\ngo\n") == 1);
-    CHECK(sentText.find("interrupted") == std::string::npos && sentText.find("continue") == std::string::npos);
-    const std::string log = readFile(dir + "/server.log");
-    const std::size_t swapped = log.find("swapped from " + hashA + ": 1 driver");
-    CHECK(swapped != std::string::npos);
+    const std::string finalLog = readFile(dir + "/server.log");
     if (swapped != std::string::npos) {
         // The driver echoes each line it reads into this log: the prompt's send, once, before the swap.
-        CHECK(count(log.substr(0, swapped), "\"kind\":\"send\"") == 1);
-        const std::string afterSwap = log.substr(swapped);
-        CHECK(afterSwap.find("\"settings\"") == std::string::npos);
-        CHECK(afterSwap.find("\"kind\":\"send\"") == std::string::npos);
-        CHECK(afterSwap.find("interrupted") == std::string::npos);
+        CHECK(count(finalLog.substr(0, swapped), "fake driver read: {\"kind\":\"send\"") == 1);
+        const std::string afterSwap = finalLog.substr(swapped);
+        CHECK(count(afterSwap, "fake driver read:") == 0);
+        CHECK(afterSwap.find("interrupted") == std::string::npos && afterSwap.find("continue") == std::string::npos);
     }
-    // In the transcript, the person's entries are the one prompt.
+    // In the transcript, the person's entries are the one prompt, and nothing else was shown.
     std::vector<std::string> persons;
+    std::size_t notices = 0;
     if (const sync::SessionView* v = adaView()) {
-        for (const sync::EntryRef& e : v->entries)
+        for (const sync::EntryRef& e : v->entries) {
             if (e->kind == EntryKind::Person) persons.push_back(e->text);
+            if (e->kind == EntryKind::Notice) ++notices;
+        }
     }
     CHECK(persons == std::vector<std::string>{"go"});
+    CHECK(notices == 0);
+    // The service's helper is the same process, still running.
+    CHECK(::kill(board, 0) == 0);
 
-    w.session->shutdown();
-    const auto end = Clock::now() + std::chrono::seconds(3);
-    while (Clock::now() < end && !w.session->shutdownDone()) step(ws, nullptr, 20);
     std::printf("install_swap: %s\n", failures == 0 ? "ok" : "FAILED");
-    return failures == 0 ? 0 : 1;   // the Server stops the swapped server
+    return failures == 0 ? 0 : 1;   // the link shuts down, then the Server stops the swapped server
 }
 
 int main(int argc, char** argv) {
