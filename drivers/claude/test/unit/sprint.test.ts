@@ -14,6 +14,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { secretMcpServer } from '../../src/driver.js';
 import { decodeServerLine } from '../../src/protocol.js';
 import { sprintContext } from '../../src/sprint.js';
+import { startedLines } from '../../src/tool-helper.js';
 import { line, started } from './host.js';
 
 // The fake nexus-sprint: its argv and stdin to files beside it; exit and text from the request's first arg.
@@ -21,6 +22,7 @@ const kFake = `#!/bin/sh
 here=$(dirname "$0")
 printf '%s\\n' "$@" > "$here/argv"
 cat > "$here/stdin"
+echo 'SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint' >&2
 case "$(cat "$here/stdin")" in
 *'"refuse"'*) echo 'SPRINT REFUSED take: not dealt to this row' >&2; echo 'nova-sprint exited 1' >&2; exit 1 ;;
 esac
@@ -63,6 +65,18 @@ void test('nexus_sprint calls nexus-sprint as the bound AI and passes a refusal 
         assert.equal(refused.isError, true);
         assert.match(JSON.stringify(refused.content), /SPRINT REFUSED take: not dealt to this row/);
         assert.match(JSON.stringify(refused.content), /nova-sprint exited 1/);
+        // nova-secrets exec's own line never reaches the AI.
+        assert.doesNotMatch(JSON.stringify(refused.content), /SECRETS EXEC/);
+        assert.doesNotMatch(JSON.stringify(ok.content), /SECRETS EXEC/);
+
+        // The work board's verbs, exactly as nova-sprint gives them, pass as written.
+        for (const [action, args] of [['work add', ['a title', '--note', 'text', '--for', 'kim']], ['work next', []],
+            ['work done', ['w1', '--result', 'one line']], ['work block', ['w1', '--on', 'a key']], ['work unblock', ['w1']],
+            ['work list', ['--blocked', '--all']], ['work drop', ['w1', '--reason', 'why']], ['work renew', ['w1']]] as const) {
+            const res = await client.callTool({name: 'nexus_sprint', arguments: {action, args: [...args]}});
+            assert.equal(res.isError, false, action);
+            assert.deepEqual(JSON.parse(await readFile(join(dir, 'stdin'), 'utf8')), {action, args: [...args]});
+        }
 
         const multi = await client.callTool({name: 'nexus_sprint', arguments: {action: 'stream add', args: ['s', '--repo', 'o/r']}});
         assert.equal(multi.isError, false);
@@ -102,4 +116,12 @@ void test('the admin\'s driver gives nexus-sprint the admin mark', async () => {
     driver.feed(line({kind: 'server', features: [], toolPrincipal: 'rowan', sprint: '/b/nexus-sprint', sprintServices: '/s.json'}));
     const context = host.harness.start.sprint?.();
     assert.deepEqual(context && sprintContext(context), ['--admin', 'rowan', '/s.json', '/work']);
+});
+
+void test('nova-secrets exec\'s line goes to the server log with the helper\'s name, and the rest stays', () => {
+    const logged: string[] = [];
+    const rest = startedLines('/b/nexus-sprint', 'SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\nSPRINT REFUSED take: no\n', l => logged.push(l));
+    assert.equal(rest, 'SPRINT REFUSED take: no\n');
+    assert.deepEqual(logged, ['nexus-mcp: nexus-sprint SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint']);
+    assert.equal(startedLines('/b/x', 'plain\n', () => assert.fail('logged')), 'plain\n');
 });
