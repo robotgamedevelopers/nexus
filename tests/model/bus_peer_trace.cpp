@@ -21,7 +21,7 @@
 using namespace nexus;
 using namespace std::chrono_literals;
 
-void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStore& store) {
+void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStore& store, bool faultyCache) {
     std::array<std::promise<CommandResult>, 10> replies;
     std::atomic<std::size_t> next = 0;
     server::BusGrants grants([&](const Command&, int) {
@@ -59,7 +59,7 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
         return owner != grants.knownSenders().end() && owner->second.contains("peer");
     };
     int active = 0;
-    std::string decision = "wait";
+    std::string decision = "none";
     sync::Sessions previous, client;
     auto writeSet = [&](auto contains) {
         out << "{";
@@ -77,6 +77,8 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
             << "\", fresh |-> " << (fresh ? "TRUE" : "FALSE") << ", decision |-> \"" << decision
             << "\", known |-> " << (known() ? "TRUE" : "FALSE") << ", receipts |-> ";
         writeSet([&](int n) { return hasReceipt(idOf(n)); });
+        out << ", filtered |-> ";
+        writeSet([&](int n) { return server::filteredBusRetained(dir.fd, address, "ada", idOf(n)); });
         out << ", stored |-> ";
         writeSet([&](int n) {
             for (auto id : store.ids())
@@ -99,6 +101,7 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
     auto offer = [&](int n) {
         active = n;
         if (!hasReceipt(idOf(n))) grants.sender("ada", idOf(n), "peer");
+        decision = "none";
         record("offer");
     };
     auto decide = [&] {
@@ -106,7 +109,10 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
         if (hasReceipt(id)) decision = "replay";
         else {
             std::string why;
-            switch (grants.sender("ada", id, "peer")) {
+            auto peer = grants.sender("ada", id, "peer");
+            // The fault: a sender the registry once named is taken as an AI while no read begun after the offer says so.
+            if (faultyCache && peer == server::BusPeer::Pending && known()) peer = server::BusPeer::AI;
+            switch (peer) {
             case server::BusPeer::Pending: decision = "wait"; break;
             case server::BusPeer::Other: {
                 // BusInbox's path: the envelope retained and synced, and nothing written to the store.
@@ -136,6 +142,7 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
             grants.refresh(table, now);
             if (observed()) {
                 hub.setBusSenders(grants.knownSenders());
+                decision = "none";
                 record("lookup", answer, fresh);
                 return;
             }

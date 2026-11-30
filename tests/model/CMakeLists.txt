@@ -382,13 +382,24 @@ tlc_test(tlc_bus_delivery_early_reply BusDelivery witnesses/WBusEarlyReply.cfg i
 tlc_test(tlc_bus_delivery_cleared_bubble BusDelivery witnesses/WBusDedupFromBubble.cfg invariant PROPERTY AdmittedOnce)
 tlc_test(tlc_bus_delivery_global_receipt BusDelivery witnesses/WBusGlobalReceipt.cfg invariant PROPERTY AckOnlyDurable)
 tlc_test(tlc_bus_delivery_trace BusDeliveryTrace BusDeliveryTrace.cfg pass BUSDELIVERYTRACE)
+# A pass that acknowledges before its flush (PassOrder::Fault::ReleaseBeforeFlush): AckOnlyDurable rejects its trace.
+tlc_test(tlc_bus_delivery_trace_faulty_release_rejected BusDeliveryTrace BusDeliveryTrace.cfg invariant
+         PROPERTY AckOnlyDurable BUSDELIVERYTRACE FAULTY release-before-flush)
 tlc_test(tlc_bus_delivery_peer_spec BusPeerFilter BusPeerFilter.cfg pass)
-foreach(fault Cached Outage Stall Forget)
+foreach(witness Cached:DecisionMatchesEvidence Outage:DecisionMatchesEvidence Stall:DecisionMatchesEvidence
+                Forget:FilteredNeverStored)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
     string(TOLOWER "${fault}" name)
     tlc_test(tlc_bus_delivery_peer_witness_${name} BusPeerFilter witnesses/WBusPeer${fault}.cfg invariant
-             PROPERTY DecisionMatchesEvidence)
+             PROPERTY ${property})
 endforeach()
 tlc_test(tlc_bus_delivery_peer_trace BusPeerFilterTrace BusPeerFilterTrace.cfg pass BUSPEERTRACE)
+# The walk taking a sender the registry once named as an AI with no read begun after the offer: the trace takes the
+# code's decision, and DecisionMatchesEvidence rejects it.
+tlc_test(tlc_bus_delivery_peer_trace_faulty_cache_rejected BusPeerFilterTrace BusPeerFilterTrace.cfg invariant
+         PROPERTY DecisionMatchesEvidence BUSPEERTRACE FAULTY cache)
 
 # The spec, every property, no error. The instances with tens of thousands of states get eight workers: TLC's time on
 # them falls nearly in proportion (MCWindow3.cfg 28 s on two workers, 8 s on eight, on the studio at full speed).

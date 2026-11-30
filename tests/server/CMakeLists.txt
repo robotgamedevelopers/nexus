@@ -440,8 +440,8 @@ tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace Supervisor
 # drops the queue, one that opens the joined turn before the stopped turn's done (two turns open), a take after it that
 # takes one prompt, not the queue, and an Enter that stops the turn whatever runs (the code of PRs #227 and #228, which
 # ended Rowan's child agents: KeepsAgents); the code's walks (take_queue_walk: the supervisor and the shipped server
-# policy) checked against the spec, and a walk that reads the Enter as a plain stop, and one that also stops the turn it
-# leaves running, rejected.
+# policy) checked against the spec, and a walk that reads the Enter as a plain stop rejected (a step the spec cannot
+# take), and one that also stops the turn it leaves running rejected by KeepsAgents itself.
 tlc_test(tlc_take_queue TakeQueue TakeQueue.cfg pass)
 foreach(witness Drop:invariant:QueuedOnceInOrder NoStop:invariant:OneTurn Single:action:JoinTakesAll
                 StopAgents:invariant:KeepsAgents)
@@ -458,8 +458,8 @@ foreach(seed 1 2 3 4 5)
 endforeach()
 tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
          SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop)
-tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
-         SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop-agents)
+tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQueueTrace.cfg invariant
+         PROPERTY KeepsAgents SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop-agents)
 
 # Where a message taken into a running turn stands (models/SteerPlace.tla; Glenn, 2026-11-30: "Ignore the CLA should
 # have been below all that."): the spec on five pieces of text, three messages taken in and two turns, every invariant;
