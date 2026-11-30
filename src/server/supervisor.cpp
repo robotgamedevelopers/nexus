@@ -428,7 +428,7 @@ Output Supervisor::stop(Millis now) {
         out_.durable = true;
     } else if (phase_ == Phase::Idle && state_.openTurn == 0 && childAgents_ != 0 && state_.nextTurn > 1) {
         // Sub-agents that outlived the last turn: a stop of that turn ends them (docs/driver-protocol.md, "Waking the
-        // AI"). A driver that keeps none skips it (sequence rule 7).
+        // AI"; models/RpcWake.tla, Stop). A driver that keeps none skips it (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
     }
@@ -600,6 +600,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // The driver's harness has work for the AI with no turn open (its sub-agents finished): the next turn is
         // opened for it, ahead of anything waiting. One that crosses a send on the way (a turn open, or the driver not
         // idle) is dropped: the driver gives that turn what it held (docs/driver-protocol.md, "Waking the AI").
+        // models/RpcWake.tla, SReadWith("idle"): OneTurn and Woken; nothing waits on anyone remembering to check back
+        // (docs/policy.md, "Nothing depends on remembering").
         if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
             !held_ && !down_ && config_.here && config_.present && fits(w->prompt).empty() &&
             encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {

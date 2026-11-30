@@ -290,8 +290,8 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 16. Sprint state held in Nexus's own store, retiring Postgres (waits on the same) | ❌ |
 | 17. The Claude driver without Node.js (waits on the same) | ❌ |
 | 18. The remaining sandbox lockdown steps after the MCP tools, each gated by a per-AI readiness check (waits on the same) | ❌ |
-| 19. Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (sub-agents and background programs outlive the turn, and their results open a turn): the TLA+ model and the rule in docs/policy.md | ❌ |
-| complete | 0% |
+| 19. Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (sub-agents and background programs outlive the turn, and their results open a turn): the TLA+ model and the rule in docs/policy.md | ✅ |
+| complete | 5% |
 
 [Source data](roadmap.sexp)
 

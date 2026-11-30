@@ -49,6 +49,9 @@
 #               agents-walk.js), run under NODE; it is run first and writes ClaudeChildAgentsTraceData.tla into WORK,
 #               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear
 #   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
+#   PYWALK      optional, in place of WALK: the rpc driver's wake walk (drivers/rpc/wake_walk.py), run under PYTHON
+#               (3.11 or newer) from its own directory; it writes RpcWakeTraceData.tla into WORK, with SEED, STEPS and
+#               FAULTY (running-only, reap)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
 #               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
 #               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
@@ -256,6 +259,24 @@ elseif(DEFINED AGENTSWALK AND NOT "${AGENTSWALK}" STREQUAL "")
     endif()
     if(NOT EXISTS "${WORK}/ClaudeChildAgentsTraceData.tla")
         message(FATAL_ERROR "${AGENTSWALK} wrote no ClaudeChildAgentsTraceData.tla into ${WORK}")
+    endif()
+elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
+    if(NOT PYTHON OR NOT EXISTS "${PYTHON}")
+        message(FATAL_ERROR "the rpc driver's wake walk needs python3 3.11 or newer on PATH; found: ${PYTHON}")
+    endif()
+    set(walk_args "${PYWALK}" "${SEED}" "${STEPS}" "${WORK}/RpcWakeTraceData.tla")
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    endif()
+    get_filename_component(pywalk_dir "${PYWALK}" DIRECTORY)
+    execute_process(COMMAND "${PYTHON}" ${walk_args} WORKING_DIRECTORY "${pywalk_dir}"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "the rpc driver's ${PYWALK} failed (${walk_rc}): ${walk_out}")
+    endif()
+    if(NOT EXISTS "${WORK}/RpcWakeTraceData.tla")
+        message(FATAL_ERROR "${PYWALK} wrote no RpcWakeTraceData.tla into ${WORK}")
     endif()
 elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
