@@ -201,6 +201,22 @@ class Protocol(unittest.TestCase):
                     self.assertFalse(any(e["kind"] == "error" for e in events))
                     self.assertEqual([e["id"] for e in events if e["kind"] == "session"], [sid])
 
+    def test_antigravity_conversation_keeps_its_room(self):
+        # Antigravity resumes a conversation in the room it began in, and lists the nexus-worker sub-agent type only
+        # from that room's agents: every turn of the conversation, in this driver and in one started after it, runs in
+        # the room of its first turn, which still holds the agents.
+        with tempfile.TemporaryDirectory() as root:
+            for args, turns in (((), (1, 2)), (("--resume", "provider-session"), (1,))):
+                with self.driver("antigravity", *args, root=root) as (p, account):
+                    self.send(p, "server", features=["native-bus"])
+                    for n in turns:
+                        events = self.reply(p, n)
+                        self.assertEqual(events[-1]["outcome"], "ok", events)
+            rooms = [json.loads(line) for line in (account / "rooms.jsonl").read_text().splitlines()]
+            self.assertEqual([r["method"] for r in rooms], ["session/new", "session/load", "session/load"])
+            self.assertEqual(len({r["cwd"] for r in rooms}), 1, rooms)
+            self.assertTrue(all(r["worker"] for r in rooms), rooms)
+
     def test_reject_credentials(self):
         for h in HARNESSES:
             with self.subTest(h=h), self.driver(h, rejected=True) as (p, account):

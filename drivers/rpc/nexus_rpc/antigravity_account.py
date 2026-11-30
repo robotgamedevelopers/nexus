@@ -60,12 +60,15 @@ Do the work you are given with your Nexus tools, then report what you found.
 """
 
 
-def write_project_agents(config):
-    """Writes the agents of a room with the served tools into its .agents directory."""
+def write_project_agents(config, mcp=None):
+    """Writes the agents of a room with the served tools, and its MCP configuration `mcp` when given, into its .agents
+    directory `config`, each file replaced whole: a kept room's are written again at each turn's start."""
     for name, text in (("nexus-project", _PROJECT_AGENT), (WORKER, _WORKER_AGENT)):
-        agent = config / "agents" / name
-        agent.mkdir(parents=True, mode=0o700)
-        (agent / "agent.md").write_text(text)
+        with _directory(config.parent, (config.name, "agents", name)) as fd:
+            _write_config(fd, "agent.md", text)
+    if mcp is not None:
+        with _directory(config.parent, (config.name,)) as fd:
+            _write_config(fd, "mcp_config.json", mcp)
 
 
 # This private CLI settings file also guards file access if a saved session used another agent.

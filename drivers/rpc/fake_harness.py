@@ -149,7 +149,7 @@ for line in sys.stdin:
             check_context(p["developerInstructions"])
             assert p["modelProvider"] == "openai"
         if mode in {"antigravity", "grok"}:
-            # The account's room, or with the driver's tools a room of the turn's own inside it.
+            # The account's room, or with the driver's tools a room of the conversation's own inside it.
             room = (home / "room").resolve()
             assert Path.cwd() in (room, *room.iterdir()) and Path(p["cwd"]).resolve() == Path.cwd()
         if mode == "muse":
@@ -158,6 +158,10 @@ for line in sys.stdin:
                 assert Path(p["workspaceRoot"]) == home / "room"
         if mode == "antigravity":
             check_context(p["_meta"]["antigravity"]["systemPrompt"]["append"])
+            # Where each conversation runs, and whether its room holds the sub-agent type, for the test to compare.
+            with open(home / "rooms.jsonl", "a") as f:
+                worker = Path(p["cwd"]) / ".agents/agents/nexus-worker/agent.md"
+                f.write(json.dumps({"method": m, "cwd": p["cwd"], "worker": worker.is_file()}) + "\n")
         result = {
             "approvalPolicy": "never",
             "activePermissionProfile": {"id": "other" if (home / "wrong-profile").exists() else "nexus-chat"},
