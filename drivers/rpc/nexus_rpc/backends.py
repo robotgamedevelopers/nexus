@@ -348,7 +348,8 @@ class GrokAgents:
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running."""
-        update = params.get("update") if method == self.METHOD and params.get("sessionId") in self.family else None
+        session = params.get("sessionId")
+        update = params.get("update") if method == self.METHOD and isinstance(session, str) and session in self.family else None
         kind = update.get("sessionUpdate") if isinstance(update, dict) else None
         child = update.get("subagent_id") if isinstance(update, dict) else None
         if isinstance(child, str) and child != self.root:
