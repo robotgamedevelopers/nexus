@@ -1967,9 +1967,9 @@ jobs:
           echo "$launched of $listed walks passed (half $HALF; the other job runs the rest)"
 
 
-  # The Python tests that need a real Mac (.github/python-native-tests.txt): macOS Seatbelt, APFS's case-insensitive
-  # file system, and the vendors' own CLIs (codex, grok, agy, and Muse through NEXUS_TEST_MUSE_BINARY), which the
-  # fleet installs on its Mac runners. server-policy runs every other Python test on each PR. No test here needs a key
+  # The Python tests that need a vendor's own CLI on a real Mac (.github/python-vendor-tests.txt: codex, grok, agy, and
+  # Muse through NEXUS_TEST_MUSE_BINARY), which the fleet installs on its Mac runners. The Mac tests that need no CLI run
+  # on every pull request (ci.yml python-macos), and server-policy runs every other Python test. No test here needs a key
   # or a sign-in. .github/python-tests.py fails on any skip, so a CLI missing from the runner fails this job by name.
   python-native:
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
@@ -1998,4 +1998,4 @@ jobs:
           trap 'rm -rf "$runtime"' EXIT
           python3 -m venv "$runtime"
           "$runtime/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
-          "$runtime/bin/python" .github/python-tests.py --tier native --start drivers/rpc
+          "$runtime/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-vendor-tests.txt

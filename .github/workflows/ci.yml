@@ -164,7 +164,8 @@ jobs:
       - name: The Python runner fails on a skip, as planted
         run: bash .github/python-tests-selftest.sh
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
-      # that need a real Mac (.github/python-native-tests.txt) are not this job's: the nightly python-native job runs them.
+      # that need a real Mac (.github/python-mac-tests.txt) are python-macos's, and those that need a vendor's CLI
+      # (.github/python-vendor-tests.txt) the nightly python-native job's.
       # The project tools' MCP tests run the roadmap, Cairn and reservation helpers, built here from tools/ as
       # CMakeLists.txt builds them for nexus-server, with the fleet's Go (on the PATH or in ~/sdk/bin).
       - name: Exercise the installed Starlark host and driver launcher
@@ -193,6 +194,26 @@ jobs:
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
+
+  # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
+  # case-insensitive file system), on the fleet Mac. A skip fails the run, as in server-policy.
+  python-macos:
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The Mac's Python tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(mktemp -d "$RUNNER_TEMP/nexus-mac-python.XXXXXX")
+          trap 'rm -rf "$runtime"' EXIT
+          python3 -m venv "$runtime/venv"
+          "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
+          "$runtime/venv/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-mac-tests.txt
+
 
   # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall) and
   # the toolkit's unit tests, through .github/go-tests.sh, which fails a skipped test and a run of none as ctest.sh does.
