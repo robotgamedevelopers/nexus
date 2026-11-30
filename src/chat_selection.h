@@ -24,7 +24,7 @@ template<class F> void textNodes(PrLayoutTree* tree, PrLayoutNode root, const F&
 // The text a quoted AI selection puts into a draft (Enter on a focused output selection, output_selection_keys "quote"):
 // a blank line first when text stands before the place on its line or the line above it, then each line of the
 // selection behind "> " (">" alone for an empty line), then two line feeds, so that the caret after it starts the
-// reply. The person's message keeps the quote as Markdown, which every bubble draws as a quote (view.cpp quoteBubble).
+// reply. The person's message keeps the quote as Markdown, which every bubble draws as a quote (view.cpp quoteBar).
 std::string quoteForPrompt(std::string_view selected, std::string_view before);
 
 class ChatSelection {

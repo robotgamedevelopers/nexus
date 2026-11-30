@@ -2261,26 +2261,39 @@ struct Builder {
         return last.style;
     }
 
-    PrLayoutNode quoteBubble(PrLayoutNode parent) {
-        PrKitBoxStyle layout{};
-        layout.padding.top = layout.padding.bottom = look.ui.bubble_padding_y * k();
-        layout.padding.left = layout.padding.right = look.ui.bubble_padding_x * k();
-        layout.direction = PrKitDirection_Row;
-        layout.align = PrKitAlign_Start;
-        layout.gap = look.transcriptStyle.codePadding * k() / 2;
-        const auto node = prKitBox(kit, parent, {}, layout);
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+    // How a quote looks, wherever it shows: the prompt's rendered quote (promptQuoteBars, promptMarkdown) and a quote in
+    // any message of the transcript (quoteBar) take it from here alone, so the two never drift apart (Glenn,
+    // 2026-11-30: "Please show them in the same minimal solid | to the left of all the text style (not as a bubble)
+    // when pasted into output window as well."). A thin solid bar in the link ink, `quote_style`'s width, its ends
+    // round; the quoted text in the muted ink the prompt dims its markup with; the bar this far from the text.
+    struct QuoteLook { PrColor16 bar; float barWidth = 1; float barRadius = 0; PrColor16 text; float gap = 0; };
+
+    QuoteLook quoteLook() const {
+        QuoteLook q;
+        q.barWidth = std::max(1.f, quoteStyle().width * k());
+        q.barRadius = q.barWidth / 2;
+        q.bar = prColor16FromColor(rgb(look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill)));
+        q.text = prColor16FromColor(faded(rgb(look.prompt.ink), look.ui.prompt_markup_opacity));
+        q.gap = std::max(q.barWidth, (look.prompt.paddingX * k() - q.barWidth) / 2);
+        return q;
+    }
+
+    // A quote in the transcript, as the prompt draws one (quoteLook): a row of the bar and the quoted paragraphs beside
+    // it, the bar as tall as they are; no box, fill or outline around it. Returns the row; the paragraphs go in the box
+    // `quoteBox` makes in it, after any mark the row takes.
+    PrLayoutNode quoteBar(PrLayoutNode parent) {
+        const auto q = quoteLook();
+        const auto row = prKitBox(kit, parent, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Stretch,
+            .gap = q.gap});
+        const auto bar = prKitBox(kit, row, {}, {.place = {.width = prKitPx(q.barWidth), .flex = PrKitFlex_Fixed}});
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bar));
         auto& group = record.groups[PrLayoutGroup_Decoration];
         auto decoration = prLayoutDecorationStyleRecord(tree, group);
-        decoration.background = prColor16FromColor(rgb(look.transcriptStyle.codeFill));
-        decoration.outlineStyle = PrDrawBorderStyle_Solid;
-        decoration.outlineColor = prColor16FromColor(rgb(look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill)));
-        decoration.outlineWidth = prLayoutUnitFromPx(quoteStyle().width * k());
-        decoration.outlineOffset = -decoration.outlineWidth;
-        radius(decoration, std::min(look.transcriptStyle.radius, look.ui.bubble_padding_x) * k());
+        decoration.background = q.bar;
+        radius(decoration, q.barRadius);
         group = prLayoutDecorationStyleIntern(tree, &decoration);
-        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
-        return node;
+        prLayoutTreeFrameSetStyle(tree, bar, prLayoutStyleIntern(tree, &record));
+        return row;
     }
 
     // Which of a table's columns wrap at spaces alone, so that no word breaks inside itself. Each column as wide as its
@@ -2736,12 +2749,12 @@ struct Builder {
                 list = kPrLayoutNodeNone;
                 quote = kPrLayoutNodeNone;
                 if (quoted) {
-                    const auto bubble = quoteBubble(prose);
+                    const auto bar = quoteBar(prose);
                     if (quoteStyle().marks) {
-                        const auto mark = punctuation(bubble, "“");
-                        prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed});
+                        const auto mark = punctuation(bar, "“");
+                        prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed, .align = PrKitAlign_Start});
                     }
-                    quote = prKitBox(kit, bubble, {}, {
+                    quote = prKitBox(kit, bar, {}, {
                         .gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines,
                         .place = {.minWidth = prKitPx(0), .flex = PrKitFlex_Fill}});
                 }
@@ -2776,7 +2789,9 @@ struct Builder {
                 if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
                     content.remove_prefix(quoteMark.size());
                 if (content.empty()) continue;
-                const auto role = quoted ? PrKitTextRole_Mono :
+                // A quote's text is the prompt's quote (quoteLook): the message's own face (the person's bold, as the prompt
+                // shows it), all of it in the muted ink.
+                const auto role = quoted ? (bold ? PrKitTextRole_Strong : PrKitTextRole_Body) :
                     bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
                 auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
                 // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
@@ -2786,6 +2801,13 @@ struct Builder {
                 const auto color = speaker == EntryKind::Bus ? style.busInk :
                     run.href.empty() ? ordinary : style.linkInk.value_or(look.tabs.selectedFill);
                 ink(span, color, true, gain);
+                if (quoted) {
+                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
+                    auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+                    colors.color = quoteLook().text;
+                    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+                    prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                }
                 if (run.inlineCode && !quoted) {
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
                     auto& fontGroup = record.groups[PrLayoutGroup_Font];
@@ -2818,7 +2840,7 @@ struct Builder {
                 if (trail) {
                     const auto offset = source.find(content, sourceOffset);
                     if (offset != source.npos) {
-                        glyphLight(leaf, offset, *trail, color);
+                        if (!quoted) glyphLight(leaf, offset, *trail, color);
                         sourceOffset = offset + content.size();
                     }
                 }
@@ -3720,8 +3742,8 @@ struct Builder {
     }
 
     // Each quote in the prompt rendered as a quote (prompt_quotes.h; Glenn, 2026-11-30): a bar down its left, in the
-    // prompt's left padding so the text keeps the one left edge, as tall as its lines as they wrap, in the ink and the
-    // width of a sent message's quote box (quoteBubble); its text is muted by promptMarkdown. Read off the last layout,
+    // prompt's left padding so the text keeps the one left edge, as tall as its lines as they wrap, in the bar ink and
+    // width every quote in the transcript has too (quoteLook); its text is muted by promptMarkdown. Read off the last layout,
     // as the caret is; a bar past the area's scrolled edges is cut to them.
     void promptQuoteBars(PrLayoutNode parent, PrLayoutNode edit) {
         const auto& shown = view.promptShown;
@@ -3735,10 +3757,11 @@ struct Builder {
         const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, coords));
         const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, coords));
         if (field.right - field.left < 2 || field.bottom - field.top < 2) return;
-        const float width = std::max(1.f, quoteStyle().width * k());
+        const auto q = quoteLook();
+        const float width = q.barWidth;
         const float left = field.left - origin.left - look.ui.prompt_border_width -
             std::max(width, (look.prompt.paddingX * k() + width) / 2);
-        const auto ink = prColor16FromColor(rgb(look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill)));
+        const auto ink = q.bar;
         uint64_t index = 0;
         for (const auto& quote : shown.quotes) {
             ++index;
@@ -3764,7 +3787,7 @@ struct Builder {
             box.inset[PrRectSide_Top] = px(top - origin.top - look.ui.prompt_border_width);
             auto decoration = prLayoutDecorationStyleDefault();
             decoration.background = ink;
-            radius(decoration, width / 2);
+            radius(decoration, q.barRadius);
             auto hit = prLayoutColorStyleDefault();
             hit.pointerEvents = PrLayoutPointerEvents_None;
             auto record = prLayoutStyleDefault();
@@ -3845,7 +3868,7 @@ struct Builder {
                 });
             });
             for (const auto& q : quoted.quotes)
-                if (q.lineTo > q.lineFrom) add(q.lineFrom, q.lineTo, markup);
+                if (q.lineTo > q.lineFrom) add(q.lineFrom, q.lineTo, quoteLook().text);
         }
         if (highlights.empty()) return;
         // Setting the leaf's highlights replaces the selection the edit set on it this round (pr/ui_text_edit.h), so

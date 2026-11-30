@@ -40,7 +40,7 @@ window_functional_header_line              pr       NEXUS_WINDOW        # one un
 window_functional_cursor_states            pr       NEXUS_WINDOW        # Lost is a hollow outline, never the idle grey; no flicker
 window_functional_out_of_credits           pr       NEXUS_WINDOW        # one dark red "Out of credits" bubble, in hide mode too, never stacked
 window_functional_work_groups              pr       NEXUS_WINDOW        # work groups: latest three lines, a double-click quotes every line, no popup
-window_functional_prompt_quotes            pr       NEXUS_WINDOW        # the prompt's quotes rendered, each one unit; the same bytes sent
+window_functional_prompt_quotes            pr       NEXUS_WINDOW        # the prompt's quotes rendered, each one unit; the same bytes sent; the transcript's quotes the same bar
 window_functional_no_ais                   pr       NEXUS_WINDOW        # no AIs: the notice alone, in the whole window's middle
 window_functional_problem_tab              pr       NEXUS_WINDOW        # an error shows on its own session's tab only
 window_functional_ui_config                pr       NEXUS_WINDOW

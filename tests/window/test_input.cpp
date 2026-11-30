@@ -1675,6 +1675,32 @@ int promptShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node) {
+    if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) return prLayoutDecorationStyleDefault();
+    const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+    return prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+}
+
+PrColor16 inkOf(const Harness& h, PrLayoutNode node) {
+    const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+    return prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color;
+}
+
+// A quote in the transcript as view.cpp's quoteBar draws it: the row holding the quoted text, and the bar in it to the
+// text's left, a filled node with no text in it. Walks up from the quoted text to the transcript; none when no such
+// bar stands beside it.
+struct DrawnQuote { PrLayoutNode row = kPrLayoutNodeNone, bar = kPrLayoutNodeNone; };
+DrawnQuote transcriptQuote(const Harness& h, PrLayoutNode leaf) {
+    for (auto child = leaf, n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone && n != h.view.transcript;
+         child = n, n = prLayoutNodeParent(h.tree, n)) {
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone && c != child; c = prLayoutNodeNextSibling(h.tree, c))
+            if (decorationOf(h, c).background != PrColor16{} && !h.findTextStarting(c, "")) return {n, c};
+    }
+    return {};
+}
+
+PrLayoutNode transcriptQuoteRow(const Harness& h, PrLayoutNode leaf) { return transcriptQuote(h, leaf).row; }
+
 void checkMarkdownQuote(Harness& h, bool marks) {
     const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
                               "The following line stays inside the same bubble.";
@@ -1691,17 +1717,17 @@ void checkMarkdownQuote(Harness& h, bool marks) {
         return prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, span));
     };
     const auto content = container(first);
-    const auto bubble = prLayoutNodeParent(h.tree, content);
-    CHECK(h.hasText(bubble, "“") == marks && h.hasText(bubble, "”") == marks);
-    const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, bubble));
-    const auto decoration = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
-    CHECK(decoration.outlineStyle == PrDrawBorderStyle_Solid && near(prLayoutUnitToPx(decoration.outlineWidth), marks ? 1.f : 3.f));
+    const auto row = prLayoutNodeParent(h.tree, content);
+    CHECK(h.hasText(row, "“") == marks && h.hasText(row, "”") == marks);
+    // The quote is a bar beside its text (quoteBar), `quote_style`'s width, and no box: the row has no fill or outline.
+    const auto decoration = decorationOf(h, row);
+    CHECK(decoration.background == PrColor16{} && decoration.outlineStyle == PrDrawBorderStyle_None);
+    const auto drawn = transcriptQuote(h, first);
+    CHECK(drawn.row == row && drawn.bar);
+    if (drawn.bar) CHECK(near(h.bounds(drawn.bar).right - h.bounds(drawn.bar).left, marks ? 1.f : 3.f));
     CHECK(content == container(second) && content != container(literal));
     CHECK(near(h.bounds(second).left, h.bounds(first).left));
-    PrLayoutRect narrow{}, wide{}, lines[16]{};
-    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 0, 1, PrLayoutCoordinates_Viewport, &narrow, 1) == 1);
-    CHECK(prLayoutNodeTextRangeBoxes(h.tree, first, 1, 2, PrLayoutCoordinates_Viewport, &wide, 1) == 1);
-    CHECK(near(prLayoutUnitToPx(narrow.right - narrow.left), prLayoutUnitToPx(wide.right - wide.left)));
+    PrLayoutRect lines[16]{};
     const auto count = prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
                                                  PrLayoutCoordinates_Viewport, lines, 16);
     CHECK(count >= 2 && count <= 16);
@@ -1793,23 +1819,15 @@ void quoteSelectionIntoPrompt() {
     settled();
     CHECK(h.model.tab(0).transcript.size() == sentBefore && h.model.tab(0).held.empty());
 
-    // The person's sent message draws the quote in its quote box, and the reply under it outside that box.
+    // The person's sent message draws the quote beside its bar, and the reply under it outside the quote.
     h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
     h.frame(); h.frame();
     const auto quoted = h.findText(h.window(), "Picked line.");
     const auto reply = h.findText(h.window(), "Why that one?");
     CHECK(quoted && reply);
     if (!quoted || !reply) return;
-    const auto outlined = [&](PrLayoutNode leaf) -> PrLayoutNode {
-        for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone && n != h.window(); n = prLayoutNodeParent(h.tree, n)) {
-            const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
-            const auto decoration = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
-            if (decoration.outlineStyle == PrDrawBorderStyle_Solid && prLayoutUnitToPx(decoration.outlineWidth) > 0) return n;
-        }
-        return kPrLayoutNodeNone;
-    };
-    const auto box = outlined(quoted);
-    CHECK(box != kPrLayoutNodeNone && h.findText(box, "Why that one?") == kPrLayoutNodeNone);
+    const auto row = transcriptQuoteRow(h, quoted);
+    CHECK(row != kPrLayoutNodeNone && h.findText(row, "Why that one?") == kPrLayoutNodeNone);
 }
 
 // The pointer over a node, which Prax's hover sees.
@@ -3935,6 +3953,100 @@ void promptQuotesKeepTheirOrder() {
           "> First paragraph of words.\n\n> Second reply line.\n\n> First paragraph of words.\n\n");
     CHECK(q.shown() == "First paragraph of words.\nSecond reply line.\nFirst paragraph of words.\n");
     CHECK(h.view.promptQuoteBars.size() == 3);
+}
+
+// A quote in any message of the transcript draws as the prompt draws one (Glenn, 2026-11-30: "Please show them in the
+// same minimal solid | to the left of all the text style (not as a bubble) when pasted into output window as well."):
+// a thin bar to the left of the quoted text, as tall as it, and no box, fill or outline around the quote, in the
+// person's message and in the AI's reply alike; the text after the quote stays outside it.
+void transcriptQuoteIsABarNotABox() {
+    Harness h;
+    h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
+    h.model.append(0, {EntryKind::AI, "You asked:\n\n> Quoted by the AI.\n\nHere is why."});
+    h.frame(); h.frame();
+    const std::vector<std::pair<const char*, const char*>> cases = {
+        {"Picked line.", "Why that one?"}, {"Quoted by the AI.", "Here is why."}};
+    for (const auto& [quotedText, after] : cases) {
+        const auto leaf = h.findText(h.view.transcript, quotedText);
+        CHECK(leaf);
+        if (!leaf) continue;
+        const auto drawn = transcriptQuote(h, leaf);
+        if (!drawn.bar) std::fprintf(stderr, "  no bar beside \"%s\"\n", quotedText);
+        CHECK(drawn.bar);
+        if (!drawn.bar) continue;
+        const auto bar = h.bounds(drawn.bar), line = h.bounds(leaf);
+        CHECK(bar.right <= line.left && bar.right - bar.left >= 1 && bar.right - bar.left <= 12);
+        CHECK(bar.top <= line.top + 1 && bar.bottom >= line.bottom - 1);
+        // No box: nothing from the quoted text up to the quote's row has a fill or an outline.
+        for (auto n = leaf; n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+            const auto d = decorationOf(h, n);
+            const bool boxed = d.background != PrColor16{} ||
+                (d.outlineStyle != PrDrawBorderStyle_None && prLayoutUnitToPx(d.outlineWidth) > 0);
+            if (boxed) std::fprintf(stderr, "  a box around \"%s\"\n", quotedText);
+            CHECK(!boxed);
+            if (n == drawn.row) break;
+        }
+        CHECK(h.findText(drawn.row, after) == kPrLayoutNodeNone);
+        CHECK(h.findText(h.view.transcript, after));
+    }
+}
+
+// The transcript's quote and the prompt's take one look (view.cpp quoteLook): the same bar ink and width, and the
+// same muted ink for the quoted text.
+void transcriptQuoteLooksLikeThePrompts() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
+    h.model.append(0, {EntryKind::AI, "> Quoted by the AI.\n\nHere is why."});
+    h.frame(); h.frame();
+    CHECK(h.view.promptQuoteBars.size() == 1);
+    const auto leaf = q.leaf();
+    CHECK(leaf);
+    if (h.view.promptQuoteBars.size() != 1 || !leaf) return;
+    const auto promptBar = decorationOf(h, h.view.promptQuoteBars[0]);
+    const auto promptWidth = h.bounds(h.view.promptQuoteBars[0]).right - h.bounds(h.view.promptQuoteBars[0]).left;
+    PrLayoutHighlight marks[16]{};
+    const auto count = std::min<uint32_t>(prLayoutNodeHighlights(h.tree, leaf, marks, 16), 16);
+    const auto muted = std::find_if(marks, marks + count, [](const PrLayoutHighlight& m) { return m.start == 0 && m.end == 25; });
+    CHECK(muted != marks + count);
+    if (muted == marks + count) return;
+    for (const char* quotedText : {"Picked line.", "Quoted by the AI."}) {
+        const auto text = h.findText(h.view.transcript, quotedText);
+        CHECK(text);
+        if (!text) continue;
+        const auto drawn = transcriptQuote(h, text);
+        CHECK(drawn.bar);
+        if (!drawn.bar) continue;
+        const auto bar = decorationOf(h, drawn.bar);
+        const auto width = h.bounds(drawn.bar).right - h.bounds(drawn.bar).left;
+        const bool same = bar.background == promptBar.background && near(width, promptWidth) &&
+            inkOf(h, prLayoutNodeParent(h.tree, text)) == muted->color;
+        if (!same) std::fprintf(stderr, "  \"%s\" is not drawn as the prompt's quote\n", quotedText);
+        CHECK(same);
+    }
+}
+
+// A sent message with a quote and the reply typed under it, and an AI's reply holding a quote, drawn offscreen at 2x
+// (`--transcript-quote-shot <sent.png> <ai.png>`).
+int transcriptQuoteShot(const char* sent, const char* ai) {
+    int failed = 0;
+    for (int shot = 0; shot < 2; ++shot) {
+        Harness h;
+        h.extent = h.view.extent = {900, 560};
+        if (shot == 0) {
+            h.model.append(0, {EntryKind::AI, "The ring keeps four slots and reuses the oldest.\n\nThe second reader agreed."});
+            h.model.append(0, {EntryKind::Person, "> The ring keeps four slots and reuses the oldest.\n\nWhy four, and not eight?"});
+        } else {
+            h.model.append(0, {EntryKind::Person, "Can we ship the ring today?"});
+            h.model.append(0, {EntryKind::AI, "You asked:\n\n> Can we ship the ring today?\n\nYes: the model and the tests are green."});
+        }
+        h.frame(); h.frame();
+        OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 4; ++i) frame.frame();
+        failed += frame.write(shot == 0 ? sent : ai, false) ? 0 : 1;
+    }
+    return failed ? 1 : 0;
 }
 
 // The prompt with one quote and the reply typed under it, and with two quotes, drawn offscreen at 2x
@@ -6965,12 +7077,15 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
+    if (argc == 4 && std::string(argv[1]) == "--transcript-quote-shot") return transcriptQuoteShot(argv[2], argv[3]);
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
         promptQuoteRendersAsAQuote();
         promptQuoteDeletesWhole();
         promptArrowsStepOverAQuote();
         promptQuoteSendsTheSameBytes();
         promptQuotesKeepTheirOrder();
+        transcriptQuoteIsABarNotABox();
+        transcriptQuoteLooksLikeThePrompts();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
     }
