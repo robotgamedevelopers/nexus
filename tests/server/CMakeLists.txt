@@ -121,6 +121,19 @@ foreach(group start turns waiting waiting_unbounded protocol deadlines text fail
 endforeach()
 add_test(NAME ais_unit_driver_table COMMAND driver_table_test)
 set_tests_properties(ais_unit_driver_table PROPERTIES LABELS unit TIMEOUT 30)
+# The AI health check (src/server/ai_health.h, ai_readiness.h): its book, its checks before a start over fake files, the
+# judgement of a driver's --check, the probes over a fake process host, and the readiness on the wire (unit); and each
+# harness's fake driver started for real, with real files, and an AI added with every default (functional).
+add_executable(ai_health_test ai_health_test.cpp)
+target_link_libraries(ai_health_test PRIVATE nexus_ai_health nexus_sync)
+target_compile_options(ai_health_test PRIVATE ${warnings})
+add_test(NAME ais_unit_health COMMAND ai_health_test)
+set_tests_properties(ais_unit_health PROPERTIES LABELS unit TIMEOUT 30)
+add_executable(ai_health_functional ai_health_functional.cpp)
+target_link_libraries(ai_health_functional PRIVATE nexus_ai_health nexus_sync)
+target_compile_options(ai_health_functional PRIVATE ${warnings})
+add_test(NAME ais_functional_health COMMAND ai_health_functional)
+set_tests_properties(ais_functional_health PROPERTIES LABELS functional TIMEOUT 60)
 # Native peer messaging: which bus-send the server takes as the live session's (Supervisor::takesBusSend).
 add_test(NAME supervisor_unit_bus_send COMMAND supervisor_test bus_send)
 set_tests_properties(supervisor_unit_bus_send PROPERTIES LABELS unit TIMEOUT 30)

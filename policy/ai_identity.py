@@ -13,6 +13,16 @@ MAX_CONTEXT = 256 * 1024
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}")
 
 
+class HomeUnreadable(ValueError):
+    """The AI's home checkout cannot be listed, said in words (readable_home), with its path and the errno, which a
+    check reports (check "home")."""
+
+    def __init__(self, path, error, words):
+        super().__init__(f"{words} ({error.strerror or error})")
+        self.path = path
+        self.errno = error.errno
+
+
 def output(argv):
     run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     if run.returncode:
@@ -26,18 +36,21 @@ def readable_home(name, home):
         os.listdir(home)
     except PermissionError as error:
         if error.errno == errno.EPERM and sys.platform == "darwin":
-            raise ValueError(
+            raise HomeUnreadable(home, error,
                 f"{name}'s home folder ({home}) can't be read: macOS hasn't given nexus-server access to that "
                 "drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, "
                 f"or move {name}'s home to a folder nexus-server can read.") from None
-        raise ValueError(
+        raise HomeUnreadable(home, error,
             f"{name}'s home folder ({home}) can't be read: its permissions keep out the user nexus-server runs as. "
             f"Give that user read access to it, or move {name}'s home to a folder that user can read.") from None
-    except FileNotFoundError:
-        raise ValueError(f"{name}'s home folder ({home}) does not exist. Check the drive it is on is mounted, "
-                         f"or correct {name}'s home in nova-config.") from None
-    except NotADirectoryError:
-        raise ValueError(f"{name}'s home ({home}) is not a folder. Correct {name}'s home in nova-config.") from None
+    except FileNotFoundError as error:
+        raise HomeUnreadable(home, error, f"{name}'s home folder ({home}) does not exist. Check the drive it is on "
+                             f"is mounted, or correct {name}'s home in nova-config.") from None
+    except NotADirectoryError as error:
+        raise HomeUnreadable(home, error,
+                             f"{name}'s home ({home}) is not a folder. Correct {name}'s home in nova-config.") from None
+    except OSError as error:
+        raise HomeUnreadable(home, error, f"{name}'s home folder ({home}) can't be read") from None
 
 
 def read_home_file(home, filename):

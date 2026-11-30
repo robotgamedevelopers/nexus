@@ -317,6 +317,100 @@ class PersonalPolicy(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout.splitlines()[1])["kind"], "error")
 
+    def checked_ai(self, home):
+        """A registry whose one AI, review on codex, has the given home; returns the launcher's command for it."""
+        root = self.profile.parent
+        registry = root / "registry"
+        # A nova-config row: its kind is "friend", the one place the word stays.
+        fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+            "name": "review", "harness": "codex", "enabled": True,
+            "startup": {"home": str(home), "prefix": "open the home", "files": ["standing.md"]}}}]}
+        registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+        registry.chmod(0o700)
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        capture = root / "driver.py"
+        capture.write_text("import json,sys\nprint(json.dumps(sys.argv[1:]))\n")
+        return [*self.command, "ai-driver", str(self.profile), "review", "codex", sys.executable, str(capture),
+                "--cwd", str(root), "--account", "work"]
+
+    def committed_home(self):
+        checkout = self.profile.parent / "home"
+        checkout.mkdir()
+        (checkout / "standing.md").write_text("standing instructions")
+        for git in (["init"], ["add", "standing.md"],
+                    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
+            subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
+        return checkout
+
+    def test_check_starts_the_driver_and_publishes_nothing(self):
+        server = self.profile.parent / "server-home"
+        server.mkdir()
+        command = self.checked_ai(self.committed_home())
+        env = {**os.environ, "HOME": str(server)}
+        run = subprocess.run([*command, "--check"], env=env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        flags = json.loads(run.stdout)
+        self.assertEqual(flags[flags.index("--cwd"):flags.index("--check") + 1],
+                         ["--cwd", str(self.profile.parent), "--account", "work", "--check"])
+        self.assertEqual(flags[-2], "--startup-context-fd")
+        self.assertEqual(list(server.iterdir()), [], "a check writes no ai-info")
+        # A start publishes the AI's information as before.
+        subprocess.run(command, env=env, check=True, capture_output=True)
+        self.assertTrue((server / ".nexus/server/ai-info/review.json").is_file())
+
+    def test_check_names_an_unreadable_home(self):
+        missing = self.profile.parent / "no-such-home"
+        command = self.checked_ai(missing)
+        for extra, features in ((["--check"], ["limit", "check"]), ([], ["limit"])):
+            with self.subTest(extra=extra):
+                run = subprocess.run([*command, *extra], text=True, capture_output=True)
+                self.assertEqual(run.returncode, 1)
+                hello, error = map(json.loads, run.stdout.splitlines())
+                self.assertEqual((hello["kind"], hello["features"]), ("hello", features))
+                self.assertEqual(error["kind"], "error")
+                self.assertIn(str(missing), error["cause"])
+                if extra:
+                    self.assertEqual((error["check"], error["path"], error["errno"]), ("home", str(missing), "ENOENT"))
+                else:
+                    self.assertNotIn("check", error)
+
+    def test_check_names_a_bad_definition(self):
+        command = self.checked_ai(self.committed_home())
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": "not a command"}))
+        run = subprocess.run([*command, "--check"], text=True, capture_output=True)
+        self.assertEqual(run.returncode, 1)
+        hello, error = map(json.loads, run.stdout.splitlines())
+        self.assertEqual((hello["features"], error["check"]), (["limit", "check"], "definition"))
+
+    def test_a_home_the_server_cannot_list(self):
+        import errno
+        from unittest import mock
+        import ai_identity
+        home = self.committed_home()
+        command = self.checked_ai(home)
+        config = json.loads((self.profile / "identities.json").read_text())
+        expected = errno.EACCES
+        listdir = refused = os.listdir
+        if os.geteuid() == 0:
+            # chmod does not stop root: os.listdir refuses the home as macOS privacy does.
+            expected = errno.EPERM
+            def refused(path="."):
+                if os.fspath(path) == str(home):
+                    raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(home))
+                return listdir(path)
+        home.chmod(0)
+        self.addCleanup(home.chmod, 0o700)
+        with mock.patch.object(ai_identity.os, "listdir", refused):
+            with self.assertRaises(ai_identity.HomeUnreadable) as caught:
+                ai_identity.resolve(config, "review", "codex")
+        self.assertEqual((caught.exception.path, caught.exception.errno), (str(home), expected))
+        self.assertIn(str(home), str(caught.exception))
+        self.assertIn(os.strerror(expected), str(caught.exception))
+        if os.geteuid() != 0:
+            run = subprocess.run([*command, "--check"], text=True, capture_output=True)
+            error = json.loads(run.stdout.splitlines()[1])
+            self.assertEqual((error["check"], error["path"], error["errno"]), ("home", str(home), "EACCES"))
+
     def test_bus_roster_and_subscription_grants(self):
         root = self.profile.parent
         registry = root / "registry"

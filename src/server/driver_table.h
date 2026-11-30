@@ -55,6 +55,7 @@ struct DriverTable {
     std::map<std::string, AI> ais;
     std::vector<std::string> errors;                           // "line <n>: <why>", one per line not understood
     std::vector<std::string> oldNames;                         // "line <n>: `friend` is `ai` now", one per old name
+    std::string home;                                          // the home directory the table was read with
 };
 
 // One line for the server's log naming every old name `table` read from `path`, or "" when it read none.
@@ -71,7 +72,14 @@ struct ResolvedDriver {
     std::string problem;
 };
 
-ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, const std::string& path);
+//
+// An AI with no `ai` line runs on `accountHarness` when given (the provider of the account its session runs on, or of
+// its default account), with that harness's `driver` line, in the home directory unless its instance says where: an AI
+// added in ais.json with an account needs no line of its own in the drivers file (docs/accounts.md, "Adding an AI").
+ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, const std::string& path,
+                             const std::string& accountHarness = std::string());
+// The harness an AI runs: its `ai` line's, else `accountHarness`; empty when neither gives one.
+std::string harnessOf(const DriverTable& table, const std::string& name, const std::string& accountHarness);
 
 // The accounts and AIs the table implies, for a server that had none (accounts/registry.h): an account for each
 // driver line that passes `--account <name>` (its provider the line's harness); each AI, linked to its harness's

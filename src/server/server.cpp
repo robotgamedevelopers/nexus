@@ -29,6 +29,8 @@
 #include "link/mosh_link.h"
 #include "policy/host.h"
 #include "policy/stale.h"
+#include "server/ai_health.h"
+#include "server/ai_readiness.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
 #include "server/config_repo.h"
@@ -449,6 +451,22 @@ private:
     std::unique_ptr<SignInRunner> signIns_;
     void openSignIn(const std::string& host);
     void signInRequest(int fd, const std::string& account);
+    // The AI health check (server/ai_health.h): each AI's readiness, checked at the start, at each change of what a
+    // check looks at (ais.json, accounts.json, the drivers file, a sign-in), on `check-ais`, and again from time to
+    // time for what the server cannot see change (a privacy grant), and carried to the windows.
+    ReadinessBook book_;
+    std::unique_ptr<health::Probes> probes_;
+    std::map<std::string, std::string> healthPrints_;      // by AI: the inputs its last check looked at
+    std::map<std::string, health::Subject> probing_;       // by AI: the subject of the check running
+    std::map<std::string, std::string> healthHarness_;     // by AI: its harness at the last scan
+    std::set<std::string> healthAdmin_;                    // the AIs that were ais.json's admin at the last scan
+    Millis nextHealthScan_ = 0;
+    std::string machine_, host_;
+    bool healthServe(Millis now);
+    void healthScan(Millis now);
+    bool healthFinish(const Ticket& ticket, const Verdict& verdict, Millis now);
+    bool healthPublish();
+    void healthReply(int fd, const std::string& request);
     ServerSettings settings_;
     std::vector<Link> links_;
     std::uint64_t nextId_ = 1;
@@ -532,6 +550,9 @@ bool Server::restoreAll(std::string* why) {
         std::fprintf(stderr, "nexus-server: this machine has no name (gethostname failed, and the config sets no "
             "machine), so no AI's instance runs here; set `machine <name>` in %s\n", paths_.config.c_str());
     }
+    machine_ = machine;
+    host_ = host;
+    probes_ = std::make_unique<health::Probes>(health::posixProbes());
     if (!paths_.self.empty()) verifiedHelper_ = store::dir_of(paths_.self) + "/nexus-claude-auth";
     const char* path = std::getenv("PATH");
     authClaude_ = settings_.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings_.claude;
@@ -564,6 +585,7 @@ bool Server::restoreAll(std::string* why) {
     // How long a turn ran, for its end's attention mark (sync/attention.h): the steady clock, as the drivers' deadlines.
     hub_->attentionWith([] { return static_cast<std::uint64_t>(nowMs()); });
     drivers_->attach(*hub_);
+    hub_->placeNewAIs(machine, paths_.home);
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
     makeBus();
@@ -1202,12 +1224,17 @@ void Server::control(int fd) {
         signInRequest(fd, request.substr(std::string("config sign-in ").size()));
         return;
     }
+    if (request == "check-ais" || request == "check-ais recheck") {
+        healthReply(fd, request);
+        return;
+    }
     Client client;
     if (!parseNewRequest(request, &client)) {
         // The reply's start is what a `new` that states a format reads as a server from before formats: keep it.
         writeAll(fd, "ERROR unknown request; the requests are `new`, `new <client> <next>`, either with "
-            "` format <n>` and then ` hello <hello>`, `status`, `processes`, `drain`, `swap <build>`, `stop`, `config reload`, "
-            "`config restore <commit>`, `config sign-in <account>`, `services reload` and `services status`\n");
+            "` format <n>` and then ` hello <hello>`, `status`, `processes`, `drain`, `swap <build>`, `stop`, "
+            "`config reload`, `config restore <commit>`, `config sign-in <account>`, `check-ais`, `check-ais recheck`, "
+            "`services reload` and `services status`\n");
         return;
     }
     // The window's Hello against the server's (sync/formats.h): a window below the server's min_peer, or a server
@@ -1303,6 +1330,10 @@ void Server::configApply(int fd, const std::string& request) {
         config_->applying(reload);   // only a reload commits over the working files: they are what it applies
         ok = hub_->applyAccounts(next, message, &lines);
         nextBusRefresh_ = 0;
+        if (ok && probes_) {        // what changed shows checking now, and its checks start
+            healthScan(nowMs());
+            healthPublish();
+        }
         config_->applying(false);
         for (const std::string& n : config_->notes()) {
             lines.push_back(n);
@@ -1322,6 +1353,133 @@ void Server::configApply(int fd, const std::string& request) {
     }
     reply += ok ? "OK\n" : "ERROR nothing was applied; the server keeps the accounts and AIs it had\n";
     writeAll(fd, reply);
+}
+
+// ---- The AI health check (server/ai_health.h) ----
+
+// What its checks look at, read again at most each kResolveMs (and at once after a reload or `check-ais recheck`): an
+// AI whose inputs changed is a change to the book, which shows it Checking and checks it again.
+void Server::healthScan(Millis now) {
+    nextHealthScan_ = now + kResolveMs;
+    health::World world;
+    world.registry = hub_->accounts();
+    world.tablePath = paths_.drivers;
+    if (std::ifstream in{dirNow("drivers")}) {
+        std::ostringstream text;
+        text << in.rdbuf();
+        world.table = parseDriverTable(text.str(), paths_.home);
+    } else {
+        world.table = parseDriverTable("", paths_.home);
+    }
+    world.signedIn = hub_->signedIn();
+    world.machine = machine_;
+    world.hostName = host_;
+    world.home = paths_.home;
+    world.verifiedHelper = verifiedHelper_;
+    world.authClaude = authClaude_;
+    std::vector<health::Subject> subjects = health::subjects(world);
+    std::vector<std::string> names;
+    for (const health::Subject& s : subjects) names.push_back(s.name);
+    book_.track(names);
+    std::map<std::string, std::string> prints;
+    healthAdmin_.clear();
+    for (const health::Subject& s : subjects) {
+        if (s.admin) healthAdmin_.insert(s.name);
+        // The default home of an AI added with no directory of its own is made here, owner only, so that the AI
+        // works as added (docs/accounts.md, "Adding an AI"). Only that one path: any other directory is the person's.
+        if (health::makeDefaultHome(s))
+            std::fprintf(stderr, "nexus-server: health: made %s, %s's home as added\n", s.cwd.c_str(), s.name.c_str());
+        healthHarness_[s.name] = s.harness;
+        const std::string print = health::fingerprint(s);
+        const auto was = healthPrints_.find(s.name);
+        if (was != healthPrints_.end() && was->second != print) book_.changed(s.name);
+        prints[s.name] = print;
+    }
+    healthPrints_ = std::move(prints);
+    const std::size_t room = health::kProbesAtOnce > probes_->running() ? health::kProbesAtOnce - probes_->running() : 0;
+    book_.tick(now);
+    for (const Ticket& t : book_.due(room)) {
+        const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == t.ai; });
+        if (s == subjects.end()) continue;
+        if (auto verdict = health::before(*s, health::realFiles(), paths_.home, paths_.drivers, paths_.self)) {
+            healthFinish(t, *verdict, now);
+            continue;
+        }
+        probing_[t.ai] = *s;
+        probes_->start(t, health::probeArgv(*s), now);
+    }
+}
+
+bool Server::healthFinish(const Ticket& ticket, const Verdict& verdict, Millis now) {
+    const ReadinessBook::Entry* before = book_.find(ticket.ai);
+    const sync::Readiness was = before != nullptr ? before->shown : sync::Readiness::Unknown;
+    if (!book_.finish(ticket, verdict, now)) return false;
+    const ReadinessBook::Entry* e = book_.find(ticket.ai);
+    if (e != nullptr && (e->shown != was || e->shown != sync::Readiness::Ready)) {
+        std::fprintf(stderr, "nexus-server: health: %s %s%s%s%s%s\n", ticket.ai.c_str(),
+            health::stateWord(e->shown).c_str(), e->verdict.reason.empty() ? "" : ": ", e->verdict.reason.c_str(),
+            e->verdict.fix.empty() ? "" : " Fix: ", e->verdict.fix.c_str());
+    }
+    return true;
+}
+
+// The book's states into the hub's AIs, which carries them to the windows. True when what a window gets changed.
+bool Server::healthPublish() {
+    bool changed = false;
+    for (const auto& [ai, e] : book_.entries()) {
+        changed = hub_->setHealth(ai, sync::Hub::Health{e.shown, e.verdict.reason, e.verdict.fix}) || changed;
+    }
+    return changed;
+}
+
+bool Server::healthServe(Millis now) {
+    if (!probes_ || !hub_) return false;
+    for (health::Probes::Done& d : probes_->serve(now)) {
+        const auto s = probing_.find(d.ticket.ai);
+        if (s == probing_.end()) continue;
+        const Verdict v = health::judge(s->second, d.result, health::realFiles(), paths_.home, paths_.self);
+        probing_.erase(s);
+        healthFinish(d.ticket, v, now);
+    }
+    // Rechecks whose time has come, and checks that waited for room, start at the next scan (each kResolveMs).
+    if (hub_->accounts() != nullptr && now >= nextHealthScan_) healthScan(now);
+    return healthPublish();
+}
+
+// `nexus-server check-ais`'s questions: `check-ais recheck` checks every AI again now (and answers OK); `check-ais`
+// answers each AI's row and whether every check it waits for has come (health::rowsText).
+void Server::healthReply(int fd, const std::string& request) {
+    if (hub_ == nullptr || hub_->accounts() == nullptr) {
+        writeAll(fd, "ERROR this server holds no accounts and AIs (its config did not read; see its log), so it "
+            "checks no AI\n");
+        return;
+    }
+    if (request == "check-ais recheck") {
+        book_.changedAll();
+        nextHealthScan_ = 0;
+        healthPublish();
+        state();
+        writeAll(fd, "OK\n");
+        return;
+    }
+    std::vector<health::Row> rows;
+    for (const accounts::AI& ai : hub_->accounts()->ais) {
+        health::Row row;
+        row.name = ai.name;
+        if (const auto h = healthHarness_.find(ai.name); h != healthHarness_.end()) row.harness = h->second;
+        const ReadinessBook::Entry* e = book_.find(ai.name);
+        const sync::Readiness shown = e != nullptr ? e->shown : sync::Readiness::Unknown;
+        row.state = health::stateWord(shown);
+        if (e != nullptr && shown != sync::Readiness::Ready && shown != sync::Readiness::Checking) {
+            row.reason = e->verdict.reason;
+            row.fix = e->verdict.fix;
+            row.check = e->verdict.check;
+        } else if (shown == sync::Readiness::Ready && healthAdmin_.contains(ai.name)) {
+            row.reason = health::kAdminNote;
+        }
+        rows.push_back(std::move(row));
+    }
+    writeAll(fd, health::rowsText(rows, !book_.settling()));
 }
 
 // mosh's shutdown on every link, ticked until each is acknowledged or given up on, or kLinkShutdownMs: how many were
@@ -1575,6 +1733,15 @@ PassOrder::Outcome Server::wait(std::string* why) {
             pass_.fds.push_back(p);
         }
     }
+    // The health check's probes, and its next look at what its checks look at.
+    if (probes_ && !drain_.draining() && !stopping_) {
+        for (const pollfd& p : probes_->fds()) pass_.fds.push_back(p);
+        const int probeWait = probes_->waitMs(nowMs());
+        if (probeWait >= 0) waitMs = std::min(waitMs, probeWait);
+        const Millis scanAt = nextHealthScan_;
+        const Millis at = nowMs();
+        waitMs = std::min(waitMs, scanAt > at ? static_cast<int>(std::min<Millis>(scanAt - at, kMaxWaitMs)) : 0);
+    }
     if (::poll(pass_.fds.data(), static_cast<nfds_t>(pass_.fds.size()), waitMs) < 0 && errno != EINTR) {
         std::fprintf(stderr, "nexus-server: %s\n", errnoText("poll").c_str());
         return PassOrder::Outcome::Stopped;
@@ -1702,6 +1869,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
         if (hub_->failed())
             break;
     }
+    if (!drain_.draining() && !stopping_ && healthServe(nowMs())) changed = true;
     // Process explicit goal cancellation above before admitting reminders in this same pass.
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
     if (hub_->failed()) {
@@ -2216,6 +2384,8 @@ bool validClientId(const std::string& id) {
     return true;
 }
 
+void readinessAfterApply(const Paths& p);
+
 int config(const Paths& p, const std::vector<std::string>& args) {
     signal(SIGPIPE, SIG_IGN);
     ConfigRepo repo(p.dir + "/nexus-config");
@@ -2340,6 +2510,7 @@ int config(const Paths& p, const std::vector<std::string>& args) {
             }
         }
         close(fd);
+        if (status == 0) readinessAfterApply(p);
         return status;
     }
     std::fprintf(stderr, "usage: nexus-server config path|check|reload|history [--dir DIR]\n"
@@ -2650,6 +2821,194 @@ int drain(const Paths& p) {
         return 1;
     }
     return 0;
+}
+
+namespace {
+
+// A control request whose reply is lines up to `END` (or one `OK` or `ERROR` line): all of it, or false with why.
+bool askLines(const Paths& p, const std::string& request, std::string* reply, std::string* why) {
+    const int fd = connectControl(p.socket);
+    if (fd < 0) {
+        *why = errnoText("no server answers on " + p.socket);
+        return false;
+    }
+    reply->clear();
+    bool done = false;
+    if (writeAll(fd, request + "\n")) {
+        std::string line;
+        while (readLine(fd, &line, kControlTimeoutMs * 2)) {
+            *reply += line + "\n";
+            if (line == "END" || line == "OK" || line.rfind("ERROR", 0) == 0) {
+                done = true;
+                break;
+            }
+        }
+    }
+    close(fd);
+    if (!done) {
+        *why = "the server on " + p.socket + " did not finish its answer to `" + request + "`; see " + p.log;
+        return false;
+    }
+    return true;
+}
+
+// The rows of a check run in this process, not in the server: the files as they are, each account's login as the
+// server would take it at its start, and (unless `startNothing`) each AI's driver started with --check.
+std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool startNothing, std::string* why) {
+    std::vector<health::Row> rows;
+    ServerSettings settings;
+    if (!readConfig(p.config, &settings, why)) return rows;
+    accounts::Registry registry;
+    const std::string configDir = p.dir + "/nexus-config";
+    auto text = [](const std::string& path) {
+        std::ifstream in(path);
+        std::ostringstream all;
+        all << in.rdbuf();
+        return all.str();
+    };
+    const accounts::Read a = accounts::readAccounts(text(configDir + "/accounts.json"), configDir + "/accounts.json",
+                                                    &registry);
+    const accounts::Read f = accounts::readAIs(text(configDir + "/ais.json"), configDir + "/ais.json", &registry);
+    if (!a.ok || !f.ok) {
+        for (const std::string& e : a.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
+        for (const std::string& e : f.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
+        *why = "the accounts and AIs in " + configDir + " do not read (above); `nexus-server config check` says more";
+        return rows;
+    }
+    const std::string host = hostName();
+    health::World world;
+    world.registry = &registry;
+    world.tablePath = p.drivers;
+    world.table = parseDriverTable(text(p.drivers), p.home);
+    for (const accounts::Account& account : registry.accounts) {
+        if (health::accountSignedIn(account, p.home, p.accounts, static_cast<std::uint64_t>(wallMs())))
+            world.signedIn.insert(account.name);
+    }
+    world.machine = serverMachine(settings.machine, host);
+    world.hostName = host;
+    world.home = p.home;
+    if (!self.empty()) world.verifiedHelper = store::dir_of(self) + "/nexus-claude-auth";
+    const char* path = std::getenv("PATH");
+    world.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
+    const std::vector<health::Subject> subjects = health::subjects(world);
+    std::map<std::string, Verdict> verdicts;
+    health::Probes probes(health::posixProbes());
+    std::uint64_t generation = 0;
+    for (const health::Subject& s : subjects) {
+        if (auto v = health::before(s, health::realFiles(), p.home, p.drivers, self)) {
+            verdicts[s.name] = *v;
+        } else if (startNothing) {
+            verdicts[s.name] = Verdict{sync::Readiness::Unknown, "passed every check that starts nothing; its "
+                "driver was not started (--static)", "Run `nexus-server check-ais` without --static to start it.",
+                "static"};
+        } else {
+            probes.start(Ticket{s.name, ++generation}, health::probeArgv(s), static_cast<Millis>(nowMs()));
+        }
+    }
+    while (probes.running() > 0) {
+        std::vector<pollfd> fds = probes.fds();
+        const int wait = probes.waitMs(static_cast<Millis>(nowMs()));
+        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), wait < 0 ? 100 : wait);
+        for (health::Probes::Done& d : probes.serve(static_cast<Millis>(nowMs()))) {
+            const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == d.ticket.ai; });
+            if (s != subjects.end())
+                verdicts[s->name] = health::judge(*s, d.result, health::realFiles(), p.home, self);
+        }
+    }
+    for (const health::Subject& s : subjects) {
+        const Verdict& v = verdicts[s.name];
+        rows.push_back(health::Row{s.name, s.harness, v.state == sync::Readiness::Unknown && v.check == "static" ?
+            "unchecked" : health::stateWord(v.state), v.state == sync::Readiness::Ready && s.admin ? health::kAdminNote :
+            v.reason, v.fix, v.check});
+    }
+    return rows;
+}
+
+} // namespace
+
+// After a reload or a restore applied: the server checked what changed at once (healthScan from configApply); its
+// verdicts, once they have all come, are said here, so a change that leaves an AI unable to run is told right there,
+// with why and the fix. Nothing from a server from before the check, which does not know the question.
+void readinessAfterApply(const Paths& p) {
+    std::string reply, why;
+    std::vector<health::Row> rows;
+    bool settled = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(health::kProbeMs + 5000);
+    while (true) {
+        if (!askLines(p, "check-ais", &reply, &why) || !health::parseRows(reply, &rows, &settled)) return;
+        if (settled || std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    bool allReady = true;
+    for (const health::Row& r : rows) {
+        if (r.state == "ready") {
+            if (!r.reason.empty()) std::printf("ready: %s: %s\n", r.name.c_str(), r.reason.c_str());   // the admin's note
+            continue;
+        }
+        allReady = false;
+        std::printf("%s: %s%s%s\n", r.state.c_str(), r.name.c_str(), r.reason.empty() ? "" : ": ", r.reason.c_str());
+        if (!r.fix.empty()) std::printf("  fix: %s\n", r.fix.c_str());
+    }
+    if (allReady && !rows.empty()) std::printf("ready: every AI (%zu)\n", rows.size());
+    if (!settled) std::printf("some checks are still running: `nexus-server check-ais` shows them when done\n");
+}
+
+int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::string& self) {
+    signal(SIGPIPE, SIG_IGN);
+    bool here = false;
+    bool startNothing = false;
+    for (const std::string& a : args) {
+        if (a == "--here") {
+            here = true;
+        } else if (a == "--static") {
+            here = startNothing = true;
+        } else {
+            std::fprintf(stderr, "usage: nexus-server check-ais [--here | --static] [--dir DIR]\n"
+                "  asks the running server to check every AI now and prints each one's readiness; --here checks in "
+                "this process instead (no server needed), --static only what can be checked without starting a "
+                "driver; exit 0 when every AI is ready\n");
+            return 2;
+        }
+    }
+    std::vector<health::Row> rows;
+    std::string why;
+    std::string reply;
+    bool asked = false;
+    if (!here) {
+        if (askLines(p, "check-ais recheck", &reply, &why) && reply == "OK\n") {
+            asked = true;
+            const auto deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(health::kProbeMs + 2 * kResolveMs + 5000);
+            bool settled = false;
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (!askLines(p, "check-ais", &reply, &why) || !health::parseRows(reply, &rows, &settled)) {
+                    std::fprintf(stderr, "nexus-server: %s\n", why.empty() ? reply.c_str() : why.c_str());
+                    return 2;
+                }
+                if (settled) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            std::printf("checked by the running nexus-server%s\n", settled ? "" : " (some checks still running)");
+        } else if (reply.rfind("ERROR", 0) == 0) {
+            std::fprintf(stderr, "nexus-server: %s", reply.substr(6).c_str());
+            return 2;
+        } else {
+            std::fprintf(stderr, "nexus-server: %s; checking from this process instead, whose access macOS privacy "
+                "may judge differently from the server's\n", why.c_str());
+        }
+    }
+    if (!asked) {
+        why.clear();
+        rows = checkHere(p, self, startNothing, &why);
+        if (!why.empty()) {
+            std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+            return 2;
+        }
+        std::printf("checked from this process%s\n", startNothing ? ", starting nothing" : "");
+    }
+    std::fputs(health::table(rows).c_str(), stdout);
+    const bool allReady = std::all_of(rows.begin(), rows.end(), [](const health::Row& r) { return r.state == "ready"; });
+    return allReady ? 0 : 1;
 }
 
 int status(const Paths& p) {

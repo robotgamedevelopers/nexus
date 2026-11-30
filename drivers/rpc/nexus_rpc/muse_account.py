@@ -64,6 +64,20 @@ def chat_command(binary, home, cwd, *, project_socket=None):
     ]
 
 
+async def session_probe(rpc, home):
+    """What a turn's start does before its prompt (backends.muse), for a check: initialize, the account as Muse reads
+    it, and session/start in the account's room, as a turn starts it. No model turn, no prompt."""
+    from .backends import uuid7
+    await rpc.call("initialize", {"clientInfo": {"name": "nexus", "version": "1"},
+                                  "capabilities": {"experimentalApi": True}})
+    await rpc.notify("initialized", {})
+    account = await rpc.call("account/read", {})
+    if account.get("state") == "loggedOut":
+        raise Failure("Muse reports this account is signed out.", "no-credential", revoked=True)
+    await rpc.call("session/start", {"commandId": uuid7(), "workspaceRoot": str(home / "room"),
+                                     "approvalMode": "denyUnmatched"})
+
+
 async def subscription_tier(rpc, report_usage=None):
     account = await rpc.call("account/read", {})
     if account.get("state") == "loggedOut":

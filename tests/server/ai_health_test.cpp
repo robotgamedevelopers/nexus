@@ -1,0 +1,502 @@
+// Unit tests of the AI health check (src/server/ai_health.h) and its book (src/server/ai_readiness.h): the book's
+// steps (a verdict taken only from a check of the present generation, rechecks, an AI taken out and put back), the
+// subjects the files make (the harness from an account, the default home), each check made before a start with fake
+// files (macOS privacy on another volume or a network one, a missing directory, a limited AI in its home, no account,
+// not signed in, no driver), the judgement of a driver's --check output (the night of 2026-11-29 among them: a hello
+// with no features, then the launcher's refusal, must give the refusal's reason and never the limit's), the probes over
+// a fake process host (output, a deadline, a spawn that fails), the readiness carried to the windows and shown as a
+// red cursor (never a transcript item), and the table.
+// No real time, no sockets, no processes, no files.
+
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "server/ai_health.h"
+#include "server/ai_readiness.h"
+#include "sync/codec.h"
+#include "sync/formats.h"
+#include "sync/hub.h"
+
+namespace {
+
+using namespace nexus::server;
+using nexus::sync::Readiness;
+namespace health = nexus::server::health;
+namespace accounts = nexus::accounts;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+const Verdict kReady{Readiness::Ready, {}, {}, {}};
+Verdict notReady(const std::string& why) { return Verdict{Readiness::NotReady, why, "fix it", "home"}; }
+
+void book() {
+    ReadinessBook b;
+    b.track({"ada", "bo"});
+    CHECK(b.find("ada")->shown == Readiness::Unknown);
+    CHECK(b.settling());
+    auto due = b.due(1);
+    CHECK(due.size() == 1 && due[0].ai == "ada");
+    CHECK(b.find("ada")->shown == Readiness::Checking);
+    CHECK(b.finish(due[0], kReady, 10));
+    CHECK(b.find("ada")->shown == Readiness::Ready);
+    due = b.due(5);
+    CHECK(due.size() == 1 && due[0].ai == "bo");
+    CHECK(b.finish(due[0], notReady("home unreadable"), 10));
+    CHECK(b.find("bo")->shown == Readiness::NotReady);
+    CHECK(b.find("bo")->verdict.reason == "home unreadable");
+    CHECK(!b.settling());
+
+    // A change while a check runs: Checking at once, and the check's verdict, from before the change, is dropped.
+    b.changed("ada");
+    CHECK(b.find("ada")->shown == Readiness::Checking);
+    due = b.due(5);
+    CHECK(due.size() == 1 && due[0].ai == "ada");
+    b.changed("ada");
+    CHECK(!b.finish(due[0], kReady, 20));
+    CHECK(b.find("ada")->shown == Readiness::Checking);
+    CHECK(b.find("ada")->wanted);
+    due = b.due(5);
+    CHECK(due.size() == 1);
+    CHECK(b.finish(due[0], notReady("now unreadable"), 21));
+    CHECK(b.find("ada")->shown == Readiness::NotReady);
+
+    // The broken book of the reversed witness takes the stale verdict: ready while the home is unreadable.
+    ReadinessBook broken;
+    broken.fault = ReadinessBook::Fault::TakesStale;
+    broken.track({"ada"});
+    auto t = broken.due(1);
+    broken.changed("ada");
+    CHECK(broken.finish(t[0], kReady, 1));
+    CHECK(broken.find("ada")->shown == Readiness::Ready);
+
+    // Rechecks: not ready after kNotReadyRecheckMs, ready after kReadyRecheckMs; what shows stays meanwhile.
+    ReadinessBook r;
+    r.track({"ada", "bo"});
+    for (const Ticket& x : r.due(2)) r.finish(x, x.ai == "ada" ? kReady : notReady("no"), 1000);
+    CHECK(r.tick(1000 + kNotReadyRecheckMs - 1).empty());
+    CHECK((r.tick(1000 + kNotReadyRecheckMs) == std::vector<std::string>{"bo"}));
+    CHECK(r.find("bo")->shown == Readiness::NotReady);
+    CHECK((r.tick(1000 + kReadyRecheckMs) == std::vector<std::string>{"ada"}));
+    CHECK(r.find("ada")->shown == Readiness::Ready);
+
+    // An AI taken out and put back: its old check is never taken as the new one's.
+    ReadinessBook o;
+    o.track({"ada"});
+    const Ticket old = o.due(1)[0];
+    o.track({});
+    o.track({"ada"});
+    const Ticket fresh = o.due(1)[0];
+    CHECK(fresh.generation != old.generation);
+    CHECK(!o.finish(old, kReady, 1));
+    CHECK(o.find("ada")->shown == Readiness::Checking);
+    CHECK(o.finish(fresh, notReady("x"), 1));
+
+    // A driver too old to be checked: Unknown with why, and no longer settling.
+    ReadinessBook u;
+    u.track({"ada"});
+    u.finish(u.due(1)[0], Verdict{Readiness::Unknown, "too old", "update", "driver"}, 1);
+    CHECK(u.find("ada")->shown == Readiness::Unknown);
+    CHECK(!u.settling());
+    CHECK(u.tick(1 + kReadyRecheckMs).size() == 1);
+    u.due(1);
+    CHECK(u.find("ada")->shown == Readiness::Unknown);
+}
+
+class FakeFiles : public health::FileLook {
+public:
+    std::map<std::string, int> dirs;           // path: errno (absent: 0)
+    std::map<std::string, int> programs;       // path: errno (absent: 0)
+    std::map<std::string, health::Place> places;
+    bool isMac = true;
+    int listable(const std::string& dir) override { return dirs.contains(dir) ? dirs[dir] : 0; }
+    int executable(const std::string& path) override { return programs.contains(path) ? programs[path] : 0; }
+    health::Place place(const std::string& path) override {
+        return places.contains(path) ? places[path] : health::Place::Ordinary;
+    }
+    bool mac() const override { return isMac; }
+};
+
+health::World world(const accounts::Registry& r, const std::string& drivers) {
+    health::World w;
+    w.registry = &r;
+    w.table = parseDriverTable(drivers, "/Users/me");
+    w.tablePath = "/Users/me/.nexus/server/drivers";
+    w.machine = "studio";
+    w.hostName = "studio.local";
+    w.home = "/Users/me";
+    return w;
+}
+
+const char* const kDrivers =
+    "driver grok /py -I -m nexus_policy ai-driver /p {ai} {harness} /rpc -m nexus_rpc.driver {harness} --binary "
+    "/bin/grok --account grok-main\n"
+    "driver claude /node /main.js --account claude-main\n";
+
+accounts::Registry registry() {
+    accounts::Registry r;
+    r.accounts = {accounts::Account{"grok-main", "grok"}, accounts::Account{"claude-main", "claude"}};
+    accounts::AI juno{"juno", {"grok-main"}, "grok-main"};
+    juno.instances = {accounts::Instance{"studio", "studio", "/Volumes/data/ai/juno"}};
+    accounts::AI rowan{"rowan", {"claude-main"}, "claude-main"};
+    rowan.limit = false;
+    rowan.instances = {accounts::Instance{"studio", "studio", "/Users/me/NexusWorkspaces/rowan"}};
+    r.ais = {juno, rowan};
+    return r;
+}
+
+void subjects() {
+    const accounts::Registry r = registry();
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main"};
+    const auto s = health::subjects(w);
+    CHECK(s.size() == 2);
+    // No `ai` line: the harness is the account's provider, and the driver line is that harness's.
+    CHECK(s[0].harness == "grok" && s[0].harnessFromAccount);
+    CHECK(s[0].driverProblem.empty());
+    CHECK(s[0].command[6] == "juno" && s[0].command[7] == "grok");
+    CHECK(s[0].cwd == "/Volumes/data/ai/juno");
+    CHECK(s[0].limited);
+    CHECK(s[0].accountSignedIn);
+    CHECK(s[1].defaultDir);
+    CHECK(!s[1].limited);
+    CHECK(!s[1].accountSignedIn);
+    const auto argv = health::probeArgv(s[0]);
+    CHECK(argv.back() == "--check");
+    std::string joined;
+    for (const auto& a : argv) joined += a + " ";
+    CHECK(has(joined, "--cwd /Volumes/data/ai/juno --limit cwd --check"));
+    CHECK(has(joined, "--account grok-main"));
+    CHECK(health::fingerprint(s[0]) != health::fingerprint(s[1]));
+    // A sign-in is a change: the fingerprint moves.
+    health::World w2 = w;
+    w2.signedIn.clear();
+    CHECK(health::fingerprint(health::subjects(w2)[0]) != health::fingerprint(s[0]));
+    // ais.json's admin (unlimited, on a subscription): its check starts the driver with --no-sandbox, never --limit,
+    // and it is a change of the subject.
+    CHECK(!s[1].admin);
+    accounts::Registry ra = r;
+    for (accounts::AI& ai : ra.ais)
+        if (ai.name == s[1].name) ai.admin = true;
+    health::World wa = world(ra, kDrivers);
+    const auto sa = health::subjects(wa);
+    CHECK(sa[1].admin && !sa[1].limited && !sa[0].admin);
+    std::string adminArgs;
+    for (const auto& a : health::probeArgv(sa[1])) adminArgs += a + " ";
+    CHECK(has(adminArgs, "--no-sandbox --check") && !has(adminArgs, "--limit"));
+    CHECK(health::fingerprint(sa[1]) != health::fingerprint(s[1]));
+    CHECK(std::string(health::kAdminNote) == "admin: no sandbox");
+}
+
+void before() {
+    const accounts::Registry r = registry();
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main", "claude-main"};
+    auto s = health::subjects(w);
+    FakeFiles files;
+    // The night of 2026-11-29: the home on another volume, which macOS privacy keeps from nexus-server.
+    files.dirs["/Volumes/data/ai/juno"] = EPERM;
+    files.places["/Volumes/data/ai/juno"] = health::Place::OtherVolume;
+    auto v = health::before(s[0], files, "/Users/me", w.tablePath, "/Users/me/.nexus/server/current/bin/nexus-server");
+    CHECK(v && v->state == Readiness::NotReady && v->check == "cwd");
+    CHECK(v && has(v->reason, "macOS privacy does not let nexus-server read juno's directory /Volumes/data/ai/juno"));
+    CHECK(v && has(v->fix, "System Settings > Privacy & Security > Full Disk Access"));
+    CHECK(v && has(v->fix, "Removable Volumes"));
+    CHECK(v && has(v->fix, "/Users/me/.nexus/server/current/bin/nexus-server"));
+    CHECK(v && has(v->fix, "/Users/me/NexusWorkspaces/juno"));
+    files.places["/Volumes/data/ai/juno"] = health::Place::NetworkVolume;
+    v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && has(v->fix, "Network Volumes"));
+    // On Linux the same refusal is no privacy grant.
+    files.isMac = false;
+    v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && !has(v->fix, "System Settings") && has(v->reason, "cannot read"));
+    files.isMac = true;
+    files.dirs["/Volumes/data/ai/juno"] = ENOENT;
+    v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && has(v->reason, "does not exist") && has(v->fix, "mkdir -p /Volumes/data/ai/juno"));
+    files.dirs.clear();
+    CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+    CHECK(!health::before(s[1], files, "/Users/me", w.tablePath, ""));
+
+    // Not signed in: the sign-in card, or the command.
+    health::World out = w;
+    out.signedIn = {"claude-main"};
+    v = health::before(health::subjects(out)[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "account" && has(v->reason, "grok-main is not signed in"));
+    CHECK(v && has(v->fix, "nexus-server config sign-in grok-main"));
+
+    // The harness binary gone, the driver program gone.
+    files.programs["/bin/grok"] = ENOENT;
+    v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "harness" && has(v->reason, "is not at /bin/grok"));
+    files.programs.clear();
+    files.programs["/py"] = EACCES;
+    v = health::before(s[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "driver" && has(v->reason, "driver program /py cannot be run"));
+    files.programs.clear();
+
+    // A limited AI in the home directory: never told to turn the limit off; told to give it a directory.
+    accounts::Registry home = r;
+    home.ais[0].instances[0].dir = "/Users/me";
+    health::World hw = world(home, kDrivers);
+    hw.signedIn = w.signedIn;
+    v = health::before(health::subjects(hw)[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "cwd" && has(v->fix, "\"dir\": \"/Users/me/NexusWorkspaces/juno\""));
+    CHECK(v && !has(v->fix, "\"limit\": false"));
+
+    // No account, no harness, no driver line, another machine.
+    accounts::Registry bare = r;
+    bare.ais[0].accounts.clear();
+    bare.ais[0].preferred.clear();
+    v = health::before(health::subjects(world(bare, kDrivers))[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "driver" && has(v->reason, "juno has no harness"));
+    v = health::before(health::subjects(world(bare, std::string(kDrivers) + "ai juno grok\n"))[0], files, "/Users/me",
+                       w.tablePath, "");
+    CHECK(v && v->check == "account" && has(v->reason, "juno has no account"));
+    v = health::before(health::subjects(world(r, "driver claude /node --account x\n"))[0], files, "/Users/me",
+                       w.tablePath, "");
+    CHECK(v && v->check == "driver" && has(v->reason, "has no `driver grok` line"));
+    accounts::Registry away = r;
+    away.ais[0].instances[0].machine = "macbook";
+    v = health::before(health::subjects(world(away, kDrivers))[0], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "machine");
+}
+
+health::ProbeResult output(std::vector<std::string> lines, bool timedOut = false, int status = 0) {
+    health::ProbeResult r;
+    r.lines = std::move(lines);
+    r.timedOut = timedOut;
+    r.exited = !timedOut;
+    r.status = status;
+    return r;
+}
+
+void judge() {
+    const accounts::Registry r = registry();
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main", "claude-main"};
+    const auto s = health::subjects(w);
+    const health::Subject& juno = s[0];
+    FakeFiles files;
+    auto j = [&](const health::Subject& x, health::ProbeResult p) { return health::judge(x, p, files, "/Users/me", ""); };
+    const std::string hello = R"({"kind":"hello","protocol":1,"harness":"grok","features":["native-bus","limit","check"]})";
+    CHECK(j(juno, output({hello, R"({"kind":"ready"})"})).state == Readiness::Ready);
+
+    // The night of 2026-11-29: the launcher's hello with no features, then its refusal. The refusal is the reason; the
+    // limit is never blamed.
+    Verdict v = j(juno, output({R"({"kind":"hello","protocol":1,"harness":"grok","features":[]})",
+        R"({"kind":"error","code":"other","cause":"Nexus driver policy: git could not read the configured friend definition or home revision","fix":"Check the server profile with nexus_policy check and retry."})"}, false, 256));
+    CHECK(v.state == Readiness::NotReady);
+    CHECK(has(v.reason, "git could not read the configured friend definition"));
+    CHECK(!has(v.reason, "limit"));
+
+    // The same launcher now names the home and its errno: the privacy fix.
+    v = j(juno, output({R"({"kind":"hello","protocol":1,"harness":"grok","features":["check"]})",
+        R"({"kind":"error","code":"other","cause":"macOS privacy refused listing /Volumes/data/ai/juno: Operation not permitted","fix":"x","check":"home","path":"/Volumes/data/ai/juno","errno":"EPERM"})"}));
+    CHECK(v.check == "home" && has(v.reason, "juno's home /Volumes/data/ai/juno"));
+    CHECK(has(v.fix, "Full Disk Access"));
+
+    // A limited AI on a driver that does not say "limit": the limit's fix, with its cost, never applied for the person.
+    v = j(juno, output({R"({"kind":"hello","protocol":1,"harness":"grok","features":["check"]})", R"({"kind":"ready"})"}));
+    CHECK(v.check == "limit");
+    CHECK(has(v.fix, "\"limit\": false") && has(v.fix, "reads and writes everywhere") && has(v.fix, "never changes"));
+    v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"no sandbox here","fix":"Use a Mac.","check":"limit"})"}));
+    CHECK(v.check == "limit" && has(v.reason, "no sandbox here"));
+
+    // A missing login, a harness that dies, a slow harness, a driver that says nothing, one that cannot start.
+    v = j(juno, output({hello, R"({"kind":"error","code":"no-credential","cause":"needs sign-in","fix":"Sign in.","account":"grok-main"})"}));
+    CHECK(v.check == "account" && has(v.fix, "sign-in"));
+    v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"grok ended by signal 9","fix":"Reinstall grok.","check":"harness","signal":9})"}));
+    CHECK(v.check == "harness" && v.fix == "Reinstall grok.");
+    // An AI whose sandbox keeps it from its checkout's .git cannot commit (2026-11-29: index.lock refused).
+    v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"Codex's sandbox does not let this AI write /w/.git, so it cannot commit in its own checkout.","fix":"Install the drivers.","check":"commit","path":"/w/.git","errno":"EPERM"})"}));
+    CHECK(v.check == "commit" && has(v.reason, "juno cannot commit in its own home") && v.fix == "Install the drivers.");
+    v = j(juno, output({hello, R"({"kind":"error","code":"other","cause":"Muse refused to start a session: The harness refused session/start: workspace root is not allowed","fix":"Read the reason.","check":"session"})"}));
+    CHECK(v.check == "session" && has(v.reason, "cannot start a conversation") && has(v.reason, "workspace root is not allowed"));
+    v = j(juno, output({hello}, true));
+    CHECK(v.check == "harness" && has(v.reason, "slow to start"));
+    v = j(juno, output({}, true));
+    CHECK(v.check == "driver" && has(v.reason, "said nothing"));
+    v = j(juno, output({}, false, 1 << 8));
+    CHECK(v.check == "driver" && has(v.reason, "before its hello"));
+    health::ProbeResult spawn;
+    spawn.spawnError = "`/py`: No such file or directory";
+    CHECK(j(juno, spawn).check == "driver");
+
+    // A driver from before --check: unknown, never not ready, unless its launcher refused.
+    v = j(juno, output({R"({"kind":"hello","protocol":1,"harness":"grok","features":["native-bus","limit"]})",
+        R"({"kind":"error","code":"other","cause":"Invalid startup arguments, account directory, scope or AI instructions.","fix":"Check the drivers file."})"}));
+    CHECK(v.state == Readiness::Unknown && has(v.reason, "older than"));
+    v = j(s[1], output({R"({"kind":"hello","protocol":1,"harness":"claude","features":["limit"]})"}));
+    CHECK(v.state == Readiness::Unknown);
+}
+
+class FakeHost : public health::ProbeHost {
+public:
+    struct Proc {
+        std::string out;
+        bool ended = false;
+        int status = 0;
+        bool killed = false;
+    };
+    std::map<pid_t, Proc> procs;
+    pid_t next = 100;
+    bool failSpawn = false;
+    pid_t spawn(const std::vector<std::string>&, int* out, std::string* why) override {
+        if (failSpawn) {
+            *why = "no such program";
+            return -1;
+        }
+        *out = static_cast<int>(next);
+        procs[next] = Proc{};
+        return next++;
+    }
+    ssize_t read(int fd, char* data, std::size_t size, int* err) override {
+        Proc& p = procs[static_cast<pid_t>(fd)];
+        if (p.out.empty()) {
+            *err = p.ended ? 0 : EAGAIN;
+            return p.ended ? 0 : -1;
+        }
+        const std::size_t n = std::min(size, p.out.size());
+        std::memcpy(data, p.out.data(), n);
+        p.out.erase(0, n);
+        *err = 0;
+        return static_cast<ssize_t>(n);
+    }
+    void close(int) override {}
+    void killGroup(pid_t pid, int) override {
+        procs[pid].killed = true;
+        procs[pid].ended = true;
+        procs[pid].status = SIGKILL;
+    }
+    bool reaped(pid_t pid, int* status) override {
+        *status = procs[pid].status;
+        return procs[pid].ended;
+    }
+};
+
+void probes() {
+    FakeHost host;
+    health::Probes p(host, 1000);
+    p.start(Ticket{"ada", 1}, {"/drv"}, 0);
+    p.start(Ticket{"bo", 2}, {"/drv"}, 0);
+    CHECK(p.running() == 2);
+    host.procs[100].out = "{\"kind\":\"hello\"}\r\n{\"kind\":\"ready\"}\n";
+    host.procs[100].ended = true;
+    auto done = p.serve(10);
+    CHECK(done.size() == 1 && done[0].ticket.ai == "ada");
+    CHECK(done[0].result.lines.size() == 2 && done[0].result.lines[1] == "{\"kind\":\"ready\"}");
+    CHECK(!done[0].result.timedOut);
+    CHECK(p.serve(999).empty());
+    done = p.serve(1000);
+    CHECK(done.size() == 1 && done[0].ticket.ai == "bo" && done[0].result.timedOut);
+    CHECK(host.procs[101].killed);
+    host.failSpawn = true;
+    p.start(Ticket{"cy", 3}, {"/nope"}, 0);
+    CHECK(p.waitMs(0) == 0);
+    done = p.serve(0);
+    CHECK(done.size() == 1 && done[0].result.spawnError == "no such program");
+}
+
+void wire() {
+    nexus::sync::codec::SessionsChange change;
+    change.aisSent = true;
+    change.aisKnown = true;
+    nexus::sync::ServerAI ai{"juno"};
+    ai.readiness = Readiness::NotReady;
+    ai.readyReason = "macOS privacy does not let nexus-server read juno's home";
+    ai.readyFix = "Full Disk Access";
+    nexus::sync::ServerAI ok{"rowan"};
+    ok.readiness = Readiness::Ready;
+    change.ais = {ai, ok};
+    int unknown = 0;
+    const auto back = nexus::sync::codec::readTables(
+        nexus::sync::codec::writeTables(change, nexus::sync::kStateFormat), &unknown);
+    CHECK(back.ais.size() == 2);
+    CHECK(back.ais[0] == ai);
+    CHECK(back.ais[1] == ok);
+    CHECK(unknown == 0);
+}
+
+void cursor() {
+    // A not-ready AI is no transcript item: its tab's state cursor shows down (steady red) where it would show idle,
+    // and idle again once it is ready (AGENTS.md, a failure is the log and the red cursor; GreyCursor.tla).
+    nexus::sync::MemoryStore store;
+    nexus::sync::Hub hub(store);
+    std::string why;
+    CHECK(hub.apply(nexus::sync::Action{1, nexus::sync::ActionKind::Create, 0, "juno", "", ""}, &why, "w"));
+    CHECK(store.find(1) != nullptr);
+    const auto shown = [&hub] { return hub.state().find(1) ? hub.state().find(1)->activity : nexus::sync::Activity::Busy; };
+    CHECK(shown() == nexus::sync::Activity::Idle);
+    const std::size_t entries = store.find(1)->transcript.size();
+    CHECK(hub.setHealth("juno", {Readiness::NotReady, "juno's home cannot be listed", "grant access"}));
+    CHECK(shown() == nexus::sync::Activity::Down);
+    CHECK(store.find(1)->transcript.size() == entries);
+    CHECK(!hub.setHealth("juno", {Readiness::NotReady, "juno's home cannot be listed", "grant access"}));
+    CHECK(hub.setHealth("rowan", {Readiness::NotReady, "no driver", "add one"}) == false);
+    CHECK(shown() == nexus::sync::Activity::Down);
+    CHECK(hub.setHealth("juno", {Readiness::Ready, "", ""}));
+    CHECK(shown() == nexus::sync::Activity::Idle);
+    // Work that runs shows as it is, ready or not.
+    CHECK(hub.setActivity(1, nexus::sync::Activity::Busy));
+    CHECK(hub.setHealth("juno", {Readiness::NotReady, "x", "y"}));
+    CHECK(shown() == nexus::sync::Activity::Busy);
+}
+
+void table() {
+    const std::vector<health::Row> rows = {{"rowan", "claude", "ready", "", "", ""},
+                                           {"juno", "grok", "not ready", "home\tunreadable", "grant", "home"}};
+    std::vector<health::Row> back;
+    bool settled = false;
+    CHECK(health::parseRows(health::rowsText(rows, true), &back, &settled));
+    CHECK(settled && back.size() == 2 && back[1].reason == "home unreadable" && back[1].check == "home");
+    const std::string t = health::table(rows);
+    CHECK(has(t, "juno  grok     not ready  home\tunreadable") || has(t, "not ready"));
+    CHECK(has(t, "fix: grant"));
+    CHECK(!health::parseRows("ERROR no\n", &back, &settled));
+}
+
+void defaults() {
+    // An AI added in a window with every default: an instance on this machine, in ~/NexusWorkspaces/<name>, limited.
+    const accounts::AI added = nexus::sync::addedAI("nova", "studio", "/Users/me");
+    CHECK(added.limit);
+    CHECK(added.instances.size() == 1 && added.instances[0].dir == "/Users/me/NexusWorkspaces/nova");
+    CHECK(added.instances[0].machine == "studio");
+    CHECK(nexus::sync::addedAI("nova", "", "/Users/me").instances.empty());
+    CHECK(health::defaultHome("/home/me", "nova") == "/home/me/NexusWorkspaces/nova");
+}
+
+} // namespace
+
+int main() {
+    book();
+    subjects();
+    before();
+    judge();
+    probes();
+    wire();
+    cursor();
+    table();
+    defaults();
+    if (failures != 0) {
+        std::fprintf(stderr, "ai_health_test: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("ai_health_test: ok\n");
+    return 0;
+}

@@ -1,5 +1,6 @@
 """Nexus's server-side driver_start policy hook. Run with python -I -m nexus_policy."""
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from ai_identity import bus_grants, bus_roster, resolve
+from ai_identity import HomeUnreadable, bus_grants, bus_roster, resolve
 import nova_steer
 
 import starlark
@@ -175,6 +176,10 @@ def cli():
     if args.command == "friend-driver":
         print(OLD_NAME_NOTICE + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now", file=sys.stderr)
         args.command = "ai-driver"
+    # A server's health check (docs/driver-protocol.md, "Checking that a driver can start"): the launcher does what a
+    # start does and writes nothing, and its error says which step failed.
+    checking = "--check" in getattr(args, "arguments", [])
+    step = "arguments" if args.command == "primary-driver" else "definition"
     try:
         if args.command == "primary-driver":
             if not os.path.isabs(args.program):
@@ -261,7 +266,9 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
-            publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
+            if not checking:
+                publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
+            step = "arguments"
             exec_with_context(args.program, [*args.arguments, *extra], "--startup-context-fd", instructions)
         if args.command == "check":
             context = {"ai": args.ai, "provider": "claude", "account": args.account, "resuming": args.resuming}
@@ -282,10 +289,24 @@ def cli():
             # A stand-in hello, so that the error after it is read: this launcher runs nothing, so it keeps to any
             # limit, and says so. A hello without "limit" had the server refuse a limited AI for the limit and
             # never read the real cause below (src/server/supervisor.cpp limitRefusal_).
-            print(json.dumps({"kind": "hello", "protocol": 1, "harness": harness, "features": ["limit"]}))
+            features = ["limit", "check"] if checking else ["limit"]
+            print(json.dumps({"kind": "hello", "protocol": 1, "harness": harness, "features": features}))
             fix = ("Check the primary driver command in the server configuration and retry." if args.command == "primary-driver"
                    else "Check the server profile with nexus_policy check and retry.")
-            print(json.dumps({"kind": "error", "code": "other", "cause": cause, "fix": fix}))
+            fields = {}
+            if checking:
+                fields["check"] = step
+                if isinstance(error, HomeUnreadable):
+                    fields.update(check="home", path=error.path)
+                    if sys.platform == "darwin" and error.errno == errno.EPERM:
+                        fix = "Allow nexus-server to read this folder in macOS privacy settings."
+                    else:
+                        fix = "Let the server's user list the AI's home, or correct its home in the AI registry."
+                elif isinstance(error, OSError) and error.filename and os.path.isabs(error.filename):
+                    fields["path"] = os.fsdecode(error.filename)
+                if getattr(error, "errno", None) in errno.errorcode:
+                    fields["errno"] = errno.errorcode[error.errno]
+            print(json.dumps({"kind": "error", "code": "other", "cause": cause, "fix": fix, **fields}))
         else:
             print(cause, file=sys.stderr)
         return 1

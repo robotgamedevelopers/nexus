@@ -53,7 +53,8 @@ std::vector<Emitted> emitted() {
         }
     };
     // Python (the RPC drivers and the launcher): Failure("...", "code") with harness its default, error("code", "...").
-    const std::regex failure(R"re(Failure\(\s*()f?"((?:[^"\\]|\\.)*)"(?:\s*,\s*"([a-z-]+)")?)re");
+    // A --check run's CheckFailure is read by the health check alone (server/ai_health.h judge), never by a session.
+    const std::regex failure(R"re(\bFailure\(\s*()f?"((?:[^"\\]|\\.)*)"(?:\s*,\s*"([a-z-]+)")?)re");
     const std::regex error(R"re(\berror\(\s*"([a-z-]+)",\s*f?"((?:[^"\\]|\\.)*)")re");
     std::vector<std::filesystem::path> python;
     for (const auto& e : std::filesystem::directory_iterator(root / "drivers/rpc/nexus_rpc")) {

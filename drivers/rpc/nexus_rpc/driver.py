@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import errno
 import importlib
 import json
 import os
@@ -43,16 +44,33 @@ PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
 # How long a host kept for its sub-agents (Turn.idle) waits, once none runs, for the turn its harness begins itself to
 # give the AI their results, before it is ended. Muse begins it within a second of the last result; a judgement.
 IDLE_GRACE = 30
+# How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
+CHECK_DEADLINE = 10
+NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
+# The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
+CHECK_FIXES = {
+    "arguments": "Correct this AI's line in the server's drivers file.",
+    "definition": "Start the driver through the Nexus AI launcher named in the drivers file, which supplies the AI's "
+                  "instructions on a private descriptor.",
+    "account": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private "
+               "(mode 0700).",
+    "limit": "Run this AI on a Mac, where this harness can enforce the limit, or set its \"limit\" to false in ais.json "
+             "(refused for an AI with an API-billed account).",
+}
 
 
 def emit(kind, **fields):
     print(json.dumps({"kind": kind, **fields}, ensure_ascii=False), flush=True)
 
 
-def error(code, cause, *, account=None, **fields):
-    fix = {
+def sign_in_fix(account):
+    return f"Complete the sign-in prompt in Nexus. To open it for this account, run nexus-server config sign-in {account}."
+
+
+def error(code, cause, *, account=None, fix=None, **fields):
+    fixes = {
         "protocol": "Check the Nexus driver protocol.",
-        "no-credential": f"Complete the sign-in prompt in Nexus. To open it for this account, run nexus-server config sign-in {account}.",
+        "no-credential": sign_in_fix(account),
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
         "session-not-found": "The next prompt uses a new harness session.",
     }
@@ -60,7 +78,7 @@ def error(code, cause, *, account=None, **fields):
         "error",
         code=code,
         cause=cause,
-        fix=fix.get(code, "Check the harness installation and session settings."),
+        fix=fix or fixes.get(code, "Check the harness installation and session settings."),
         **fields,
     )
 
@@ -101,6 +119,13 @@ def end_tree(tree, keep=()):
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+def refused(method, err):
+    """The harness refused a call: which, and its own words for why (one line, at most 300 characters), so a person
+    sees the reason rather than only that it refused."""
+    words = " ".join(str(err.get("message", "") if isinstance(err, dict) else "").split())[:300]
+    return f"The harness refused {method}: {words}" if words else f"The harness refused {method}."
 
 
 class Rpc:
@@ -219,7 +244,7 @@ class Rpc:
                         raise usage_limit()
                     else:
                         code = "harness"
-                    raise Failure(f"The harness refused {method}.", code, revoked=code == "no-credential")
+                    raise Failure(refused(method, err), code, revoked=code == "no-credential")
                 return msg["result"]
 
 
@@ -863,15 +888,170 @@ def ai_name(turn):
     return (getattr(turn, "bus_sender", None) or "").split("@")[0] or getattr(turn, "tool_principal", None) or ""
 
 
+class CheckFailure(Exception):
+    """One failed step of a check: the step, a plain cause, the fix, and the error's extra fields."""
+
+    def __init__(self, check, cause, fix, **fields):
+        super().__init__(cause)
+        self.check = check
+        self.fix = fix
+        self.fields = fields
+
+
+def os_fields(exc, path):
+    """The path an OSError was about and its errno's symbolic name, as a check reports them."""
+    fields = {"path": str(path)}
+    if exc.errno in errno.errorcode:
+        fields["errno"] = errno.errorcode[exc.errno]
+    return fields
+
+
+def check_cwd(cwd):
+    """The working directory exists and can be listed, as the harness will need."""
+    try:
+        os.listdir(cwd)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        if sys.platform == "darwin" and exc.errno == errno.EPERM:
+            cause = f"macOS privacy refused listing the working directory {cwd} ({reason})."
+            fix = "Allow nexus-server to read this folder in macOS privacy settings."
+        elif exc.errno == errno.ENOENT:
+            cause = f"The working directory {cwd} does not exist."
+            fix = "Create the directory, or correct the instance's dir in ais.json."
+        else:
+            cause = f"The working directory {cwd} cannot be listed ({reason})."
+            fix = "Let the server's user list the directory, or correct the instance's dir in ais.json."
+        raise CheckFailure("cwd", cause, fix, **os_fields(exc, cwd)) from exc
+
+
+def check_harness(args, provider, supports_limit):
+    """The harness program starts and answers --version, offline and with no model, within CHECK_DEADLINE."""
+    binary = args.binary
+    name = NAMES[args.harness]
+    fix = f"Install a working {name} at {binary}, or correct --binary in this AI's line in the server's drivers file."
+    if getattr(provider, "NEEDS_SANDBOX", False) and not supports_limit and not args.no_sandbox:
+        raise CheckFailure(
+            "harness", f"{name} conversations run only inside the macOS sandbox, and this machine has no "
+            "/usr/bin/sandbox-exec.", f"Run this AI on a Mac, where the sandbox {name} needs is available.",
+            path="/usr/bin/sandbox-exec", errno="ENOENT")
+    try:
+        proc = subprocess.Popen(
+            [binary, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=process_env(args.harness, args.account_home), cwd=args.account_home, start_new_session=True)
+    except OSError as exc:
+        raise CheckFailure("harness", f"The {name} program {binary} could not be started "
+                           f"({exc.strerror or exc}).", fix, **os_fields(exc, binary)) from exc
+    with proc:
+        try:
+            output, _ = proc.communicate(timeout=CHECK_DEADLINE)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            raise CheckFailure("harness", f"The {name} program {binary} did not answer --version within "
+                               f"{CHECK_DEADLINE:g} seconds.", fix, path=binary, errno="ETIMEDOUT") from None
+    if proc.returncode < 0:
+        raise CheckFailure("harness", f"The {name} program {binary} was ended by signal {-proc.returncode} when "
+                           "asked for its version.", fix, path=binary, signal=-proc.returncode)
+    if proc.returncode:
+        raise CheckFailure("harness", f"The {name} program {binary} exited with status {proc.returncode} when "
+                           "asked for its version.", fix, path=binary, status=proc.returncode)
+    if args.harness == "grok" and not provider.audited(output):
+        raise CheckFailure("harness", f"The Grok program {binary} is not the release verified for isolated "
+                           "conversations.", "Install the verified Grok release (" +
+                           provider.AUDITED_VERSION.decode() + "), or correct --binary in this AI's line in the "
+                           "server's drivers file.", path=binary)
+
+
+def check_commit(args, provider):
+    """The AI can commit in its own checkout: a lock file made and removed in its .git from inside its own sandbox,
+    for a harness that says how (Codex: COMMIT_PROBE under `codex sandbox`). Nothing for a directory with no .git."""
+    probe = getattr(provider, "commit_probe_command", None)
+    if probe is None or args.no_sandbox:   # the admin runs with no sandbox: nothing keeps it out of its .git
+        return
+    command = probe(args.binary, args.account_home, args.cwd, keep_out=args.keep_out, limited=bool(args.limit),
+                    write_dirs=args.write_dir)
+    if command is None:
+        return
+    name = NAMES[args.harness]
+    fix = ("Install the drivers of this nexus-server's build, whose sandbox profile lets an AI write its checkout's "
+           ".git (~/.nexus/server/current/drivers).")
+    git = str(Path(args.cwd) / ".git")
+    try:
+        run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=args.cwd,
+                             env=process_env(args.harness, args.account_home), timeout=CHECK_DEADLINE,
+                             start_new_session=True)
+    except subprocess.TimeoutExpired:
+        raise CheckFailure("commit", f"{name}'s sandbox did not answer within {CHECK_DEADLINE:g} seconds when asked to "
+                           f"write {git}.", fix, path=git, errno="ETIMEDOUT") from None
+    except OSError as exc:
+        raise CheckFailure("harness", f"The {name} program {args.binary} could not be started "
+                           f"({exc.strerror or exc}).", fix, **os_fields(exc, args.binary)) from exc
+    if run.returncode == 2 and "unrecognized subcommand" in run.stderr:
+        return      # a harness without the sandbox command: its start says what it can do
+    if run.returncode:
+        raise CheckFailure("commit", f"{name}'s sandbox does not let this AI write {git}, so it cannot commit in its "
+                           "own checkout.", fix, path=git, errno="EPERM")
+
+
+def check_session(args, provider):
+    """For a harness that can start a session without a model turn (Muse: session/start), the session a turn's start
+    makes, started and left: the account's login, the workspace and the harness's own settings are then all accepted,
+    or its refusal is named in its own words. No prompt is sent."""
+    start = getattr(provider, "session_probe", None)
+    if start is None:
+        return
+    name = NAMES[args.harness]
+    home = args.account_home
+    fix = (f"Read {name}'s reason above; when it names its sign-in, sign the account in again from the AI's tab, "
+           "else install the drivers of this nexus-server's build (~/.nexus/server/current/drivers).")
+
+    async def probe():
+        command = provider.chat_command(args.binary, home, args.cwd)
+        proc = await asyncio.create_subprocess_exec(
+            *command, env=process_env(args.harness, home), cwd=str(home / "room"), stdin=-1, stdout=-1,
+            stderr=asyncio.subprocess.DEVNULL, start_new_session=True, umask=0o077, limit=4 * LIMIT)
+        try:
+            await start(Rpc(proc), home)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+
+    try:
+        asyncio.run(asyncio.wait_for(probe(), 2 * CHECK_DEADLINE))
+    except Failure as exc:
+        if exc.code == "no-credential":
+            raise
+        raise CheckFailure("session", f"{name} refused to start a session: {exc}", fix) from None
+    except (TimeoutError, asyncio.TimeoutError):
+        raise CheckFailure("session", f"{name} did not start a session within {2 * CHECK_DEADLINE:g} seconds.", fix,
+                           errno="ETIMEDOUT") from None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise CheckFailure("session", f"{name} could not start a session ({exc}).", fix) from None
+
+
+def refuse_arguments(message):
+    raise ValueError(message)
+
+
 def main():
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
     supports_limit = getattr(provider, "SUPPORTS_LIMIT", False)
-    features = ["native-bus", "limit"] if supports_limit else ["native-bus"]
+    features = ["native-bus", "limit", "check"] if supports_limit else ["native-bus", "check"]
     if harness in STEERS:
         features += ["steer", "settled"]
     emit("hello", protocol=1, harness=harness, features=features)
+    # Known before the arguments parse, so that a check's refusal of its own arguments says it is a check's.
+    checking = "--check" in sys.argv[1:]
     parser = argparse.ArgumentParser(exit_on_error=False, allow_abbrev=False)
+    if checking:
+        parser.error = refuse_arguments
     parser.add_argument("harness", choices=BACKENDS)
     parser.add_argument("--binary", required=True)
     parser.add_argument("--account", required=True)
@@ -887,19 +1067,26 @@ def main():
     parser.add_argument("--resume")
     parser.add_argument("--model")
     parser.add_argument("--effort")
+    parser.add_argument("--check", action="store_true",
+                        help="Check that the driver can start, reaching no model, and exit (no session)")
     context = parser.add_mutually_exclusive_group(required=True)
     context.add_argument("--startup-context-fd", type=int)
     context.add_argument("--primary-context-fd", type=int)
     # The server profile's work routes for this AI (nexus_policy, work-routes.json): the driver's own, never the harness's.
     work_routes = os.environ.pop("NEXUS_WORK_ROUTES", None)
+    args = None
+    # The step of a check that is running, which a check's error names (docs/driver-protocol.md).
+    step = "arguments"
     try:
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
         if args.no_sandbox and (args.limit or args.keep_out or args.write_dir):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
+        step = "limit"
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
+        step = "arguments"
         if args.write_dir and args.harness != "codex":
             raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
         if args.git_alias:
@@ -916,6 +1103,7 @@ def main():
             raise ValueError("Invalid driver settings.")
         if args.resume and not SESSION_ID.fullmatch(args.resume):
             raise ValueError("Invalid resume ID.")
+        step = "definition"
         fd = args.primary_context_fd if args.primary_context_fd is not None else args.startup_context_fd
         if fd < 3:
             raise ValueError("Startup context must use a private file descriptor.")
@@ -925,12 +1113,15 @@ def main():
             raise ValueError("Invalid AI context.")
         args.instructions = data.decode()
         if args.bus_sender:
+            step = "arguments"
             from .bus_tool import validate
             validate(args.bus_sender)
             args.instructions += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the conversation unless the person asks."
+        step = "definition"
         if args.primary_context_fd is None:
             setup_guide = Path(__file__).with_name("ai-setup.txt").read_text(encoding="utf-8").strip()
             args.instructions += "\n\n" + setup_guide
+        step = "account"
         try:
             args.account_home = home_for(args.harness, args.account)
             ready = enrolled(args.account_home, args.harness)
@@ -938,11 +1129,41 @@ def main():
             ready = None
         if not ready:
             raise Failure("The named account needs a provider sign-in.", "no-credential")
+        if args.check:
+            # Nothing past here binds, writes, reads standard input or reaches a model or a network service.
+            check_cwd(args.cwd)
+            check_harness(args, provider, supports_limit)
+            check_commit(args, provider)
+            check_session(args, provider)
+            emit("ready")
+            return 0
         return asyncio.run(serve(args))
+    except CheckFailure as exc:
+        error("other", str(exc), fix=exc.fix, check=exc.check, **exc.fields)
     except Failure as exc:
-        error(exc.code, str(exc), account=args.account)
-    except (ValueError, OSError, argparse.ArgumentError, SystemExit):
-        error("other", "Invalid startup arguments, account directory, scope or AI instructions.")
+        if not checking:
+            error(exc.code, str(exc), account=args.account)
+        elif exc.code == "no-credential":
+            emit("error", code=exc.code, cause=str(exc), fix=sign_in_fix(args.account), check=step,
+                 account=args.account)
+        else:
+            error(exc.code, str(exc), fix=CHECK_FIXES[step], check=step)
+    except (ValueError, OSError, argparse.ArgumentError, SystemExit) as exc:
+        if not checking:
+            error("other", "Invalid startup arguments, account directory, scope or AI instructions.")
+        else:
+            fields = {}
+            if isinstance(exc, OSError):
+                fields = os_fields(exc, exc.filename) if exc.filename and os.path.isabs(exc.filename) else {}
+                if exc.errno in errno.errorcode:
+                    fields["errno"] = errno.errorcode[exc.errno]
+            what = {"arguments": "The driver's arguments are invalid",
+                    "definition": "The AI's instructions from the launcher are invalid",
+                    "account": "The account's directory cannot be used"}[step]
+            detail = " ".join(str(exc).split()) if isinstance(exc, (ValueError, OSError, argparse.ArgumentError)) else ""
+            # Read by the health check alone (a --check run), never a session's: so not in the server's message table.
+            emit("error", code="other", cause=f"{what}: {detail}" if detail else what + ".", fix=CHECK_FIXES[step],
+                 check=step, **fields)
     return 1
 
 

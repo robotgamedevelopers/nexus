@@ -263,7 +263,11 @@ private:
     // the server policy's lists for this machine's AIs. Empty lists, never wider ones, when the policy fails.
     std::vector<std::string> wallEnv() const;
     DriverTable readDriverTable(std::string& problem) const;
-    ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr) const;
+    ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
+                             const std::string& account = std::string()) const;
+    // The provider of `account` (empty: the AI's default account, else its first linked), as the hub holds it: the
+    // harness of an AI the drivers file names no `ai` line for (resolveDriver). Empty when there is none.
+    std::string accountHarness(const std::string& aiName, const std::string& account) const;
     Config config(sync::SessionId id, const ResolvedDriver& driver) const;
     Output syncSlot(sync::SessionId id, Supervisor& sup, Millis now);
     bool run(sync::SessionId id, Output out, Millis now, bool committed, bool* changed = nullptr);

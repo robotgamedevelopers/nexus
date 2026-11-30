@@ -296,6 +296,16 @@ struct DriverEncoder {
         w.str("code", errorCodeName(m.code));
         if (m.resetsAt)
             w.num("resets_at", double(*m.resetsAt));
+        if (!m.check.empty())
+            w.str("check", m.check);
+        if (!m.path.empty())
+            w.str("path", m.path);
+        if (!m.errnoName.empty())
+            w.str("errno", m.errnoName);
+        if (m.signal)
+            w.num("signal", double(*m.signal));
+        if (m.status)
+            w.num("status", double(*m.status));
     }
     void operator()(const BusQuery& m) {
         w.str("kind", "bus-query").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
@@ -760,6 +770,11 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             if (code == errorCodeName(c))
                 m.code = c;
         m.resetsAt = f.integer("resets_at", false, 1, kMaxInteger);
+        m.check = f.str("check", false);
+        m.path = f.str("path", false);
+        m.errnoName = f.str("errno", false);
+        m.signal = f.integer("signal", false, 0, 255);
+        m.status = f.integer("status", false, 0, 255);
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-query") {

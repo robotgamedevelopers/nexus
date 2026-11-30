@@ -15,6 +15,8 @@ from .account_runtime import DIRECTORY
 _VENDOR_DIR = (".gemini", "antigravity-cli")
 _TOKEN = "antigravity-oauth-token"
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
+# A conversation starts only inside the macOS sandbox, limited or not (_command).
+NEEDS_SANDBOX = True
 
 
 # The harness needs its own state; its dialogue agent gets no filesystem, shell, or MCP tools.

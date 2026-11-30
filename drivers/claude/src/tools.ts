@@ -123,7 +123,7 @@ export type SandboxTools =
  * refuses the start rather than run the AI unwalled.
  */
 export function sandboxTools(platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>,
-    sys: ToolsSystem = realToolsSystem): SandboxTools {
+    sys: ToolsSystem = realToolsSystem, check = false): SandboxTools {
     if (platform !== 'linux') {
         return { path: undefined };
     }
@@ -145,15 +145,18 @@ export function sandboxTools(platform: NodeJS.Platform, env: Readonly<Record<str
     if (sys.read(kRestrictUserns)?.trim() !== '1') {
         return { path };
     }
-    const loaded = loadProfile(sys.realpath(`${bwrapDir}/bwrap`), sys);
+    const loaded = loadProfile(sys.realpath(`${bwrapDir}/bwrap`), sys, check);
     if (loaded !== undefined && 'cause' in loaded) {
         return loaded;
     }
     return loaded === undefined ? { path } : { path, did: loaded.did };
 }
 
-/** The profile for `bwrap` in place: undefined when it already was, `did` when the driver loaded it, or the refusal. */
-function loadProfile(bwrap: string, sys: ToolsSystem): { did: string } | { cause: string; fix: string } | undefined {
+/**
+ * The profile for `bwrap` in place: undefined when it already was, `did` when the driver loaded it, or the refusal. A
+ * check (`check`, check.ts) loads and writes nothing: it stops once sudo -n is known to work, as the start would load it.
+ */
+function loadProfile(bwrap: string, sys: ToolsSystem, check: boolean): { did: string } | { cause: string; fix: string } | undefined {
     const restricted = 'this kernel\'s AppArmor lets a program make the user namespaces the sandbox needs only with a '
         + 'profile (kernel.apparmor_restrict_unprivileged_userns = 1)';
     if (kNotLiteral.test(bwrap)) {
@@ -181,6 +184,9 @@ function loadProfile(bwrap: string, sys: ToolsSystem): { did: string } | { cause
     if (noSudo !== undefined) {
         return { cause: `${restricted}; nexus loads its own for ${bwrap}, once, through passwordless sudo, and sudo -n `
             + `here says: ${noSudo}`, fix: 'passwordless sudo for this user is what is missing' };
+    }
+    if (check) {
+        return { did: `a start loads the AppArmor profile ${file}, which lets ${bwrap} make user namespaces` };
     }
     // Loaded first, then kept where AppArmor loads it at boot: a profile file there is always one that loaded. The text
     // goes to root on standard input, never through a file: a file the driver wrote would be one the AI's sandbox can
@@ -220,9 +226,9 @@ export const kSandboxHomeFiles = ['.bashrc', '.gitconfig'] as const;
 /**
  * Makes each of kSandboxHomeFiles under `home` that is missing (Linux only): the ones it made, or, when one is missing
  * and cannot be made, the refusal that names it (the start is refused then, rather than every command failing later
- * with "Permission denied").
+ * with "Permission denied"). A check (`check`, check.ts) makes none: `made` is then the ones a start would make.
  */
-export function sandboxHomeFiles(platform: NodeJS.Platform, home: string, fs: HomeFs = realHomeFs):
+export function sandboxHomeFiles(platform: NodeJS.Platform, home: string, fs: HomeFs = realHomeFs, check = false):
     { made: string[] } | { cause: string; fix: string } {
     if (platform !== 'linux' || home === '') {
         return { made: [] };
@@ -233,7 +239,7 @@ export function sandboxHomeFiles(platform: NodeJS.Platform, home: string, fs: Ho
         if (fs.exists(path)) {
             continue;
         }
-        if (fs.createEmpty(path)) {
+        if (check || fs.createEmpty(path)) {
             made.push(path);
         } else if (!fs.exists(path)) {
             return { cause: `${path} is missing and the driver cannot make it; Claude's sandbox on Linux needs it to exist, `

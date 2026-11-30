@@ -2,7 +2,7 @@
 // server's functional tests start as an AI's driver.
 //
 //   nexus-fake-driver --cwd <dir> [--resume <session id>] [--account <name>] [--limit cwd] [--model <model>]
-//                     [--effort <level>] --script <file>
+//                     [--effort <level>] [--check] --script <file>
 //
 // The script is lines of text; blank lines and lines starting with # are skipped. The lines before the first `send`
 // or `prompt` run at start (they write the hello, so a script can also write a wrong one). Each `send` line starts the
@@ -814,8 +814,16 @@ private:
 
 int main(int argc, char** argv) {
     Arguments arguments;
+    // --check (docs/driver-protocol.md, "Checking that a driver can start"): the server's health check starts each
+    // AI's driver with it before any prompt. The fake starts nothing, so it is ready once its script reads and its
+    // directory is there, as a real driver says ready after its own checks; it plays no turn of the script.
+    bool check = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
+        if (a == "--check") {
+            check = true;
+            continue;
+        }
         if ((a == "--cwd" || a == "--resume" || a == "--script" || a == "--account" || a == "--limit" ||
                 a == "--account-email" || a == "--verified-helper" || a == "--auth-claude" || a == "--model" ||
                 a == "--effort") && i + 1 < argc) {
@@ -842,7 +850,7 @@ int main(int argc, char** argv) {
         } else {
             scriptBug("unknown or incomplete argument " + std::string(a) + "; the arguments are --cwd <dir>, "
                 "--resume <session id>, --account <name>, --limit cwd, --model <model>, --effort <level>, "
-                "--script <file>, and --account-email, --verified-helper and --auth-claude together");
+                "--script <file>, and --account-email, --verified-helper and --auth-claude together, and --check");
         }
     }
     if (arguments.cwd.empty() || arguments.script.empty())
@@ -853,6 +861,11 @@ int main(int argc, char** argv) {
         emit(Error{"cannot work in " + arguments.cwd + ": " + std::strerror(errno), "start the driver with --cwd "
             "naming a directory that exists", std::nullopt, ErrorCode::Other});
         return 2;
+    }
+    if (check) {
+        emit(Hello{kProtocolVersion, "fake", {"limit", "check"}});
+        writeOut(std::string("{\"kind\":\"") + kReadyKind + "\"}\n");
+        return 0;
     }
     if (script.options.contains("ignore-sigterm"))
         std::signal(SIGTERM, SIG_IGN);

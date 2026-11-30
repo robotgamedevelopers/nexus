@@ -96,10 +96,20 @@ inline constexpr char kAutoAccountTarget[] = "!auto";  // reserved SetAccount in
 // An AI the server holds (accounts/registry.h, its ais.json): what a window needs to show the AI's tab and
 // to start a session with it (an ensure naming it). The server is the authority on who the AIs are; the window
 // shows them. A later version adds fields here and in schema/Nexus.schema's AI.
+// Whether an AI can run, as the server's health check last found it (server/ai_health.h, models/AIReadiness.tla):
+// Unknown before its first check (and from a server from before the check); Checking while a check runs (at the
+// start, after a config reload, a change of the drivers file, a sign-in, or on demand); Ready when its driver line
+// started in check mode and said it can start; NotReady with the plain reason and the one action that fixes it. An
+// unknown value (a later server's) reads Unknown, which claims least.
+enum class Readiness : std::uint8_t { Unknown = 0, Checking = 1, Ready = 2, NotReady = 3 };
+
 struct ServerAI {
     std::string name;
     std::vector<AccountChoice> accounts{};   // in link order, empty with an older server
     bool canAutoAccount = false;
+    Readiness readiness = Readiness::Unknown;
+    std::string readyReason{};               // with NotReady: why it cannot run, in one plain sentence
+    std::string readyFix{};                  // with NotReady: the one action that fixes it
     bool operator==(const ServerAI&) const = default;
 };
 

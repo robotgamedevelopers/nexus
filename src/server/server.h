@@ -109,6 +109,11 @@ int newSession(const Paths& p, const std::string& self, const Client& client = {
 int stop(const Paths& p);
 // Asks the running server to finish its open turns and exit with kDrainExit (server/drain.h).
 int drain(const Paths& p);
+// `nexus-server check-ais [--here | --static]`: each AI's readiness (server/ai_health.h) as a table. It asks the
+// running server to check every AI now and waits for the verdicts; with no server, or with --here, it checks in this
+// process (the same checks; macOS privacy may judge this process differently from the server); --static starts no
+// driver. Exit 0 when every AI is ready, 1 when one is not, 2 when it could not check. `self` is this program's path.
+int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::string& self);
 // `nexus-server stop-turn <session|ai>`: a stop of that session's current turn, sent through the server.
 int stopTurn(const Paths& p, const std::vector<std::string>& args);
 // Asks the running server whether it serves, and from which build: prints its answer, `SERVING` and then

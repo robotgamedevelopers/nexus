@@ -67,6 +67,7 @@ bool DriverTable::Primary::matches(const sync::SessionInfo& info) const {
 
 DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     DriverTable table;
+    table.home = home;
     std::string resume;
     std::size_t number = 0;
     while (!text.empty()) {
@@ -127,32 +128,40 @@ std::string oldNamesNotice(const DriverTable& table, const std::string& path) {
     return said;
 }
 
-ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, const std::string& path) {
+std::string harnessOf(const DriverTable& table, const std::string& name, const std::string& accountHarness) {
+    const auto f = table.ais.find(name);
+    return f != table.ais.end() ? f->second.harness : accountHarness;
+}
+
+ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, const std::string& path,
+                             const std::string& accountHarness) {
     ResolvedDriver r;
     std::string errors;
     for (const std::string& e : table.errors) {
         errors += " " + path + " " + e + ".";
     }
     auto f = table.ais.find(name);
-    if (f == table.ais.end()) {
-        r.problem = name + " has no driver, so the prompt was not sent. Name " + name + "'s harness with a line "
-            "`ai " + name + " <harness> [<directory>]` in " + path + ", and its driver with a line `driver "
-            "<harness> <program> [<argument>...]`; the file is read at each prompt." + errors;
+    const std::string harness = harnessOf(table, name, accountHarness);
+    if (harness.empty()) {
+        r.problem = name + " has no driver, so the prompt was not sent. Link an account to " + name + " in ais.json "
+            "(its harness is the account's provider), or name its harness with a line `ai " + name +
+            " <harness> [<directory>]` in " + path + "; and give that harness a line `driver <harness> <program> "
+            "[<argument>...]` there. The file is read at each prompt." + errors;
         return r;
     }
-    auto d = table.drivers.find(f->second.harness);
+    auto d = table.drivers.find(harness);
     if (d == table.drivers.end()) {
-        r.problem = name + "'s harness, " + f->second.harness + ", has no driver, so the prompt was not sent. Add a "
-            "line `driver " + f->second.harness + " <program> [<argument>...]` to " + path + "; the file is read at "
+        r.problem = name + "'s harness, " + harness + ", has no driver, so the prompt was not sent. Add a "
+            "line `driver " + harness + " <program> [<argument>...]` to " + path + "; the file is read at "
             "each prompt." + errors;
         return r;
     }
     r.command = d->second;
     for (std::size_t i = 1; i < r.command.size(); ++i) {
         if (r.command[i] == "{ai}" || r.command[i] == kOldAIPlaceholder) r.command[i] = name;
-        else if (r.command[i] == "{harness}") r.command[i] = f->second.harness;
+        else if (r.command[i] == "{harness}") r.command[i] = harness;
     }
-    r.cwd = f->second.cwd;
+    r.cwd = f != table.ais.end() ? f->second.cwd : table.home;
     return r;
 }
 

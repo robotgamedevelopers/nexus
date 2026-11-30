@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -13,6 +14,29 @@ assert home.name in {"sample", "second"} and home.parent.name == mode
 assert not {"META_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "SSH_AUTH_SOCK",
             "OPENAI_BASE_URL", "NEXUS_SIGNIN_SOCKET", "NEXUS_TEST_SECRET"}.intersection(os.environ)
 assert os.environ["XDG_CONFIG_HOME"] == str(home / ".config")
+if sys.argv[1:] == ["--version"]:
+    # The driver's --check starts the harness this way only. The account home's version-mode file, written by the
+    # test, chooses how the start goes wrong; absent, the harness answers as a working one does.
+    version_mode = (home / "version-mode").read_text() if (home / "version-mode").exists() else ""
+    if version_mode == "signal":
+        os.kill(os.getpid(), signal.SIGTERM)
+    elif version_mode == "status":
+        sys.exit(3)
+    elif version_mode == "slow":
+        time.sleep(30)
+    print("grok 1.0.88 (2fe3608f7398)" if mode == "grok" else mode + " 1.0.0", flush=True)
+    sys.exit(0)
+if sys.argv[1:2] == ["sandbox"]:
+    # The driver's --check asks Codex's sandbox whether the AI can write its checkout's .git: a profile that names .git
+    # writable can, as Codex itself decides; the commit-mode file, written by the test, says the sandbox refuses.
+    assert mode == "codex" and "--" in sys.argv
+    if (home / "commit-mode").exists():
+        print("touch: .git/nexus-check.lock: Operation not permitted", file=sys.stderr)
+        sys.exit(1)
+    profile = " ".join(sys.argv[2:sys.argv.index("--")])
+    if '.git"="write"' not in profile:
+        sys.exit(1)
+    os.execv(sys.argv[sys.argv.index("--") + 1], sys.argv[sys.argv.index("--") + 1:])
 if mode == "codex":
     assert os.environ["CODEX_HOME"] == str(home / ".codex")
 elif mode == "grok":
@@ -109,6 +133,10 @@ for line in sys.stdin:
         "session/load",
         "session/resume",
     }:
+        if (home / "session-refused").exists():
+            print(json.dumps({"id": msg["id"], "error": {"code": -32602, "message": "workspace root is not allowed"}}),
+                  flush=True)
+            continue
         resume = p.get("threadId") or p.get("sessionId")
         if resume == "missing":
             print(json.dumps({"id": msg["id"], "error": {"message": "session not found"}}), flush=True)

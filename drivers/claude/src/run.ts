@@ -64,6 +64,41 @@ function isDirectory(path: string): boolean {
 }
 
 /**
+ * Reads the AI's standing instructions from --startup-context-fd (or --primary-context-fd) into `args`, and closes the
+ * descriptor: undefined, or the error that refuses the start.
+ */
+export function readStartupContext(args: Arguments): Extract<DriverMessage, { kind: 'error' }> | undefined {
+    if (args.startupContextFd === undefined) {
+        return undefined;
+    }
+    const fd = args.startupContextFd;
+    try {
+        try {
+            const file = fstatSync(fd);
+            if (!file.isFile() || file.size < 1 || file.size > 256 * 1024) throw new Error();
+            const bytes = Buffer.alloc(file.size + 1);
+            let length = 0;
+            while (length < bytes.length) {
+                const n = readSync(fd, bytes, length, bytes.length - length, null);
+                if (n === 0) break;
+                length += n;
+            }
+            if (length > file.size) throw new Error();
+            args.startupContext = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
+            if (!args.startupContext.trim()) throw new Error();
+        } finally {
+            closeSync(fd);
+        }
+    } catch {
+        return { kind: 'error', code: 'other',
+            cause: args.primarySession ? 'Could not read the initial session context' : 'Could not read the AI startup context',
+            fix: args.primarySession ? 'Check the initial session launcher on the Nexus server.'
+                : 'Check the AI definition and its configured home files on the Nexus server.' };
+    }
+    return undefined;
+}
+
+/**
  * What the driver starts with: its arguments and its account, or the lines that refuse the start (hello, then an
  * error: `other` for arguments or a directory that cannot be used, or no sandbox for the AI on this machine (`tools`,
  * tools.ts), `no-credential` for an account with no login). No
@@ -74,36 +109,14 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
     openConfig: (account: Account, migrateSettings: boolean) => string | undefined = () => undefined,
     tools?: { cause: string; fix: string }, place: Place = kHere):
     { args: Arguments; account: Account } | { refusal: DriverMessage[] } {
-    const hello: DriverMessage = { kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit'] };
+    const hello: DriverMessage = { kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'check'] };
     const args = parseArguments(argv);
     if ('error' in args) {
         return { refusal: [hello, { kind: 'error', cause: args.error, fix: 'fix the driver\'s line in nexus-server\'s drivers file', code: 'other' }] };
     }
-    if (args.startupContextFd !== undefined) {
-        const fd = args.startupContextFd;
-        try {
-            try {
-                const file = fstatSync(fd);
-                if (!file.isFile() || file.size < 1 || file.size > 256 * 1024) throw new Error();
-                const bytes = Buffer.alloc(file.size + 1);
-                let length = 0;
-                while (length < bytes.length) {
-                    const n = readSync(fd, bytes, length, bytes.length - length, null);
-                    if (n === 0) break;
-                    length += n;
-                }
-                if (length > file.size) throw new Error();
-                args.startupContext = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
-                if (!args.startupContext.trim()) throw new Error();
-            } finally {
-                closeSync(fd);
-            }
-        } catch {
-            return { refusal: [hello, { kind: 'error', code: 'other',
-                cause: args.primarySession ? 'Could not read the initial session context' : 'Could not read the AI startup context',
-                fix: args.primarySession ? 'Check the initial session launcher on the Nexus server.'
-                    : 'Check the AI definition and its configured home files on the Nexus server.' }] };
-        }
+    const context = readStartupContext(args);
+    if (context !== undefined) {
+        return { refusal: [hello, context] };
     }
     if (!isDir(args.cwd)) {
         return { refusal: [hello, { kind: 'error', cause: `cannot work in ${args.cwd}: it is not a directory`,

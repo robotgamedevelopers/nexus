@@ -184,11 +184,15 @@ export interface Arguments {
     busSender?: string;
     noSandbox?: boolean;
     keepsOut?: string[];                // from the server, with --limit: more directories it is kept out of (--keep-out)
+    check?: boolean;                    // from the server: check that the driver can start, then exit (check.ts)
 }
+
+/** What the driver's hello lists: the limit, peer messaging, steering, settled turns and --check (docs/driver-protocol.md). */
+export const kFeatures = ['limit', 'native-bus', 'steer', 'settled', 'check'] as const;
 
 const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd and --keep-out <dir>, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
     + '--account <name> (required), --model <model>, --effort <' + kEffortLevels.join('|') + '>, --setting-sources <user,project,local> and '
-    + '--claude <path of a claude executable>';
+    + '--claude <path of a claude executable>; --check (from the server) checks that the driver can start, and exits';
 
 export function parseArguments(argv: readonly string[]): Arguments | { error: string } {
     const a: Partial<Arguments> & { settingSources: SettingSource[]; keepsOut: string[] } = { settingSources: [], keepsOut: [] };
@@ -196,6 +200,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
     for (let i = 0; i < argv.length; i++) {
         const name = argv[i];
         if (name === "--no-sandbox") { a.noSandbox = true; continue; }
+        if (name === '--check') { a.check = true; continue; }
         const value = argv[i + 1];
         if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
@@ -544,7 +549,7 @@ export class Driver {
 
     /** Writes the hello and starts the harness; nothing reaches it before the credential check passes. */
     start(): void {
-        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled'] });
+        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: [...kFeatures] });
         if (this.args.verified) {
             this.starting = this.refreshCredential().then(() => {
                 if (!this.ended) this.launch(this.args.resume);

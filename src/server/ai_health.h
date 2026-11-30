@@ -1,0 +1,217 @@
+// The AI health check: whether each AI the server holds can run, found before any prompt, so that its tab's state
+// cursor shows red and the server's log, the reload's reply and check-ais say why, with the one action that fixes it
+// (docs/accounts.md, "Is each AI ready?").
+//
+// For each AI the server holds (ais.json) it looks, in order, at what a session's start needs, and stops at the first
+// thing missing:
+//   - its instance is on this machine;
+//   - the drivers file gives it a driver: its `ai` line's harness, or else its account's provider, and that harness's
+//     `driver` line;
+//   - it has an account when its driver takes one;
+//   - the driver's program, and the harness binary its line names (`--binary`), are there and executable;
+//   - its directory is not one a limited AI may not work in, is there, and can be listed by nexus-server's own
+//     process (on macOS, under privacy: a folder on another volume, or Documents, needs a grant to nexus-server);
+//   - its account is signed in;
+// and then it starts the AI's driver line as a session's start would (its account bound, `--cwd`, `--limit cwd` and
+// `--keep-out` when limited, `--no-sandbox` for the admin), with `--check` and no input (docs/driver-protocol.md, "Checking that a driver can
+// start"): the AI launcher reads the AI's definition and home, and the driver checks its arguments, the startup
+// context, the login, the directory, the limit and the harness binary without reaching a model, then says `ready` or
+// the error. The hello's features are checked against the AI's settings (a limited AI needs "limit").
+//
+// The verdicts go to the book (server/ai_readiness.h, models/AIReadiness.tla) and from it to the windows (the AIs'
+// readiness, sync::ServerAI) and to `nexus-server check-ais`.
+//
+// What is pure here (the subjects, the checks before a start, the probe's arguments, the judgement of its output) takes
+// its files through FileLook and its processes through ProbeHost, so the unit tests run with neither.
+
+#pragma once
+
+#include <sys/types.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "accounts/registry.h"
+#include "server/ai_readiness.h"
+#include "server/driver_table.h"
+
+struct pollfd;
+
+namespace nexus::server::health {
+
+// The longest a driver started with --check may take to say ready or why not before it is ended and the AI shown not
+// ready. A judgement, not measured: a driver and the AI launcher start in a second or two, and the harness's own
+// no-model start (`--version`) has ten seconds inside the driver; past twenty, a person would be waiting on it.
+constexpr Millis kProbeMs = 20 * 1000;
+// The most checks that run at once: each is one short process.
+constexpr std::size_t kProbesAtOnce = 3;
+// The most of a probe's output kept (its hello and one error are far smaller); the rest is read and dropped.
+constexpr std::size_t kProbeOutputBytes = 64 * 1024;
+
+// What one AI's check looks at, from the files and the server's state as they are now.
+struct Subject {
+    std::string name;
+    std::string harness;            // the drivers file's `ai` line's, else its account's provider; empty: none
+    bool harnessFromAccount = false;
+    std::vector<std::string> command;   // its harness's driver line, placeholders filled, --account bound
+    std::string driverProblem;      // why it has no driver (empty: it has one)
+    std::string cwd;                // where its sessions work: its default instance's directory, else the line's
+    bool defaultDir = false;        // cwd is the default home made for it (defaultHome): the server makes it
+    std::string instanceMachine;    // its default instance's machine (empty: no instance)
+    bool here = true;               // its default instance is on this machine (or it has none)
+    std::string account;            // the account a new session starts on: its default, else its first linked
+    std::string accountProvider;
+    bool accountSignedIn = false;
+    bool takesAccount = false;      // its driver line passes --account
+    bool limited = true;            // accounts::limitedFor
+    std::vector<std::string> keepsOut;
+    std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
+    bool admin = false;             // ais.json's admin (accounts::adminFor), never limited: started with --no-sandbox
+};
+
+// What the server knows to build each subject: the accounts and AIs it holds, the drivers file, which accounts are
+// signed in, and where this machine and its files are.
+struct World {
+    const accounts::Registry* registry = nullptr;
+    DriverTable table;
+    std::string tablePath;          // the drivers file's path, for the fixes
+    std::set<std::string> signedIn;
+    std::string machine;            // this server's machine (serverMachine)
+    std::string hostName;
+    std::string home;               // $HOME
+    std::string verifiedHelper;     // as Drivers::Options: a verified Claude account's start takes them
+    std::string authClaude;
+};
+
+// Every AI the registry holds, in its order, as a subject.
+std::vector<Subject> subjects(const World& world);
+// A subject's inputs as one string: a change of it is a change the book is told of (ReadinessBook::changed).
+std::string fingerprint(const Subject& subject);
+
+// The default home of an AI added with no directory of its own: ~/NexusWorkspaces/<name>, on the internal disk, where
+// a normal Mac lets nexus-server's drivers read and write without a privacy grant (docs/accounts.md).
+std::string defaultHome(const std::string& home, const std::string& name);
+
+// The default home of an AI that has it and lacks it, made (owner only, with any parent missing): the server does so
+// before checking, so an AI added with every default works as added. Only that one path, never another directory of
+// the person's. True when it made it.
+bool makeDefaultHome(const Subject& subject);
+
+// What a path is to macOS privacy, for the fix that names the grant.
+enum class Place { Ordinary, OtherVolume, NetworkVolume, ProtectedFolder };
+
+// The files, as nexus-server's own process sees them (macOS privacy judges each access by the responsible process,
+// so this is looked at from the server, never from another program).
+class FileLook {
+public:
+    virtual ~FileLook() = default;
+    virtual int listable(const std::string& dir) = 0;      // 0, or the errno opening and reading it gave
+    virtual int executable(const std::string& path) = 0;   // 0, or the errno (ENOENT, EACCES...)
+    virtual Place place(const std::string& path) = 0;
+    virtual bool mac() const = 0;
+};
+FileLook& realFiles();
+
+// The verdict found before anything is started, or none when the driver should be started to tell.
+std::optional<Verdict> before(const Subject& subject, FileLook& files, const std::string& home,
+                              const std::string& tablePath, const std::string& serverPath);
+
+// The arguments the subject's driver is started with for its check: as a session's start, then --check.
+std::vector<std::string> probeArgv(const Subject& subject);
+
+// What a probe's process did.
+struct ProbeResult {
+    std::string spawnError;             // it could not be started (empty: it was)
+    std::vector<std::string> lines;     // its standard output, as lines
+    bool timedOut = false;              // ended at the deadline
+    bool exited = false;                // ended by itself
+    int status = 0;                     // its wait status
+};
+
+// The verdict on a probe's output for the subject.
+Verdict judge(const Subject& subject, const ProbeResult& result, FileLook& files, const std::string& home,
+              const std::string& serverPath);
+
+// The words of the fixes, shared by before() and judge().
+std::string privacyFix(const std::string& path, Place place, const std::string& serverPath, const std::string& name,
+                       const std::string& home);
+
+// The processes of the probes.
+class ProbeHost {
+public:
+    virtual ~ProbeHost() = default;
+    // Starts argv with standard input on /dev/null and its standard output on a non-blocking pipe (*out), standard
+    // error this process's (the server's log), in a process group of its own. -1 with why when it cannot.
+    virtual pid_t spawn(const std::vector<std::string>& argv, int* out, std::string* why) = 0;
+    virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
+    virtual void close(int fd) = 0;
+    virtual void killGroup(pid_t pid, int sig) = 0;
+    virtual bool reaped(pid_t pid, int* status) = 0;    // true once it ended, with its wait status
+};
+ProbeHost& posixProbes();
+
+// The probes running, each for one ticket, inside the server's poll loop (or the command's own).
+class Probes {
+public:
+    Probes(ProbeHost& host, Millis deadline = kProbeMs) : host_(host), deadline_(deadline) {}
+    ~Probes();
+    Probes(const Probes&) = delete;
+    Probes& operator=(const Probes&) = delete;
+
+    struct Done {
+        Ticket ticket;
+        ProbeResult result;
+    };
+    // Starts one; a spawn that fails is done at once, with why.
+    void start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now);
+    std::size_t running() const { return running_.size(); }
+    std::vector<pollfd> fds() const;
+    int waitMs(Millis now) const;
+    // Reads what it can, ends the ones past the deadline, and gives back each that ended.
+    std::vector<Done> serve(Millis now);
+
+private:
+    struct Running {
+        Ticket ticket;
+        pid_t pid = -1;
+        int out = -1;
+        Millis deadline = 0;
+        std::string bytes;
+        bool timedOut = false;
+        bool eof = false;
+        bool killed = false;
+        Millis killedAt = 0;
+    };
+    ProbeHost& host_;
+    Millis deadline_;
+    std::vector<Running> running_;
+    std::vector<Done> early_;
+};
+
+// What a ready admin's row says (docs/accounts.md, "admin"): its driver runs with no sandbox, so no lockdown probe runs.
+inline constexpr char kAdminNote[] = "admin: no sandbox";
+
+// One row of `nexus-server check-ais`: the AI, its harness, what shows and, when not ready, why and the fix.
+struct Row {
+    std::string name, harness, state, reason, fix, check;
+};
+std::string stateWord(sync::Readiness r);
+// The table, as the command prints it: one line a row, a header first.
+std::string table(const std::vector<Row>& rows);
+// The server's control-socket reply, one row a line (tab-separated, tabs and line breaks in a field made spaces), and
+// its reading.
+std::string rowsText(const std::vector<Row>& rows, bool settled);
+bool parseRows(const std::string& text, std::vector<Row>* rows, bool* settled);
+
+// Whether an account's login is there and usable as the server takes it at a start (server.cpp probeSignInWith).
+bool accountSignedIn(const accounts::Account& account, const std::string& home, const std::string& accountsDir,
+                     std::uint64_t wallMs);
+
+} // namespace nexus::server::health

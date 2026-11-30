@@ -70,6 +70,13 @@ const UnitViewInfo * UnitView()
         { 4, "Tool", 0x5a71f1fb3a12c6a7ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 5, "Bus", 0x166a3d19b1137d79ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
+    static const ViewVariant Readiness_view_variants[] = {
+        { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 1, "Unknown", 0xc592307ea80f16b9ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 2, "Checking", 0x29d3b9fb142caed1ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 3, "Ready", 0x9c13a2548d254014ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 4, "NotReady", 0xc9c866a389922491ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+    };
     static const TableFieldInfo Change_view_arm_fields[] = {
     { "enqueue", "enqueue", "string", 0x0c88bce25446069dull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Change, enqueue ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     };
@@ -87,6 +94,7 @@ const UnitViewInfo * UnitView()
         { "Attention", "Nexus.schema", 2, 8, 3, Attention_view_variants, TableDocNone, 0, NULL },
         { "AttentionReason", "Nexus.schema", 4, 8, 5, AttentionReason_view_variants, TableDocNone, 0, NULL },
         { "EntryKind", "Nexus.schema", 5, 8, 6, EntryKind_view_variants, TableDocNone, 0, NULL },
+        { "Readiness", "Nexus.schema", 4, 8, 5, Readiness_view_variants, TableDocNone, 0, NULL },
     };
     static const ViewVocabulary unions[] = {
         { "Change", "Nexus.schema", 5, 8, 6, Change_view_variants, TableDocNone, 0, NULL },
@@ -115,7 +123,7 @@ const UnitViewInfo * UnitView()
     static const UnitViewInfo info = { "nexuswire", 0xcb24df40c7376c7dull,
         0, NULL,
         19, tables,
-        5, enums,
+        6, enums,
         0, NULL,
         1, unions,
         0, NULL };

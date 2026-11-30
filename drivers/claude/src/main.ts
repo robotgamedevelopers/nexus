@@ -4,7 +4,10 @@
 //   node dist/src/main.js --account <name> --cwd <dir> [--resume <session id>] [--limit cwd [--keep-out <dir>]...]
 //                         [--model <model>] [--effort <level>] [--setting-sources <user,project,local>] [--claude <path>]
 //
-//                         [--account-email <email> --verified-helper <path> --auth-claude <path>]
+//                         [--account-email <email> --verified-helper <path> --auth-claude <path>] [--check]
+//
+// With --check the driver does what a start does that reaches no model, network service or shared file, writes
+// `ready` or the error naming the step that failed, and exits (check.ts): no proxy, no listener, no file, no query.
 //
 // The server supplies the expected email and credential broker for verified accounts. The broker verifies
 // or refreshes the private grant before a prompt. Unconfigured legacy accounts use their setup token.
@@ -23,13 +26,14 @@ import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { harnessEnv, scrub } from './env.js';
 import { runProcess } from './run.js';
-import { sandboxHomeFiles, sandboxTools } from './tools.js';
+import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { kDriverDir, wallOptions, spawnWithToken } from './wall.js';
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
 import { gitGrant } from './git-grant.js';
 import { Egress } from './egress.js';
+import { runCheck } from './check.js';
 
 const { env, removed } = scrub(process.env);
 // Claude's process gets only `env`; the removed names also leave this process's own environment.
@@ -43,8 +47,10 @@ env['CLAUDE_AGENT_SDK_CLIENT_APP'] = 'nexus-claude-driver/0.1.0';
 let egressPort = 0;
 let setup: {cause: string; fix: string} | undefined;
 const startupArgs = parseArguments(process.argv.slice(2));
+// Known before the arguments are checked, so that a check's refusal of its own arguments is a check's.
+const checking = process.argv.slice(2).includes('--check');
 if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
-    const tools = sandboxTools(process.platform, env);
+    const tools = sandboxTools(process.platform, env, realToolsSystem, checking);
     if ('path' in tools && tools.path !== undefined) {
         env['PATH'] = tools.path;
     }
@@ -55,12 +61,13 @@ if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
     // protocol's lines, never with a stack trace and never with the AI run unwalled.
     setup = 'cause' in tools ? tools : undefined;
     // On Linux every bash and git command in the sandbox fails without ~/.bashrc and ~/.gitconfig: made empty if missing.
-    const home = sandboxHomeFiles(process.platform, process.env['HOME'] ?? '');
+    const home = sandboxHomeFiles(process.platform, process.env['HOME'] ?? '', realHomeFs, checking);
     if ('cause' in home) {
         setup ??= home;
     } else {
         for (const made of home.made) {
-            process.stderr.write(`nexus-claude-driver: made ${made}, empty: the sandbox's shell and git need it to exist\n`);
+            process.stderr.write(checking ? `nexus-claude-driver: ${made} is missing; a start makes it, empty\n`
+                : `nexus-claude-driver: made ${made}, empty: the sandbox's shell and git need it to exist\n`);
         }
     }
     // ssh on Claude's PATH goes through the sandbox's proxy, so `ssh host` reaches the fleet (bin/ssh).
@@ -68,7 +75,7 @@ if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
     // The AI's commands reach the network only through this proxy, which refuses this machine's own addresses (egress.ts).
 
     try {
-        egressPort = await new Egress().listen();
+        if (!checking) egressPort = await new Egress().listen();
     } catch (e) {
         setup ??= { cause: `the proxy for the AI's commands cannot listen on 127.0.0.1 (${e instanceof Error ? e.message : String(e)})`,
             fix: 'free a port on 127.0.0.1 for this user (a firewall or a sandbox around nexus-server may forbid listening)' };
@@ -193,4 +200,8 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     return Object.assign(stream, {catalogReady});
 }
 
-runProcess(startHarness, removed, undefined, undefined, setup);
+if (checking) {
+    runCheck(setup);
+} else {
+    runProcess(startHarness, removed, undefined, undefined, setup);
+}

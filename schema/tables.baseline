@@ -64,6 +64,9 @@ table Friend name=AI
     field name id=0xc4bcadba8e631b86 kind=17 type=string
     field accounts id=0x769ca48154530abd kind=14 elem=13 type=AccountChoice array=unbounded
     field can_auto_account id=0xbb15df0a66f3b845 kind=1
+    field readiness id=0x24da12ed17dda83f kind=7 enum=Readiness
+    field ready_reason id=0xa1dbe6af8ab68e7d kind=17 type=string
+    field ready_fix id=0x874c500aced88c04 kind=17 type=string
 
 table Hello
     field proto id=0xf94687246d893231 kind=8
@@ -214,6 +217,12 @@ enum EntryKind
     variant Tool id=0x5a71f1fb3a12c6a7
     variant Bus id=0x166a3d19b1137d79
 
+enum Readiness
+    variant Unknown id=0xc592307ea80f16b9
+    variant Checking id=0x29d3b9fb142caed1
+    variant Ready id=0x9c13a2548d254014
+    variant NotReady id=0xc9c866a389922491
+
 union Change
     arm append id=0x3e7fe942f71f1e61 payload=StoreEntry
     arm enqueue id=0x0c88bce25446069d kind=17 type=string
@@ -300,4 +309,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-11-30 (UTC) — SessionChange: queue_skip and queue_keep (a queue sent by what changed, over several frames)
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-11-30 (UTC) — AI readiness from the server's health check: AI.readiness, ready_reason, ready_fix
 - no compatibility-affecting edits; the wire absorbs the rest
