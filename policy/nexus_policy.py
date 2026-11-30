@@ -208,17 +208,26 @@ def cli():
                            and option("--project-root") and option("--project-root") == option("--cwd"))
             if identity["bus_owner"] == "nexus-server" and (args.harness in ("claude", "codex") or project_bus):
                 extra.extend(["--bus-sender", args.ai + "@" + identity["bus_listener"]])
-            if not admin and (identity["readable_dirs"] or identity["github_ssh_alias"]):
+            if not admin and identity["readable_dirs"]:
                 if args.harness != "claude":
-                    raise ValueError("this harness does not implement read-only directory and GitHub grants")
+                    raise ValueError("this harness does not implement read-only directory grants")
                 for path in identity["readable_dirs"]:
                     extra.extend(["--read-dir", path])
-                alias = identity["github_ssh_alias"]
-                if alias:
-                    repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity["repository"])
-                    if not repo or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", alias):
-                        raise ValueError("invalid GitHub SSH grant")
+            # Every sandboxed AI whose home is a GitHub repository gets that repository through its driver
+            # (git_grant): the driver runs ssh to it outside the sandbox, so no key or token is in the AI's reach.
+            # github_ssh_alias is the AI's own login when it has one (an ssh alias whose key is its own); without
+            # one, the person's own GitHub login as ssh has it for github.com (Glenn, 2026-11-29: "Until I create it,
+            # the github they can use is my own"; docs/security.md, "GitHub for an AI").
+            repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity.get("repository") or "")
+            if not admin and repo and (args.harness != "claude" or option("--limit") == "cwd"
+                                                        or "--limit" in extra):
+                alias = identity["github_ssh_alias"] or "github.com"
+                if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
+                    raise ValueError("invalid GitHub SSH grant")
+                if args.harness == "claude":
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
+                elif identity["github_ssh_alias"]:
+                    extra.extend(["--git-alias", alias])
             publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
             exec_with_context(args.program, [*args.arguments, *extra], "--startup-context-fd", instructions)
         if args.command == "check":

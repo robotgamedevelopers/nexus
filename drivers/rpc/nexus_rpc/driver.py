@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack
@@ -326,6 +327,11 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                if not options.get("admin"):
+                    # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository
+                    # through the driver (git_grant): its key never enters the sandbox.
+                    options["tmp_dir"] = resources.enter_context(
+                        tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
             admin = getattr(self, "no_sandbox", False)
             project = project_enabled(self.harness, self.limit or admin, self.cwd, self.project_root)
             wall = getattr(self, "sandbox", None)
@@ -334,6 +340,17 @@ class Turn:
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
                 self.instructions += "\nThis Nexus server has no packaged sandbox, so you have no project shell."
+            grant = None
+            if not admin and (self.harness == "codex" or project):
+                # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
+                # has its own ssh alias (--git-alias), never a key or token in the sandbox. The admin has no sandbox
+                # and runs git as the login itself.
+                from .git_grant import GitGrant
+                ai = (getattr(self, "bus_sender", None) or "").split("@")[0]
+                grant = await resources.enter_async_context(
+                    GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
+                if self.harness == "codex":
+                    options["git_grant"] = grant
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
             fleet_config = getattr(self, "fleet_config", None)
@@ -341,15 +358,19 @@ class Turn:
             cairn = getattr(self, "cairn", None)
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
+            # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
+            broker = ({"ai": (getattr(self, "bus_sender", None) or "").split("@")[0], "home": self.cwd}
+                      if self.harness == "codex" or project else None)
             sprint = getattr(self, "sprint", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or sprint:
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint,
                     inbox=self.inbox if self.harness in STEERS else None,
-                    routes=getattr(self, "work_routes", None) if project else None))
+                    routes=getattr(self, "work_routes", None) if project else None,
+                    git_grant=grant if project else None, broker=broker))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -636,6 +657,7 @@ def main():
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
+    parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
     parser.add_argument("--resume")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -654,6 +676,9 @@ def main():
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         if args.write_dir and args.harness != "codex":
             raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
+        if args.git_alias:
+            from .git_grant import parse_alias
+            parse_alias(args.git_alias)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         for excluded in args.keep_out:

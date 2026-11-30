@@ -237,6 +237,7 @@ private:
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
     std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);

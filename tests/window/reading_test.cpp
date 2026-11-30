@@ -1,5 +1,5 @@
 // The reading features' pure logic: a quoted AI selection's text and its insertion into a draft (chat_selection.h
-// quoteForPrompt, Model::insert_text), a bus message's collapsed line (bus_line.h), and the find bar's matches and
+// quoteForPrompt, Model::insert_text), a bus message's sender and body (bus_line.h), and the find bar's matches and
 // cursor (transcript_find.h). No OS, no clock, no window, no network.
 
 #include <cstdio>
@@ -42,15 +42,11 @@ void quotes() {
     CHECK(m.insert_text(0, 99, "!", &after) && m.tab(0).draft.back() == '!' && after == m.tab(0).draft.size());
 }
 
+// A bus message's sender line and body, which the window shows whole under "message from <sender>".
 void busLines() {
     const auto line = busLine("nexus/emma\n## **Build is green**\n\nDetails follow.");
-    CHECK(line.sender == "nexus/emma" && line.subject == "Build is green");
-    CHECK(line.size == byteSize(line.body.size()));
-    CHECK(byteSize(820) == "820 B" && byteSize(2458) == "2.4 KB" && byteSize(1363149) == "1.3 MB");
-    CHECK(busLine("peer\n\n\n  first words").subject == "first words");
-    const auto long_ = busLine("peer\n" + std::string(200, 'a'));
-    CHECK(long_.subject.size() == kSubjectBytes + std::string("…").size());
-    CHECK(busLine("no sender line").sender.empty());
+    CHECK(line.sender == "nexus/emma" && line.body == "## **Build is green**\n\nDetails follow.");
+    CHECK(busLine("no sender line").sender.empty() && busLine("no sender line").body == "no sender line");
 }
 
 void finds() {

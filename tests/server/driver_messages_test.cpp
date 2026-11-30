@@ -175,18 +175,39 @@ void the_ids_are_the_right_ones() {
     CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");
 }
 
-void the_policy_words_every_id() {
+// Which ids stay a notice and which only mark the session (Glenn, 2026-11-29: "Hide these..." and "if the session is
+// broken, just make the cursor red. the end.").
+void the_failures_are_quiet_and_the_answers_stay() {
+    CHECK(driverMessageShown("model_unavailable") == MessageShown::Shown);
+    CHECK(driverMessageShown("effort_unavailable") == MessageShown::Shown);
+    CHECK(driverMessageShown("server_stopping") == MessageShown::Quiet);
+    CHECK(driverMessageShown(driverMessageId("session-fresh", "x")) == MessageShown::Quiet);
+    for (const std::string_view id : {"sign_in_needed", "usage_limit", "driver_crashed", "harness_unresponsive",
+                                      "driver_keeps_failing", "turn_failed", "unrecognized"}) {
+        CHECK(driverMessageShown(id) == MessageShown::Broken);
+    }
+    CHECK(driverMessageShown(driverMessageId("no-credential", "x")) == MessageShown::Broken);
+    CHECK(driverMessageShown(driverMessageId("server", "nexus-server is stopping, so ada's driver was ended.")) ==
+          MessageShown::Quiet);
+}
+
+void the_policy_words_every_shown_id() {
     const std::string config = read(std::filesystem::path(NEXUS_SOURCE_DIR) / "policy/rules/config.json");
     const auto block = config.find("\"driver_messages\"");
     CHECK(block != std::string::npos);
     const std::string words = config.substr(block, config.find("\n  }", block) - block);
+    // Only an id that is still a transcript notice is worded: the failures are in the log and the cursor.
+    std::vector<std::string_view> shown;
     for (const auto id : driverMessageIds()) {
+        if (driverMessageShown(id) == MessageShown::Shown) shown.push_back(id);
+    }
+    CHECK(shown.size() == 5);
+    for (const auto id : shown) {
         if (words.find("\"" + std::string(id) + "\":") == std::string::npos) {
             std::fprintf(stderr, "policy/rules/config.json driver_messages words no %.*s\n", int(id.size()), id.data());
             ++failures;
         }
     }
-    // Through the shipped policy itself: the AI and the harness by name, and never a hint to turn a limit off.
     sync::MemoryStore store;
     sync::Hub hub(store);
     const auto said = [&](std::string_view id, const std::string& ai, const std::string& harness,
@@ -194,22 +215,13 @@ void the_policy_words_every_id() {
         return hub.policyNotice("driver_error", {{"id", std::string(id)}, {"ai", ai}, {"harness", harnessName(harness)},
                                                  {"harness_id", harness}, {"cause", causeInWords(cause)}});
     };
-    CHECK(said("harness_unresponsive", "ada", "codex") ==
-          "Ada's Codex stopped responding. Your next message starts it again.");
-    CHECK(said("conversation_too_long", "ada", "codex") ==
-          "Ada's Codex couldn't reload this long conversation; /clear starts a fresh one.");
-    const std::string cy = said("home_unreadable", "cy", "grok",
-        "Nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: macOS hasn't given "
-        "nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, "
-        "Privacy & Security, or move cy's home to a folder nexus-server can read.");
-    CHECK(cy.rfind("Cy's home folder (/Volumes/external/cy) can't be read: macOS hasn't given", 0) == 0);
-    CHECK(cy.find("Full Disk Access") != std::string::npos);
-    for (const auto id : driverMessageIds()) {
+    CHECK(said("model_unavailable", "ada", "codex") ==
+          "Ada's Codex doesn't offer that model, so it keeps the one it had. /model lists the choices.");
+    for (const auto id : shown) {
         const std::string text = said(id, "ada", "claude", "a cause");
         CHECK(!text.empty() && text.rfind("Notice policy", 0) != 0);
-        CHECK(text.find("limit\" to false") == std::string::npos && text.find("{") == std::string::npos);
+        CHECK(text.find("{") == std::string::npos);
     }
-    CHECK(said("unrecognized", "ada", "claude") == "Ada's Claude reported a problem. The details have what it said.");
 }
 
 } // namespace
@@ -218,7 +230,8 @@ int main() {
     every_driver_string_is_mapped();
     the_servers_reports_are_mapped();
     the_ids_are_the_right_ones();
-    the_policy_words_every_id();
+    the_failures_are_quiet_and_the_answers_stay();
+    the_policy_words_every_shown_id();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

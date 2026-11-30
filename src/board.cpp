@@ -250,6 +250,10 @@ void PraxBoard::openLink(const std::string& url) {
 bool PraxBoard::show(PrLayoutNode parent, PrVec2 extent, std::string* problem) {
     said_.clear();
     bool page = showPage(parent, extent, &said_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        loadFailedShown_ = !page && out_.failed;
+    }
     if (!page) {
         *problem = said_;
     }
@@ -821,6 +825,7 @@ void PraxBoard::navigate() {
     if (fetcher_ == nullptr) {
         load_ = Load::Failed;
         loadError_ = "cannot show the dashboard: this build has no network to fetch " + pageUrl_ + " with";
+        std::fprintf(stderr, "nexus: %s\n", loadError_.c_str());
         retryAt_ = 1e300;
         return;
     }
@@ -828,6 +833,7 @@ void PraxBoard::navigate() {
         load_ = Load::Failed;
         loadError_ = "cannot show the dashboard: \"" + pageUrl_ + "\" is not an address; fix its `dashboard` line in "
             "nexus-server's config (~/.nexus/server/config)";
+        std::fprintf(stderr, "nexus: %s\n", loadError_.c_str());
         retryAt_ = 1e300;
     }
 }
@@ -862,6 +868,7 @@ void PraxBoard::loaded(void* context, PrHtmlPage*, PrStatus status) {
         "serves it runs, and its `dashboard` line in nexus-server's config (~/.nexus/server/config); trying again "
         "every " + std::to_string(int(kRetrySeconds)) + " seconds";
     b.retryAt_ = b.frameTime_ + kRetrySeconds;
+    std::fprintf(stderr, "nexus: %s\n", b.loadError_.c_str());
 }
 
 std::string PraxBoard::pageUrl() const {

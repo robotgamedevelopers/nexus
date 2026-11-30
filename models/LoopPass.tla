@@ -89,7 +89,6 @@ NoPrompt == <<0, 0>>
 EntryP(p) == [k |-> "P", t |-> 0, p |-> p]
 EntryF(t) == [k |-> "F", t |-> t, p |-> NoPrompt]
 EntryK    == [k |-> "K", t |-> 0, p |-> NoPrompt]
-EntryX    == [k |-> "X", t |-> 0, p |-> NoPrompt]
 
 SendCmd(t, p) == [kind |-> "send", turn |-> t, prompt |-> p, by |-> NoPrompt]
 StopCmd(t, who) == [kind |-> "stop", turn |-> t, prompt |-> NoPrompt, by |-> who]
@@ -405,7 +404,7 @@ RecoverStore(d0) ==
     IF d0.open = 0 /\ d0.waiting = <<>> /\ d0.queue = <<>>
     THEN [st |-> d0, ph |-> "none"]
     ELSE LET dCut == IF d0.open # 0
-                     THEN [d0 EXCEPT !.tr = Append(@, EntryX), !.open = 0]
+                     THEN [d0 EXCEPT !.open = 0]    \* the cut turn leaves no transcript entry (Glenn, 2026-11-29)
                      ELSE d0
              dTak == TakeStep(dCut)
              ph   == IF dTak.waiting # <<>> THEN "starting" ELSE "none"

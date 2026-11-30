@@ -3,13 +3,13 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 
-const remotePattern = /^git@([a-z0-9][a-z0-9-]*):([a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.git)$/u;
+const remotePattern = /^git@([a-z0-9][a-z0-9.-]*):([a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.git)$/u;
 
 export function gitGrant(remote: string, env: Record<string, string>, source = remote, project = false) {
     const match = remotePattern.exec(remote);
     const alias = match?.[1];
     const repo = match?.[2];
-    if (process.platform !== 'darwin' || !alias || !repo || repo.includes('..')) throw new Error('Invalid GitHub repository grant for this platform');
+    if (process.platform !== 'darwin' || !alias || !repo || repo.includes('..') || alias.includes('..')) throw new Error('Invalid GitHub repository grant for this platform');
     const directory = mkdtempSync('/private/tmp/nexus-git-');
     const sockets: string[] = [];
     const listeners = ['git-upload-pack', 'git-receive-pack'].map(service => {

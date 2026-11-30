@@ -1190,7 +1190,9 @@ export class Driver {
         switch (m.type) {
             case 'system': {
                 const before = this.children.size;
-                if (m.subtype === 'task_started' && (m.task_type === 'local_agent' || m.subagent_type || m.spawn_depth)) {
+                // A child agent, not a shell, and not an ambient (housekeeping) task, which the SDK says is no
+                // activity (models/ClaudeChildAgents.tla).
+                if (m.subtype === 'task_started' && m.ambient !== true && (m.task_type === 'local_agent' || m.subagent_type || m.spawn_depth)) {
                     this.children.set(m.task_id, m.run_id);
                 } else if (m.subtype === 'task_notification' && (!m.run_id || this.children.get(m.task_id) === m.run_id)) {
                     this.children.delete(m.task_id);

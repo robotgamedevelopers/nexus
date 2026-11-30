@@ -219,7 +219,10 @@ for line in sys.stdin:
                 sessionId=session,
                 item={"turnId": "t", "kind": "agentMessage", "text": "Reply ✅"},
             )
-            pending = [("turn/completed", {"sessionId": session, "turnId": "t", "terminal": "completed"})]
+            # A test's notifications for the turn (its subagent items, say), sent before the turn completes.
+            scripted = home / "muse-events.json"
+            pending = [(e["method"], e["params"]) for e in json.loads(scripted.read_text())] if scripted.exists() else []
+            pending.append(("turn/completed", {"sessionId": session, "turnId": "t", "terminal": "completed"}))
             result = {"turnId": "t"}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:

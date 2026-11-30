@@ -34,3 +34,16 @@ The isolated lock component (`src/client_lock.h`, `src/window_lock.h`), its plat
 (`models/ClientLock.tla`) remain covered by their unit tests and implementation traces. Those tests describe the
 retained component, not a lock enforced by the live desktop client. Release builds still reject the test-only
 stand-in authenticator (`nexus_no_test_authenticator`).
+
+## GitHub and ssh for an AI
+
+An AI commits in its own home itself. Its `git pull`, `git fetch` and `git push` to any GitHub repository go
+through its driver (`drivers/rpc/nexus_rpc/git_grant.py`): Git's ext transport takes the AI's GitHub URLs to two
+sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. The Codex,
+Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
+machine, or a copy between the AI's home and one) as tools (`broker_tools.py`). All three run on the person's own
+GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
+`~/.ssh/config` but no key in `~/.ssh`, the walled shell's ssh view links only public keys, and `gh`'s commands that
+print or change a credential, or name a local file, are refused. Each call is one `nexus broker:` line in the server
+log. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
+every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).

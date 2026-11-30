@@ -36,7 +36,7 @@ func execHost(h *harness, print string, code int, runs *[]ran) storeExecHost {
 			}
 			return "/bin/" + name, nil
 		},
-		h.run}
+		h.run, ""}
 }
 
 func TestStoreExecRunsTheCommandWithOnlyTheNamedValuesAndNeverReturnsOne(t *testing.T) {
@@ -150,4 +150,25 @@ func TestRegistryConfigFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "nova-registry.json"), []byte(`{"dsn":"x","passwordSecret":"a b"}`), 0o600))
 	_, err = readRegistry(dir)
 	assert.Error(t, err)
+}
+
+func TestStoreExecDecryptsWithTheServerBuildsOwnSops(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"API_KEY": "sk-sealed-two"})
+	var runs []ran
+	host := execHost(h, "ok\n", 0, &runs)
+	host.sopsPath = "/srv/nexus/bin/nexus-sops"
+	var used []string
+	host.sops = func(stdin io.Reader, env []string, dir, name string, args ...string) ([]byte, error) {
+		used = append(used, name)
+		return h.run(stdin, env, dir, "sops", args...) // the fake answers for any sops
+	}
+	host.lookPath = func(name string) (string, error) { return name, nil }
+	_, status := storeExec(host, storeExecRequest{Only: []string{"API_KEY"}, Command: []string{"true"}}, t.TempDir())
+	require.Equal(t, 0, status)
+	require.NotEmpty(t, used)
+	for _, name := range used {
+		assert.Equal(t, "/srv/nexus/bin/nexus-sops", name, "no sops from the host's PATH")
+	}
 }
