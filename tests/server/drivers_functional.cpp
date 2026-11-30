@@ -452,6 +452,9 @@ void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
 // AI's reply shown when it went in, the AI's later text below it. Stored so, not only drawn so: the store's transcript,
 // the state every window is sent, a window that followed every state and a window that connects afresh (a reconnect)
 // all hold the same order (models/SteerPlace.tla Placed).
+void writeState(Server& s, const std::string& name);
+
+// Each state is written for the window's screenshots when a state directory is given.
 void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
@@ -475,15 +478,18 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.serveUntil([&] { return s.sup().gathered() == "Reading the CLA"; }, 10));
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) == std::vector<std::string>{"P go", "F Reading the CLA (growing)"}));
+    writeState(s, "steer_1_growing");
     s.send("Ignore the CLA.");
     // Taken in at once: the reply so far is closed above it, in the store and in what windows are sent.
     CHECK((s.transcript() == std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA."}));
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) == std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA."}));
+    writeState(s, "steer_2_taken_in");
     CHECK(s.serveUntil([&] { return s.sup().gathered() == "Skipping it."; }, 10));
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) ==
            std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA.", "F Skipping it. (growing)"}));
+    writeState(s, "steer_3_after");
     // Another AI's message over the bus, taken into the turn the same way, stands below the reply so far too.
     std::string why;
     if (!s.hub->receiveBus("ada", "100-0", "bea", "and the licence", "and the licence", &why)) {
@@ -497,6 +503,7 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.transcript() == expect);
     liveMirror.apply(live, s.hub->state());
     CHECK(drawn(live, liveMirror) == expect);
+    writeState(s, "steer_4_done");
     // A window that connects now (a reconnect, or a second window) is sent the same order.
     Model fresh({{"ada", "m"}});
     sync::Mirror freshMirror;
