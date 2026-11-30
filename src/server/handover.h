@@ -112,6 +112,7 @@ enum class Fault {
     SwapDrops,
     SwapResends,
     SwapAsPerson,
+    InterruptSwaps,  // a handover with --interrupt asks a swap (the code before 2026-11-30; interrupt_swaps)
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.

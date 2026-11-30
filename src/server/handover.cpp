@@ -1134,7 +1134,10 @@ struct Handover::Run {
                         asked = true;
                         bool drainAsked = false;
                         // Swappable: the server takes a swap (its status says its pid), and so does the target.
-                        if (seen.pid > 0 && seen.build != rtgt &&
+                        // `--interrupt` never asks one: the operator's override drains, stops the work after its
+                        // grace and starts the target fresh, so nothing depends on the running build reading the target
+                        // (Handover.tla DrainStep, InterruptNeverSwaps).
+                        if ((!interrupt || fault(Fault::InterruptSwaps)) && seen.pid > 0 && seen.build != rtgt &&
                             (h.placement_.takesSwap(rtgt) || fault(Fault::SwapToOlder))) {
                             std::string why;
                             const SwapReply sr = h.server_.requestSwap(rtgt, &why);

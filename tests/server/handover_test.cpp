@@ -1297,6 +1297,19 @@ void testSwap() {
         CHECK(g.srv.turnOpen && g.srv.agents);
     }
 
+    // 10. `handover <build> --interrupt` never asks a swap, even of a server and a target that take one
+    //     (InterruptNeverSwaps; the studio, 2026-11-30: the running build could not read the target and refused): it
+    //     drains, the work outlasts the interrupt's grace and is stopped as the operator asked, and B2 is started.
+    {
+        Rig g;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r, true) == kExitOk);
+        CHECK(g.srv.swapRequests == 0 && g.srv.swaps == 0 && g.srv.drainRequests == 1);
+        CHECK(g.srv.stopCalls == 1 && g.srv.startCalls >= 1 && g.srv.build == kB2);
+        CHECK(g.pl.cur == kB2 && g.pl.prev == kB1);
+    }
+
     // 9. Status lines: the third, `pid <n>` and ` swapping <hash>`, read and refused.
     {
         ServerSeen seen;

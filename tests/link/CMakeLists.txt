@@ -63,12 +63,16 @@ add_test(NAME link_e2e_install_swap COMMAND link_e2e ${server} ${e2e_dir}-instal
 # install defers, and nothing ends.
 add_test(NAME link_e2e_install_stale_supervisor COMMAND link_e2e ${server} ${e2e_dir}-install-stale
          install_stale_supervisor $<TARGET_FILE:nexus_fake_driver>)
+# An install --interrupt mid-turn (link_e2e.cpp installSwap, interrupt; the studio, 2026-11-30): never a swap; the turn
+# outlasts the drain and is stopped as the operator asked; the job starts the target, and the confirm passes.
+add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${server} ${e2e_dir}-install-interrupt
+         install_interrupt $<TARGET_FILE:nexus_fake_driver>)
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
-    link_e2e_takeover link_e2e_install_swap link_e2e_install_stale_supervisor)
+    link_e2e_takeover link_e2e_install_swap link_e2e_install_stale_supervisor link_e2e_install_interrupt)
 set(e2e_dirs ${e2e_dir}-loopback ${e2e_dir}-outage ${e2e_dir}-soak ${e2e_dir}-restart ${e2e_dir}-older
     ${e2e_dir}-flush ${e2e_dir}-secret ${e2e_dir}-ais ${e2e_dir}-signin ${e2e_dir}-leaky ${e2e_dir}-verified-claude ${e2e_dir}-account-switch ${e2e_dir}-takeover
-    ${e2e_dir}-install ${e2e_dir}-install-stale)
+    ${e2e_dir}-install ${e2e_dir}-install-stale ${e2e_dir}-install-interrupt)
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME link_e2e_private_signin COMMAND link_e2e ${server} ${e2e_dir}-private-signin private-signin

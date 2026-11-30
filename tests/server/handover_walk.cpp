@@ -420,6 +420,9 @@ Fault parseFault(const std::string& name) {
     if (name == "swap-as-person") {
         return Fault::SwapAsPerson;
     }
+    if (name == "interrupt-swaps") {
+        return Fault::InterruptSwaps;
+    }
     throw std::runtime_error("unknown fault `" + name + "`");
 }
 
@@ -448,7 +451,7 @@ int runWalk(std::uint64_t seed, int maxSteps, Fault fault, bool agent, const fs:
     // The swap (Handover.tla Swaps): from seed 20, and under the swap faults, builds 1 and 2 take a swap and 3 does not
     // (its formats state no server-swap). Below 20 none does, and every server is drained as before.
     const bool swapFault = fault == Fault::SwapToOlder || fault == Fault::SwapDrops || fault == Fault::SwapResends ||
-                           fault == Fault::SwapAsPerson;
+                           fault == Fault::SwapAsPerson || fault == Fault::InterruptSwaps;
     const std::set<int> swaps = (seed >= 20 || swapFault) ? std::set<int>{1, 2} : std::set<int>{};
     // An odd swap seed has no broken build, so a swap to 3 (which takes none) runs it fresh beside the drivers it was
     // handed (HSwapToOlder); an even one keeps 3 broken, so a swap to it crashes in the target.

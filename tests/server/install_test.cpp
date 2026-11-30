@@ -111,6 +111,7 @@ struct World {
     bool jobSupAlive = true;
     std::vector<int> jobSupSignals;
     bool jobSupEndedWhileServing = false;
+    std::string jobSupBuild;   // the build the job's supervisor runs (its file under /srv/builds), empty: unread
     bool oldTakesSwap = true;   // the build before states server-swap
     // The server.
     bool serving = true;
@@ -133,6 +134,7 @@ struct World {
     int handoverExit = -1;   // -1: as the world goes
     int rollbackExit = 0;
     std::vector<std::pair<std::string, bool>> handovers;   // (hash, allowSwap)
+    std::vector<bool> interrupts;                          // each handover's --interrupt
     std::vector<std::string> events;
 };
 
@@ -149,6 +151,7 @@ struct FakeManager final : Manager {
         w.events.push_back("job-start");
         w.keepsSwap = true;   // the job's supervisor now runs the current build
         w.jobSupAlive = true;
+        w.jobSupBuild.clear();   // started fresh from current
         return true;
     }
 };
@@ -177,6 +180,10 @@ struct FakeOs final : Os {
         if (pid == kSupPid && w.sup) return {"/h/.nexus/server/builds/x/bin/nexus-server", "supervise", "--dir", "/srv"};
         if (pid == kJobPid && w.jobSupAlive) return {"/h/.local/bin/nexus-server", "supervise", "--launchd", "--dir", "/srv"};
         return {};
+    }
+    std::string exe(pid_t pid) override {
+        if (pid == kJobPid && w.jobSupAlive && !w.jobSupBuild.empty()) return "/srv/builds/" + w.jobSupBuild + "/bin/nexus-server";
+        return std::string();
     }
     bool signal(pid_t pid, int sig) override {
         if (pid == kJobPid && w.jobSupAlive) {
@@ -226,8 +233,9 @@ struct Rig {
     FakeControl control{w};
     std::unique_ptr<Engine> engine;
 
-    Rig() {
+    explicit Rig(bool interrupt = false) {
         Options o;
+        o.interrupt = interrupt;
         std::uint64_t t = 0;
         o.now_ms = [t]() mutable { return t += 100; };
         o.sleep_ms = [](std::uint64_t) {};
@@ -236,8 +244,10 @@ struct Rig {
             return hash != kOld || w.oldTakesSwap;
         };
         engine = std::make_unique<Engine>("/srv", "/h", manager, os, control,
-            [this](const std::string& hash, bool allowSwap, std::vector<std::string>* out, std::vector<std::string>*) {
+            [this](const std::string& hash, bool allowSwap, bool interrupt, std::vector<std::string>* out,
+                   std::vector<std::string>*) {
                 w.handovers.emplace_back(hash, allowSwap);
+                w.interrupts.push_back(interrupt);
                 const bool rollingBack = w.handovers.size() > 1;
                 if (rollingBack && w.rollbackExit != 0) return w.rollbackExit;
                 if (!rollingBack && w.handoverExit >= 0) return w.handoverExit;
@@ -250,7 +260,8 @@ struct Rig {
                     return 0;
                 }
                 if (w.serving) {
-                    if (w.work) return handover::kExitDeferred;
+                    if (w.work && !interrupt) return handover::kExitDeferred;
+                    w.work = false;   // --interrupt: the work outlasting the grace is stopped
                     w.serving = false;   // drained at a quiet point
                     w.drivers.clear();
                 }
@@ -391,6 +402,59 @@ void testEngine() {
         CHECK(has(r.out, "not swapped: gui/501/com.robotgamedevelopers.nexus-server's supervisor"));
         CHECK(has(r.out, "handed over at a quiet point"));
     }
+    // The job's supervisor runs another build than the target (the studio, 2026-11-30: an older supervisor found the
+    // target damaged, stopped it and halted). A swap keeps it (nothing is started); a server replaced by a drain has it
+    // ended once the server has gone, and the job starts the target under a supervisor of its own build.
+    {
+        Rig g;
+        g.w.jobSupBuild = kOld;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && g.w.handovers[0].second);
+        CHECK(g.w.jobSupSignals.empty() && g.w.starts == 0);
+    }
+    {
+        Rig g;
+        g.w.jobSupBuild = kOld;
+        g.w.parent = 1;   // outside the job: drained, not swapped
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && !g.w.handovers[0].second);
+        CHECK(g.w.jobSupSignals == std::vector<int>{SIGTERM});
+        CHECK(!g.w.jobSupEndedWhileServing);
+        CHECK(g.w.starts == 1 && g.w.build == kNew);
+        CHECK(has(r.out, "it runs build " + kOld + ", not the target"));
+    }
+    // Of the target's own build: kept.
+    {
+        Rig g;
+        g.w.jobSupBuild = kNew;
+        g.w.parent = 1;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.jobSupSignals.empty() && g.w.starts == 1);
+    }
+    // --interrupt: never a swap, even where one would be taken; the work is stopped by the handover's --interrupt, the
+    // job's supervisor (of the current build too) ended once the server has gone, and the job starts the target. The
+    // rollback is never --interrupt.
+    {
+        Rig g(true);
+        g.w.work = true;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && !g.w.handovers[0].second && g.w.interrupts[0]);
+        CHECK(g.w.jobSupSignals == std::vector<int>{SIGTERM});
+        CHECK(!g.w.jobSupEndedWhileServing);
+        CHECK(g.w.starts == 1 && g.w.build == kNew);
+        CHECK(has(r.out, "--interrupt: no swap"));
+    }
+    {
+        Rig g(true);
+        g.w.newSession = "background";
+        Result r;
+        CHECK(g.run(r) == kExitRolledBack);
+        CHECK(g.w.interrupts.size() == 2 && g.w.interrupts[0] && !g.w.interrupts[1]);
+    }
     // The same with work running: deferred, nothing cut, nothing signalled or started.
     {
         Rig g;
@@ -442,6 +506,8 @@ void testCommand() {
     CHECK(command("/nonexistent-install-test", "/h", {"."}, r) == kExitRefused && has(r.err, "untested build"));
     CHECK(command("/nonexistent-install-test", "/h", {kNew, "--evidence", "e"}, r) == kExitUsage);
     CHECK(command("/nonexistent-install-test", "/h", {kNew, kOld}, r) == kExitUsage);
+    // --interrupt reads as a flag, not the target.
+    CHECK(command("/nonexistent-install-test", "/h", {kNew, "--interrupt"}, r) == kExitRefused && has(r.err, "is not placed"));
 }
 
 } // namespace

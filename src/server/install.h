@@ -1,7 +1,7 @@
 // Install (docs/builds.md "Install"; docs/roadmap.sexp `install-command`; models/Install.tla): one command that puts a
 // tested build in place of the running server and leaves it serving under the service manager, from any session.
 //
-//   nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]
+//   nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]
 //
 // The steps (the model's pc):
 //   check     a tree is placed (builds place, with its evidence; refused untested), a hash must be placed and tested
@@ -15,7 +15,12 @@
 //             server as stale, and kills it with its work at the drain's deadline); and a start never forks a server:
 //             an outside supervisor, or the job's own from before the swap, is first ended (the server is down by
 //             then: it drained at a quiet point), then the job is started (`launchctl kickstart` without -k, `systemctl --user start`), and its
-//             supervisor finishes the handover (Handover.tla Await)
+//             supervisor finishes the handover (Handover.tla Await). The job's supervisor is ended there too when it
+//             runs another build than the target (it might not read the target's files: the studio, 2026-11-30, an
+//             older supervisor found the target damaged and halted), and always with --interrupt, so the target is
+//             started by a supervisor of its own build
+//   --interrupt  the operator's override: never a swap; a drain whose work outlasts the handover's interrupt grace
+//             has that work stopped (handover --interrupt), and the job starts the target under a fresh supervisor
 //   confirm   SERVING on the target, not draining; its process under the job; its session the login session
 //             (`processes` says `session login`); after a swap, the same process and every driver and service that
 //             was up before under the same process
@@ -126,9 +131,10 @@ public:
 };
 
 // What the engine asks of the handover: `handover <hash>` through ports wrapped by the engine (allowSwap false: never
-// ask a swap). The real one is handover::command; the trace walk's is its own.
-using HandoverRun = std::function<int(const std::string& hash, bool allowSwap, std::vector<std::string>* out,
-                                      std::vector<std::string>* err)>;
+// ask a swap; interrupt: `--interrupt`, stop work that outlasts the drain's grace). The real one is handover::command;
+// the trace walk's is its own.
+using HandoverRun = std::function<int(const std::string& hash, bool allowSwap, bool interrupt,
+                                      std::vector<std::string>* out, std::vector<std::string>* err)>;
 
 // Reversed faults for the trace walk (tests/server/install_walk.cpp), matching Fault in models/Install.tla; never set
 // outside tests.
@@ -139,6 +145,8 @@ enum class Fault {
     NoConfirm,     // the handover's word taken as the install's: no confirm
     SwapStale,     // a swap asked under a supervisor from before the swap (it drains the swapped server as stale)
     RollbackStop,  // a rollback that cannot swap hands over anyway (a drain and a start, or the supervisor's kill)
+    InterruptSwaps,  // --interrupt asks a swap (the code before 2026-11-30)
+    KeepUnreader,    // the job's supervisor of another build is kept to start the target (the code before 2026-11-30)
 };
 
 struct Options {
@@ -154,6 +162,9 @@ struct Options {
     // Whether the placed build `hash` states `format <name>` at `version` or later; unset, its formats file under the
     // server directory is read. The unit tests and the walk answer it from their worlds.
     std::function<bool(const std::string& hash, const char* name, std::uint32_t version)> build_states;
+    // `install --interrupt`: never a swap, work that outlasts the drain's grace is stopped, and the job's supervisor is
+    // ended once its server has gone.
+    bool interrupt = false;
     Fault fault = Fault::None;
 };
 
@@ -174,6 +185,8 @@ struct Before {
     pid_t outsideSupervisor = 0; // its parent, when that is a `nexus-server supervise` for this directory
     pid_t staleSupervisor = 0;   // the job's supervisor, when its build does not keep a swapped server
     std::string staleWhy;        // why it does not
+    pid_t otherSupervisor = 0;   // the job's supervisor, when it runs a build not the target, or with --interrupt
+    std::string otherWhy;        // which
 };
 
 class Engine {
@@ -191,11 +204,14 @@ public:
     // and not under a supervisor from before the swap.
     bool swapAllowed() const {
         return (!before_.outside || options_.fault == Fault::SwapOutside) &&
-               (before_.staleSupervisor == 0 || options_.fault == Fault::SwapStale);
+               (before_.staleSupervisor == 0 || options_.fault == Fault::SwapStale) &&
+               (!options_.interrupt || options_.fault == Fault::InterruptSwaps);
     }
     // Whether the job's supervisor keeps a swapped server (Job::keepsSwap, else its process's build states
     // supervise-swap). False with why.
     bool supervisorKeepsSwap(const Job& job, std::string* why);
+    // The placed build a process runs (its file under <dir>/builds/<hash>/, links resolved), else empty.
+    std::string buildOf(pid_t pid);
     // Whether the placed build `hash` states `format <name>` at `version` or later.
     bool buildStates(const std::string& hash, const char* name, std::uint32_t version);
     // Whether the server `pid` runs under the manager's job `job`.
@@ -204,7 +220,7 @@ public:
 
 private:
     void emit(const char* event);
-    bool inspect(const Job& job, Result& r);
+    bool inspect(const Job& job, const std::string& target, Result& r);
     bool endSupervisor(pid_t* sup, const char* what, std::string* why);
     bool confirm(const std::string& target, const Job& job, std::vector<std::string>* problems);
     std::uint64_t now() const;

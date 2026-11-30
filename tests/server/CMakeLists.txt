@@ -768,6 +768,8 @@ if(NOT WIN32)
                       PROPERTY NoOrphanDriver)
     handover_tlc_test(tlc_handover_witness_swap_keeps_drain witnesses/HSwapKeepsDrain.cfg Handover invariant
                       PROPERTY SwapNotDraining)
+    handover_tlc_test(tlc_handover_witness_interrupt_swaps witnesses/HInterruptSwaps.cfg Handover action
+                      PROPERTY InterruptNeverSwaps)
     handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
                       PROPERTY StartServes)
 
@@ -798,7 +800,7 @@ if(NOT WIN32)
     endforeach()
     handover_tlc_test(tlc_handover_trace_swap_agent_seed_28 HandoverTrace.cfg HandoverTrace invariant
                       PROPERTY TraceUnfinished WALK 28 1500 --agent)
-    foreach(fault swap-to-older swap-drops swap-resends swap-as-person)
+    foreach(fault swap-to-older swap-drops swap-resends swap-as-person interrupt-swaps)
         handover_tlc_test(tlc_handover_trace_${fault}_rejected HandoverTrace.cfg HandoverTrace pass
                           WALK 23 1500 --fault ${fault})
     endforeach()
@@ -1186,9 +1188,11 @@ endforeach()
 #   model  TLC: Install.tla, a reversed witness for each of a forked start, an outside supervisor ended before its
 #          server drained, a swap of a server outside the job, an install taken as done without the confirm, a swap
 #          under a supervisor from before the swap (the confirm refuses a server serving the target) and a rollback
-#          that cannot swap handed over anyway (it cuts work); and install_walk's traces of the real engine checked
-#          against InstallTrace.tla on every start of the world (seeds 1 to 56), with five faulty engines' walks
-#          rejected.
+#          that cannot swap handed over anyway (it cuts work), --interrupt asking a swap, and the job's supervisor of
+#          another build kept to start the target (it halts); and install_walk's traces of the real engine checked
+#          against InstallTrace.tla on every start of the world (seeds 1 to 56), and on every start again with the
+#          job's supervisor of another build, with --interrupt, and both (every third seed of 57 to 224), with seven
+#          faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
 target_link_libraries(install_test PRIVATE nexus_install)
 target_compile_options(install_test PRIVATE ${warnings})
@@ -1203,21 +1207,29 @@ target_compile_options(install_walk PRIVATE ${warnings})
 add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
-        SwapStale:HealthyInstalls RollbackStop:NeverCutsWork)
+        SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
     string(TOLOWER "${fault}" lower)
     tlc_test(tlc_install_witness_${lower} Install witnesses/WInstall${fault}.cfg invariant PROPERTY ${property})
 endforeach()
+tlc_test(tlc_install_witness_interruptswaps Install witnesses/WInstallInterruptSwaps.cfg action
+         PROPERTY InterruptNeverSwaps)
 foreach(seed RANGE 1 56)
+    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+endforeach()
+foreach(seed RANGE 57 224 3)
     tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
              SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
 endforeach()
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
-# with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42).
-foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30)
+# with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
+# outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken.
+foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
+        interrupt-swaps:114)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
