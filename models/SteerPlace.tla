@@ -68,8 +68,9 @@ Text == /\ turn /\ pieces < MaxPieces
         /\ open' = Append(open, pieces + 1)
         /\ UNCHANGED <<turn, log, steers, turns, win>>
 
-\* The block ends (text-end, or a tool line after it): it goes into the stored transcript.
-End == /\ turn /\ open # <<>>
+\* The block ends (text-end, or a tool line after it): it goes into the stored transcript. An end with nothing growing
+\* adds nothing, as the code's empty block adds nothing.
+End == /\ turn
        /\ log' = Flushed(log, open) /\ open' = <<>>
        /\ UNCHANGED <<turn, pieces, steers, turns, win>>
 
