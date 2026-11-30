@@ -1031,11 +1031,6 @@ export class Driver {
         this.held = undefined;
         const own = wake ? 'wake' : 'first';
         t.own = own;
-        if (wake) {
-            // No prompt goes in, so no settings apply: they wait, as they were, for the next send.
-            this.pending = t.changes;
-            t.changes = {};
-        }
         t.pushed = true;
         t.taken = true;
         this.record('send', { turn, kind: own });
