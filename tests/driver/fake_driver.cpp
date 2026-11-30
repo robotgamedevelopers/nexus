@@ -30,6 +30,8 @@
 //                        stopped, and nothing more of the block. <ms> 0 writes the deltas at once.
 //   pause <ms>           wait <ms> milliseconds with no text block open; a stop of this send's turn ends the turn with
 //                        done outcome stopped, and nothing more of the block
+//   await-file <path>    wait, with no text block open, until <path> exists (the test holds the turn open until it
+//                        has seen what it must see mid-turn); a stop of this send's turn ends it as pause does
 //   record <path> [VAR ...]
 //                        append to <path> the arguments it was started with and the directory it works in, as
 //                        `cwd=<--cwd>`, `dir=<working directory>` and `resume=<id>` (empty when not given), then
@@ -165,7 +167,7 @@ struct Script {
 
 const std::set<std::string> kSteps = {"emit", "raw", "tail", "flood", "await-stop", "await-secret", "hang", "exit",
     "signal", "stderr", "record", "record-env", "record-send", "record-login", "count-starts", "stream", "pause",
-    "await-steer", "boundary", "settle"};
+    "await-file", "await-steer", "boundary", "settle"};
 const std::set<std::string> kOptions = {"ignore-eof", "ignore-sigterm", "stop-any-turn", "accept-bad-input",
     "done-without-cause", "echo-input", "cycle"};
 
@@ -231,6 +233,8 @@ Script readScript(const std::string& path) {
         }
         if (!kSteps.contains(step.op))
             scriptBug(where + "unknown step \"" + step.op + "\"; see the steps at the top of fake_driver.cpp");
+        if (step.op == "await-file" && step.arg.empty())
+            scriptBug(where + "await-file takes the path it waits for");
         if (step.op == "stream" || step.op == "pause") {
             auto [ms, text] = split(step.arg);
             if (ms.empty() || ms.find_first_not_of("0123456789") != std::string::npos || ms.size() > 6)
@@ -481,6 +485,13 @@ private:
         } else if (step.op == "pause") {
             if (waitOrStop(std::atoi(step.arg.c_str()), turn))
                 endStopped(turn, false);
+        } else if (step.op == "await-file") {
+            while (!std::filesystem::exists(step.arg)) {
+                if (waitOrStop(20, turn)) {
+                    endStopped(turn, false);
+                    break;
+                }
+            }
         } else if (step.op == "await-secret") {
             awaitSecret(step.arg, turn);
         } else if (step.op == "hang") {
