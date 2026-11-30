@@ -7,7 +7,9 @@
 // directory) and runs `nova-sprint <verb> <args> --as <caller>` the same way. No value from that record reaches the AI;
 // only nova-sprint's own output does.
 //
-//	nexus-sprint mcp-call <ai>    the MCP request ({"verb", "args", "stdin"}) on standard input
+//	nexus-sprint mcp-call <ai> <services.json>    the MCP request ({"verb", "args", "stdin"}) on standard input
+//
+// Both context arguments are the server's: the calling AI's name and the path of its own services.json.
 //
 // It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. The
 // one thing it adds is the bus presence of an AI that lives in Nexus: the server keeps the AI's nova-bus hook, and when
@@ -24,7 +26,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -150,7 +151,7 @@ func sprintLauncher(data []byte) (launcher, error) {
 			return launcher{Prefix: slices.Clone(s.Argv[:i]), Sprint: s.Argv[i], Env: env, Dir: s.Cwd}, nil
 		}
 	}
-	return launcher{}, errors.New("no enabled service in ~/.nexus/server/services.json runs `nova-sprint run`, so this host has no sprint for the tool to act in")
+	return launcher{}, errors.New("no enabled service in the server's services.json runs `nova-sprint run`, so this host has no sprint for the tool to act in")
 }
 
 // hookIn is the role nova-sprint names in a "hook in first" refusal for ai, or "".
@@ -234,24 +235,12 @@ func execRun(ctx context.Context, argv, env []string, dir string, stdin []byte) 
 	return result{Output: out.Bytes()}, nil
 }
 
-func servicesFile() (string, error) {
-	u, err := user.Current()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(u.HomeDir, ".nexus", "server", "services.json"), nil
-}
-
 func main() {
-	if len(os.Args) != 3 || os.Args[1] != "mcp-call" {
-		fmt.Fprintln(os.Stderr, "expected mcp-call and the calling AI's name")
+	if len(os.Args) != 4 || os.Args[1] != "mcp-call" || !filepath.IsAbs(os.Args[3]) {
+		fmt.Fprintln(os.Stderr, "expected mcp-call, the calling AI's name and the server's services.json")
 		os.Exit(2)
 	}
-	path, err := servicesFile()
-	var data []byte
-	if err == nil {
-		data, err = os.ReadFile(path)
-	}
+	data, err := os.ReadFile(os.Args[3])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "the server's services file cannot be read: %v\n", err)
 		os.Exit(2)
