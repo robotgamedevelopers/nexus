@@ -59,7 +59,6 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     c.activeAgents = b.activeAgents;
     if (tables) {
         c.busSenders = b.busSenders;
-        c.folds = b.folds;
         c.attention = b.attention;
     }
     c.first = b.first;
@@ -93,7 +92,6 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
     t->activity = c.activity;
     t->activeAgents = c.activeAgents;
     t->busSenders = std::move(c.busSenders);
-    t->folds = std::move(c.folds);
     t->attention = std::move(c.attention);
     t->first = c.first;
     const std::uint64_t k = c.keepFrom;
@@ -186,7 +184,7 @@ void Sessions::setOffers(std::vector<SignInOffer> offers) {
 
 bool SessionView::operator==(const SessionView& x) const {
     if (id != x.id || !(info == x.info) || activity != x.activity || activeAgents != x.activeAgents || first != x.first ||
-            entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders || folds != x.folds ||
+            entries.size() != x.entries.size() || queue != x.queue || busSenders != x.busSenders ||
             !(attention == x.attention)) {
         return false;
     }

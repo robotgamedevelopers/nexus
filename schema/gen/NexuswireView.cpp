@@ -40,9 +40,8 @@ const UnitViewInfo * UnitView()
         { 22, "SignInCancel", 0xcfdd8cdcbd2e9d1dull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 23, "SignInCode", 0x40a17ec4a8d3cb42ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 24, "Close", 0x5e8250fb85d64c23ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
-        { 25, "SetFold", 0x1885f803e4c1d1d0ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
-        { 26, "View", 0x7f59f507e02a2f38ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
-        { 27, "TakeQueue", 0x07dcc982bf509a71ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 25, "View", 0x7f59f507e02a2f38ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 26, "TakeQueue", 0x07dcc982bf509a71ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
     static const ViewVariant Activity_view_variants[] = {
         { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
@@ -83,7 +82,7 @@ const UnitViewInfo * UnitView()
         { 5, "set_info", 0x5d21aec9380ade68ull, "SessionInfo", SessionInfoTableType(), NULL, TableDocNone, 0, NULL },
     };
     static const ViewVocabulary enums[] = {
-        { "ActionKind", "Nexus.schema", 27, 8, 28, ActionKind_view_variants, TableDocNone, 0, NULL },
+        { "ActionKind", "Nexus.schema", 26, 8, 27, ActionKind_view_variants, TableDocNone, 0, NULL },
         { "Activity", "Nexus.schema", 4, 8, 5, Activity_view_variants, TableDocNone, 0, NULL },
         { "Attention", "Nexus.schema", 2, 8, 3, Attention_view_variants, TableDocNone, 0, NULL },
         { "AttentionReason", "Nexus.schema", 4, 8, 5, AttentionReason_view_variants, TableDocNone, 0, NULL },
@@ -102,7 +101,6 @@ const UnitViewInfo * UnitView()
         { "Dashboard", "Nexus.schema", true, DashboardTableType(), TableDocNone, 0, NULL },
         { "Driver", "Nexus.schema", true, DriverTableType(), TableDocNone, 0, NULL },
         { "EntryChange", "Nexus.schema", true, EntryChangeTableType(), TableDocNone, 0, NULL },
-        { "Fold", "Nexus.schema", true, FoldTableType(), TableDocNone, 0, NULL },
         { "Hello", "Nexus.schema", true, HelloTableType(), TableDocNone, 0, NULL },
         { "Record", "Nexus.schema", true, RecordTableType(), TableDocNone, 0, NULL },
         { "SecretRequest", "Nexus.schema", true, SecretRequestTableType(), TableDocNone, 0, NULL },
@@ -116,7 +114,7 @@ const UnitViewInfo * UnitView()
     };
     static const UnitViewInfo info = { "nexuswire", 0xcb24df40c7376c7dull,
         0, NULL,
-        20, tables,
+        19, tables,
         5, enums,
         0, NULL,
         1, unions,

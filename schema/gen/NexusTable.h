@@ -650,7 +650,7 @@ inline int64_t TableLebBytes( uint64_t v )
 // nothing rides.
 struct TableIds
 {
-    static const int32_t kCapacity = 160;
+    static const int32_t kCapacity = 155;
     static const int32_t kBuckets = 512;
 
     uint64_t ids[kCapacity];
@@ -1948,14 +1948,14 @@ inline const uint8_t kTableAnnounce[kTableAnnounceBytes] = {
     0x01,
     0x01,
     0x09,
-    0x4a,
-    0x07,
-    0x6b,
-    0xfa,
-    0x3e,
-    0xbd,
-    0xdc,
-    0x4c,
+    0xfd,
+    0xe3,
+    0xda,
+    0x88,
+    0x48,
+    0x17,
+    0xaa,
+    0x00,
     0x02,
     0x0e,
     0x02,
@@ -6172,7 +6172,7 @@ inline bool TableRetainRecordHere( const TableRetain & retain, const uint8_t * r
 // derived from. An id inside a retained record takes its trailer entry from
 // the GENERATED table when it is here and from the CALLER's list otherwise, so
 // no retained id ever enters the generated table and no id is written twice.
-static const int32_t kTableRetainKnownIds = 160;
+static const int32_t kTableRetainKnownIds = 155;
 // INLINE, not static: TableRetainNameable below is an inline function
 // and odr-uses this array, so it must name ONE entity across every unit
 // that includes this header rather than a per-unit copy - the same rule
@@ -6185,7 +6185,6 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0x0610706c3ede743eull,
     0x067353acac87ac30ull,
     0x074f6d151cf1eff2ull,
-    0x07a3fb850d994d6aull,
     0x07ab53e63577fad8ull,
     0x07dcc982bf509a71ull,
     0x08b72e07b55c3ac0ull,
@@ -6196,7 +6195,6 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0x157f28d9654db366ull,
     0x166a3d19b1137d79ull,
     0x17b96c48ba4cbde7ull,
-    0x1885f803e4c1d1d0ull,
     0x1b1474b0ca9c0b4full,
     0x1e51c98fb1beabbbull,
     0x20cc7f35d42125c2ull,
@@ -6255,7 +6253,6 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0x823b8a195ce2133cull,
     0x82a6b14733b2685aull,
     0x8333fca36e80cc6dull,
-    0x83cf8e8f9081468bull,
     0x85530f5090e836c5ull,
     0x85aac62a460aa5e5ull,
     0x86077082e7dbf9aaull,
@@ -6308,13 +6305,11 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0xcfdd8cdcbd2e9d1dull,
     0xd02b4c8c65fb54dcull,
     0xd0aef91bc49cc38aull,
-    0xd53294afa96a621bull,
     0xd6bdffc29f42fe4full,
     0xd9292b9837d05494ull,
     0xd94c56ef0798d723ull,
     0xd9ad53251f2330a5ull,
     0xdea837e630d4d73dull,
-    0xdf0ed011e7a2c72eull,
     0xdf387c9af6145dcaull,
     0xdf38879af614707bull,
     0xe1e90ce0b9ed7706ull,
@@ -8334,7 +8329,7 @@ namespace nexuswire {
 // PROTOCOL ID is the type wire's and nothing else, and the BUILD VERSION is
 // what everything cooked or blocked is keyed by. A table edit moves this and
 // never the protocol id; a type edit moves both.
-static const uint64_t BuildVersion = 0x4cdcbd3efa6b074aull;
+static const uint64_t BuildVersion = 0x00aa174888dae3fdull;
 
 } // namespace nexuswire
 
@@ -8700,14 +8695,6 @@ struct SessionChangeBusSendersText
     TableRef value; // string — an unbounded text slot in the node extent (§2.13.1)
 };
 
-// table Fold — TABLE-wire storage: relocatable, bounded, defaults in the
-// member initializers (docs/SPEC-TABLES.md)
-struct Fold
-{
-    uint64_t index = 0;
-    bool collapsed = false;
-};
-
 // table SessionChange — TABLE-wire storage: relocatable, bounded, defaults in the
 // member initializers (docs/SPEC-TABLES.md)
 struct SessionChange
@@ -8725,7 +8712,6 @@ struct SessionChange
     bool bus_senders_known = false;
     TableList<SessionChangeBusSendersText> bus_senders; // SessionChangeBusSendersText: the element array, empty until an Add
     TableRef primary_account; // *AccountChoice — null until assigned
-    TableList<Fold> folds; // Fold: the element array, empty until an Add
     AttentionMark attention;
 };
 
@@ -8959,10 +8945,10 @@ inline bool TableEnumRef( TableIds & ids, Attention value, uint64_t & ref )
             ref = 0;
             return true;
         case Attention::Unread:
-            ref = ids.ref_at( 35, 0x40044a467a880f82ull );
+            ref = ids.ref_at( 33, 0x40044a467a880f82ull );
             return true;
         case Attention::NeedsYou:
-            ref = ids.ref_at( 31, 0x3ba580127a46c375ull );
+            ref = ids.ref_at( 29, 0x3ba580127a46c375ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -8975,10 +8961,10 @@ inline bool TableEnumRef( TableRetainIds & ids, Attention value, uint64_t & ref 
             ref = 0;
             return true;
         case Attention::Unread:
-            ref = ids.ref_at( 35, 0x40044a467a880f82ull );
+            ref = ids.ref_at( 33, 0x40044a467a880f82ull );
             return true;
         case Attention::NeedsYou:
-            ref = ids.ref_at( 31, 0x3ba580127a46c375ull );
+            ref = ids.ref_at( 29, 0x3ba580127a46c375ull );
             return true;
         default: return false;
     }
@@ -9053,16 +9039,16 @@ inline bool TableEnumRef( TableIds & ids, AttentionReason value, uint64_t & ref 
             ref = 0;
             return true;
         case AttentionReason::Posted:
-            ref = ids.ref_at( 146, 0xecccf3955adb5826ull );
+            ref = ids.ref_at( 141, 0xecccf3955adb5826ull );
             return true;
         case AttentionReason::Question:
-            ref = ids.ref_at( 111, 0xb4f593d4c6b311a5ull );
+            ref = ids.ref_at( 108, 0xb4f593d4c6b311a5ull );
             return true;
         case AttentionReason::Finished:
-            ref = ids.ref_at( 113, 0xbb99d4ec27fbb263ull );
+            ref = ids.ref_at( 110, 0xbb99d4ec27fbb263ull );
             return true;
         case AttentionReason::Failed:
-            ref = ids.ref_at( 116, 0xbf9c5c5a8e5efad4ull );
+            ref = ids.ref_at( 113, 0xbf9c5c5a8e5efad4ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -9075,16 +9061,16 @@ inline bool TableEnumRef( TableRetainIds & ids, AttentionReason value, uint64_t 
             ref = 0;
             return true;
         case AttentionReason::Posted:
-            ref = ids.ref_at( 146, 0xecccf3955adb5826ull );
+            ref = ids.ref_at( 141, 0xecccf3955adb5826ull );
             return true;
         case AttentionReason::Question:
-            ref = ids.ref_at( 111, 0xb4f593d4c6b311a5ull );
+            ref = ids.ref_at( 108, 0xb4f593d4c6b311a5ull );
             return true;
         case AttentionReason::Finished:
-            ref = ids.ref_at( 113, 0xbb99d4ec27fbb263ull );
+            ref = ids.ref_at( 110, 0xbb99d4ec27fbb263ull );
             return true;
         case AttentionReason::Failed:
-            ref = ids.ref_at( 116, 0xbf9c5c5a8e5efad4ull );
+            ref = ids.ref_at( 113, 0xbf9c5c5a8e5efad4ull );
             return true;
         default: return false;
     }
@@ -9177,19 +9163,19 @@ inline bool TableEnumRef( TableIds & ids, EntryKind value, uint64_t & ref )
             ref = 0;
             return true;
         case EntryKind::Person:
-            ref = ids.ref_at( 38, 0x40d76f1f51639ec0ull );
+            ref = ids.ref_at( 36, 0x40d76f1f51639ec0ull );
             return true;
         case EntryKind::AI:
-            ref = ids.ref_at( 92, 0x9f57a2661b8a7e2dull );
+            ref = ids.ref_at( 89, 0x9f57a2661b8a7e2dull );
             return true;
         case EntryKind::Notice:
-            ref = ids.ref_at( 87, 0x9117fb5195e75151ull );
+            ref = ids.ref_at( 84, 0x9117fb5195e75151ull );
             return true;
         case EntryKind::Tool:
-            ref = ids.ref_at( 46, 0x5a71f1fb3a12c6a7ull );
+            ref = ids.ref_at( 44, 0x5a71f1fb3a12c6a7ull );
             return true;
         case EntryKind::Bus:
-            ref = ids.ref_at( 16, 0x166a3d19b1137d79ull );
+            ref = ids.ref_at( 15, 0x166a3d19b1137d79ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -9202,19 +9188,19 @@ inline bool TableEnumRef( TableRetainIds & ids, EntryKind value, uint64_t & ref 
             ref = 0;
             return true;
         case EntryKind::Person:
-            ref = ids.ref_at( 38, 0x40d76f1f51639ec0ull );
+            ref = ids.ref_at( 36, 0x40d76f1f51639ec0ull );
             return true;
         case EntryKind::AI:
-            ref = ids.ref_at( 92, 0x9f57a2661b8a7e2dull );
+            ref = ids.ref_at( 89, 0x9f57a2661b8a7e2dull );
             return true;
         case EntryKind::Notice:
-            ref = ids.ref_at( 87, 0x9117fb5195e75151ull );
+            ref = ids.ref_at( 84, 0x9117fb5195e75151ull );
             return true;
         case EntryKind::Tool:
-            ref = ids.ref_at( 46, 0x5a71f1fb3a12c6a7ull );
+            ref = ids.ref_at( 44, 0x5a71f1fb3a12c6a7ull );
             return true;
         case EntryKind::Bus:
-            ref = ids.ref_at( 16, 0x166a3d19b1137d79ull );
+            ref = ids.ref_at( 15, 0x166a3d19b1137d79ull );
             return true;
         default: return false;
     }
@@ -9316,16 +9302,16 @@ inline bool TableEnumRef( TableIds & ids, Activity value, uint64_t & ref )
             ref = 0;
             return true;
         case Activity::Idle:
-            ref = ids.ref_at( 124, 0xc92905d14a9421f3ull );
+            ref = ids.ref_at( 121, 0xc92905d14a9421f3ull );
             return true;
         case Activity::Busy:
-            ref = ids.ref_at( 25, 0x2a02d2a7e41d6700ull );
+            ref = ids.ref_at( 23, 0x2a02d2a7e41d6700ull );
             return true;
         case Activity::Down:
             ref = ids.ref_at( 3, 0x032c13736048bf35ull );
             return true;
         case Activity::Working:
-            ref = ids.ref_at( 27, 0x2e0c68be1fa79ae8ull );
+            ref = ids.ref_at( 25, 0x2e0c68be1fa79ae8ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -9338,16 +9324,16 @@ inline bool TableEnumRef( TableRetainIds & ids, Activity value, uint64_t & ref )
             ref = 0;
             return true;
         case Activity::Idle:
-            ref = ids.ref_at( 124, 0xc92905d14a9421f3ull );
+            ref = ids.ref_at( 121, 0xc92905d14a9421f3ull );
             return true;
         case Activity::Busy:
-            ref = ids.ref_at( 25, 0x2a02d2a7e41d6700ull );
+            ref = ids.ref_at( 23, 0x2a02d2a7e41d6700ull );
             return true;
         case Activity::Down:
             ref = ids.ref_at( 3, 0x032c13736048bf35ull );
             return true;
         case Activity::Working:
-            ref = ids.ref_at( 27, 0x2e0c68be1fa79ae8ull );
+            ref = ids.ref_at( 25, 0x2e0c68be1fa79ae8ull );
             return true;
         default: return false;
     }
@@ -9440,85 +9426,82 @@ inline bool TableEnumRef( TableIds & ids, ActionKind value, uint64_t & ref )
             ref = 0;
             return true;
         case ActionKind::Send:
-            ref = ids.ref_at( 45, 0x57adf424d57c8a0full );
+            ref = ids.ref_at( 43, 0x57adf424d57c8a0full );
             return true;
         case ActionKind::Queue:
-            ref = ids.ref_at( 122, 0xc7637275f670c938ull );
+            ref = ids.ref_at( 119, 0xc7637275f670c938ull );
             return true;
         case ActionKind::Stop:
-            ref = ids.ref_at( 134, 0xd9ad53251f2330a5ull );
+            ref = ids.ref_at( 130, 0xd9ad53251f2330a5ull );
             return true;
         case ActionKind::Create:
-            ref = ids.ref_at( 29, 0x382a2aa3984474ddull );
+            ref = ids.ref_at( 27, 0x382a2aa3984474ddull );
             return true;
         case ActionKind::Ensure:
-            ref = ids.ref_at( 23, 0x218797f87c32a177ull );
+            ref = ids.ref_at( 21, 0x218797f87c32a177ull );
             return true;
         case ActionKind::SetAccount:
-            ref = ids.ref_at( 15, 0x157f28d9654db366ull );
+            ref = ids.ref_at( 14, 0x157f28d9654db366ull );
             return true;
         case ActionKind::SetModel:
-            ref = ids.ref_at( 14, 0x12ade388683d5800ull );
+            ref = ids.ref_at( 13, 0x12ade388683d5800ull );
             return true;
         case ActionKind::SetEffort:
-            ref = ids.ref_at( 69, 0x7aa5e74b9dd7baa5ull );
+            ref = ids.ref_at( 67, 0x7aa5e74b9dd7baa5ull );
             return true;
         case ActionKind::AddAccount:
-            ref = ids.ref_at( 142, 0xe8b69819a6b671dbull );
+            ref = ids.ref_at( 137, 0xe8b69819a6b671dbull );
             return true;
         case ActionKind::RemoveAccount:
-            ref = ids.ref_at( 43, 0x49d09394f5773664ull );
+            ref = ids.ref_at( 41, 0x49d09394f5773664ull );
             return true;
         case ActionKind::AddAI:
-            ref = ids.ref_at( 150, 0xf7368f51997e9bccull );
+            ref = ids.ref_at( 145, 0xf7368f51997e9bccull );
             return true;
         case ActionKind::LinkAccount:
-            ref = ids.ref_at( 158, 0xff7b88c2ff4bff78ull );
+            ref = ids.ref_at( 153, 0xff7b88c2ff4bff78ull );
             return true;
         case ActionKind::UnlinkAccount:
-            ref = ids.ref_at( 135, 0xdea837e630d4d73dull );
+            ref = ids.ref_at( 131, 0xdea837e630d4d73dull );
             return true;
         case ActionKind::SetDefault:
-            ref = ids.ref_at( 132, 0xd9292b9837d05494ull );
+            ref = ids.ref_at( 128, 0xd9292b9837d05494ull );
             return true;
         case ActionKind::SecretAnswer:
-            ref = ids.ref_at( 110, 0xb4e56199e0ae32c3ull );
+            ref = ids.ref_at( 107, 0xb4e56199e0ae32c3ull );
             return true;
         case ActionKind::SecretCancel:
-            ref = ids.ref_at( 93, 0x9f781e34e9b7c12full );
+            ref = ids.ref_at( 90, 0x9f781e34e9b7c12full );
             return true;
         case ActionKind::SignInClaim:
-            ref = ids.ref_at( 65, 0x7439c20e4947e3b5ull );
+            ref = ids.ref_at( 63, 0x7439c20e4947e3b5ull );
             return true;
         case ActionKind::SignInOpened:
-            ref = ids.ref_at( 99, 0xa65506e3bb15f846ull );
+            ref = ids.ref_at( 96, 0xa65506e3bb15f846ull );
             return true;
         case ActionKind::SignInCallback:
-            ref = ids.ref_at( 47, 0x5c16b9e2e6fb5e04ull );
+            ref = ids.ref_at( 45, 0x5c16b9e2e6fb5e04ull );
             return true;
         case ActionKind::SignOut:
-            ref = ids.ref_at( 48, 0x5cdb26887b48e1e8ull );
+            ref = ids.ref_at( 46, 0x5cdb26887b48e1e8ull );
             return true;
         case ActionKind::ResolveLimit:
             ref = ids.ref_at( 4, 0x0610706c3ede743eull );
             return true;
         case ActionKind::SignInCancel:
-            ref = ids.ref_at( 127, 0xcfdd8cdcbd2e9d1dull );
+            ref = ids.ref_at( 124, 0xcfdd8cdcbd2e9d1dull );
             return true;
         case ActionKind::SignInCode:
-            ref = ids.ref_at( 37, 0x40a17ec4a8d3cb42ull );
+            ref = ids.ref_at( 35, 0x40a17ec4a8d3cb42ull );
             return true;
         case ActionKind::Close:
-            ref = ids.ref_at( 51, 0x5e8250fb85d64c23ull );
-            return true;
-        case ActionKind::SetFold:
-            ref = ids.ref_at( 18, 0x1885f803e4c1d1d0ull );
+            ref = ids.ref_at( 49, 0x5e8250fb85d64c23ull );
             return true;
         case ActionKind::View:
-            ref = ids.ref_at( 71, 0x7f59f507e02a2f38ull );
+            ref = ids.ref_at( 69, 0x7f59f507e02a2f38ull );
             return true;
         case ActionKind::TakeQueue:
-            ref = ids.ref_at( 9, 0x07dcc982bf509a71ull );
+            ref = ids.ref_at( 8, 0x07dcc982bf509a71ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -9531,85 +9514,82 @@ inline bool TableEnumRef( TableRetainIds & ids, ActionKind value, uint64_t & ref
             ref = 0;
             return true;
         case ActionKind::Send:
-            ref = ids.ref_at( 45, 0x57adf424d57c8a0full );
+            ref = ids.ref_at( 43, 0x57adf424d57c8a0full );
             return true;
         case ActionKind::Queue:
-            ref = ids.ref_at( 122, 0xc7637275f670c938ull );
+            ref = ids.ref_at( 119, 0xc7637275f670c938ull );
             return true;
         case ActionKind::Stop:
-            ref = ids.ref_at( 134, 0xd9ad53251f2330a5ull );
+            ref = ids.ref_at( 130, 0xd9ad53251f2330a5ull );
             return true;
         case ActionKind::Create:
-            ref = ids.ref_at( 29, 0x382a2aa3984474ddull );
+            ref = ids.ref_at( 27, 0x382a2aa3984474ddull );
             return true;
         case ActionKind::Ensure:
-            ref = ids.ref_at( 23, 0x218797f87c32a177ull );
+            ref = ids.ref_at( 21, 0x218797f87c32a177ull );
             return true;
         case ActionKind::SetAccount:
-            ref = ids.ref_at( 15, 0x157f28d9654db366ull );
+            ref = ids.ref_at( 14, 0x157f28d9654db366ull );
             return true;
         case ActionKind::SetModel:
-            ref = ids.ref_at( 14, 0x12ade388683d5800ull );
+            ref = ids.ref_at( 13, 0x12ade388683d5800ull );
             return true;
         case ActionKind::SetEffort:
-            ref = ids.ref_at( 69, 0x7aa5e74b9dd7baa5ull );
+            ref = ids.ref_at( 67, 0x7aa5e74b9dd7baa5ull );
             return true;
         case ActionKind::AddAccount:
-            ref = ids.ref_at( 142, 0xe8b69819a6b671dbull );
+            ref = ids.ref_at( 137, 0xe8b69819a6b671dbull );
             return true;
         case ActionKind::RemoveAccount:
-            ref = ids.ref_at( 43, 0x49d09394f5773664ull );
+            ref = ids.ref_at( 41, 0x49d09394f5773664ull );
             return true;
         case ActionKind::AddAI:
-            ref = ids.ref_at( 150, 0xf7368f51997e9bccull );
+            ref = ids.ref_at( 145, 0xf7368f51997e9bccull );
             return true;
         case ActionKind::LinkAccount:
-            ref = ids.ref_at( 158, 0xff7b88c2ff4bff78ull );
+            ref = ids.ref_at( 153, 0xff7b88c2ff4bff78ull );
             return true;
         case ActionKind::UnlinkAccount:
-            ref = ids.ref_at( 135, 0xdea837e630d4d73dull );
+            ref = ids.ref_at( 131, 0xdea837e630d4d73dull );
             return true;
         case ActionKind::SetDefault:
-            ref = ids.ref_at( 132, 0xd9292b9837d05494ull );
+            ref = ids.ref_at( 128, 0xd9292b9837d05494ull );
             return true;
         case ActionKind::SecretAnswer:
-            ref = ids.ref_at( 110, 0xb4e56199e0ae32c3ull );
+            ref = ids.ref_at( 107, 0xb4e56199e0ae32c3ull );
             return true;
         case ActionKind::SecretCancel:
-            ref = ids.ref_at( 93, 0x9f781e34e9b7c12full );
+            ref = ids.ref_at( 90, 0x9f781e34e9b7c12full );
             return true;
         case ActionKind::SignInClaim:
-            ref = ids.ref_at( 65, 0x7439c20e4947e3b5ull );
+            ref = ids.ref_at( 63, 0x7439c20e4947e3b5ull );
             return true;
         case ActionKind::SignInOpened:
-            ref = ids.ref_at( 99, 0xa65506e3bb15f846ull );
+            ref = ids.ref_at( 96, 0xa65506e3bb15f846ull );
             return true;
         case ActionKind::SignInCallback:
-            ref = ids.ref_at( 47, 0x5c16b9e2e6fb5e04ull );
+            ref = ids.ref_at( 45, 0x5c16b9e2e6fb5e04ull );
             return true;
         case ActionKind::SignOut:
-            ref = ids.ref_at( 48, 0x5cdb26887b48e1e8ull );
+            ref = ids.ref_at( 46, 0x5cdb26887b48e1e8ull );
             return true;
         case ActionKind::ResolveLimit:
             ref = ids.ref_at( 4, 0x0610706c3ede743eull );
             return true;
         case ActionKind::SignInCancel:
-            ref = ids.ref_at( 127, 0xcfdd8cdcbd2e9d1dull );
+            ref = ids.ref_at( 124, 0xcfdd8cdcbd2e9d1dull );
             return true;
         case ActionKind::SignInCode:
-            ref = ids.ref_at( 37, 0x40a17ec4a8d3cb42ull );
+            ref = ids.ref_at( 35, 0x40a17ec4a8d3cb42ull );
             return true;
         case ActionKind::Close:
-            ref = ids.ref_at( 51, 0x5e8250fb85d64c23ull );
-            return true;
-        case ActionKind::SetFold:
-            ref = ids.ref_at( 18, 0x1885f803e4c1d1d0ull );
+            ref = ids.ref_at( 49, 0x5e8250fb85d64c23ull );
             return true;
         case ActionKind::View:
-            ref = ids.ref_at( 71, 0x7f59f507e02a2f38ull );
+            ref = ids.ref_at( 69, 0x7f59f507e02a2f38ull );
             return true;
         case ActionKind::TakeQueue:
-            ref = ids.ref_at( 9, 0x07dcc982bf509a71ull );
+            ref = ids.ref_at( 8, 0x07dcc982bf509a71ull );
             return true;
         default: return false;
     }
@@ -9643,7 +9623,6 @@ inline bool TableEnumNamed( ActionKind value )
         case ActionKind::SignInCancel: return true;
         case ActionKind::SignInCode: return true;
         case ActionKind::Close: return true;
-        case ActionKind::SetFold: return true;
         case ActionKind::View: return true;
         case ActionKind::TakeQueue: return true;
         default: return false;
@@ -9703,8 +9682,6 @@ inline bool TableEnumSlot( ActionKind value, uint64_t & slot )
         case ActionKind::SignInCode:
             return false; // outside the message closure: no slot
         case ActionKind::Close:
-            return false; // outside the message closure: no slot
-        case ActionKind::SetFold:
             return false; // outside the message closure: no slot
         case ActionKind::View:
             return false; // outside the message closure: no slot
@@ -9792,9 +9769,6 @@ inline bool TableEnumId( ActionKind value, uint64_t & id )
         case ActionKind::Close:
             id = 0x5e8250fb85d64c23ull;
             return true;
-        case ActionKind::SetFold:
-            id = 0x1885f803e4c1d1d0ull;
-            return true;
         case ActionKind::View:
             id = 0x7f59f507e02a2f38ull;
             return true;
@@ -9880,9 +9854,6 @@ inline bool TableEnumValue( uint64_t id, ActionKind & out )
         case 0x5e8250fb85d64c23ull:
             out = ActionKind::Close;
             return true;
-        case 0x1885f803e4c1d1d0ull:
-            out = ActionKind::SetFold;
-            return true;
         case 0x7f59f507e02a2f38ull:
             out = ActionKind::View;
             return true;
@@ -9902,7 +9873,6 @@ inline void SessionInfoReset( SessionInfo & value );
 inline void EntryChangeReset( EntryChange & value );
 inline void SessionChangeQueueTextReset( SessionChangeQueueText & value );
 inline void SessionChangeBusSendersTextReset( SessionChangeBusSendersText & value );
-inline void FoldReset( Fold & value );
 inline void SessionChangeReset( SessionChange & value );
 inline void SecretRequestReset( SecretRequest & value );
 inline void AccountChoiceReset( AccountChoice & value );
@@ -9973,12 +9943,6 @@ inline void SessionChangeBusSendersTextReset( SessionChangeBusSendersText & valu
     value.value.value = 0;
 }
 
-inline void FoldReset( Fold & value )
-{
-    value.index = 0;
-    value.collapsed = false;
-}
-
 inline void SessionChangeReset( SessionChange & value )
 {
     value.id = 0;
@@ -10000,9 +9964,6 @@ inline void SessionChangeReset( SessionChange & value )
     value.bus_senders.count = 0;
     value.bus_senders.padding = 0;
     value.primary_account.value = 0; // *AccountChoice — null
-    value.folds.elements.value = 0; // Fold: empty
-    value.folds.count = 0;
-    value.folds.padding = 0;
     AttentionMarkReset( value.attention );
 }
 
@@ -10178,7 +10139,6 @@ inline void TableReset( SessionInfo & value ) { SessionInfoReset( value ); }
 inline void TableReset( EntryChange & value ) { EntryChangeReset( value ); }
 inline void TableReset( SessionChangeQueueText & value ) { SessionChangeQueueTextReset( value ); }
 inline void TableReset( SessionChangeBusSendersText & value ) { SessionChangeBusSendersTextReset( value ); }
-inline void TableReset( Fold & value ) { FoldReset( value ); }
 inline void TableReset( SessionChange & value ) { SessionChangeReset( value ); }
 inline void TableReset( SecretRequest & value ) { SecretRequestReset( value ); }
 inline void TableReset( AccountChoice & value ) { AccountChoiceReset( value ); }
@@ -10278,13 +10238,6 @@ inline bool SessionChangeBusSendersTextSaveBodyFields( const Ctx & ctx, const Ta
 template <typename Ctx>
 inline bool SessionChangeBusSendersTextSaveBody( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const SessionChangeBusSendersText & value );
 inline bool SessionChangeBusSendersTextLoadBody( TableReader & r, const TableNodeMap & nodes, SessionChangeBusSendersText & value );
-template <typename Ctx>
-inline int64_t FoldMeasureBody( const Ctx & ctx, const TableNumbering & numbering, TableIds & ids, const Fold & value );
-template <typename Ctx>
-inline bool FoldSaveBodyFields( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const Fold & value );
-template <typename Ctx>
-inline bool FoldSaveBody( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const Fold & value );
-inline bool FoldLoadBody( TableReader & r, const TableNodeMap & nodes, Fold & value );
 template <typename Ctx>
 inline int64_t SessionChangeMeasureBody( const Ctx & ctx, const TableNumbering & numbering, TableIds & ids, const SessionChange & value );
 template <typename Ctx>
@@ -10444,12 +10397,6 @@ inline int64_t SessionChangeBusSendersTextPackMeasure( const Ctx & ctx, TablePac
 template <typename Ctx>
 inline bool SessionChangeBusSendersTextPack( const Ctx & ctx, TablePackMap & seen, const SessionChangeBusSendersText & src, SessionChangeBusSendersText & dst, uint8_t * base, int64_t capacity, int64_t & used );
 template <typename Ctx>
-inline bool FoldNumber( const Ctx & ctx, TableNumbering & numbering, const Fold & value );
-template <typename Ctx>
-inline int64_t FoldPackMeasure( const Ctx & ctx, TablePackMap & seen, const Fold & value );
-template <typename Ctx>
-inline bool FoldPack( const Ctx & ctx, TablePackMap & seen, const Fold & src, Fold & dst, uint8_t * base, int64_t capacity, int64_t & used );
-template <typename Ctx>
 inline bool SessionChangeNumber( const Ctx & ctx, TableNumbering & numbering, const SessionChange & value );
 template <typename Ctx>
 inline int64_t SessionChangePackMeasure( const Ctx & ctx, TablePackMap & seen, const SessionChange & value );
@@ -10579,10 +10526,6 @@ inline int64_t TableNodeMeasure( const Ctx & ctx, const TableNumbering & numberi
 template <typename Ctx>
 inline bool TableNodeSave( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const SessionChangeBusSendersText & value ) { return SessionChangeBusSendersTextSaveBody( ctx, numbering, w, ids, value ); }
 template <typename Ctx>
-inline int64_t TableNodeMeasure( const Ctx & ctx, const TableNumbering & numbering, TableIds & ids, const Fold & value ) { return FoldMeasureBody( ctx, numbering, ids, value ); }
-template <typename Ctx>
-inline bool TableNodeSave( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const Fold & value ) { return FoldSaveBody( ctx, numbering, w, ids, value ); }
-template <typename Ctx>
 inline int64_t TableNodeMeasure( const Ctx & ctx, const TableNumbering & numbering, TableIds & ids, const SessionChange & value ) { return SessionChangeMeasureBody( ctx, numbering, ids, value ); }
 template <typename Ctx>
 inline bool TableNodeSave( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const SessionChange & value ) { return SessionChangeSaveBody( ctx, numbering, w, ids, value ); }
@@ -10699,13 +10642,6 @@ inline bool SessionChangeBusSendersTextSaveBodyFieldsRetain( const Ctx & ctx, co
 template <typename Ctx>
 inline bool SessionChangeBusSendersTextSaveBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableRetainIds & ids, const SessionChangeBusSendersText & value, TableRetain * retain, const TableRetainPath & path );
 inline bool SessionChangeBusSendersTextLoadBodyRetain( TableReader & r, const TableNodeMap & nodes, SessionChangeBusSendersText & value, TableRetain * retain, const TableRetainPath & path );
-template <typename Ctx>
-inline int64_t FoldMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableRetainIds & ids, const Fold & value, TableRetain * retain, const TableRetainPath & path );
-template <typename Ctx>
-inline bool FoldSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableRetainIds & ids, const Fold & value, TableRetain * retain, const TableRetainPath & path );
-template <typename Ctx>
-inline bool FoldSaveBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableRetainIds & ids, const Fold & value, TableRetain * retain, const TableRetainPath & path );
-inline bool FoldLoadBodyRetain( TableReader & r, const TableNodeMap & nodes, Fold & value, TableRetain * retain, const TableRetainPath & path );
 template <typename Ctx>
 inline int64_t SessionChangeMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableRetainIds & ids, const SessionChange & value, TableRetain * retain, const TableRetainPath & path );
 template <typename Ctx>
@@ -10832,8 +10768,8 @@ inline int64_t HelloMeasureBody( const Ctx & ctx, const TableNumbering & numberi
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.proto != 0 ) { bytes += TableLebBytes( ids.ref_at( 151, 0xf94687246d893231ull ) ) + 1 + 4; } // proto
-    if ( value.min_peer != 0 ) { bytes += TableLebBytes( ids.ref_at( 55, 0x6276593b48242efcull ) ) + 1 + 4; } // min_peer
+    if ( value.proto != 0 ) { bytes += TableLebBytes( ids.ref_at( 146, 0xf94687246d893231ull ) ) + 1 + 4; } // proto
+    if ( value.min_peer != 0 ) { bytes += TableLebBytes( ids.ref_at( 53, 0x6276593b48242efcull ) ) + 1 + 4; } // min_peer
     return bytes;
 }
 
@@ -10844,12 +10780,12 @@ inline bool HelloSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     (void) numbering;
     if ( value.proto != 0 )
     {
-        w.header( ids.ref_at( 151, 0xf94687246d893231ull ), 8 ); // proto
+        w.header( ids.ref_at( 146, 0xf94687246d893231ull ), 8 ); // proto
         w.put32( uint32_t( value.proto ) );
     }
     if ( value.min_peer != 0 )
     {
-        w.header( ids.ref_at( 55, 0x6276593b48242efcull ), 8 ); // min_peer
+        w.header( ids.ref_at( 53, 0x6276593b48242efcull ), 8 ); // min_peer
         w.put32( uint32_t( value.min_peer ) );
     }
     return !w.overflow;
@@ -11015,7 +10951,7 @@ inline int64_t AttentionMarkMeasureBody( const Ctx & ctx, const TableNumbering &
     if ( value.level != Attention::None )
     {
         if ( !TableEnumNamed( value.level ) ) { return -1; } // no variant names this value
-        const uint64_t ref_level = ids.ref_at( 143, 0xe8ddc90a9d7c709dull );
+        const uint64_t ref_level = ids.ref_at( 138, 0xe8ddc90a9d7c709dull );
         uint64_t variant_level = 0;
         if ( !TableEnumRef( ids, value.level, variant_level ) ) { return -1; }
         bytes += TableLebBytes( ref_level ) + 1 + TableLebBytes( variant_level ); // level: the variant's reference
@@ -11023,12 +10959,12 @@ inline int64_t AttentionMarkMeasureBody( const Ctx & ctx, const TableNumbering &
     if ( value.reason != AttentionReason::None )
     {
         if ( !TableEnumNamed( value.reason ) ) { return -1; } // no variant names this value
-        const uint64_t ref_reason = ids.ref_at( 57, 0x65e8d7f3474f2639ull );
+        const uint64_t ref_reason = ids.ref_at( 55, 0x65e8d7f3474f2639ull );
         uint64_t variant_reason = 0;
         if ( !TableEnumRef( ids, value.reason, variant_reason ) ) { return -1; }
         bytes += TableLebBytes( ref_reason ) + 1 + TableLebBytes( variant_reason ); // reason: the variant's reference
     }
-    if ( value.seq != 0 ) { bytes += TableLebBytes( ids.ref_at( 74, 0x823b8a195ce2133cull ) ) + 1 + 8; } // seq
+    if ( value.seq != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x823b8a195ce2133cull ) ) + 1 + 8; } // seq
     {
         const TableBlob * blob_text = TableBlobAt( ctx, value.text ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -11039,7 +10975,7 @@ inline int64_t AttentionMarkMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 153, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 148, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
     return bytes;
@@ -11053,7 +10989,7 @@ inline bool AttentionMarkSaveBodyFields( const Ctx & ctx, const TableNumbering &
     if ( value.level != Attention::None )
     {
         if ( !TableEnumNamed( value.level ) ) { return false; }
-        const uint64_t ref_level = ids.ref_at( 143, 0xe8ddc90a9d7c709dull );
+        const uint64_t ref_level = ids.ref_at( 138, 0xe8ddc90a9d7c709dull );
         uint64_t variant_level = 0;
         if ( !TableEnumRef( ids, value.level, variant_level ) ) { return false; }
         w.header( ref_level, 30 ); w.putleb( variant_level ); // level
@@ -11061,14 +10997,14 @@ inline bool AttentionMarkSaveBodyFields( const Ctx & ctx, const TableNumbering &
     if ( value.reason != AttentionReason::None )
     {
         if ( !TableEnumNamed( value.reason ) ) { return false; }
-        const uint64_t ref_reason = ids.ref_at( 57, 0x65e8d7f3474f2639ull );
+        const uint64_t ref_reason = ids.ref_at( 55, 0x65e8d7f3474f2639ull );
         uint64_t variant_reason = 0;
         if ( !TableEnumRef( ids, value.reason, variant_reason ) ) { return false; }
         w.header( ref_reason, 30 ); w.putleb( variant_reason ); // reason
     }
     if ( value.seq != 0 )
     {
-        w.header( ids.ref_at( 74, 0x823b8a195ce2133cull ), 9 ); // seq
+        w.header( ids.ref_at( 72, 0x823b8a195ce2133cull ), 9 ); // seq
         w.put64( uint64_t( value.seq ) );
     }
     {
@@ -11077,7 +11013,7 @@ inline bool AttentionMarkSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 153, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 148, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
@@ -11297,7 +11233,7 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
+            bytes += TableLebBytes( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
         }
     }
     {
@@ -11310,7 +11246,7 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_harness = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_harness, index_harness ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 22, 0x211fcbbafe5331abull ) ) + 1 + TableLebBytes( index_harness );
+            bytes += TableLebBytes( ids.ref_at( 20, 0x211fcbbafe5331abull ) ) + 1 + TableLebBytes( index_harness );
         }
     }
     {
@@ -11323,7 +11259,7 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
     {
@@ -11336,7 +11272,7 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_model, index_model ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 91, 0x9de543933e6e703aull ) ) + 1 + TableLebBytes( index_model );
+            bytes += TableLebBytes( ids.ref_at( 88, 0x9de543933e6e703aull ) ) + 1 + TableLebBytes( index_model );
         }
     }
     {
@@ -11362,11 +11298,11 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_instance = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_instance, index_instance ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 39, 0x414a134c24ef8152ull ) ) + 1 + TableLebBytes( index_instance );
+            bytes += TableLebBytes( ids.ref_at( 37, 0x414a134c24ef8152ull ) ) + 1 + TableLebBytes( index_instance );
         }
     }
-    if ( value.auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 115, 0xbf329c2c6c784fdeull ) ) + 1 + 1; } // auto_account
-    if ( value.limit_request != 0 ) { bytes += TableLebBytes( ids.ref_at( 145, 0xec5a07037be2a186ull ) ) + 1 + 8; } // limit_request
+    if ( value.auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 112, 0xbf329c2c6c784fdeull ) ) + 1 + 1; } // auto_account
+    if ( value.limit_request != 0 ) { bytes += TableLebBytes( ids.ref_at( 140, 0xec5a07037be2a186ull ) ) + 1 + 8; } // limit_request
     {
         const TableBlob * blob_limit_account = TableBlobAt( ctx, value.limit_account ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -11377,7 +11313,7 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_limit_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_account, index_limit_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 102, 0xaac947ef35b48e90ull ) ) + 1 + TableLebBytes( index_limit_account );
+            bytes += TableLebBytes( ids.ref_at( 99, 0xaac947ef35b48e90ull ) ) + 1 + TableLebBytes( index_limit_account );
         }
     }
     {
@@ -11390,10 +11326,10 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_limit_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_model, index_limit_model ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 139, 0xe1e90ce0b9ed7706ull ) ) + 1 + TableLebBytes( index_limit_model );
+            bytes += TableLebBytes( ids.ref_at( 134, 0xe1e90ce0b9ed7706ull ) ) + 1 + TableLebBytes( index_limit_model );
         }
     }
-    if ( value.context_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 100, 0xa811c78198b72d52ull ) ) + 1 + 8; } // context_epoch
+    if ( value.context_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 97, 0xa811c78198b72d52ull ) ) + 1 + 8; } // context_epoch
     {
         const TableBlob * blob_catalog = TableBlobAt( ctx, value.catalog ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -11404,7 +11340,7 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_catalog = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_catalog, index_catalog ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 152, 0xf9928605e9a2ddd8ull ) ) + 1 + TableLebBytes( index_catalog );
+            bytes += TableLebBytes( ids.ref_at( 147, 0xf9928605e9a2ddd8ull ) ) + 1 + TableLebBytes( index_catalog );
         }
     }
     {
@@ -11417,10 +11353,10 @@ inline int64_t SessionInfoMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_goal = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_goal, index_goal ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 90, 0x9cf9f2720eaf1cb6ull ) ) + 1 + TableLebBytes( index_goal );
+            bytes += TableLebBytes( ids.ref_at( 87, 0x9cf9f2720eaf1cb6ull ) ) + 1 + TableLebBytes( index_goal );
         }
     }
-    if ( value.goal_next_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 50, 0x5d94d1e2f4690a17ull ) ) + 1 + 8; } // goal_next_ms
+    if ( value.goal_next_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 48, 0x5d94d1e2f4690a17ull ) ) + 1 + 8; } // goal_next_ms
     return bytes;
 }
 
@@ -11435,7 +11371,7 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return false; }
-            w.header( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
             w.putleb( index_ai_name );
         }
     }
@@ -11445,7 +11381,7 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_harness = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_harness, index_harness ) ) { return false; }
-            w.header( ids.ref_at( 22, 0x211fcbbafe5331abull ), 17 ); // harness — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 20, 0x211fcbbafe5331abull ), 17 ); // harness — a NODE INDEX into the flat node table
             w.putleb( index_harness );
         }
     }
@@ -11455,7 +11391,7 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
@@ -11465,7 +11401,7 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_model, index_model ) ) { return false; }
-            w.header( ids.ref_at( 91, 0x9de543933e6e703aull ), 17 ); // model — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 88, 0x9de543933e6e703aull ), 17 ); // model — a NODE INDEX into the flat node table
             w.putleb( index_model );
         }
     }
@@ -11485,18 +11421,18 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_instance = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_instance, index_instance ) ) { return false; }
-            w.header( ids.ref_at( 39, 0x414a134c24ef8152ull ), 17 ); // instance — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 37, 0x414a134c24ef8152ull ), 17 ); // instance — a NODE INDEX into the flat node table
             w.putleb( index_instance );
         }
     }
     if ( value.auto_account != false )
     {
-        w.header( ids.ref_at( 115, 0xbf329c2c6c784fdeull ), 1 ); // auto_account
+        w.header( ids.ref_at( 112, 0xbf329c2c6c784fdeull ), 1 ); // auto_account
         w.put8( value.auto_account ? 1 : 0 );
     }
     if ( value.limit_request != 0 )
     {
-        w.header( ids.ref_at( 145, 0xec5a07037be2a186ull ), 9 ); // limit_request
+        w.header( ids.ref_at( 140, 0xec5a07037be2a186ull ), 9 ); // limit_request
         w.put64( uint64_t( value.limit_request ) );
     }
     {
@@ -11505,7 +11441,7 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_limit_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_account, index_limit_account ) ) { return false; }
-            w.header( ids.ref_at( 102, 0xaac947ef35b48e90ull ), 17 ); // limit_account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 99, 0xaac947ef35b48e90ull ), 17 ); // limit_account — a NODE INDEX into the flat node table
             w.putleb( index_limit_account );
         }
     }
@@ -11515,13 +11451,13 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_limit_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_model, index_limit_model ) ) { return false; }
-            w.header( ids.ref_at( 139, 0xe1e90ce0b9ed7706ull ), 17 ); // limit_model — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 134, 0xe1e90ce0b9ed7706ull ), 17 ); // limit_model — a NODE INDEX into the flat node table
             w.putleb( index_limit_model );
         }
     }
     if ( value.context_epoch != 0 )
     {
-        w.header( ids.ref_at( 100, 0xa811c78198b72d52ull ), 9 ); // context_epoch
+        w.header( ids.ref_at( 97, 0xa811c78198b72d52ull ), 9 ); // context_epoch
         w.put64( uint64_t( value.context_epoch ) );
     }
     {
@@ -11530,7 +11466,7 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_catalog = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_catalog, index_catalog ) ) { return false; }
-            w.header( ids.ref_at( 152, 0xf9928605e9a2ddd8ull ), 17 ); // catalog — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 147, 0xf9928605e9a2ddd8ull ), 17 ); // catalog — a NODE INDEX into the flat node table
             w.putleb( index_catalog );
         }
     }
@@ -11540,13 +11476,13 @@ inline bool SessionInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_goal = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_goal, index_goal ) ) { return false; }
-            w.header( ids.ref_at( 90, 0x9cf9f2720eaf1cb6ull ), 17 ); // goal — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 87, 0x9cf9f2720eaf1cb6ull ), 17 ); // goal — a NODE INDEX into the flat node table
             w.putleb( index_goal );
         }
     }
     if ( value.goal_next_ms != 0 )
     {
-        w.header( ids.ref_at( 50, 0x5d94d1e2f4690a17ull ), 9 ); // goal_next_ms
+        w.header( ids.ref_at( 48, 0x5d94d1e2f4690a17ull ), 9 ); // goal_next_ms
         w.put64( uint64_t( value.goal_next_ms ) );
     }
     return !w.overflow;
@@ -12068,12 +12004,12 @@ inline int64_t EntryChangeMeasureBody( const Ctx & ctx, const TableNumbering & n
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
-    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 78, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
+    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 75, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
     if ( value.offset != 0 ) { bytes += TableLebBytes( ids.ref_at( 2, 0x0268b0f8129435caull ) ) + 1 + 8; } // offset
     {
         const TableBlob * blob_tail = TableBlobAt( ctx, value.tail ); // *string
@@ -12085,11 +12021,11 @@ inline int64_t EntryChangeMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_tail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tail, index_tail ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 133, 0xd94c56ef0798d723ull ) ) + 1 + TableLebBytes( index_tail );
+            bytes += TableLebBytes( ids.ref_at( 129, 0xd94c56ef0798d723ull ) ) + 1 + TableLebBytes( index_tail );
         }
     }
-    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
-    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 41, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
+    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
+    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 39, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
     return bytes;
 }
 
@@ -12101,14 +12037,14 @@ inline bool EntryChangeSaveBodyFields( const Ctx & ctx, const TableNumbering & n
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
     }
     if ( value.closed != false )
     {
-        w.header( ids.ref_at( 78, 0x85530f5090e836c5ull ), 1 ); // closed
+        w.header( ids.ref_at( 75, 0x85530f5090e836c5ull ), 1 ); // closed
         w.put8( value.closed ? 1 : 0 );
     }
     if ( value.offset != 0 )
@@ -12122,18 +12058,18 @@ inline bool EntryChangeSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_tail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tail, index_tail ) ) { return false; }
-            w.header( ids.ref_at( 133, 0xd94c56ef0798d723ull ), 17 ); // tail — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 129, 0xd94c56ef0798d723ull ), 17 ); // tail — a NODE INDEX into the flat node table
             w.putleb( index_tail );
         }
     }
     if ( value.account_email_end != 0 )
     {
-        w.header( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
+        w.header( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
         w.put32( uint32_t( value.account_email_end ) );
     }
     if ( value.detail_start != 0 )
     {
-        w.header( ids.ref_at( 41, 0x432e562ffcfc6443ull ), 8 ); // detail_start
+        w.header( ids.ref_at( 39, 0x432e562ffcfc6443ull ), 8 ); // detail_start
         w.put32( uint32_t( value.detail_start ) );
     }
     return !w.overflow;
@@ -12423,7 +12359,7 @@ inline int64_t SessionChangeQueueTextMeasureBody( const Ctx & ctx, const TableNu
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -12439,7 +12375,7 @@ inline bool SessionChangeQueueTextSaveBodyFields( const Ctx & ctx, const TableNu
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -12566,7 +12502,7 @@ inline int64_t SessionChangeBusSendersTextMeasureBody( const Ctx & ctx, const Ta
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -12582,7 +12518,7 @@ inline bool SessionChangeBusSendersTextSaveBodyFields( const Ctx & ctx, const Ta
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -12700,184 +12636,16 @@ inline bool SessionChangeBusSendersTextLoadBody( TableReader & r, const TableNod
 }
 
 template <typename Ctx>
-inline int64_t FoldMeasureBody( const Ctx & ctx, const TableNumbering & numbering, TableIds & ids, const Fold & value )
-{
-    (void) ctx;
-    (void) numbering;
-    int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.index != 0 ) { bytes += TableLebBytes( ids.ref_at( 77, 0x83cf8e8f9081468bull ) ) + 1 + 8; } // index
-    if ( value.collapsed != false ) { bytes += TableLebBytes( ids.ref_at( 136, 0xdf0ed011e7a2c72eull ) ) + 1 + 1; } // collapsed
-    return bytes;
-}
-
-template <typename Ctx>
-inline bool FoldSaveBodyFields( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const Fold & value )
-{
-    (void) ctx;
-    (void) numbering;
-    if ( value.index != 0 )
-    {
-        w.header( ids.ref_at( 77, 0x83cf8e8f9081468bull ), 9 ); // index
-        w.put64( uint64_t( value.index ) );
-    }
-    if ( value.collapsed != false )
-    {
-        w.header( ids.ref_at( 136, 0xdf0ed011e7a2c72eull ), 1 ); // collapsed
-        w.put8( value.collapsed ? 1 : 0 );
-    }
-    return !w.overflow;
-}
-
-template <typename Ctx>
-inline bool FoldSaveBody( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableIds & ids, const Fold & value )
-{
-    if ( !FoldSaveBodyFields( ctx, numbering, w, ids, value ) ) { return false; }
-    w.put8( 0 ); // the ZERO REFERENCE that ends the body
-    return !w.overflow;
-}
-
-inline bool FoldLoadBody( TableReader & r, const TableNodeMap & nodes, Fold & value )
-{
-    (void) nodes;
-    if ( nodes.refused ) { return false; }
-    FoldReset( value ); // prefill declared defaults in place, then overlay
-    for ( ;; )
-    {
-        uint64_t field_ref = 0;
-        if ( !r.getleb( field_ref ) )
-        {
-            r.report->damaged = true;
-            return false;
-        }
-        if ( field_ref == 0 )
-        {
-            return true;
-        }
-        if ( r.ids == NULL || field_ref > (uint64_t) r.ids->count )
-        {
-            r.report->damaged = true;
-            return false;
-        } // a reference ABOVE the entry count
-        const uint64_t field_id = r.ids->at( field_ref );
-        if ( !r.has( 1 ) )
-        {
-            r.report->damaged = true;
-            return false;
-        }
-        uint8_t kind = r.get8();
-        if ( ( field_id == kTableNodeTableFieldId && r.nested ) || field_id == kTableBuildVersionFieldId || field_id == kTableMessageVocabularyFieldId )
-        {
-            // A RESERVED ID IN ANY BODY BUT THE ONE WHOSE TRANSPORT IT IS,
-            // IS MALFORMED (docs/SPEC-TABLES.md §3.1, §3.3). The node
-            // table's is the ROOT body's alone, on the numbering's own
-            // rule — a second numbering cannot exist — and the BUILD
-            // VERSION's rides in the announcement and nowhere else. That
-            // is damage, and damage discards the whole load (§4).
-            r.report->damaged = true;
-            return false;
-        }
-        switch ( field_id )
-        {
-            case 0x83cf8e8f9081468bull: // index
-            {
-                if ( kind != 9 )
-                {
-                    if ( TableKindWidens( kind, 9 ) )
-                    {
-                        // WIDENED (§4): a kind that grew since the writer decodes
-                        // exactly at its own width, the value lands, one widened counts
-                        uint64_t widened_v = 0;
-                        if ( !TableReadUnsignedAt( r, kind, widened_v ) )
-                        {
-                            r.report->damaged = true;
-                            return false;
-                        }
-                        uint64_t decoded_v = (uint64_t) widened_v;
-                        value.index = decoded_v;
-                        r.report->widened++;
-                        break;
-                    }
-                    // AT A POSITION THE READER DOES NAME, a field under
-                    // kind 31 or kind 32 takes this same rule and no other (§3)
-                    r.report->refused = true;
-                    r.report->refuse_reason = kind_mismatch;
-                    if ( !r.skip( kind ) )
-                    {
-                        r.report->damaged = true;
-                        return false;
-                    }
-                    break;
-                }
-                if ( !r.has( 8 ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                uint64_t decoded_v = uint64_t( r.get64() );
-                value.index = decoded_v;
-                break;
-            }
-            case 0xdf0ed011e7a2c72eull: // collapsed
-            {
-                if ( kind != 1 )
-                {
-                    // AT A POSITION THE READER DOES NAME, a field under
-                    // kind 31 or kind 32 takes this same rule and no other (§3)
-                    r.report->refused = true;
-                    r.report->refuse_reason = kind_mismatch;
-                    if ( !r.skip( kind ) )
-                    {
-                        r.report->damaged = true;
-                        return false;
-                    }
-                    break;
-                }
-                if ( !r.has( 1 ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                { const uint8_t bool_byte = r.get8(); if ( bool_byte > 1 )
-                {
-                    r.report->damaged = true;
-                    } value.collapsed = bool_byte != 0;
-                }
-                break;
-            }
-            case 0xffffffffffffffffull:
-            {
-                if ( !r.skip( kind ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                break;
-            }
-            default:
-            {
-                r.report->unknown++;
-                if ( !r.skip( kind ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                break;
-            }
-        }
-    }
-}
-
-template <typename Ctx>
 inline int64_t SessionChangeMeasureBody( const Ctx & ctx, const TableNumbering & numbering, TableIds & ids, const SessionChange & value )
 {
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
-    if ( value.changed != false ) { bytes += TableLebBytes( ids.ref_at( 138, 0xdf38879af614707bull ) ) + 1 + 1; } // changed
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.changed != false ) { bytes += TableLebBytes( ids.ref_at( 133, 0xdf38879af614707bull ) ) + 1 + 1; } // changed
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBody( ctx, numbering, ids, value.info );
         if ( body_info < 0 ) { return -1; }
         if ( body_info > 1 ) { bytes += TableLebBytes( ref_info ) + 1 + TableLebBytes( (uint64_t) ( body_info ) ) + ( body_info ); } // info
@@ -12886,20 +12654,20 @@ inline int64_t SessionChangeMeasureBody( const Ctx & ctx, const TableNumbering &
     if ( value.activity != Activity::Idle )
     {
         if ( !TableEnumNamed( value.activity ) ) { return -1; } // no variant names this value
-        const uint64_t ref_activity = ids.ref_at( 98, 0xa62952ad3187308cull );
+        const uint64_t ref_activity = ids.ref_at( 95, 0xa62952ad3187308cull );
         uint64_t variant_activity = 0;
         if ( !TableEnumRef( ids, value.activity, variant_activity ) ) { return -1; }
         bytes += TableLebBytes( ref_activity ) + 1 + TableLebBytes( variant_activity ); // activity: the variant's reference
     }
-    if ( value.first != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x89d7ed7f996f1d41ull ) ) + 1 + 8; } // first
-    if ( value.keep_from != 0 ) { bytes += TableLebBytes( ids.ref_at( 89, 0x9c234ff528703a45ull ) ) + 1 + 8; } // keep_from
+    if ( value.first != 0 ) { bytes += TableLebBytes( ids.ref_at( 78, 0x89d7ed7f996f1d41ull ) ) + 1 + 8; } // first
+    if ( value.keep_from != 0 ) { bytes += TableLebBytes( ids.ref_at( 86, 0x9c234ff528703a45ull ) ) + 1 + 8; } // keep_from
     {
         // entries: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<EntryChange> cursor_entries = TableListElements( ctx, value.entries );
         if ( !cursor_entries.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_entries.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_entries = ids.ref_at( 121, 0xc5b2a72c0845a253ull );
+            const uint64_t ref_entries = ids.ref_at( 118, 0xc5b2a72c0845a253ull );
             int64_t body_entries = 0;
             body_entries += 1 + TableLebBytes( (uint64_t) ( cursor_entries.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_entries = 0; elem_i_entries < cursor_entries.count; elem_i_entries++ )
@@ -12911,14 +12679,14 @@ inline int64_t SessionChangeMeasureBody( const Ctx & ctx, const TableNumbering &
             bytes += TableLebBytes( ref_entries ) + 1 + TableLebBytes( (uint64_t) ( body_entries ) ) + ( body_entries );
         }
     }
-    if ( value.queue_changed != false ) { bytes += TableLebBytes( ids.ref_at( 20, 0x1e51c98fb1beabbbull ) ) + 1 + 1; } // queue_changed
+    if ( value.queue_changed != false ) { bytes += TableLebBytes( ids.ref_at( 18, 0x1e51c98fb1beabbbull ) ) + 1 + 1; } // queue_changed
     {
         // queue: a kind 14 array of kind 12 elements, INDEX order (§2.9)
         TableListCursor<SessionChangeQueueText> cursor_queue = TableListElements( ctx, value.queue );
         if ( !cursor_queue.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -12931,15 +12699,15 @@ inline int64_t SessionChangeMeasureBody( const Ctx & ctx, const TableNumbering &
             bytes += TableLebBytes( ref_queue ) + 1 + TableLebBytes( (uint64_t) ( body_queue ) ) + ( body_queue );
         }
     }
-    if ( value.active_agents != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xbfeb08aad574e406ull ) ) + 1 + 4; } // active_agents
-    if ( value.bus_senders_known != false ) { bytes += TableLebBytes( ids.ref_at( 33, 0x3cd29b5c25941ab8ull ) ) + 1 + 1; } // bus_senders_known
+    if ( value.active_agents != 0 ) { bytes += TableLebBytes( ids.ref_at( 114, 0xbfeb08aad574e406ull ) ) + 1 + 4; } // active_agents
+    if ( value.bus_senders_known != false ) { bytes += TableLebBytes( ids.ref_at( 31, 0x3cd29b5c25941ab8ull ) ) + 1 + 1; } // bus_senders_known
     {
         // bus_senders: a kind 14 array of kind 12 elements, INDEX order (§2.9)
         TableListCursor<SessionChangeBusSendersText> cursor_bus_senders = TableListElements( ctx, value.bus_senders );
         if ( !cursor_bus_senders.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_bus_senders.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_bus_senders = ids.ref_at( 125, 0xcb68e7f0012df3ccull );
+            const uint64_t ref_bus_senders = ids.ref_at( 122, 0xcb68e7f0012df3ccull );
             int64_t body_bus_senders = 0;
             body_bus_senders += 1 + TableLebBytes( (uint64_t) ( cursor_bus_senders.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_bus_senders = 0; elem_i_bus_senders < cursor_bus_senders.count; elem_i_bus_senders++ )
@@ -12963,30 +12731,12 @@ inline int64_t SessionChangeMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_primary_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) pointee_primary_account, index_primary_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 86, 0x8fd6d804ece1e65dull ) ) + 1 + TableLebBytes( index_primary_account );
-        }
-    }
-    {
-        // folds: a kind 14 array of kind 13 elements, INDEX order (§2.9)
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds );
-        if ( !cursor_folds.ok ) { return -1; } // the slot and the head disagree
-        if ( cursor_folds.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
-        {
-            const uint64_t ref_folds = ids.ref_at( 130, 0xd53294afa96a621bull );
-            int64_t body_folds = 0;
-            body_folds += 1 + TableLebBytes( (uint64_t) ( cursor_folds.count ) ); // the element kind byte and the count
-            for ( int32_t elem_i_folds = 0; elem_i_folds < cursor_folds.count; elem_i_folds++ )
-            {
-                const int64_t elem_bytes_folds = FoldMeasureBody( ctx, numbering, ids, cursor_folds[elem_i_folds] );
-                if ( elem_bytes_folds < 0 ) { return -1; }
-                body_folds += TableLebBytes( (uint64_t) ( elem_bytes_folds ) ) + ( elem_bytes_folds );
-            }
-            bytes += TableLebBytes( ref_folds ) + 1 + TableLebBytes( (uint64_t) ( body_folds ) ) + ( body_folds );
+            bytes += TableLebBytes( ids.ref_at( 83, 0x8fd6d804ece1e65dull ) ) + 1 + TableLebBytes( index_primary_account );
         }
     }
     {
         const int32_t mark_attention = ids.count;
-        const uint64_t ref_attention = ids.ref_at( 114, 0xbe5506cb0bb8f779ull );
+        const uint64_t ref_attention = ids.ref_at( 111, 0xbe5506cb0bb8f779ull );
         const int64_t body_attention = AttentionMarkMeasureBody( ctx, numbering, ids, value.attention );
         if ( body_attention < 0 ) { return -1; }
         if ( body_attention > 1 ) { bytes += TableLebBytes( ref_attention ) + 1 + TableLebBytes( (uint64_t) ( body_attention ) ) + ( body_attention ); } // attention
@@ -13002,17 +12752,17 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     if ( value.changed != false )
     {
-        w.header( ids.ref_at( 138, 0xdf38879af614707bull ), 1 ); // changed
+        w.header( ids.ref_at( 133, 0xdf38879af614707bull ), 1 ); // changed
         w.put8( value.changed ? 1 : 0 );
     }
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBody( ctx, numbering, ids, value.info );
         if ( body_info < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_info > 1 ) // all-default nested elides
@@ -13026,19 +12776,19 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
     if ( value.activity != Activity::Idle )
     {
         if ( !TableEnumNamed( value.activity ) ) { return false; }
-        const uint64_t ref_activity = ids.ref_at( 98, 0xa62952ad3187308cull );
+        const uint64_t ref_activity = ids.ref_at( 95, 0xa62952ad3187308cull );
         uint64_t variant_activity = 0;
         if ( !TableEnumRef( ids, value.activity, variant_activity ) ) { return false; }
         w.header( ref_activity, 30 ); w.putleb( variant_activity ); // activity
     }
     if ( value.first != 0 )
     {
-        w.header( ids.ref_at( 81, 0x89d7ed7f996f1d41ull ), 9 ); // first
+        w.header( ids.ref_at( 78, 0x89d7ed7f996f1d41ull ), 9 ); // first
         w.put64( uint64_t( value.first ) );
     }
     if ( value.keep_from != 0 )
     {
-        w.header( ids.ref_at( 89, 0x9c234ff528703a45ull ), 9 ); // keep_from
+        w.header( ids.ref_at( 86, 0x9c234ff528703a45ull ), 9 ); // keep_from
         w.put64( uint64_t( value.keep_from ) );
     }
     {
@@ -13046,7 +12796,7 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
         if ( !cursor_entries.ok ) { return false; }
         if ( cursor_entries.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_entries = ids.ref_at( 121, 0xc5b2a72c0845a253ull );
+            const uint64_t ref_entries = ids.ref_at( 118, 0xc5b2a72c0845a253ull );
             int64_t body_entries = 0;
             // entries: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -13077,7 +12827,7 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
     }
     if ( value.queue_changed != false )
     {
-        w.header( ids.ref_at( 20, 0x1e51c98fb1beabbbull ), 1 ); // queue_changed
+        w.header( ids.ref_at( 18, 0x1e51c98fb1beabbbull ), 1 ); // queue_changed
         w.put8( value.queue_changed ? 1 : 0 );
     }
     {
@@ -13085,7 +12835,7 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
         if ( !cursor_queue.ok ) { return false; }
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -13113,12 +12863,12 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
     }
     if ( value.active_agents != 0 )
     {
-        w.header( ids.ref_at( 117, 0xbfeb08aad574e406ull ), 8 ); // active_agents
+        w.header( ids.ref_at( 114, 0xbfeb08aad574e406ull ), 8 ); // active_agents
         w.put32( uint32_t( value.active_agents ) );
     }
     if ( value.bus_senders_known != false )
     {
-        w.header( ids.ref_at( 33, 0x3cd29b5c25941ab8ull ), 1 ); // bus_senders_known
+        w.header( ids.ref_at( 31, 0x3cd29b5c25941ab8ull ), 1 ); // bus_senders_known
         w.put8( value.bus_senders_known ? 1 : 0 );
     }
     {
@@ -13126,7 +12876,7 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
         if ( !cursor_bus_senders.ok ) { return false; }
         if ( cursor_bus_senders.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_bus_senders = ids.ref_at( 125, 0xcb68e7f0012df3ccull );
+            const uint64_t ref_bus_senders = ids.ref_at( 122, 0xcb68e7f0012df3ccull );
             int64_t body_bus_senders = 0;
             body_bus_senders += 1 + TableLebBytes( (uint64_t) ( cursor_bus_senders.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_bus_senders = 0; elem_i_bus_senders < cursor_bus_senders.count; elem_i_bus_senders++ )
@@ -13158,47 +12908,13 @@ inline bool SessionChangeSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_primary_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) pointee_primary_account, index_primary_account ) ) { return false; }
-            w.header( ids.ref_at( 86, 0x8fd6d804ece1e65dull ), 17 ); // primary_account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 83, 0x8fd6d804ece1e65dull ), 17 ); // primary_account — a NODE INDEX into the flat node table
             w.putleb( index_primary_account );
         }
     }
     {
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds ); // folds
-        if ( !cursor_folds.ok ) { return false; }
-        if ( cursor_folds.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
-        {
-            const uint64_t ref_folds = ids.ref_at( 130, 0xd53294afa96a621bull );
-            int64_t body_folds = 0;
-            // folds: the sizing loop's per-element lengths, kept for the write loop
-            // below — the element's own length prefix is the number the parent's
-            // body length was built from, so measuring it twice can only agree.
-            int64_t elem_cache_folds[64];
-            body_folds += 1 + TableLebBytes( (uint64_t) ( cursor_folds.count ) ); // the element kind byte and the count
-            for ( int32_t elem_i_folds = 0; elem_i_folds < cursor_folds.count; elem_i_folds++ )
-            {
-                const int64_t elem_bytes_folds = FoldMeasureBody( ctx, numbering, ids, cursor_folds[elem_i_folds] );
-                if ( elem_bytes_folds < 0 ) { return false; }
-                if ( elem_i_folds < 64 ) { elem_cache_folds[elem_i_folds] = elem_bytes_folds; }
-                body_folds += TableLebBytes( (uint64_t) ( elem_bytes_folds ) ) + ( elem_bytes_folds );
-            }
-            w.header( ref_folds, 14 );
-            w.putleb( (uint64_t) body_folds ); // folds
-            w.put8( 13 );
-            w.putleb( (uint64_t) ( cursor_folds.count ) );
-            for ( int32_t elem_i_folds = 0; elem_i_folds < cursor_folds.count; elem_i_folds++ )
-            {
-                {
-                    const int64_t elem_len_folds = elem_i_folds < 64 ? elem_cache_folds[elem_i_folds] : FoldMeasureBody( ctx, numbering, ids, cursor_folds[elem_i_folds] );
-                    if ( elem_len_folds < 0 ) return false;
-                    w.putleb( (uint64_t) elem_len_folds );
-                    if ( !FoldSaveBody( ctx, numbering, w, ids, cursor_folds[elem_i_folds] ) ) return false;
-                }
-            }
-        }
-    }
-    {
         const int32_t mark_attention = ids.count;
-        const uint64_t ref_attention = ids.ref_at( 114, 0xbe5506cb0bb8f779ull );
+        const uint64_t ref_attention = ids.ref_at( 111, 0xbe5506cb0bb8f779ull );
         const int64_t body_attention = AttentionMarkMeasureBody( ctx, numbering, ids, value.attention );
         if ( body_attention < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_attention > 1 ) // all-default nested elides
@@ -13941,121 +13657,6 @@ inline bool SessionChangeLoadBody( TableReader & r, const TableNodeMap & nodes, 
                 }
                 break;
             }
-            case 0xd53294afa96a621bull: // folds
-            {
-                if ( kind != 14 )
-                {
-                    // AT A POSITION THE READER DOES NAME, a field under
-                    // kind 31 or kind 32 takes this same rule and no other (§3)
-                    r.report->refused = true;
-                    r.report->refuse_reason = kind_mismatch;
-                    if ( !r.skip( kind ) )
-                    {
-                        r.report->damaged = true;
-                        return false;
-                    }
-                    break;
-                }
-                uint64_t body_len = 0;
-                if ( !r.getleb( body_len ) || !r.room( body_len ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                int64_t body_end = r.offset + (int64_t) body_len;
-                // A BODY TOO SHORT FOR ITS OWN HEADER is INERT (§4): the field keeps
-                // the value it has, no counter is raised, and the walk continues past L.
-                if ( body_len >= 2 )
-                {
-                    uint8_t elem_kind = r.get8();
-                    uint64_t count = 0;
-                    const bool counted_ok = r.getleb( count );
-                    if ( !counted_ok ) { r.report->damaged = true; }
-                    // AN ELEMENT KIND THAT DISAGREES with the reader's declaration is §3's
-                    // element-kind rule: the field reads EMPTY and one kind_mismatch counts
-                    else if ( elem_kind != 13 )
-                    {
-                        r.report->refused = true;
-                        r.report->refuse_reason = kind_mismatch;
-                        r.offset = body_end;
-                        break;
-                    }
-                    else
-                    {
-                        // THE COUNT IS THE DATA'S (§2.9): there is no bound, so out_of_range
-                        // cannot fire on it. A count above the int32 storage cap is the
-                        // fill's refusal, and it moves no counter, the widening included.
-                        TableListFill<Fold> fill = TableListFillBegin( nodes, value.folds, count );
-                        if ( fill.refused )
-                        {
-                            nodes.refused = true;
-                            return false;
-                        }
-                        if ( !fill.ok )
-                        {
-                            r.report->damaged = true;
-                            r.offset = body_end;
-                            break;
-                        }
-                        // elements are BOUNDED by the field body: a count the length cannot
-                        // cover is damage, flags malformed, and the load is discarded
-                        // whole (§4)
-                        TableReader sub( r.buffer + r.offset, body_end - r.offset, r.report, r.ids );
-                        bool elements_consumed = true;
-                        for ( uint64_t i = 0; i < count; i++ )
-                        {
-                            Fold * slot = TableListFillNext( fill );
-                            if ( slot == NULL )
-                            {
-                                if ( fill.worker != NULL )
-                                {
-                                    nodes.refused = true;
-                                    return false;
-                                }
-                                r.report->damaged = true;
-                                elements_consumed = false;
-                                break;
-                            } // the arena could not carve
-                            bool landed = false;
-                            do
-                            {
-                                uint64_t elem_len_folds = 0;
-                                if ( !sub.getleb( elem_len_folds ) || !sub.room( elem_len_folds ) )
-                                {
-                                    r.report->damaged = true;
-                                    break;
-                                }
-                                {
-                                    TableReader elem_folds( sub.buffer + sub.offset, (int64_t) elem_len_folds, r.report, r.ids );
-                                    FoldLoadBody( elem_folds, nodes, ( *slot ) );
-                                    if ( nodes.refused ) { return false; }
-                                    if ( elem_folds.offset != elem_folds.size )
-                                    {
-                                        r.report->damaged = true;
-                                        FoldReset( ( *slot ) );
-                                    }
-                                }
-                                sub.offset += (int64_t) elem_len_folds;
-                                landed = true;
-                            } while ( 0 );
-                            if ( !landed )
-                            {
-                                TableListFillDrop( fill );
-                                elements_consumed = false;
-                                break;
-                            } // the element's own framing gave out before it decoded
-                        }
-                        TableListFillEnd( fill );
-                        // EVERY BYTE OF THE L IS AN ELEMENT'S (§2.9, §4): bytes left
-                        // inside the array frame after the count's elements are damage.
-                        // A narrower element kind that does not fill the frame the writer
-                        // sized is this case, and damage discards the load.
-                        if ( elements_consumed && sub.offset != sub.size ) { r.report->damaged = true; }
-                    }
-                }
-                r.offset = body_end; // the cursor closes the L (§4)
-                break;
-            }
             case 0xbe5506cb0bb8f779ull: // attention
             {
                 if ( kind != 13 )
@@ -14119,7 +13720,7 @@ inline int64_t SecretRequestMeasureBody( const Ctx & ctx, const TableNumbering &
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
     {
         const TableBlob * blob_account = TableBlobAt( ctx, value.account ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -14130,7 +13731,7 @@ inline int64_t SecretRequestMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
     {
@@ -14143,10 +13744,10 @@ inline int64_t SecretRequestMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_what = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_what, index_what ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 88, 0x9be8c5f64f26c30full ) ) + 1 + TableLebBytes( index_what );
+            bytes += TableLebBytes( ids.ref_at( 85, 0x9be8c5f64f26c30full ) ) + 1 + TableLebBytes( index_what );
         }
     }
-    if ( value.asker != 0 ) { bytes += TableLebBytes( ids.ref_at( 154, 0xfb0aacbc4db97225ull ) ) + 1 + 8; } // asker
+    if ( value.asker != 0 ) { bytes += TableLebBytes( ids.ref_at( 149, 0xfb0aacbc4db97225ull ) ) + 1 + 8; } // asker
     {
         const TableBlob * blob_asker_name = TableBlobAt( ctx, value.asker_name ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -14157,7 +13758,7 @@ inline int64_t SecretRequestMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_asker_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_asker_name, index_asker_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 76, 0x8333fca36e80cc6dull ) ) + 1 + TableLebBytes( index_asker_name );
+            bytes += TableLebBytes( ids.ref_at( 74, 0x8333fca36e80cc6dull ) ) + 1 + TableLebBytes( index_asker_name );
         }
     }
     {
@@ -14170,7 +13771,7 @@ inline int64_t SecretRequestMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_why = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_why, index_why ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 52, 0x5ec5ea1948914a79ull ) ) + 1 + TableLebBytes( index_why );
+            bytes += TableLebBytes( ids.ref_at( 50, 0x5ec5ea1948914a79ull ) ) + 1 + TableLebBytes( index_why );
         }
     }
     return bytes;
@@ -14183,7 +13784,7 @@ inline bool SecretRequestSaveBodyFields( const Ctx & ctx, const TableNumbering &
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     {
@@ -14192,7 +13793,7 @@ inline bool SecretRequestSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
@@ -14202,13 +13803,13 @@ inline bool SecretRequestSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_what = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_what, index_what ) ) { return false; }
-            w.header( ids.ref_at( 88, 0x9be8c5f64f26c30full ), 17 ); // what — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 85, 0x9be8c5f64f26c30full ), 17 ); // what — a NODE INDEX into the flat node table
             w.putleb( index_what );
         }
     }
     if ( value.asker != 0 )
     {
-        w.header( ids.ref_at( 154, 0xfb0aacbc4db97225ull ), 9 ); // asker
+        w.header( ids.ref_at( 149, 0xfb0aacbc4db97225ull ), 9 ); // asker
         w.put64( uint64_t( value.asker ) );
     }
     {
@@ -14217,7 +13818,7 @@ inline bool SecretRequestSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_asker_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_asker_name, index_asker_name ) ) { return false; }
-            w.header( ids.ref_at( 76, 0x8333fca36e80cc6dull ), 17 ); // asker_name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 74, 0x8333fca36e80cc6dull ), 17 ); // asker_name — a NODE INDEX into the flat node table
             w.putleb( index_asker_name );
         }
     }
@@ -14227,7 +13828,7 @@ inline bool SecretRequestSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_why = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_why, index_why ) ) { return false; }
-            w.header( ids.ref_at( 52, 0x5ec5ea1948914a79ull ), 17 ); // why — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 50, 0x5ec5ea1948914a79ull ), 17 ); // why — a NODE INDEX into the flat node table
             w.putleb( index_why );
         }
     }
@@ -14517,7 +14118,7 @@ inline int64_t AccountChoiceMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 120, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 117, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -14530,10 +14131,10 @@ inline int64_t AccountChoiceMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_label, index_label ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 30, 0x39f7fcec8fcb623dull ) ) + 1 + TableLebBytes( index_label );
+            bytes += TableLebBytes( ids.ref_at( 28, 0x39f7fcec8fcb623dull ) ) + 1 + TableLebBytes( index_label );
         }
     }
-    if ( value.needs_sign_in != false ) { bytes += TableLebBytes( ids.ref_at( 60, 0x6ac9ccb3345d3744ull ) ) + 1 + 1; } // needs_sign_in
+    if ( value.needs_sign_in != false ) { bytes += TableLebBytes( ids.ref_at( 58, 0x6ac9ccb3345d3744ull ) ) + 1 + 1; } // needs_sign_in
     {
         const TableBlob * blob_email = TableBlobAt( ctx, value.email ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -14544,7 +14145,7 @@ inline int64_t AccountChoiceMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_email = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_email, index_email ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 13, 0x123467b419acbc07ull ) ) + 1 + TableLebBytes( index_email );
+            bytes += TableLebBytes( ids.ref_at( 12, 0x123467b419acbc07ull ) ) + 1 + TableLebBytes( index_email );
         }
     }
     return bytes;
@@ -14561,7 +14162,7 @@ inline bool AccountChoiceSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 120, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 117, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -14571,13 +14172,13 @@ inline bool AccountChoiceSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_label, index_label ) ) { return false; }
-            w.header( ids.ref_at( 30, 0x39f7fcec8fcb623dull ), 17 ); // label — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 28, 0x39f7fcec8fcb623dull ), 17 ); // label — a NODE INDEX into the flat node table
             w.putleb( index_label );
         }
     }
     if ( value.needs_sign_in != false )
     {
-        w.header( ids.ref_at( 60, 0x6ac9ccb3345d3744ull ), 1 ); // needs_sign_in
+        w.header( ids.ref_at( 58, 0x6ac9ccb3345d3744ull ), 1 ); // needs_sign_in
         w.put8( value.needs_sign_in ? 1 : 0 );
     }
     {
@@ -14586,7 +14187,7 @@ inline bool AccountChoiceSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_email = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_email, index_email ) ) { return false; }
-            w.header( ids.ref_at( 13, 0x123467b419acbc07ull ), 17 ); // email — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 12, 0x123467b419acbc07ull ), 17 ); // email — a NODE INDEX into the flat node table
             w.putleb( index_email );
         }
     }
@@ -14796,7 +14397,7 @@ inline int64_t AIMeasureBody( const Ctx & ctx, const TableNumbering & numbering,
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 120, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 117, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -14805,7 +14406,7 @@ inline int64_t AIMeasureBody( const Ctx & ctx, const TableNumbering & numbering,
         if ( !cursor_accounts.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_accounts.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_accounts = ids.ref_at( 66, 0x769ca48154530abdull );
+            const uint64_t ref_accounts = ids.ref_at( 64, 0x769ca48154530abdull );
             int64_t body_accounts = 0;
             body_accounts += 1 + TableLebBytes( (uint64_t) ( cursor_accounts.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_accounts = 0; elem_i_accounts < cursor_accounts.count; elem_i_accounts++ )
@@ -14817,7 +14418,7 @@ inline int64_t AIMeasureBody( const Ctx & ctx, const TableNumbering & numbering,
             bytes += TableLebBytes( ref_accounts ) + 1 + TableLebBytes( (uint64_t) ( body_accounts ) ) + ( body_accounts );
         }
     }
-    if ( value.can_auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 112, 0xbb15df0a66f3b845ull ) ) + 1 + 1; } // can_auto_account
+    if ( value.can_auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 109, 0xbb15df0a66f3b845ull ) ) + 1 + 1; } // can_auto_account
     return bytes;
 }
 
@@ -14832,7 +14433,7 @@ inline bool AISaveBodyFields( const Ctx & ctx, const TableNumbering & numbering,
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 120, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 117, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -14841,7 +14442,7 @@ inline bool AISaveBodyFields( const Ctx & ctx, const TableNumbering & numbering,
         if ( !cursor_accounts.ok ) { return false; }
         if ( cursor_accounts.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_accounts = ids.ref_at( 66, 0x769ca48154530abdull );
+            const uint64_t ref_accounts = ids.ref_at( 64, 0x769ca48154530abdull );
             int64_t body_accounts = 0;
             // accounts: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -14872,7 +14473,7 @@ inline bool AISaveBodyFields( const Ctx & ctx, const TableNumbering & numbering,
     }
     if ( value.can_auto_account != false )
     {
-        w.header( ids.ref_at( 112, 0xbb15df0a66f3b845ull ), 1 ); // can_auto_account
+        w.header( ids.ref_at( 109, 0xbb15df0a66f3b845ull ), 1 ); // can_auto_account
         w.put8( value.can_auto_account ? 1 : 0 );
     }
     return !w.overflow;
@@ -15128,7 +14729,7 @@ inline int64_t SignInOfferMeasureBody( const Ctx & ctx, const TableNumbering & n
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
     {
         const TableBlob * blob_account = TableBlobAt( ctx, value.account ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -15139,7 +14740,7 @@ inline int64_t SignInOfferMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
     {
@@ -15152,7 +14753,7 @@ inline int64_t SignInOfferMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_provider = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_provider, index_provider ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 128, 0xd02b4c8c65fb54dcull ) ) + 1 + TableLebBytes( index_provider );
+            bytes += TableLebBytes( ids.ref_at( 125, 0xd02b4c8c65fb54dcull ) ) + 1 + TableLebBytes( index_provider );
         }
     }
     {
@@ -15165,7 +14766,7 @@ inline int64_t SignInOfferMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_opener = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_opener, index_opener ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 82, 0x8a28804a0a9ba5e2ull ) ) + 1 + TableLebBytes( index_opener );
+            bytes += TableLebBytes( ids.ref_at( 79, 0x8a28804a0a9ba5e2ull ) ) + 1 + TableLebBytes( index_opener );
         }
     }
     {
@@ -15178,7 +14779,7 @@ inline int64_t SignInOfferMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_host = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_host, index_host ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 36, 0x4077f8cc7eaf4d6full ) ) + 1 + TableLebBytes( index_host );
+            bytes += TableLebBytes( ids.ref_at( 34, 0x4077f8cc7eaf4d6full ) ) + 1 + TableLebBytes( index_host );
         }
     }
     {
@@ -15191,10 +14792,10 @@ inline int64_t SignInOfferMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
+            bytes += TableLebBytes( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
         }
     }
-    if ( value.code_wanted != false ) { bytes += TableLebBytes( ids.ref_at( 21, 0x20cc7f35d42125c2ull ) ) + 1 + 1; } // code_wanted
+    if ( value.code_wanted != false ) { bytes += TableLebBytes( ids.ref_at( 19, 0x20cc7f35d42125c2ull ) ) + 1 + 1; } // code_wanted
     if ( value.cancel_supported != false ) { bytes += TableLebBytes( ids.ref_at( 6, 0x074f6d151cf1eff2ull ) ) + 1 + 1; } // cancel_supported
     return bytes;
 }
@@ -15206,7 +14807,7 @@ inline bool SignInOfferSaveBodyFields( const Ctx & ctx, const TableNumbering & n
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     {
@@ -15215,7 +14816,7 @@ inline bool SignInOfferSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
@@ -15225,7 +14826,7 @@ inline bool SignInOfferSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_provider = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_provider, index_provider ) ) { return false; }
-            w.header( ids.ref_at( 128, 0xd02b4c8c65fb54dcull ), 17 ); // provider — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 125, 0xd02b4c8c65fb54dcull ), 17 ); // provider — a NODE INDEX into the flat node table
             w.putleb( index_provider );
         }
     }
@@ -15235,7 +14836,7 @@ inline bool SignInOfferSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_opener = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_opener, index_opener ) ) { return false; }
-            w.header( ids.ref_at( 82, 0x8a28804a0a9ba5e2ull ), 17 ); // opener — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 79, 0x8a28804a0a9ba5e2ull ), 17 ); // opener — a NODE INDEX into the flat node table
             w.putleb( index_opener );
         }
     }
@@ -15245,7 +14846,7 @@ inline bool SignInOfferSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_host = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_host, index_host ) ) { return false; }
-            w.header( ids.ref_at( 36, 0x4077f8cc7eaf4d6full ), 17 ); // host — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 34, 0x4077f8cc7eaf4d6full ), 17 ); // host — a NODE INDEX into the flat node table
             w.putleb( index_host );
         }
     }
@@ -15255,13 +14856,13 @@ inline bool SignInOfferSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return false; }
-            w.header( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
             w.putleb( index_url );
         }
     }
     if ( value.code_wanted != false )
     {
-        w.header( ids.ref_at( 21, 0x20cc7f35d42125c2ull ), 1 ); // code_wanted
+        w.header( ids.ref_at( 19, 0x20cc7f35d42125c2ull ), 1 ); // code_wanted
         w.put8( value.code_wanted ? 1 : 0 );
     }
     if ( value.cancel_supported != false )
@@ -15599,7 +15200,7 @@ inline int64_t DashboardMeasureBody( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 120, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 117, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -15612,7 +15213,7 @@ inline int64_t DashboardMeasureBody( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
+            bytes += TableLebBytes( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
         }
     }
     return bytes;
@@ -15629,7 +15230,7 @@ inline bool DashboardSaveBodyFields( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 120, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 117, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -15639,7 +15240,7 @@ inline bool DashboardSaveBodyFields( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return false; }
-            w.header( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
             w.putleb( index_url );
         }
     }
@@ -15789,7 +15390,7 @@ inline int64_t SessionsDiffMeasureBody( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_sessions.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             body_sessions += 1 + TableLebBytes( (uint64_t) ( cursor_sessions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_sessions = 0; elem_i_sessions < cursor_sessions.count; elem_i_sessions++ )
@@ -15807,7 +15408,7 @@ inline int64_t SessionsDiffMeasureBody( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_requests.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_requests.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_requests = ids.ref_at( 64, 0x7166d3e80f26d1f3ull );
+            const uint64_t ref_requests = ids.ref_at( 62, 0x7166d3e80f26d1f3ull );
             int64_t body_requests = 0;
             body_requests += 1 + TableLebBytes( (uint64_t) ( cursor_requests.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_requests = 0; elem_i_requests < cursor_requests.count; elem_i_requests++ )
@@ -15819,14 +15420,14 @@ inline int64_t SessionsDiffMeasureBody( const Ctx & ctx, const TableNumbering & 
             bytes += TableLebBytes( ref_requests ) + 1 + TableLebBytes( (uint64_t) ( body_requests ) ) + ( body_requests );
         }
     }
-    if ( value.ais_known != false ) { bytes += TableLebBytes( ids.ref_at( 104, 0xab40b3dce112851eull ) ) + 1 + 1; } // ais_known
+    if ( value.ais_known != false ) { bytes += TableLebBytes( ids.ref_at( 101, 0xab40b3dce112851eull ) ) + 1 + 1; } // ais_known
     {
         // ais: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<AI> cursor_ais = TableListElements( ctx, value.ais );
         if ( !cursor_ais.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_ais.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_ais = ids.ref_at( 75, 0x82a6b14733b2685aull );
+            const uint64_t ref_ais = ids.ref_at( 73, 0x82a6b14733b2685aull );
             int64_t body_ais = 0;
             body_ais += 1 + TableLebBytes( (uint64_t) ( cursor_ais.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_ais = 0; elem_i_ais < cursor_ais.count; elem_i_ais++ )
@@ -15838,14 +15439,14 @@ inline int64_t SessionsDiffMeasureBody( const Ctx & ctx, const TableNumbering & 
             bytes += TableLebBytes( ref_ais ) + 1 + TableLebBytes( (uint64_t) ( body_ais ) ) + ( body_ais );
         }
     }
-    if ( value.ais_sent != false ) { bytes += TableLebBytes( ids.ref_at( 61, 0x6b65e9dac83a16e9ull ) ) + 1 + 1; } // ais_sent
+    if ( value.ais_sent != false ) { bytes += TableLebBytes( ids.ref_at( 59, 0x6b65e9dac83a16e9ull ) ) + 1 + 1; } // ais_sent
     {
         // signins: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<SignInOffer> cursor_signins = TableListElements( ctx, value.signins );
         if ( !cursor_signins.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_signins.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_signins = ids.ref_at( 53, 0x5fbecccd50c74838ull );
+            const uint64_t ref_signins = ids.ref_at( 51, 0x5fbecccd50c74838ull );
             int64_t body_signins = 0;
             body_signins += 1 + TableLebBytes( (uint64_t) ( cursor_signins.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_signins = 0; elem_i_signins < cursor_signins.count; elem_i_signins++ )
@@ -15857,14 +15458,14 @@ inline int64_t SessionsDiffMeasureBody( const Ctx & ctx, const TableNumbering & 
             bytes += TableLebBytes( ref_signins ) + 1 + TableLebBytes( (uint64_t) ( body_signins ) ) + ( body_signins );
         }
     }
-    if ( value.next_action != 0 ) { bytes += TableLebBytes( ids.ref_at( 131, 0xd6bdffc29f42fe4full ) ) + 1 + 8; } // next_action
+    if ( value.next_action != 0 ) { bytes += TableLebBytes( ids.ref_at( 127, 0xd6bdffc29f42fe4full ) ) + 1 + 8; } // next_action
     {
         // dashboards: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<Dashboard> cursor_dashboards = TableListElements( ctx, value.dashboards );
         if ( !cursor_dashboards.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_dashboards.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_dashboards = ids.ref_at( 157, 0xff5b1282501e1438ull );
+            const uint64_t ref_dashboards = ids.ref_at( 152, 0xff5b1282501e1438ull );
             int64_t body_dashboards = 0;
             body_dashboards += 1 + TableLebBytes( (uint64_t) ( cursor_dashboards.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_dashboards = 0; elem_i_dashboards < cursor_dashboards.count; elem_i_dashboards++ )
@@ -15890,7 +15491,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_sessions.ok ) { return false; }
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             // sessions: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -15924,7 +15525,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_requests.ok ) { return false; }
         if ( cursor_requests.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_requests = ids.ref_at( 64, 0x7166d3e80f26d1f3ull );
+            const uint64_t ref_requests = ids.ref_at( 62, 0x7166d3e80f26d1f3ull );
             int64_t body_requests = 0;
             // requests: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -15955,7 +15556,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
     }
     if ( value.ais_known != false )
     {
-        w.header( ids.ref_at( 104, 0xab40b3dce112851eull ), 1 ); // ais_known
+        w.header( ids.ref_at( 101, 0xab40b3dce112851eull ), 1 ); // ais_known
         w.put8( value.ais_known ? 1 : 0 );
     }
     {
@@ -15963,7 +15564,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_ais.ok ) { return false; }
         if ( cursor_ais.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_ais = ids.ref_at( 75, 0x82a6b14733b2685aull );
+            const uint64_t ref_ais = ids.ref_at( 73, 0x82a6b14733b2685aull );
             int64_t body_ais = 0;
             // ais: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -15994,7 +15595,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
     }
     if ( value.ais_sent != false )
     {
-        w.header( ids.ref_at( 61, 0x6b65e9dac83a16e9ull ), 1 ); // ais_sent
+        w.header( ids.ref_at( 59, 0x6b65e9dac83a16e9ull ), 1 ); // ais_sent
         w.put8( value.ais_sent ? 1 : 0 );
     }
     {
@@ -16002,7 +15603,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_signins.ok ) { return false; }
         if ( cursor_signins.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_signins = ids.ref_at( 53, 0x5fbecccd50c74838ull );
+            const uint64_t ref_signins = ids.ref_at( 51, 0x5fbecccd50c74838ull );
             int64_t body_signins = 0;
             // signins: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -16033,7 +15634,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
     }
     if ( value.next_action != 0 )
     {
-        w.header( ids.ref_at( 131, 0xd6bdffc29f42fe4full ), 9 ); // next_action
+        w.header( ids.ref_at( 127, 0xd6bdffc29f42fe4full ), 9 ); // next_action
         w.put64( uint64_t( value.next_action ) );
     }
     {
@@ -16041,7 +15642,7 @@ inline bool SessionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_dashboards.ok ) { return false; }
         if ( cursor_dashboards.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_dashboards = ids.ref_at( 157, 0xff5b1282501e1438ull );
+            const uint64_t ref_dashboards = ids.ref_at( 152, 0xff5b1282501e1438ull );
             int64_t body_dashboards = 0;
             // dashboards: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -16867,12 +16468,12 @@ inline int64_t ActionMeasureBody( const Ctx & ctx, const TableNumbering & number
     if ( value.kind != ActionKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
-    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 32, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
+    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
     {
         const TableBlob * blob_ai_name = TableBlobAt( ctx, value.ai_name ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -16883,7 +16484,7 @@ inline int64_t ActionMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
+            bytes += TableLebBytes( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
         }
     }
     {
@@ -16896,7 +16497,7 @@ inline int64_t ActionMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 153, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 148, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
     {
@@ -16909,10 +16510,10 @@ inline int64_t ActionMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
-    if ( value.request != 0 ) { bytes += TableLebBytes( ids.ref_at( 62, 0x6f4743b8bc5b4eb2ull ) ) + 1 + 8; } // request
+    if ( value.request != 0 ) { bytes += TableLebBytes( ids.ref_at( 60, 0x6f4743b8bc5b4eb2ull ) ) + 1 + 8; } // request
     {
         const TableBlob * blob_secret = TableBlobAt( ctx, value.secret ); // *bytes
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -16923,10 +16524,10 @@ inline int64_t ActionMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_secret = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_secret, index_secret ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 103, 0xab23f0eec020c951ull ) ) + 1 + TableLebBytes( index_secret );
+            bytes += TableLebBytes( ids.ref_at( 100, 0xab23f0eec020c951ull ) ) + 1 + TableLebBytes( index_secret );
         }
     }
-    if ( value.pastes_code != false ) { bytes += TableLebBytes( ids.ref_at( 140, 0xe24950f987c59117ull ) ) + 1 + 1; } // pastes_code
+    if ( value.pastes_code != false ) { bytes += TableLebBytes( ids.ref_at( 135, 0xe24950f987c59117ull ) ) + 1 + 1; } // pastes_code
     return bytes;
 }
 
@@ -16938,14 +16539,14 @@ inline bool ActionSaveBodyFields( const Ctx & ctx, const TableNumbering & number
     if ( value.kind != ActionKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
     }
     if ( value.session != 0 )
     {
-        w.header( ids.ref_at( 32, 0x3ca2c49553a457d7ull ), 9 ); // session
+        w.header( ids.ref_at( 30, 0x3ca2c49553a457d7ull ), 9 ); // session
         w.put64( uint64_t( value.session ) );
     }
     {
@@ -16954,7 +16555,7 @@ inline bool ActionSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return false; }
-            w.header( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
             w.putleb( index_ai_name );
         }
     }
@@ -16964,7 +16565,7 @@ inline bool ActionSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 153, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 148, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
@@ -16974,13 +16575,13 @@ inline bool ActionSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
     if ( value.request != 0 )
     {
-        w.header( ids.ref_at( 62, 0x6f4743b8bc5b4eb2ull ), 9 ); // request
+        w.header( ids.ref_at( 60, 0x6f4743b8bc5b4eb2ull ), 9 ); // request
         w.put64( uint64_t( value.request ) );
     }
     {
@@ -16989,13 +16590,13 @@ inline bool ActionSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_secret = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_secret, index_secret ) ) { return false; }
-            w.header( ids.ref_at( 103, 0xab23f0eec020c951ull ), 17 ); // secret — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 100, 0xab23f0eec020c951ull ), 17 ); // secret — a NODE INDEX into the flat node table
             w.putleb( index_secret );
         }
     }
     if ( value.pastes_code != false )
     {
-        w.header( ids.ref_at( 140, 0xe24950f987c59117ull ), 1 ); // pastes_code
+        w.header( ids.ref_at( 135, 0xe24950f987c59117ull ), 1 ); // pastes_code
         w.put8( value.pastes_code ? 1 : 0 );
     }
     return !w.overflow;
@@ -17329,14 +16930,14 @@ inline int64_t ActionsDiffMeasureBody( const Ctx & ctx, const TableNumbering & n
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.start != 0 ) { bytes += TableLebBytes( ids.ref_at( 147, 0xee5d97ad45ad251full ) ) + 1 + 8; } // start
+    if ( value.start != 0 ) { bytes += TableLebBytes( ids.ref_at( 142, 0xee5d97ad45ad251full ) ) + 1 + 8; } // start
     {
         // actions: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<Action> cursor_actions = TableListElements( ctx, value.actions );
         if ( !cursor_actions.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_actions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_actions = ids.ref_at( 101, 0xaab8aab6b2814644ull );
+            const uint64_t ref_actions = ids.ref_at( 98, 0xaab8aab6b2814644ull );
             int64_t body_actions = 0;
             body_actions += 1 + TableLebBytes( (uint64_t) ( cursor_actions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_actions = 0; elem_i_actions < cursor_actions.count; elem_i_actions++ )
@@ -17358,7 +16959,7 @@ inline bool ActionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & n
     (void) numbering;
     if ( value.start != 0 )
     {
-        w.header( ids.ref_at( 147, 0xee5d97ad45ad251full ), 9 ); // start
+        w.header( ids.ref_at( 142, 0xee5d97ad45ad251full ), 9 ); // start
         w.put64( uint64_t( value.start ) );
     }
     {
@@ -17366,7 +16967,7 @@ inline bool ActionsDiffSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         if ( !cursor_actions.ok ) { return false; }
         if ( cursor_actions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_actions = ids.ref_at( 101, 0xaab8aab6b2814644ull );
+            const uint64_t ref_actions = ids.ref_at( 98, 0xaab8aab6b2814644ull );
             int64_t body_actions = 0;
             // actions: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -17634,12 +17235,12 @@ inline int64_t StoreEntryMeasureBody( const Ctx & ctx, const TableNumbering & nu
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
-    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 78, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
+    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 75, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
     {
         const TableBlob * blob_text = TableBlobAt( ctx, value.text ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -17650,11 +17251,11 @@ inline int64_t StoreEntryMeasureBody( const Ctx & ctx, const TableNumbering & nu
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 153, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 148, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
-    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
-    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 41, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
+    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
+    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 39, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
     return bytes;
 }
 
@@ -17666,14 +17267,14 @@ inline bool StoreEntrySaveBodyFields( const Ctx & ctx, const TableNumbering & nu
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
     }
     if ( value.closed != false )
     {
-        w.header( ids.ref_at( 78, 0x85530f5090e836c5ull ), 1 ); // closed
+        w.header( ids.ref_at( 75, 0x85530f5090e836c5ull ), 1 ); // closed
         w.put8( value.closed ? 1 : 0 );
     }
     {
@@ -17682,18 +17283,18 @@ inline bool StoreEntrySaveBodyFields( const Ctx & ctx, const TableNumbering & nu
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 153, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 148, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
     if ( value.account_email_end != 0 )
     {
-        w.header( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
+        w.header( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
         w.put32( uint32_t( value.account_email_end ) );
     }
     if ( value.detail_start != 0 )
     {
-        w.header( ids.ref_at( 41, 0x432e562ffcfc6443ull ), 8 ); // detail_start
+        w.header( ids.ref_at( 39, 0x432e562ffcfc6443ull ), 8 ); // detail_start
         w.put32( uint32_t( value.detail_start ) );
     }
     return !w.overflow;
@@ -17944,7 +17545,7 @@ inline int64_t DriverWaitingTextMeasureBody( const Ctx & ctx, const TableNumberi
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -17960,7 +17561,7 @@ inline bool DriverWaitingTextSaveBodyFields( const Ctx & ctx, const TableNumberi
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -18083,8 +17684,8 @@ inline int64_t DriverMeasureBody( const Ctx & ctx, const TableNumbering & number
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.next_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 80, 0x86077082e7dbf9aaull ) ) + 1 + 8; } // next_turn
-    if ( value.open_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 107, 0xb0c9e7244d27f5b1ull ) ) + 1 + 8; } // open_turn
+    if ( value.next_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 77, 0x86077082e7dbf9aaull ) ) + 1 + 8; } // next_turn
+    if ( value.open_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 104, 0xb0c9e7244d27f5b1ull ) ) + 1 + 8; } // open_turn
     {
         const TableBlob * blob_session = TableBlobAt( ctx, value.session ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -18095,7 +17696,7 @@ inline int64_t DriverMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_session = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session, index_session ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 32, 0x3ca2c49553a457d7ull ) ) + 1 + TableLebBytes( index_session );
+            bytes += TableLebBytes( ids.ref_at( 30, 0x3ca2c49553a457d7ull ) ) + 1 + TableLebBytes( index_session );
         }
     }
     {
@@ -18104,7 +17705,7 @@ inline int64_t DriverMeasureBody( const Ctx & ctx, const TableNumbering & number
         if ( !cursor_waiting.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_waiting.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_waiting = ids.ref_at( 144, 0xeac9afef1a00b5e8ull );
+            const uint64_t ref_waiting = ids.ref_at( 139, 0xeac9afef1a00b5e8ull );
             int64_t body_waiting = 0;
             body_waiting += 1 + TableLebBytes( (uint64_t) ( cursor_waiting.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_waiting = 0; elem_i_waiting < cursor_waiting.count; elem_i_waiting++ )
@@ -18117,7 +17718,7 @@ inline int64_t DriverMeasureBody( const Ctx & ctx, const TableNumbering & number
             bytes += TableLebBytes( ref_waiting ) + 1 + TableLebBytes( (uint64_t) ( body_waiting ) ) + ( body_waiting );
         }
     }
-    if ( value.summary != false ) { bytes += TableLebBytes( ids.ref_at( 95, 0xa3c2813bcd780513ull ) ) + 1 + 1; } // summary
+    if ( value.summary != false ) { bytes += TableLebBytes( ids.ref_at( 92, 0xa3c2813bcd780513ull ) ) + 1 + 1; } // summary
     {
         const TableBlob * blob_session_dir = TableBlobAt( ctx, value.session_dir ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -18128,7 +17729,7 @@ inline int64_t DriverMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_session_dir = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session_dir, index_session_dir ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 19, 0x1b1474b0ca9c0b4full ) ) + 1 + TableLebBytes( index_session_dir );
+            bytes += TableLebBytes( ids.ref_at( 17, 0x1b1474b0ca9c0b4full ) ) + 1 + TableLebBytes( index_session_dir );
         }
     }
     return bytes;
@@ -18141,12 +17742,12 @@ inline bool DriverSaveBodyFields( const Ctx & ctx, const TableNumbering & number
     (void) numbering;
     if ( value.next_turn != 0 )
     {
-        w.header( ids.ref_at( 80, 0x86077082e7dbf9aaull ), 9 ); // next_turn
+        w.header( ids.ref_at( 77, 0x86077082e7dbf9aaull ), 9 ); // next_turn
         w.put64( uint64_t( value.next_turn ) );
     }
     if ( value.open_turn != 0 )
     {
-        w.header( ids.ref_at( 107, 0xb0c9e7244d27f5b1ull ), 9 ); // open_turn
+        w.header( ids.ref_at( 104, 0xb0c9e7244d27f5b1ull ), 9 ); // open_turn
         w.put64( uint64_t( value.open_turn ) );
     }
     {
@@ -18155,7 +17756,7 @@ inline bool DriverSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_session = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session, index_session ) ) { return false; }
-            w.header( ids.ref_at( 32, 0x3ca2c49553a457d7ull ), 17 ); // session — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 30, 0x3ca2c49553a457d7ull ), 17 ); // session — a NODE INDEX into the flat node table
             w.putleb( index_session );
         }
     }
@@ -18164,7 +17765,7 @@ inline bool DriverSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         if ( !cursor_waiting.ok ) { return false; }
         if ( cursor_waiting.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_waiting = ids.ref_at( 144, 0xeac9afef1a00b5e8ull );
+            const uint64_t ref_waiting = ids.ref_at( 139, 0xeac9afef1a00b5e8ull );
             int64_t body_waiting = 0;
             body_waiting += 1 + TableLebBytes( (uint64_t) ( cursor_waiting.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_waiting = 0; elem_i_waiting < cursor_waiting.count; elem_i_waiting++ )
@@ -18192,7 +17793,7 @@ inline bool DriverSaveBodyFields( const Ctx & ctx, const TableNumbering & number
     }
     if ( value.summary != false )
     {
-        w.header( ids.ref_at( 95, 0xa3c2813bcd780513ull ), 1 ); // summary
+        w.header( ids.ref_at( 92, 0xa3c2813bcd780513ull ), 1 ); // summary
         w.put8( value.summary ? 1 : 0 );
     }
     {
@@ -18201,7 +17802,7 @@ inline bool DriverSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_session_dir = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session_dir, index_session_dir ) ) { return false; }
-            w.header( ids.ref_at( 19, 0x1b1474b0ca9c0b4full ), 17 ); // session_dir — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 17, 0x1b1474b0ca9c0b4full ), 17 ); // session_dir — a NODE INDEX into the flat node table
             w.putleb( index_session_dir );
         }
     }
@@ -18568,14 +18169,14 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 32, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
+    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
     {
         // changes: a kind 14 array of kind 15 elements, INDEX order (§2.9)
         TableListCursor<Change> cursor_changes = TableListElements( ctx, value.changes );
         if ( !cursor_changes.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_changes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_changes = ids.ref_at( 137, 0xdf387c9af6145dcaull );
+            const uint64_t ref_changes = ids.ref_at( 132, 0xdf387c9af6145dcaull );
             int64_t body_changes = 0;
             body_changes += 1 + TableLebBytes( (uint64_t) ( cursor_changes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_changes = 0; elem_i_changes < cursor_changes.count; elem_i_changes++ )
@@ -18589,7 +18190,7 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::Append:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 34, 0x3e7fe942f71f1e61ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 32, 0x3e7fe942f71f1e61ull );
                             {
                                 const int64_t arm_body_changesu = StoreEntryMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].append );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -18601,7 +18202,7 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::Enqueue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 11, 0x0c88bce25446069dull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 10, 0x0c88bce25446069dull );
                             {
                                 const TableBlob * arm_blob_changesu = TableBlobAt( ctx, cursor_changes[elem_i_changes].enqueue );
                                 uint64_t arm_index_changesu = 0;
@@ -18614,7 +18215,7 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::SetDriver:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 129, 0xd0aef91bc49cc38aull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 126, 0xd0aef91bc49cc38aull );
                             {
                                 const int64_t arm_body_changesu = DriverMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].set_driver );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -18626,7 +18227,7 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::Dequeue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 79, 0x85aac62a460aa5e5ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 76, 0x85aac62a460aa5e5ull );
                             // a payload-free arm: the arm reference, kind 32 and a zero L are the whole of it (§2.6, §3)
                             body_changes += TableLebBytes( arm_ref_changesu ) + 1 + TableLebBytes( (uint64_t) ( arm_payload_changesu ) ) + ( arm_payload_changesu );
                             break;
@@ -18634,7 +18235,7 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::SetInfo:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 49, 0x5d21aec9380ade68ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 47, 0x5d21aec9380ade68ull );
                             {
                                 const int64_t arm_body_changesu = SessionInfoMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].set_info );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -18660,10 +18261,10 @@ inline int64_t RecordMeasureBody( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 119, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
+            bytes += TableLebBytes( ids.ref_at( 116, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
         }
     }
-    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 84, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
+    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
     return bytes;
 }
 
@@ -18674,7 +18275,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
     (void) numbering;
     if ( value.session != 0 )
     {
-        w.header( ids.ref_at( 32, 0x3ca2c49553a457d7ull ), 9 ); // session
+        w.header( ids.ref_at( 30, 0x3ca2c49553a457d7ull ), 9 ); // session
         w.put64( uint64_t( value.session ) );
     }
     {
@@ -18682,7 +18283,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         if ( !cursor_changes.ok ) { return false; }
         if ( cursor_changes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_changes = ids.ref_at( 137, 0xdf387c9af6145dcaull );
+            const uint64_t ref_changes = ids.ref_at( 132, 0xdf387c9af6145dcaull );
             int64_t body_changes = 0;
             body_changes += 1 + TableLebBytes( (uint64_t) ( cursor_changes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_changes = 0; elem_i_changes < cursor_changes.count; elem_i_changes++ )
@@ -18696,7 +18297,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::Append:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 34, 0x3e7fe942f71f1e61ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 32, 0x3e7fe942f71f1e61ull );
                             {
                                 const int64_t arm_body_changesu = StoreEntryMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].append );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -18708,7 +18309,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::Enqueue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 11, 0x0c88bce25446069dull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 10, 0x0c88bce25446069dull );
                             {
                                 const TableBlob * arm_blob_changesu = TableBlobAt( ctx, cursor_changes[elem_i_changes].enqueue );
                                 uint64_t arm_index_changesu = 0;
@@ -18721,7 +18322,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::SetDriver:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 129, 0xd0aef91bc49cc38aull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 126, 0xd0aef91bc49cc38aull );
                             {
                                 const int64_t arm_body_changesu = DriverMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].set_driver );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -18733,7 +18334,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::Dequeue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 79, 0x85aac62a460aa5e5ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 76, 0x85aac62a460aa5e5ull );
                             // a payload-free arm: the arm reference, kind 32 and a zero L are the whole of it (§2.6, §3)
                             body_changes += TableLebBytes( arm_ref_changesu ) + 1 + TableLebBytes( (uint64_t) ( arm_payload_changesu ) ) + ( arm_payload_changesu );
                             break;
@@ -18741,7 +18342,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         case ChangeType::SetInfo:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 49, 0x5d21aec9380ade68ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 47, 0x5d21aec9380ade68ull );
                             {
                                 const int64_t arm_body_changesu = SessionInfoMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].set_info );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -18767,7 +18368,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                     {
                         case ChangeType::Append:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 34, 0x3e7fe942f71f1e61ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 32, 0x3e7fe942f71f1e61ull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const int64_t arm_body_changesu = StoreEntryMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].append );
@@ -18781,7 +18382,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         }
                         case ChangeType::Enqueue:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 11, 0x0c88bce25446069dull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 10, 0x0c88bce25446069dull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const TableBlob * arm_blob_changesu = TableBlobAt( ctx, cursor_changes[elem_i_changes].enqueue );
@@ -18801,7 +18402,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         }
                         case ChangeType::SetDriver:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 129, 0xd0aef91bc49cc38aull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 126, 0xd0aef91bc49cc38aull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const int64_t arm_body_changesu = DriverMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].set_driver );
@@ -18815,7 +18416,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         }
                         case ChangeType::Dequeue:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 79, 0x85aac62a460aa5e5ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 76, 0x85aac62a460aa5e5ull );
                             int64_t arm_payload_changesu = 0;
                             // a payload-free arm: the arm reference, kind 32 and a zero L are the whole of it (§2.6, §3)
                             w.header( arm_ref_changesu, 32 );
@@ -18825,7 +18426,7 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
                         }
                         case ChangeType::SetInfo:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 49, 0x5d21aec9380ade68ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 47, 0x5d21aec9380ade68ull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const int64_t arm_body_changesu = SessionInfoMeasureBody( ctx, numbering, ids, cursor_changes[elem_i_changes].set_info );
@@ -18849,13 +18450,13 @@ inline bool RecordSaveBodyFields( const Ctx & ctx, const TableNumbering & number
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return false; }
-            w.header( ids.ref_at( 119, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 116, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
             w.putleb( index_client );
         }
     }
     if ( value.applied != 0 )
     {
-        w.header( ids.ref_at( 84, 0x8bf75481a1d237caull ), 9 ); // applied
+        w.header( ids.ref_at( 81, 0x8bf75481a1d237caull ), 9 ); // applied
         w.put64( uint64_t( value.applied ) );
     }
     return !w.overflow;
@@ -19263,7 +18864,7 @@ inline int64_t StoreSessionQueueTextMeasureBody( const Ctx & ctx, const TableNum
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -19279,7 +18880,7 @@ inline bool StoreSessionQueueTextSaveBodyFields( const Ctx & ctx, const TableNum
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -19402,10 +19003,10 @@ inline int64_t StoreSessionMeasureBody( const Ctx & ctx, const TableNumbering & 
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBody( ctx, numbering, ids, value.info );
         if ( body_info < 0 ) { return -1; }
         if ( body_info > 1 ) { bytes += TableLebBytes( ref_info ) + 1 + TableLebBytes( (uint64_t) ( body_info ) ) + ( body_info ); } // info
@@ -19417,7 +19018,7 @@ inline int64_t StoreSessionMeasureBody( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_transcript.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_transcript.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_transcript = ids.ref_at( 141, 0xe4285b4aabc7d56bull );
+            const uint64_t ref_transcript = ids.ref_at( 136, 0xe4285b4aabc7d56bull );
             int64_t body_transcript = 0;
             body_transcript += 1 + TableLebBytes( (uint64_t) ( cursor_transcript.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_transcript = 0; elem_i_transcript < cursor_transcript.count; elem_i_transcript++ )
@@ -19435,7 +19036,7 @@ inline int64_t StoreSessionMeasureBody( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_queue.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -19450,7 +19051,7 @@ inline int64_t StoreSessionMeasureBody( const Ctx & ctx, const TableNumbering & 
     }
     {
         const int32_t mark_driver = ids.count;
-        const uint64_t ref_driver = ids.ref_at( 123, 0xc85b78e3dea334ffull );
+        const uint64_t ref_driver = ids.ref_at( 120, 0xc85b78e3dea334ffull );
         const int64_t body_driver = DriverMeasureBody( ctx, numbering, ids, value.driver );
         if ( body_driver < 0 ) { return -1; }
         if ( body_driver > 1 ) { bytes += TableLebBytes( ref_driver ) + 1 + TableLebBytes( (uint64_t) ( body_driver ) ) + ( body_driver ); } // driver
@@ -19466,12 +19067,12 @@ inline bool StoreSessionSaveBodyFields( const Ctx & ctx, const TableNumbering & 
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBody( ctx, numbering, ids, value.info );
         if ( body_info < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_info > 1 ) // all-default nested elides
@@ -19487,7 +19088,7 @@ inline bool StoreSessionSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_transcript.ok ) { return false; }
         if ( cursor_transcript.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_transcript = ids.ref_at( 141, 0xe4285b4aabc7d56bull );
+            const uint64_t ref_transcript = ids.ref_at( 136, 0xe4285b4aabc7d56bull );
             int64_t body_transcript = 0;
             // transcript: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -19521,7 +19122,7 @@ inline bool StoreSessionSaveBodyFields( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_queue.ok ) { return false; }
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -19549,7 +19150,7 @@ inline bool StoreSessionSaveBodyFields( const Ctx & ctx, const TableNumbering & 
     }
     {
         const int32_t mark_driver = ids.count;
-        const uint64_t ref_driver = ids.ref_at( 123, 0xc85b78e3dea334ffull );
+        const uint64_t ref_driver = ids.ref_at( 120, 0xc85b78e3dea334ffull );
         const int64_t body_driver = DriverMeasureBody( ctx, numbering, ids, value.driver );
         if ( body_driver < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_driver > 1 ) // all-default nested elides
@@ -19992,10 +19593,10 @@ inline int64_t ClientCounterMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 119, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
+            bytes += TableLebBytes( ids.ref_at( 116, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
         }
     }
-    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 84, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
+    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
     return bytes;
 }
 
@@ -20010,13 +19611,13 @@ inline bool ClientCounterSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return false; }
-            w.header( ids.ref_at( 119, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 116, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
             w.putleb( index_client );
         }
     }
     if ( value.applied != 0 )
     {
-        w.header( ids.ref_at( 84, 0x8bf75481a1d237caull ), 9 ); // applied
+        w.header( ids.ref_at( 81, 0x8bf75481a1d237caull ), 9 ); // applied
         w.put64( uint64_t( value.applied ) );
     }
     return !w.overflow;
@@ -20169,14 +19770,14 @@ inline int64_t SnapshotMeasureBody( const Ctx & ctx, const TableNumbering & numb
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.next_session != 0 ) { bytes += TableLebBytes( ids.ref_at( 17, 0x17b96c48ba4cbde7ull ) ) + 1 + 8; } // next_session
+    if ( value.next_session != 0 ) { bytes += TableLebBytes( ids.ref_at( 16, 0x17b96c48ba4cbde7ull ) ) + 1 + 8; } // next_session
     {
         // sessions: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<StoreSession> cursor_sessions = TableListElements( ctx, value.sessions );
         if ( !cursor_sessions.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             body_sessions += 1 + TableLebBytes( (uint64_t) ( cursor_sessions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_sessions = 0; elem_i_sessions < cursor_sessions.count; elem_i_sessions++ )
@@ -20194,7 +19795,7 @@ inline int64_t SnapshotMeasureBody( const Ctx & ctx, const TableNumbering & numb
         if ( !cursor_clients.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_clients.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_clients = ids.ref_at( 59, 0x6a29dc2880500ef7ull );
+            const uint64_t ref_clients = ids.ref_at( 57, 0x6a29dc2880500ef7ull );
             int64_t body_clients = 0;
             body_clients += 1 + TableLebBytes( (uint64_t) ( cursor_clients.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_clients = 0; elem_i_clients < cursor_clients.count; elem_i_clients++ )
@@ -20216,7 +19817,7 @@ inline bool SnapshotSaveBodyFields( const Ctx & ctx, const TableNumbering & numb
     (void) numbering;
     if ( value.next_session != 0 )
     {
-        w.header( ids.ref_at( 17, 0x17b96c48ba4cbde7ull ), 9 ); // next_session
+        w.header( ids.ref_at( 16, 0x17b96c48ba4cbde7ull ), 9 ); // next_session
         w.put64( uint64_t( value.next_session ) );
     }
     {
@@ -20224,7 +19825,7 @@ inline bool SnapshotSaveBodyFields( const Ctx & ctx, const TableNumbering & numb
         if ( !cursor_sessions.ok ) { return false; }
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             // sessions: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -20258,7 +19859,7 @@ inline bool SnapshotSaveBodyFields( const Ctx & ctx, const TableNumbering & numb
         if ( !cursor_clients.ok ) { return false; }
         if ( cursor_clients.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_clients = ids.ref_at( 59, 0x6a29dc2880500ef7ull );
+            const uint64_t ref_clients = ids.ref_at( 57, 0x6a29dc2880500ef7ull );
             int64_t body_clients = 0;
             // clients: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -20931,53 +20532,6 @@ inline bool SessionChangeBusSendersTextExtentPack( const Ctx & ctx, const Sessio
     return true;
 }
 
-// FoldWireExtent: the extent Fold's lists and maps command, from the FRAMING alone.
-// It reads no field value, so a caller can refuse a number it did not
-// expect before one byte is allocated (docs/SPEC-TABLES.md §6.5).
-inline bool FoldWireExtent( const uint8_t * body, int64_t length, int64_t & at, const TableIdTable * ids, TableRefuseReason & reason )
-{
-    (void) body;
-    (void) length;
-    (void) at;
-    (void) ids;
-    (void) reason; // no list or map below this record
-    return true;
-}
-
-// FoldExtentAt: the node extent Fold's lists and maps take, PRE-ORDER.
-// The default native mode advances exactly as FoldExtentPack (§2.8, §2.9).
-template <typename Ctx, bool schema_cook_extent = false>
-inline bool FoldExtentAt( const Ctx & ctx, const Fold & value, int64_t & at )
-{
-    (void) ctx;
-    (void) value;
-    (void) at; // no list or map below this record
-    return true;
-}
-
-template <typename Ctx, bool schema_cook_extent = false>
-inline int64_t FoldExtent( const Ctx & ctx, const Fold & value )
-{
-    (void) ctx;
-    (void) value; // no list or map below this record
-    return 0;
-}
-
-// FoldExtentPack: carve Fold's arrays out of the node's extent and copy the
-// entries in ASCENDING key order and the elements in INDEX order, PRE-ORDER,
-// advancing the same running offset FoldExtentAt advances (§2.8, §2.9).
-template <typename Ctx>
-inline bool FoldExtentPack( const Ctx & ctx, const Fold & src, Fold & dst, uint8_t * extent, int64_t & at, int64_t capacity )
-{
-    (void) ctx;
-    (void) src;
-    (void) dst;
-    (void) extent;
-    (void) at;
-    (void) capacity; // no list or map below this record
-    return true;
-}
-
 // SessionChangeWireExtent: the extent SessionChange's lists and maps command, from the FRAMING alone.
 // It reads no field value, so a caller can refuse a number it did not
 // expect before one byte is allocated (docs/SPEC-TABLES.md §6.5).
@@ -21021,15 +20575,6 @@ inline bool SessionChangeWireExtent( const uint8_t * body, int64_t length, int64
             r.offset += (int64_t) list_len;
             if ( !TableListWireExtent( list_body, (int64_t) list_len, at, (int64_t) sizeof( SessionChangeBusSendersText ), (int64_t) alignof( SessionChangeBusSendersText ), 12, 1, NULL, ids, reason ) ) { return false; }
             if ( !schema_table_list_text_wire_extent_( list_body, (int64_t) list_len, 0, at, reason ) ) { return false; }
-            continue;
-        }
-        if ( field_id == 0xd53294afa96a621bull && field_kind == 14 ) // folds: an unbounded array
-        {
-            uint64_t list_len = 0;
-            if ( !r.getleb( list_len ) || !r.room( list_len ) ) { return true; }
-            const uint8_t * list_body = r.buffer + r.offset;
-            r.offset += (int64_t) list_len;
-            if ( !TableListWireExtent( list_body, (int64_t) list_len, at, (int64_t) sizeof( Fold ), (int64_t) alignof( Fold ), 13, 2, NULL, ids, reason ) ) { return false; }
             continue;
         }
         if ( !r.skip( field_kind ) ) { return true; }
@@ -21089,20 +20634,6 @@ inline bool SessionChangeExtentAt( const Ctx & ctx, const SessionChange & value,
         for ( int32_t i = 0; i < cursor.count; i++ ) // then, element by element in index order
         {
             if ( !SessionChangeBusSendersTextExtentAt<Ctx, schema_cook_extent>( ctx, cursor[i], at ) ) { return false; }
-        }
-    }
-    {
-        TableListCursor<Fold> cursor = TableListElements( ctx, value.folds );
-        if ( !cursor.ok ) { return false; }
-        if constexpr ( schema_cook_extent )
-        {
-            at = ( at + 7 ) & ~(int64_t) 7;
-            at += (int64_t) cursor.count * 16; // canonical cook layout
-        }
-        else
-        {
-            at = ( at + (int64_t) alignof( Fold ) - 1 ) & ~( (int64_t) alignof( Fold ) - 1 );
-            at += (int64_t) cursor.count * (int64_t) sizeof( Fold ); // native pack layout
         }
     }
     return true;
@@ -21178,22 +20709,6 @@ inline bool SessionChangeExtentPack( const Ctx & ctx, const SessionChange & src,
         for ( int32_t i = 0; i < cursor.count; i++ )
         {
             if ( !SessionChangeBusSendersTextExtentPack( ctx, cursor[i], placed[i], extent, at, capacity ) ) { return false; }
-        }
-    }
-    {
-        TableListCursor<Fold> cursor = TableListElements( ctx, src.folds );
-        if ( !cursor.ok ) { return false; }
-        at = ( at + (int64_t) alignof( Fold ) - 1 ) & ~( (int64_t) alignof( Fold ) - 1 );
-        const int64_t bytes = (int64_t) cursor.count * (int64_t) sizeof( Fold );
-        if ( at + bytes > capacity ) { return false; }
-        Fold * placed = (Fold *) ( extent + at );
-        at += bytes;
-        dst.folds.count = cursor.count;
-        dst.folds.padding = 0;
-        dst.folds.elements.value = cursor.count > 0 ? (int64_t) ( (uint8_t *) placed - (const uint8_t *) &dst.folds.elements ) : 0;
-        for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
-        {
-            memcpy( (void *) ( placed + i ), (const void *) &cursor[i], sizeof( Fold ) ); // trivially copyable, by construction
         }
     }
     return true;
@@ -21549,7 +21064,7 @@ inline bool SessionsDiffExtentAt( const Ctx & ctx, const SessionsDiff & value, i
         if constexpr ( schema_cook_extent )
         {
             at = ( at + 7 ) & ~(int64_t) 7;
-            at += (int64_t) cursor.count * 264; // canonical cook layout
+            at += (int64_t) cursor.count * 248; // canonical cook layout
         }
         else
         {
@@ -22712,34 +22227,6 @@ inline bool SessionChangeBusSendersErase( TableArena & arena, TableList<SessionC
 // EACH on the builder: INDEX order, live elements only, yielding the
 // element Add handed back.
 inline TableListEach<SessionChangeBusSendersText> SessionChangeBusSendersEach( const TableArena & arena, const TableList<SessionChangeBusSendersText> & list )
-{
-    return TableListEachOf( arena, list );
-}
-
-// ---- SessionChange.folds: the builder's three (§2.9) ----
-
-// ADD: the element is appended at its declared defaults and handed back to
-// fill. Nothing ever moves (§6.4), so the pointer stays valid while other
-// elements arrive.
-// NULL means NOT ADDED: an arena that cannot carve another segment, or a
-// count at the int32 cap. A caller that needs the reason checks size().
-inline Fold * SessionChangeFoldsAdd( TableWorker & worker, TableList<Fold> & list )
-{
-    return TableListPlace( worker, list );
-}
-
-// ERASE, by the element's own pointer: marks it DEAD, one bit in the
-// segment's slot and not in the element storage. False when the pointer is
-// not this list's. Storage is held until the builder resets. INDICES ARE
-// NOT STABLE ACROSS AN ERASE: what was index 3 is index 2 in the next Save.
-inline bool SessionChangeFoldsErase( TableArena & arena, TableList<Fold> & list, const Fold * element )
-{
-    return TableListErase( arena, list, element );
-}
-
-// EACH on the builder: INDEX order, live elements only, yielding the
-// element Add handed back.
-inline TableListEach<Fold> SessionChangeFoldsEach( const TableArena & arena, const TableList<Fold> & list )
 {
     return TableListEachOf( arena, list );
 }
@@ -24487,79 +23974,6 @@ inline bool SessionChangeBusSendersTextPackEdges( const Ctx & ctx, TablePackMap 
     return true;
 }
 
-// FoldNumber: number everything Fold POINTS AT, in first-visit order —
-// the fields in declaration order, a by-value edge descended in place.
-// A reference to an entry whose descent is still OPEN is a data cycle,
-// named here rather than recursed away (docs/SPEC-TABLES.md §3.1).
-template <typename Ctx>
-inline bool FoldNumber( const Ctx & ctx, TableNumbering & numbering, const Fold & value )
-{
-    (void) ctx;
-    (void) numbering;
-    (void) value; // no pointers below this node
-    return true;
-}
-
-// FoldCycleSlots: the cycle check's edges below one Fold, guards ignored.
-template <typename Ctx>
-inline bool FoldCycleSlots( const Ctx & ctx, TableCycle & cycle, const Fold & value )
-{
-    (void) ctx;
-    (void) cycle;
-    (void) value;
-    return true;
-}
-
-// FoldPackMeasure: the packed region bytes of everything Fold POINTS AT.
-// ONE VISIT PER NODE: `seen` carries the first-visit numbering (§3.1), so a
-// node two references name is measured ONCE and packed once, and a
-// reference to a node whose descent is still open is a data cycle, refused.
-template <typename Ctx>
-inline int64_t FoldPackMeasure( const Ctx & ctx, TablePackMap & seen, const Fold & value )
-{
-    int64_t bytes = 0;
-    (void) ctx;
-    (void) seen;
-    (void) value; // no pointers below this node
-    return bytes;
-}
-
-// FoldPack: copy src into dst (already placed), then lay every pointee out
-// depth-first behind it, in FIELD ORDER, by bump allocation.
-//
-// ONE NODE, ONE BODY (§6.2): `seen` holds every node already placed and
-// where it landed, so a node's FIRST reference lays it out and every later
-// reference points BACK at that one body. A region delta therefore has no
-// required sign (§6.3), and sharing and a back-reference are one fact. A
-// reference to a node whose descent is still OPEN is a cycle, and this
-// refuses it rather than packing one.
-template <typename Ctx>
-inline bool FoldPackEdges( const Ctx & ctx, TablePackMap & seen, const Fold & src, Fold & dst, uint8_t * base, int64_t capacity, int64_t & used );
-
-template <typename Ctx>
-inline bool FoldPack( const Ctx & ctx, TablePackMap & seen, const Fold & src, Fold & dst, uint8_t * base, int64_t capacity, int64_t & used )
-{
-    memcpy( (void *) &dst, (const void *) &src, sizeof( Fold ) ); // trivially copyable, by construction
-    int64_t at = 0;
-    uint8_t * extent = (uint8_t *) &dst + TableAlignUp64( (int64_t) sizeof( Fold ) );
-    const int64_t room = capacity - ( (int64_t) ( extent - base ) );
-    if ( !FoldExtentPack( ctx, src, dst, extent, at, room ) ) { return false; }
-    return FoldPackEdges( ctx, seen, src, dst, base, capacity, used );
-}
-
-template <typename Ctx>
-inline bool FoldPackEdges( const Ctx & ctx, TablePackMap & seen, const Fold & src, Fold & dst, uint8_t * base, int64_t capacity, int64_t & used )
-{
-    (void) ctx;
-    (void) seen;
-    (void) src;
-    (void) dst;
-    (void) base;
-    (void) capacity;
-    (void) used;
-    return true;
-}
-
 // SessionChangeNumber: number everything SessionChange POINTS AT, in first-visit order —
 // the fields in declaration order, a by-value edge descended in place.
 // A reference to an entry whose descent is still OPEN is a data cycle,
@@ -24620,14 +24034,6 @@ inline bool SessionChangeNumber( const Ctx & ctx, TableNumbering & numbering, co
             }
         }
     }
-    { // folds: a by-value edge, elements in INDEX order (§2.9, §3.1)
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds );
-        if ( !cursor_folds.ok ) { return false; }
-        for ( int32_t i = 0; i < cursor_folds.count; i++ )
-        {
-            if ( !FoldNumber( ctx, numbering, cursor_folds[i] ) ) { return false; }
-        }
-    }
     { // attention (nested by value)
         if ( !AttentionMarkNumber( ctx, numbering, value.attention ) ) { return false; }
     }
@@ -24669,14 +24075,6 @@ inline bool SessionChangeCycleSlots( const Ctx & ctx, TableCycle & cycle, const 
         }
     }
     if ( !TableCycleEdge( cycle, value.primary_account ) ) { return false; } // primary_account
-    { // folds: a by-value edge, elements in INDEX order (§2.9, §3.1)
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds );
-        if ( !cursor_folds.ok ) { return false; }
-        for ( int32_t i = 0; i < cursor_folds.count; i++ )
-        {
-            if ( !FoldCycleSlots( ctx, cycle, cursor_folds[i] ) ) { return false; }
-        }
-    }
     { // attention (nested by value)
         if ( !AttentionMarkCycleSlots( ctx, cycle, value.attention ) ) { return false; }
     }
@@ -24745,16 +24143,6 @@ inline int64_t SessionChangePackMeasure( const Ctx & ctx, TablePackMap & seen, c
                 TablePackMapClose( seen, (const void *) pointee, slot );
                 bytes += TableAlignUp64( (int64_t) sizeof( AccountChoice ) ) + inner;
             }
-        }
-    }
-    { // folds: a by-value edge, elements in INDEX order (§2.9, §3.1)
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds );
-        if ( !cursor_folds.ok ) { return -1; }
-        for ( int32_t i = 0; i < cursor_folds.count; i++ )
-        {
-            int64_t inner = FoldPackMeasure( ctx, seen, cursor_folds[i] );
-            if ( inner < 0 ) { return -1; }
-            bytes += inner;
         }
     }
     { // attention (nested by value)
@@ -24845,15 +24233,6 @@ inline bool SessionChangePackEdges( const Ctx & ctx, TablePackMap & seen, const 
                 if ( !AccountChoicePack( ctx, seen, *pointee, *child, base, capacity, used ) ) { return false; }
                 TablePackMapClose( seen, (const void *) pointee, slot );
             }
-        }
-    }
-    { // folds: a by-value edge, elements in INDEX order (§2.9, §3.1)
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, src.folds );
-        if ( !cursor_folds.ok ) { return false; }
-        Fold * placed_folds = (Fold *) ( dst.folds.elements.value != 0 ? ( (uint8_t *) &dst.folds.elements + dst.folds.elements.value ) : NULL );
-        for ( int32_t i = 0; i < cursor_folds.count; i++ )
-        {
-            if ( !FoldPackEdges( ctx, seen, cursor_folds[i], placed_folds[i], base, capacity, used ) ) { return false; }
         }
     }
     { // attention (nested by value)
@@ -31908,959 +31287,6 @@ inline const EntryChange * EntryChangeReadStrict( const uint8_t * wire_file, int
         return NULL;
     }
     const EntryChange * root = builder.AsConst();
-    // the packed region is the caller's from here on, not the builder's
-    builder.region = NULL;
-    builder.region_bytes = 0;
-    if ( reason != NULL ) { *reason = ok; }
-    return root;
-}
-
-// ---- Fold: the variable-length life (docs/SPEC-TABLES.md §2, §6, §9) ----
-//
-// MUTABLE: FoldBuilder — allocate nodes, wire them together, then Lock.
-// CONST:   one packed region, root at its base. Lock produces it and Load
-//          produces it, so a locked structure and a loaded one are the
-//          SAME representation with one view API. There is no unlock:
-//          re-editing means loading the const form into a fresh builder.
-// Fold is never held by value — a file-format-scale structure is a region
-// and a root pointer, not a struct you copy.
-
-struct FoldBuilder
-{
-    TableArena arena;
-    TableWorker main;      // the calling thread's allocation front
-    TableRef root_ref;
-    uint8_t * region = NULL; // the packed const form, produced by Lock()
-    int64_t region_bytes = 0;
-
-    // THE ALLOCATOR IS THE BUILDER'S, and everything this structure ever
-    // allocates goes through it: the arena's segments, Lock's identity map,
-    // the packed region, the wire walks' numbering, and the tool path's node
-    // directory. Name your own and a profiler sees every byte under it.
-    FoldBuilder( TableAllocator allocator = TableDefaultAllocator() )
-    {
-        TableArenaInit( arena, allocator );
-        main.arena = &arena;
-        TableSlot<Fold> slot = main.Alloc<Fold>();
-        root_ref = slot.ref;
-    }
-    ~FoldBuilder()
-    {
-        TableArenaShutdown( arena );
-        table_release( arena.allocator, region );
-    }
-    FoldBuilder( const FoldBuilder & ) = delete;
-    FoldBuilder & operator=( const FoldBuilder & ) = delete;
-
-    // Alloc a node in THIS thread's slab: no lock, no atomic per node.
-    // The result is usable both as the node pointer and as the reference
-    // to store in a pointer field.
-    template <typename T>
-    TableSlot<T> Alloc() { return main.Alloc<T>(); }
-    // a BYTE BUFFER's node of exactly `length` bytes (docs/SPEC-TABLES.md §2.5):
-    // the bytes to write through, and the reference to store in a *bytes
-    // or *string slot; a blob past a slab takes a span of its own
-    TableBytesSlot AllocBytes( int64_t length ) { return main.AllocBytes( length ); }
-    TableStringSlot AllocString( int64_t length ) { return main.AllocString( length ); }
-    // one worker per thread; allocate on your own, and synchronize your own
-    // writes to nodes another worker allocated
-    TableWorker Worker()
-    {
-        TableWorker worker;
-        worker.arena = &arena;
-        return worker;
-    }
-
-    // GetRoot/AsConst, not Root/Const: a member function hides the type
-    // name it shares, and `table Root` is this spec's own canonical
-    // example. The checker refuses a table named after any member here,
-    // so the remaining spellings cannot collide either.
-    Fold * GetRoot() { return arena.locked ? NULL : (Fold *) TableArenaAt( arena, (uint32_t) root_ref.value ); }
-    bool Locked() const { return arena.locked; }
-    const Fold * AsConst() const { return (const Fold *) region; }
-    const uint8_t * Region() const { return region; }
-    int64_t RegionBytes() const { return region_bytes; }
-
-    // Lock is ONE WAY and it is the compaction: the segmented arena becomes
-    // one exact-packed region with zero slack, references rewritten
-    // self-relative, and the mutable life released. Single-threaded: call
-    // it after the workers have joined.
-    bool Lock();
-};
-
-inline bool FoldBuilder::Lock()
-{
-    if ( arena.locked ) { return region != NULL; }
-    if ( root_ref.null() ) { return false; }
-    TableArenaCtx ctx = { &arena };
-    const Fold & root = *(const Fold *) TableArenaAt( arena, (uint32_t) root_ref.value );
-    // The ROOT takes the map's first entry: it is packed at offset 0, and its
-    // descent is open for the whole walk (docs/SPEC-TABLES.md §3.1).
-    TablePackMap seen;
-    TablePackMapInit( seen, arena.allocator );
-    bool root_taken = false;
-    int64_t root_slot = 0;
-    int64_t below = -1;
-    if ( TablePackMapReach( seen, (const void *) &root, 0, root_taken, root_slot ) != NULL )
-    {
-        below = FoldPackMeasure( ctx, seen, root );
-    }
-    if ( below < 0 )
-    {
-        TablePackMapShutdown( seen );
-        return false;
-    } // a data cycle, named at the reference that closes it
-    int64_t root_extent = FoldExtent( ctx, root );
-    if ( root_extent < 0 )
-    {
-        TablePackMapShutdown( seen );
-        return false;
-    } // the sort could not run
-    int64_t total = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent ) + below;
-    // the AUTHORING path may allocate (§6.5), and it does so through the
-    // builder's own pair. The region comes back ZEROED, which is the
-    // allocator's contract: a packed region carries node padding.
-    uint8_t * packed = (uint8_t *) table_allocate( arena.allocator, total );
-    if ( packed == NULL )
-    {
-        TablePackMapShutdown( seen );
-        return false;
-    }
-    int64_t used = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent );
-    Fold * destination = new ( packed ) Fold; // lifetime only: the Pack below memcpy's the whole node over it
-    // The pack walk RE-DERIVES the same numbering rather than carrying the
-    // measure's — nothing passes between them, which is what makes
-    // `used == total` below a real check and not a tautology (§3.1). The
-    // map keeps the capacity the measure paid for, so the second walk
-    // rehashes nothing.
-    TablePackMapReset( seen );
-    if ( TablePackMapReach( seen, (const void *) &root, 0, root_taken, root_slot ) == NULL ||
-        !FoldPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
-    {
-        TablePackMapShutdown( seen );
-        table_release( arena.allocator, packed );
-        return false;
-    }
-    TablePackMapShutdown( seen );
-    region = packed;
-    region_bytes = total;
-    arena.locked = true; // MONOTONIC: there is no unlock
-    TableArenaShutdown( arena );
-    return true;
-}
-
-// ---- Fold on the wire: the FLAT NODE TABLE (docs/SPEC-TABLES.md §3.1) ----
-//
-// A pointered save writes every reachable node ONCE, into a node table under
-// the reserved id 0xFFFF, and a pointer field rides as a u32 INDEX into it
-// under kind 17. No pointer edge is a nesting level, so a chain's length is
-// not a depth and two references to one node are one node.
-
-// FoldNodeStorage: the region bytes one record commands, or -1 for a type id
-// this build cannot name — which keeps its index and reads null. A BYTE
-// BUFFER's record commands its header and its bytes (docs/SPEC-TABLES.md §2.5),
-// which is the one answer the record's LENGTH decides, and a blob past the
-// size cap answers kTableNodeRefused with its reason (§3.1, §6.5).
-// A MAP'S ENTRIES RIDE IN THEIR HOLDER'S EXTENT (docs/SPEC-TABLES.md §2.8),
-// so a record's storage is its type's PLUS N x sizeof( Entry ) at every
-// depth, summed from the FRAMING: N is framing and not a value, and this
-// reads no field. kTableNodeRefused is a wire whose N its L cannot carry.
-inline int64_t FoldNodeStorage( uint64_t type_id, int64_t length, TableRefuseReason & reason )
-{
-    (void) length; // no byte buffer below this root: every node's storage is its type's
-    (void) type_id;
-    (void) reason; // no blob and no extent below this root: nothing here refuses
-    return -1;
-}
-
-// FoldNodePlace: start one record's node's lifetime in the storage pass one
-// reserved for it, holding exactly the declared defaults — a byte buffer's
-// header holds its length, and its bytes come in pass two.
-inline void FoldNodePlace( uint64_t type_id, uint8_t * at, int64_t length )
-{
-    (void) length;
-    (void) type_id;
-    (void) at;
-}
-
-// FoldNodeRecordBytes: one record's OWN storage, before the extent its maps
-// take (docs/SPEC-TABLES.md §2.8) — where a node's extent begins.
-inline int64_t FoldNodeRecordBytes( uint64_t type_id )
-{
-    (void) type_id;
-    return 0;
-}
-
-// FoldNodeAlloc: the TOOL's path — one record's node in the builder's arena.
-// Zero is the arena's null, and it is also what a type id this build cannot
-// name answers.
-inline uint32_t FoldNodeAlloc( uint64_t type_id, TableWorker & worker, int64_t length )
-{
-    (void) length;
-    (void) type_id;
-    (void) worker;
-    return 0;
-}
-
-// FoldNodeBody: PASS TWO's half — decode one record's body into the storage it
-// already owns.
-inline void FoldNodeBody( uint64_t type_id, TableReader & r, const TableNodeMap & nodes, uint8_t * at )
-{
-    // the node's own EXTENT, where its lists' and maps' arrays are carved
-    // from, PRE-ORDER as the bodies decode (docs/SPEC-TABLES.md §2.8, §2.9).
-    // The tool's path carries a worker instead: there the arrays are the
-    // arena's.
-    TableExtentCarve carve;
-    carve.worker = nodes.worker;
-    if ( carve.worker == NULL )
-    {
-        TableRefuseReason reason = count_over_length; // pass one already refused what this could refuse
-        const int64_t storage = FoldNodeStorage( type_id, r.size, reason );
-        const int64_t record = storage > 0 ? FoldNodeRecordBytes( type_id ) : 0;
-        carve.at = at + record;
-        carve.left = storage > record ? storage - record : 0;
-    }
-    nodes.carve = &carve;
-    (void) nodes; // every node this root can name is a FIXED table
-    nodes.carve = NULL; // the cursor is ONE node's, and this node's body is done
-}
-
-// FoldCycleOrdinal: a record's type, as the cycle check's ordinal (§3.1, §4).
-inline uint32_t FoldCycleOrdinal( uint64_t type_id )
-{
-    switch ( type_id )
-    {
-        case 0x07a3fb850d994d6aull: return 1; // Fold
-        default: return 0;
-    }
-}
-
-// FoldCycleNode: one directory node's stored slots, by its ordinal.
-template <typename Ctx>
-inline bool FoldCycleNode( const Ctx & ctx, TableCycle & cycle, int64_t position )
-{
-    const void * node = TableCycleNode( cycle, position );
-    switch ( TableCycleOrdinal( cycle, position ) )
-    {
-        case 1: return FoldCycleSlots( ctx, cycle, *(const Fold *) node );
-        default: return true;
-    }
-}
-
-// The numbering both wire walks derive, and NEITHER CARRIES THE OTHER'S: the
-// root takes index 1 and its entry stays open for the whole walk, so a
-// reference back at it is the cycle it is (§3.1).
-template <typename Ctx>
-inline bool FoldNumberFrom( const Ctx & ctx, TableNumbering & numbering, const Fold & root )
-{
-    bool taken = false;
-    int64_t slot = 0;
-    if ( TablePackMapReach( numbering.seen, (const void *) &root, (int64_t) kTableNodeIndexRoot, taken, slot ) == NULL ) { return false; }
-    return FoldNumber( ctx, numbering, root );
-}
-
-template <typename Ctx>
-inline int64_t FoldMeasureWire( const Ctx & ctx, const Fold & root, TableAllocator allocator )
-{
-    TableNumbering numbering;
-    TableNumberingInit( numbering, allocator );
-    int64_t bytes = -1;
-    // A BLOB NAMED FROM TWO SLOTS is refused by name, blob_shared, and
-    // never measured as a copy per slot (docs/SPEC-TABLES.md §2.5, §16.7).
-    if ( FoldNumberFrom( ctx, numbering, root ) && !numbering.shared )
-    {
-        TableIds ids;
-        bytes = FoldMeasureBody( ctx, numbering, ids, root );
-        if ( bytes >= 0 )
-        {
-            const int64_t table = TableNodeTableMeasure( ctx, ids, numbering );
-            // the FORM BYTE, the ROOT BODY — its own fields, the node table
-            // and the terminator — and the ID TABLE (docs/SPEC-TABLES.md §3)
-            bytes = table < 0 || ids.overflow ? -1 : 1 + bytes + table + TableIdsBytes( ids );
-        }
-    }
-    TableNumberingShutdown( numbering );
-    return bytes;
-}
-
-template <typename Ctx>
-inline int64_t FoldSaveWire( const Ctx & ctx, const Fold & root, uint8_t * buffer, int64_t capacity, TableAllocator allocator )
-{
-    TableNumbering numbering;
-    TableNumberingInit( numbering, allocator );
-    // THE WRITERS REFUSE A GRAPH WHOSE TWO SLOTS NAME ONE BLOB, by name
-    // blob_shared, never with a bare -1 from a copy per slot (docs/SPEC-TABLES.md §2.5, §16.7).
-    if ( !FoldNumberFrom( ctx, numbering, root ) || numbering.shared )
-    {
-        TableNumberingShutdown( numbering );
-        return -1;
-    }
-    TableWriter w( buffer, capacity );
-    TableIds ids;
-    w.put8( kTableWireForm ); // the FORM BYTE is the whole header (§3)
-    // the root's own fields, then the node table's field, then the
-    // terminator: a reader that gives up inside the table has already
-    // decoded the ROOT'S OWN FIELDS (§3.1)
-    bool ok = FoldSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
-    TableNumberingShutdown( numbering );
-    if ( !ok || ids.overflow ) { return -1; }
-    w.put8( 0 ); // the ZERO REFERENCE that ends the root body
-    TableIdsWrite( w, ids );
-    if ( w.overflow ) { return -1; } // the caller's buffer was too small
-    return w.offset; // == FoldMeasure( root )
-}
-
-inline int64_t FoldMeasure( const Fold * root, TableAllocator allocator = TableDefaultAllocator() )
-{
-    if ( root == NULL ) { return -1; }
-    TableRegionCtx ctx;
-    return FoldMeasureWire( ctx, *root, allocator );
-}
-
-inline int64_t FoldSave( const Fold * root, uint8_t * buffer, int64_t capacity, TableAllocator allocator = TableDefaultAllocator() )
-{
-    if ( root == NULL ) { return -1; }
-    TableRegionCtx ctx;
-    return FoldSaveWire( ctx, *root, buffer, capacity, allocator );
-}
-
-inline int64_t FoldMeasure( const FoldBuilder & builder )
-{
-    if ( builder.region != NULL ) { return FoldMeasure( builder.AsConst(), builder.arena.allocator ); }
-    if ( builder.root_ref.null() ) { return -1; } // the root allocation failed
-    TableArenaCtx ctx = { &builder.arena };
-    return FoldMeasureWire( ctx, *(const Fold *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
-}
-
-inline int64_t FoldSave( const FoldBuilder & builder, uint8_t * buffer, int64_t capacity )
-{
-    if ( builder.region != NULL ) { return FoldSave( builder.AsConst(), buffer, capacity, builder.arena.allocator ); }
-    if ( builder.root_ref.null() ) { return -1; } // the root allocation failed
-    TableArenaCtx ctx = { &builder.arena };
-    return FoldSaveWire( ctx, *(const Fold *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), buffer, capacity, builder.arena.allocator );
-}
-
-// FoldLoadMeasure: the exact region bytes a wire buffer will need, and it is
-// ONE SCAN — a record's type id gives its storage size, its length gives the
-// next record — reading no field value at all, so the caller owns the
-// allocation and can refuse a number it did not expect (§6.5).
-//
-// It reports the DATA bytes and the ATTRIBUTION bytes separately, because the
-// attribution is the wire's numbering made resident (§6.3) and a caller may
-// release it once Load returns. The answer is their sum.
-inline int64_t FoldLoadMeasure( const uint8_t * wire_file, int64_t wire_file_bytes, int64_t * attribution_bytes = NULL, TableRefuseReason * reason_out = NULL )
-{
-    TableReport ignored;
-    TableIdTable ids_table;
-    int64_t body_bytes = 0;
-    // a FORM BYTE this build does not carry is refused by name (§3, §6.5);
-    // a short or mismatched form-1 trailer is damage named integrity_mismatch;
-    // empty and other-form inputs keep TableOpen's classification.
-    const TableOpenVerdict verdict = TableOpen( wire_file, wire_file_bytes, ids_table, body_bytes );
-    if ( verdict == TableOpenRefused )
-    {
-        if ( reason_out != NULL ) { *reason_out = unknown_form; }
-        return -1;
-    }
-    if ( verdict != TableOpenOk ) { return -1; }
-    // ANY BYTE BETWEEN THE ROOT'S TERMINATOR AND THE TABLE'S FIRST ENTRY
-    // IS MALFORMED (docs/SPEC-TABLES.md §3): the two ends of the file have
-    // met, nothing is decoded, and no region is sized from it.
-    if ( TableBodyEndsEarly( wire_file + 1, body_bytes, ids_table ) ) { return -1; }
-    const uint8_t * const wire = wire_file + 1;
-    const int64_t wire_bytes = body_bytes;
-    TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, &ignored, &ids_table );
-    TableRefuseReason reason = count_over_length;
-    int64_t root_extent = 0;
-    if ( !FoldWireExtent( wire, wire_bytes, root_extent, &ids_table, reason ) )
-    {
-        if ( reason_out != NULL ) { *reason_out = reason; }
-        return -1;
-    }
-    int64_t data = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent );
-    int64_t records = 0;
-    uint64_t type_id = 0;
-    const uint8_t * body = NULL;
-    int64_t length = 0;
-    while ( TableNodeScanNext( scan, type_id, body, length ) )
-    {
-        records++;
-        int64_t storage = FoldNodeStorage( type_id, length, reason );
-        if ( storage == kTableNodeRefused )
-        {
-            if ( reason_out != NULL ) { *reason_out = reason; }
-            return -1;
-        } // an N the record's framing cannot carry, or a blob past the cap (§2.8, §2.9, §3.1)
-        if ( storage > 0 ) { data += storage; } // a type id this build cannot name commands none
-    }
-    int64_t attribution = ( records + 1 ) * (int64_t) sizeof( TableNodeDirEntry );
-    if ( attribution_bytes != NULL ) { *attribution_bytes = attribution; }
-    return data + attribution;
-}
-
-// FoldLoadWalk: decode the strict wire into the caller's exact-sized region and
-// return the root. LOAD IS A SCAN: the decode follows no reference, and a
-// cyclic graph is refused afterwards by one linear pass over the node
-// directory (docs/SPEC-TABLES.md §3.1). Damage discards the whole load
-// (§4). NULL means refusal, damage or a CALLER's buffer that was wrong.
-inline const Fold * FoldLoadWalk( uint8_t * region, int64_t region_bytes, const uint8_t * wire_file, int64_t wire_file_bytes, TableReport * report )
-{
-    TableReport ignored;
-    TableReport * out = report != NULL ? report : &ignored;
-    const int32_t non_finite_before = out->non_finite_floats;
-    const bool damaged_before = out->damaged;
-    out->damaged = false;
-    // THE FORM BYTE IS READ FIRST, then the trailer, and only then a body:
-    // a file that is both a newer form and damaged is a REFUSAL and never
-    // damage (docs/SPEC-TABLES.md §3).
-    TableIdTable ids_table;
-    int64_t body_bytes = 0;
-    const TableOpenVerdict verdict = TableOpen( wire_file, wire_file_bytes, ids_table, body_bytes );
-    if ( verdict != TableOpenOk )
-    {
-        if ( verdict == TableOpenDamaged )
-        {
-            out->damaged = true;
-            out->refuse_reason = wire_damaged;
-        }
-        else
-        {
-            out->damaged = damaged_before;
-            out->refused = true;
-            out->refuse_reason = unknown_form;
-            if ( wire_file_bytes > 0 && wire_file[0] == kTableWireMessageForm ) { out->reason = message_form_as_file; }
-            else
-            {
-                out->reason = newer_form;
-            }
-        }
-        return NULL;
-    }
-    if ( TableBodyEndsEarly( wire_file + 1, body_bytes, ids_table ) )
-    {
-        out->damaged = true; // a byte no field claims, before the table (§3)
-        out->refuse_reason = wire_damaged;
-        return NULL;
-    }
-    const uint8_t * const wire = wire_file + 1;
-    const int64_t wire_bytes = body_bytes;
-    if ( region != NULL && region_bytes > 0 && ( ( (uintptr_t) region ) & ( kTableAlign - 1 ) ) == 0 )
-    {
-        memset( region, 0, (size_t) region_bytes );
-    }
-    uint64_t type_id = 0;
-    const uint8_t * body = NULL;
-    int64_t length = 0;
-
-    // the record count and the data bytes, from the FRAMING alone
-    TableRefuseReason reason = count_over_length;
-    bool extent_ok = true;
-    int64_t root_extent = 0;
-    if ( !FoldWireExtent( wire, wire_bytes, root_extent, &ids_table, reason ) )
-    {
-        extent_ok = false;
-    }
-    int64_t data = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent );
-    int64_t records = 0;
-    {
-        TableReport counting;
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, &counting, &ids_table );
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            records++;
-            if ( extent_ok )
-            {
-                int64_t storage = FoldNodeStorage( type_id, length, reason );
-                if ( storage == kTableNodeRefused ) { extent_ok = false; }
-                else if ( storage > 0 ) { data += storage; }
-            }
-        }
-    }
-    if ( !extent_ok )
-    {
-        FoldBuilder builder;
-        Fold * root = builder.GetRoot();
-        const TableAllocator allocator = builder.arena.allocator;
-        TableNodeDirEntry * directory = root != NULL ? (TableNodeDirEntry *) table_allocate( allocator, ( records + 1 ) * (int64_t) sizeof( TableNodeDirEntry ) ) : NULL;
-        if ( directory == NULL )
-        {
-            out->damaged = true;
-            return NULL;
-        }
-        directory[0].offset = (uint64_t) builder.root_ref.value;
-        directory[0].type_id = 0x07a3fb850d994d6aull;
-        TableNodeMap nodes;
-        nodes.cycle_indices = true;
-        nodes.arena = true;
-        nodes.worker = &builder.main;
-        nodes.entries = directory;
-        nodes.count = records + 1;
-        nodes.once = true;
-        {
-            TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-            int64_t k = 0;
-            int32_t unknown_records = 0;
-            while ( TableNodeScanNext( scan, type_id, body, length ) )
-            {
-                uint32_t at = FoldNodeAlloc( type_id, builder.main, length );
-                if ( at == 0 )
-                {
-                    unknown_records++;
-                    directory[k + 1].offset = kTableNodeAbsent;
-                }
-                else
-                {
-                    directory[k + 1].offset = (uint64_t) at;
-                }
-                directory[k + 1].type_id = type_id;
-                k++;
-            }
-            nodes.good = TableNodeScanWhole( scan );
-            if ( nodes.good ) { out->unknown += unknown_records; }
-            else
-            {
-                out->damaged = true;
-            }
-        }
-        if ( nodes.good )
-        {
-            TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-            int64_t k = 0;
-            while ( TableNodeScanNext( scan, type_id, body, length ) )
-            {
-                if ( directory[k + 1].offset != kTableNodeAbsent )
-                {
-                    TableReader sub( body, length, out, &ids_table );
-                    FoldNodeBody( type_id, sub, nodes, TableArenaAt( builder.arena, (uint32_t) directory[k + 1].offset ) );
-                    if ( nodes.refused ) { break; }
-                }
-                k++;
-            }
-        }
-        if ( !nodes.refused )
-        {
-            TableReader r( wire, wire_bytes, out, &ids_table );
-            r.nested = false;
-            TableExtentCarve root_carve;
-            root_carve.worker = &builder.main;
-            nodes.carve = &root_carve;
-            FoldLoadBody( r, nodes, *root );
-        }
-        table_release( allocator, directory );
-        if ( TableNonFiniteRefused( out, non_finite_before ) )
-        {
-            out->damaged = out->damaged || damaged_before;
-            return NULL;
-        }
-        if ( nodes.refused && !out->damaged )
-        {
-            out->refused = true;
-            out->reason = count_over_extent_cap;
-            out->refuse_reason = count_over_extent_cap;
-            out->damaged = damaged_before;
-            return NULL;
-        }
-        out->damaged = true;
-        return NULL;
-    }
-    if ( region == NULL || region_bytes < (int64_t) sizeof( Fold ) )
-    {
-        out->damaged = true;
-        return NULL;
-    }
-    if ( ( ( (uintptr_t) region ) & ( kTableAlign - 1 ) ) != 0 )
-    {
-        out->damaged = true;
-        return NULL;
-    }
-    int64_t attribution = ( records + 1 ) * (int64_t) sizeof( TableNodeDirEntry );
-    if ( data + attribution > region_bytes )
-    {
-        out->damaged = true;
-        return NULL;
-    }
-
-    TableNodeMap nodes;
-    nodes.cycle_indices = true; // construction indices become offsets only after the cycle check
-    nodes.base = region;
-    nodes.entries = (TableNodeDirEntry *) ( region + data );
-    nodes.count = records + 1;
-    nodes.once = true; // the file read marks and counts a blob named twice (§2.5, §6.5)
-    TableNodeDirEntry * directory = (TableNodeDirEntry *) ( region + data );
-    directory[0].offset = 0; // position 0 is the ROOT, at offset 0 (§6.3)
-    directory[0].type_id = 0x07a3fb850d994d6aull;
-    Fold * root = new ( region ) Fold; // lifetime only: LoadBody's first act is FoldReset
-    FoldReset( *root );
-
-    // PASS ONE: fill the numbering from the framing, so that an index
-    // resolves whichever way it points. It reads no body.
-    {
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-        int64_t used = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent );
-        int64_t k = 0;
-        int32_t unknown_records = 0; // counted once the scan is known whole
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            int64_t storage = FoldNodeStorage( type_id, length, reason );
-            if ( storage <= 0 )
-            {
-                // a record whose type id this build cannot name KEEPS ITS
-                // INDEX, is counted once here and not once per pointer, and
-                // every reference to it reads null (§3.1)
-                unknown_records++;
-                directory[k + 1].offset = kTableNodeAbsent;
-                directory[k + 1].type_id = type_id;
-            }
-            else
-            {
-                directory[k + 1].offset = (uint64_t) used;
-                directory[k + 1].type_id = type_id;
-                FoldNodePlace( type_id, region + used, length );
-                used += storage;
-            }
-            k++;
-        }
-        nodes.good = TableNodeScanWhole( scan );
-        // the table is whole or it is nothing: a scan that failed counts
-        // malformed and NOT the unknowns it met on the way, because the
-        // numbering they belonged to does not exist (§3.1)
-        if ( nodes.good ) { out->unknown += unknown_records; }
-        else
-        {
-            out->damaged = true;
-        }
-    }
-
-    // PASS TWO: decode each body into its own storage. A forward index
-    // resolves without scratch, because pass one already placed every node.
-    if ( nodes.good )
-    {
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-        int64_t k = 0;
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            if ( directory[k + 1].offset != kTableNodeAbsent )
-            {
-                TableReader sub( body, length, out, &ids_table );
-                FoldNodeBody( type_id, sub, nodes, region + directory[k + 1].offset );
-            }
-            k++;
-        }
-    }
-
-    // and the ROOT's own body last, so every index it carries resolves
-    // against a numbering already known good or already known bad
-    TableReader r( wire, wire_bytes, out, &ids_table );
-    r.nested = false; // the ROOT body, the one that carries the node table
-    TableExtentCarve root_carve;
-    root_carve.at = region + TableAlignUp64( (int64_t) sizeof( Fold ) );
-    root_carve.left = root_extent;
-    nodes.carve = &root_carve; // the ROOT's extent is its own, like every node's
-    FoldLoadBody( r, nodes, *root );
-    // A NON-FINITE FLOAT REFUSES THE READ, the strict one too, and nothing
-    // lands: the region holds no root (docs/SPEC-TABLES.md §3.3)
-    if ( TableNonFiniteRefused( out, non_finite_before ) )
-    {
-        out->damaged = out->damaged || damaged_before;
-        memset( region, 0, (size_t) region_bytes );
-        return NULL;
-    }
-    if ( !out->damaged && nodes.good )
-    {
-        TableCycle cycle;
-        TableRegionCtx cycle_ctx;
-        const bool acyclic = TableCycleBegin( cycle, directory, records + 1, region, NULL, &FoldCycleOrdinal ) &&
-            TableCycleAcyclic( cycle, cycle_ctx, &FoldCycleNode<TableRegionCtx> );
-        TableCycleRestore( cycle, 0, 0x07a3fb850d994d6aull );
-        {
-            TableReport restoring;
-            TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, &restoring, &ids_table );
-            int64_t k = 0;
-            while ( TableNodeScanNext( scan, type_id, body, length ) )
-            {
-                TableCycleRestore( cycle, k + 1, type_id );
-                k++;
-            }
-        }
-        TableCycleEnd( cycle );
-        if ( !acyclic ) { out->damaged = true; } // a cycle: no writer produces one
-    }
-    if ( out->damaged )
-    {
-        memset( region, 0, (size_t) region_bytes );
-        return NULL;
-    } // damage discards the whole load (§4)
-    out->damaged = damaged_before;
-    return root;
-}
-
-// The PLAIN FoldLoad IS THE STRICT READ (docs/SPEC-TABLES.md §6.5): it
-// refuses whatever the strict read refuses — malformed, out_of_range,
-// kind-mismatched, an unknown form or wire damage — with a NULL root and
-// the supplied report overwritten with this read's report and its reason
-// set. unknown and widened alone never refuse.
-inline const Fold * FoldLoad( uint8_t * region, int64_t region_bytes, const uint8_t * wire_file, int64_t wire_file_bytes, TableReport * report )
-{
-    TableReport ignored;
-    TableReport * out = report != NULL ? report : &ignored;
-    *out = TableReport(); // this read's report, not the caller's last one (§6.5)
-    const Fold * root = FoldLoadWalk( region, region_bytes, wire_file, wire_file_bytes, out );
-    if ( root == NULL || out->damaged || out->refused || out->missing_required )
-    {
-        // ONE TYPED REASON on the refusal path (docs/SPEC-TABLES.md §6.5, §11).
-        if ( out->refuse_reason == ok )
-        {
-            if ( out->damaged ) { out->refuse_reason = wire_damaged; }
-            else if ( out->refused ) { out->refuse_reason = unknown_form; }
-            else if ( out->missing_required ) { out->refuse_reason = missing_required; }
-            else
-            {
-                out->refuse_reason = wire_damaged;
-            }
-        }
-        return NULL;
-    }
-    out->refuse_reason = ok;
-    return root;
-}
-
-// FoldLoadBuilderWalk: the TOOL's path — the same strict decode into a fresh
-// builder, so loaded data can be edited and locked again. The numbering is
-// the same one; what differs is where a node lives and therefore what a
-// resolved slot holds — an arena offset here, a self-relative delta there.
-inline bool FoldLoadBuilderWalk( FoldBuilder & builder, const uint8_t * wire_file, int64_t wire_file_bytes, TableReport * report )
-{
-    TableReport ignored;
-    TableReport * out = report != NULL ? report : &ignored;
-    const int32_t non_finite_before = out->non_finite_floats;
-    const bool damaged_before = out->damaged;
-    out->damaged = false;
-    TableIdTable ids_table;
-    int64_t body_bytes = 0;
-    const TableOpenVerdict verdict = TableOpen( wire_file, wire_file_bytes, ids_table, body_bytes );
-    if ( verdict != TableOpenOk )
-    {
-        if ( verdict == TableOpenDamaged )
-        {
-            out->damaged = true;
-            out->refuse_reason = wire_damaged;
-        }
-        else
-        {
-            out->damaged = damaged_before;
-            out->refused = true;
-            out->refuse_reason = unknown_form;
-        }
-        return false;
-    }
-    if ( TableBodyEndsEarly( wire_file + 1, body_bytes, ids_table ) )
-    {
-        out->damaged = true; // a byte no field claims, before the table (§3)
-        out->refuse_reason = wire_damaged;
-        return false;
-    }
-    const uint8_t * const wire = wire_file + 1;
-    const int64_t wire_bytes = body_bytes;
-    Fold * root = builder.GetRoot();
-    if ( root == NULL )
-    {
-        out->damaged = true;
-        return false;
-    }
-    uint64_t type_id = 0;
-    const uint8_t * body = NULL;
-    int64_t length = 0;
-    int64_t records = 0;
-    {
-        TableReport counting;
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, &counting, &ids_table );
-        while ( TableNodeScanNext( scan, type_id, body, length ) ) { records++; }
-    }
-    // the AUTHORING side may allocate (§6.5), and this is the tool's path.
-    // It goes through the builder's own pair, like everything else the
-    // builder reaches, and the entries come back zeroed.
-    const TableAllocator allocator = builder.arena.allocator;
-    TableNodeDirEntry * directory = (TableNodeDirEntry *) table_allocate( allocator, ( records + 1 ) * (int64_t) sizeof( TableNodeDirEntry ) );
-    if ( directory == NULL )
-    {
-        out->damaged = true;
-        return false;
-    }
-    directory[0].offset = (uint64_t) builder.root_ref.value;
-    directory[0].type_id = 0x07a3fb850d994d6aull;
-    TableNodeMap nodes;
-    nodes.cycle_indices = true; // construction indices become offsets only after the cycle check
-    nodes.base = NULL;
-    nodes.entries = directory;
-    nodes.count = records + 1;
-    nodes.arena = true; // a resolved slot holds the node's ARENA OFFSET here
-    nodes.once = true; // a blob named from two slots is one node, counted (§2.5, §16.7)
-    nodes.worker = &builder.main; // and a map's entries and a list's elements are the arena's, not a node extent's (§2.8, §2.9)
-    const int32_t missing_before = out->missing_required;
-    {
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-        int64_t k = 0;
-        int32_t unknown_records = 0; // counted once the scan is known whole
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            uint32_t at = FoldNodeAlloc( type_id, builder.main, length );
-            if ( at == 0 )
-            {
-                unknown_records++;
-                directory[k + 1].offset = kTableNodeAbsent;
-            }
-            else
-            {
-                directory[k + 1].offset = (uint64_t) at;
-            }
-            directory[k + 1].type_id = type_id;
-            k++;
-        }
-        nodes.good = TableNodeScanWhole( scan );
-        if ( nodes.good ) { out->unknown += unknown_records; }
-        else
-        {
-            out->damaged = true;
-        }
-    }
-    if ( nodes.good )
-    {
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-        int64_t k = 0;
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            if ( directory[k + 1].offset != kTableNodeAbsent )
-            {
-                TableReader sub( body, length, out, &ids_table );
-                FoldNodeBody( type_id, sub, nodes, TableArenaAt( builder.arena, (uint32_t) directory[k + 1].offset ) );
-                if ( nodes.refused ) { break; }
-            }
-            k++;
-        }
-    }
-    TableReader r( wire, wire_bytes, out, &ids_table );
-    r.nested = false; // the ROOT body, the one that carries the node table
-    TableExtentCarve root_carve;
-    root_carve.worker = &builder.main;
-    nodes.carve = &root_carve;
-    bool ok = !nodes.refused && FoldLoadBody( r, nodes, *root );
-    // A NON-FINITE FLOAT REFUSES THE READ, the strict one too (§3.3)
-    if ( TableNonFiniteRefused( out, non_finite_before ) ) { ok = false; }
-    if ( out->missing_required != missing_before ) { ok = false; }
-    // A COUNT ABOVE THE int32 CAP is this path's refusal (docs/SPEC-TABLES.md
-    // §2.9): the whole-load outcome of damage, the root reset below, named
-    // count_over_extent_cap and not damage, so malformed is not set. The walk
-    // stops at the count, so a NaN this read met came before it, and the first
-    // refusal in read order names the read
-    ok = ok && !nodes.refused;
-    if ( nodes.refused && !out->damaged && out->non_finite_floats == non_finite_before )
-    {
-        out->refused = true;
-        out->reason = count_over_extent_cap;
-        out->refuse_reason = count_over_extent_cap;
-    }
-    // A CYCLIC WIRE IS DAMAGE (docs/SPEC-TABLES.md §3.1, §4)
-    if ( ok && !out->damaged && nodes.good )
-    {
-        TableCycle cycle;
-        TableArenaCtx cycle_ctx = { &builder.arena };
-        const bool acyclic = TableCycleBegin( cycle, directory, records + 1, NULL, &builder.arena, &FoldCycleOrdinal ) &&
-            TableCycleAcyclic( cycle, cycle_ctx, &FoldCycleNode<TableArenaCtx> );
-        TableCycleEnd( cycle );
-        if ( !acyclic ) { out->damaged = true; } // a cycle: no writer produces one
-    }
-    table_release( allocator, directory );
-    // DAMAGE DISCARDS THE WHOLE LOAD (docs/SPEC-TABLES.md §4), and so does
-    // every refusal: the root goes back to its declared defaults, so no
-    // node the walk placed is reachable from it and the builder holds
-    // nothing to use. The nodes stay in the arena, unreachable, until the
-    // builder is destroyed; Lock packs from the root and never sees them.
-    if ( out->damaged || !ok ) { FoldReset( *root ); }
-    if ( out->damaged ) { return false; }
-    out->damaged = damaged_before;
-    return ok;
-}
-
-// The PLAIN FoldLoadBuilder IS THE STRICT READ (docs/SPEC-TABLES.md §6.5):
-// it refuses whatever the strict read refuses — malformed, out_of_range,
-// kind-mismatched, an unknown form or wire damage — with false as its
-// refusal value and the supplied report overwritten with this read's report
-// and its reason set. unknown and widened alone never refuse.
-inline bool FoldLoadBuilder( FoldBuilder & builder, const uint8_t * wire_file, int64_t wire_file_bytes, TableReport * report )
-{
-    TableReport ignored;
-    TableReport * out = report != NULL ? report : &ignored;
-    *out = TableReport(); // this read's report, not the caller's last one (§6.5)
-    const bool decoded = FoldLoadBuilderWalk( builder, wire_file, wire_file_bytes, out );
-    if ( !decoded || out->damaged || out->refused || out->missing_required )
-    {
-        // ONE TYPED REASON on the refusal path (docs/SPEC-TABLES.md §6.5, §11).
-        if ( out->refuse_reason == ok )
-        {
-            if ( out->damaged ) { out->refuse_reason = wire_damaged; }
-            else if ( out->refused ) { out->refuse_reason = unknown_form; }
-            else if ( out->missing_required ) { out->refuse_reason = missing_required; }
-            else
-            {
-                out->refuse_reason = wire_damaged;
-            }
-        }
-        Fold * refused_root = builder.GetRoot();
-        if ( refused_root != NULL ) { FoldReset( *refused_root ); } // nothing of a refused read is used (§4, §6.5)
-        return false;
-    }
-    out->refuse_reason = ok;
-    return true;
-}
-
-// FoldReadStrict is the STRICT read (docs/SPEC-TABLES.md §6.5): one call, its
-// OWN builder, the root or a refusal with ONE typed reason. The caller does
-// not measure and does not Init: the measure and the builder are this call's.
-// The packed root it returns is the caller's to release with the allocator it
-// passed (table_release( allocator, root ), the default pair when none).
-inline const Fold * FoldReadStrict( const uint8_t * wire_file, int64_t wire_file_bytes, TableRefuseReason * reason = NULL, TableAllocator allocator = TableDefaultAllocator() )
-{
-    if ( reason != NULL ) { *reason = ok; }
-    int64_t attribution = 0;
-    TableRefuseReason why = ok;
-    const int64_t size = FoldLoadMeasure( wire_file, wire_file_bytes, &attribution, &why );
-    // a count above the int32 cap is a refusal the builder read meets in read
-    // order, so a NaN before it names the read instead (§2.9): the measure,
-    // which reads no float, hands that case to the builder read below
-    if ( size < 0 && why != count_over_extent_cap )
-    {
-        if ( reason != NULL ) { *reason = why == ok ? wire_damaged : why; }
-        return NULL;
-    }
-    FoldBuilder builder( allocator );
-    TableReport report;
-    const bool decoded = FoldLoadBuilderWalk( builder, wire_file, wire_file_bytes, &report );
-    if ( !decoded || report.damaged || report.refused || report.missing_required )
-    {
-        if ( reason != NULL )
-        {
-            if ( report.refuse_reason != ok ) { *reason = report.refuse_reason; }
-            else if ( report.damaged ) { *reason = wire_damaged; }
-            else if ( report.refused ) { *reason = unknown_form; }
-            else if ( report.missing_required ) { *reason = missing_required; }
-            else
-            {
-                *reason = wire_damaged;
-            }
-        }
-        return NULL;
-    }
-    if ( size < 0 )
-    {
-        if ( reason != NULL ) { *reason = why; }
-        return NULL;
-    }
-    if ( !builder.Lock() )
-    {
-        if ( reason != NULL ) { *reason = allocation_failed; }
-        return NULL;
-    }
-    const Fold * root = builder.AsConst();
     // the packed region is the caller's from here on, not the builder's
     builder.region = NULL;
     builder.region_bytes = 0;
@@ -47742,8 +46168,8 @@ inline int64_t HelloMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.proto != 0 ) { bytes += TableLebBytes( ids.ref_at( 151, 0xf94687246d893231ull ) ) + 1 + 4; } // proto
-    if ( value.min_peer != 0 ) { bytes += TableLebBytes( ids.ref_at( 55, 0x6276593b48242efcull ) ) + 1 + 4; } // min_peer
+    if ( value.proto != 0 ) { bytes += TableLebBytes( ids.ref_at( 146, 0xf94687246d893231ull ) ) + 1 + 4; } // proto
+    if ( value.min_peer != 0 ) { bytes += TableLebBytes( ids.ref_at( 53, 0x6276593b48242efcull ) ) + 1 + 4; } // min_peer
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -47755,12 +46181,12 @@ inline bool HelloSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     (void) numbering;
     if ( value.proto != 0 )
     {
-        w.header( ids.ref_at( 151, 0xf94687246d893231ull ), 8 ); // proto
+        w.header( ids.ref_at( 146, 0xf94687246d893231ull ), 8 ); // proto
         w.put32( uint32_t( value.proto ) );
     }
     if ( value.min_peer != 0 )
     {
-        w.header( ids.ref_at( 55, 0x6276593b48242efcull ), 8 ); // min_peer
+        w.header( ids.ref_at( 53, 0x6276593b48242efcull ), 8 ); // min_peer
         w.put32( uint32_t( value.min_peer ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -47932,7 +46358,7 @@ inline int64_t AttentionMarkMeasureBodyRetain( const Ctx & ctx, const TableNumbe
     if ( value.level != Attention::None )
     {
         if ( !TableEnumNamed( value.level ) ) { return -1; } // no variant names this value
-        const uint64_t ref_level = ids.ref_at( 143, 0xe8ddc90a9d7c709dull );
+        const uint64_t ref_level = ids.ref_at( 138, 0xe8ddc90a9d7c709dull );
         uint64_t variant_level = 0;
         if ( !TableEnumRef( ids, value.level, variant_level ) ) { return -1; }
         bytes += TableLebBytes( ref_level ) + 1 + TableLebBytes( variant_level ); // level: the variant's reference
@@ -47940,12 +46366,12 @@ inline int64_t AttentionMarkMeasureBodyRetain( const Ctx & ctx, const TableNumbe
     if ( value.reason != AttentionReason::None )
     {
         if ( !TableEnumNamed( value.reason ) ) { return -1; } // no variant names this value
-        const uint64_t ref_reason = ids.ref_at( 57, 0x65e8d7f3474f2639ull );
+        const uint64_t ref_reason = ids.ref_at( 55, 0x65e8d7f3474f2639ull );
         uint64_t variant_reason = 0;
         if ( !TableEnumRef( ids, value.reason, variant_reason ) ) { return -1; }
         bytes += TableLebBytes( ref_reason ) + 1 + TableLebBytes( variant_reason ); // reason: the variant's reference
     }
-    if ( value.seq != 0 ) { bytes += TableLebBytes( ids.ref_at( 74, 0x823b8a195ce2133cull ) ) + 1 + 8; } // seq
+    if ( value.seq != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x823b8a195ce2133cull ) ) + 1 + 8; } // seq
     {
         const TableBlob * blob_text = TableBlobAt( ctx, value.text ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -47956,7 +46382,7 @@ inline int64_t AttentionMarkMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 153, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 148, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -47971,7 +46397,7 @@ inline bool AttentionMarkSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     if ( value.level != Attention::None )
     {
         if ( !TableEnumNamed( value.level ) ) { return false; }
-        const uint64_t ref_level = ids.ref_at( 143, 0xe8ddc90a9d7c709dull );
+        const uint64_t ref_level = ids.ref_at( 138, 0xe8ddc90a9d7c709dull );
         uint64_t variant_level = 0;
         if ( !TableEnumRef( ids, value.level, variant_level ) ) { return false; }
         w.header( ref_level, 30 ); w.putleb( variant_level ); // level
@@ -47979,14 +46405,14 @@ inline bool AttentionMarkSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     if ( value.reason != AttentionReason::None )
     {
         if ( !TableEnumNamed( value.reason ) ) { return false; }
-        const uint64_t ref_reason = ids.ref_at( 57, 0x65e8d7f3474f2639ull );
+        const uint64_t ref_reason = ids.ref_at( 55, 0x65e8d7f3474f2639ull );
         uint64_t variant_reason = 0;
         if ( !TableEnumRef( ids, value.reason, variant_reason ) ) { return false; }
         w.header( ref_reason, 30 ); w.putleb( variant_reason ); // reason
     }
     if ( value.seq != 0 )
     {
-        w.header( ids.ref_at( 74, 0x823b8a195ce2133cull ), 9 ); // seq
+        w.header( ids.ref_at( 72, 0x823b8a195ce2133cull ), 9 ); // seq
         w.put64( uint64_t( value.seq ) );
     }
     {
@@ -47995,7 +46421,7 @@ inline bool AttentionMarkSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 153, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 148, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
@@ -48221,7 +46647,7 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
+            bytes += TableLebBytes( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
         }
     }
     {
@@ -48234,7 +46660,7 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_harness = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_harness, index_harness ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 22, 0x211fcbbafe5331abull ) ) + 1 + TableLebBytes( index_harness );
+            bytes += TableLebBytes( ids.ref_at( 20, 0x211fcbbafe5331abull ) ) + 1 + TableLebBytes( index_harness );
         }
     }
     {
@@ -48247,7 +46673,7 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
     {
@@ -48260,7 +46686,7 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_model, index_model ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 91, 0x9de543933e6e703aull ) ) + 1 + TableLebBytes( index_model );
+            bytes += TableLebBytes( ids.ref_at( 88, 0x9de543933e6e703aull ) ) + 1 + TableLebBytes( index_model );
         }
     }
     {
@@ -48286,11 +46712,11 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_instance = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_instance, index_instance ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 39, 0x414a134c24ef8152ull ) ) + 1 + TableLebBytes( index_instance );
+            bytes += TableLebBytes( ids.ref_at( 37, 0x414a134c24ef8152ull ) ) + 1 + TableLebBytes( index_instance );
         }
     }
-    if ( value.auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 115, 0xbf329c2c6c784fdeull ) ) + 1 + 1; } // auto_account
-    if ( value.limit_request != 0 ) { bytes += TableLebBytes( ids.ref_at( 145, 0xec5a07037be2a186ull ) ) + 1 + 8; } // limit_request
+    if ( value.auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 112, 0xbf329c2c6c784fdeull ) ) + 1 + 1; } // auto_account
+    if ( value.limit_request != 0 ) { bytes += TableLebBytes( ids.ref_at( 140, 0xec5a07037be2a186ull ) ) + 1 + 8; } // limit_request
     {
         const TableBlob * blob_limit_account = TableBlobAt( ctx, value.limit_account ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -48301,7 +46727,7 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_limit_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_account, index_limit_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 102, 0xaac947ef35b48e90ull ) ) + 1 + TableLebBytes( index_limit_account );
+            bytes += TableLebBytes( ids.ref_at( 99, 0xaac947ef35b48e90ull ) ) + 1 + TableLebBytes( index_limit_account );
         }
     }
     {
@@ -48314,10 +46740,10 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_limit_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_model, index_limit_model ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 139, 0xe1e90ce0b9ed7706ull ) ) + 1 + TableLebBytes( index_limit_model );
+            bytes += TableLebBytes( ids.ref_at( 134, 0xe1e90ce0b9ed7706ull ) ) + 1 + TableLebBytes( index_limit_model );
         }
     }
-    if ( value.context_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 100, 0xa811c78198b72d52ull ) ) + 1 + 8; } // context_epoch
+    if ( value.context_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 97, 0xa811c78198b72d52ull ) ) + 1 + 8; } // context_epoch
     {
         const TableBlob * blob_catalog = TableBlobAt( ctx, value.catalog ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -48328,7 +46754,7 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_catalog = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_catalog, index_catalog ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 152, 0xf9928605e9a2ddd8ull ) ) + 1 + TableLebBytes( index_catalog );
+            bytes += TableLebBytes( ids.ref_at( 147, 0xf9928605e9a2ddd8ull ) ) + 1 + TableLebBytes( index_catalog );
         }
     }
     {
@@ -48341,10 +46767,10 @@ inline int64_t SessionInfoMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_goal = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_goal, index_goal ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 90, 0x9cf9f2720eaf1cb6ull ) ) + 1 + TableLebBytes( index_goal );
+            bytes += TableLebBytes( ids.ref_at( 87, 0x9cf9f2720eaf1cb6ull ) ) + 1 + TableLebBytes( index_goal );
         }
     }
-    if ( value.goal_next_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 50, 0x5d94d1e2f4690a17ull ) ) + 1 + 8; } // goal_next_ms
+    if ( value.goal_next_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 48, 0x5d94d1e2f4690a17ull ) ) + 1 + 8; } // goal_next_ms
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -48360,7 +46786,7 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return false; }
-            w.header( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
             w.putleb( index_ai_name );
         }
     }
@@ -48370,7 +46796,7 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_harness = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_harness, index_harness ) ) { return false; }
-            w.header( ids.ref_at( 22, 0x211fcbbafe5331abull ), 17 ); // harness — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 20, 0x211fcbbafe5331abull ), 17 ); // harness — a NODE INDEX into the flat node table
             w.putleb( index_harness );
         }
     }
@@ -48380,7 +46806,7 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
@@ -48390,7 +46816,7 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_model, index_model ) ) { return false; }
-            w.header( ids.ref_at( 91, 0x9de543933e6e703aull ), 17 ); // model — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 88, 0x9de543933e6e703aull ), 17 ); // model — a NODE INDEX into the flat node table
             w.putleb( index_model );
         }
     }
@@ -48410,18 +46836,18 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_instance = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_instance, index_instance ) ) { return false; }
-            w.header( ids.ref_at( 39, 0x414a134c24ef8152ull ), 17 ); // instance — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 37, 0x414a134c24ef8152ull ), 17 ); // instance — a NODE INDEX into the flat node table
             w.putleb( index_instance );
         }
     }
     if ( value.auto_account != false )
     {
-        w.header( ids.ref_at( 115, 0xbf329c2c6c784fdeull ), 1 ); // auto_account
+        w.header( ids.ref_at( 112, 0xbf329c2c6c784fdeull ), 1 ); // auto_account
         w.put8( value.auto_account ? 1 : 0 );
     }
     if ( value.limit_request != 0 )
     {
-        w.header( ids.ref_at( 145, 0xec5a07037be2a186ull ), 9 ); // limit_request
+        w.header( ids.ref_at( 140, 0xec5a07037be2a186ull ), 9 ); // limit_request
         w.put64( uint64_t( value.limit_request ) );
     }
     {
@@ -48430,7 +46856,7 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_limit_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_account, index_limit_account ) ) { return false; }
-            w.header( ids.ref_at( 102, 0xaac947ef35b48e90ull ), 17 ); // limit_account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 99, 0xaac947ef35b48e90ull ), 17 ); // limit_account — a NODE INDEX into the flat node table
             w.putleb( index_limit_account );
         }
     }
@@ -48440,13 +46866,13 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_limit_model = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_limit_model, index_limit_model ) ) { return false; }
-            w.header( ids.ref_at( 139, 0xe1e90ce0b9ed7706ull ), 17 ); // limit_model — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 134, 0xe1e90ce0b9ed7706ull ), 17 ); // limit_model — a NODE INDEX into the flat node table
             w.putleb( index_limit_model );
         }
     }
     if ( value.context_epoch != 0 )
     {
-        w.header( ids.ref_at( 100, 0xa811c78198b72d52ull ), 9 ); // context_epoch
+        w.header( ids.ref_at( 97, 0xa811c78198b72d52ull ), 9 ); // context_epoch
         w.put64( uint64_t( value.context_epoch ) );
     }
     {
@@ -48455,7 +46881,7 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_catalog = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_catalog, index_catalog ) ) { return false; }
-            w.header( ids.ref_at( 152, 0xf9928605e9a2ddd8ull ), 17 ); // catalog — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 147, 0xf9928605e9a2ddd8ull ), 17 ); // catalog — a NODE INDEX into the flat node table
             w.putleb( index_catalog );
         }
     }
@@ -48465,13 +46891,13 @@ inline bool SessionInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_goal = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_goal, index_goal ) ) { return false; }
-            w.header( ids.ref_at( 90, 0x9cf9f2720eaf1cb6ull ), 17 ); // goal — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 87, 0x9cf9f2720eaf1cb6ull ), 17 ); // goal — a NODE INDEX into the flat node table
             w.putleb( index_goal );
         }
     }
     if ( value.goal_next_ms != 0 )
     {
-        w.header( ids.ref_at( 50, 0x5d94d1e2f4690a17ull ), 9 ); // goal_next_ms
+        w.header( ids.ref_at( 48, 0x5d94d1e2f4690a17ull ), 9 ); // goal_next_ms
         w.put64( uint64_t( value.goal_next_ms ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -48999,12 +47425,12 @@ inline int64_t EntryChangeMeasureBodyRetain( const Ctx & ctx, const TableNumberi
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
-    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 78, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
+    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 75, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
     if ( value.offset != 0 ) { bytes += TableLebBytes( ids.ref_at( 2, 0x0268b0f8129435caull ) ) + 1 + 8; } // offset
     {
         const TableBlob * blob_tail = TableBlobAt( ctx, value.tail ); // *string
@@ -49016,11 +47442,11 @@ inline int64_t EntryChangeMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_tail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tail, index_tail ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 133, 0xd94c56ef0798d723ull ) ) + 1 + TableLebBytes( index_tail );
+            bytes += TableLebBytes( ids.ref_at( 129, 0xd94c56ef0798d723ull ) ) + 1 + TableLebBytes( index_tail );
         }
     }
-    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
-    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 41, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
+    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
+    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 39, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -49033,14 +47459,14 @@ inline bool EntryChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
     }
     if ( value.closed != false )
     {
-        w.header( ids.ref_at( 78, 0x85530f5090e836c5ull ), 1 ); // closed
+        w.header( ids.ref_at( 75, 0x85530f5090e836c5ull ), 1 ); // closed
         w.put8( value.closed ? 1 : 0 );
     }
     if ( value.offset != 0 )
@@ -49054,18 +47480,18 @@ inline bool EntryChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_tail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tail, index_tail ) ) { return false; }
-            w.header( ids.ref_at( 133, 0xd94c56ef0798d723ull ), 17 ); // tail — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 129, 0xd94c56ef0798d723ull ), 17 ); // tail — a NODE INDEX into the flat node table
             w.putleb( index_tail );
         }
     }
     if ( value.account_email_end != 0 )
     {
-        w.header( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
+        w.header( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
         w.put32( uint32_t( value.account_email_end ) );
     }
     if ( value.detail_start != 0 )
     {
-        w.header( ids.ref_at( 41, 0x432e562ffcfc6443ull ), 8 ); // detail_start
+        w.header( ids.ref_at( 39, 0x432e562ffcfc6443ull ), 8 ); // detail_start
         w.put32( uint32_t( value.detail_start ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -49361,7 +47787,7 @@ inline int64_t SessionChangeQueueTextMeasureBodyRetain( const Ctx & ctx, const T
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -49378,7 +47804,7 @@ inline bool SessionChangeQueueTextSaveBodyFieldsRetain( const Ctx & ctx, const T
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -49511,7 +47937,7 @@ inline int64_t SessionChangeBusSendersTextMeasureBodyRetain( const Ctx & ctx, co
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -49528,7 +47954,7 @@ inline bool SessionChangeBusSendersTextSaveBodyFieldsRetain( const Ctx & ctx, co
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -49652,191 +48078,16 @@ inline bool SessionChangeBusSendersTextLoadBodyRetain( TableReader & r, const Ta
 }
 
 template <typename Ctx>
-inline int64_t FoldMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableRetainIds & ids, const Fold & value, TableRetain * retain, const TableRetainPath & path )
-{
-    (void) ctx;
-    (void) numbering;
-    int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.index != 0 ) { bytes += TableLebBytes( ids.ref_at( 77, 0x83cf8e8f9081468bull ) ) + 1 + 8; } // index
-    if ( value.collapsed != false ) { bytes += TableLebBytes( ids.ref_at( 136, 0xdf0ed011e7a2c72eull ) ) + 1 + 1; } // collapsed
-    bytes += TableRetainTailMeasure( retain, ids, path );
-    return bytes;
-}
-
-template <typename Ctx>
-inline bool FoldSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableRetainIds & ids, const Fold & value, TableRetain * retain, const TableRetainPath & path )
-{
-    (void) ctx;
-    (void) numbering;
-    if ( value.index != 0 )
-    {
-        w.header( ids.ref_at( 77, 0x83cf8e8f9081468bull ), 9 ); // index
-        w.put64( uint64_t( value.index ) );
-    }
-    if ( value.collapsed != false )
-    {
-        w.header( ids.ref_at( 136, 0xdf0ed011e7a2c72eull ), 1 ); // collapsed
-        w.put8( value.collapsed ? 1 : 0 );
-    }
-    if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
-    return !w.overflow;
-}
-
-template <typename Ctx>
-inline bool FoldSaveBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableWriter & w, TableRetainIds & ids, const Fold & value, TableRetain * retain, const TableRetainPath & path )
-{
-    if ( !FoldSaveBodyFieldsRetain( ctx, numbering, w, ids, value, retain, path ) ) { return false; }
-    w.put8( 0 ); // the ZERO REFERENCE that ends the body
-    return !w.overflow;
-}
-
-inline bool FoldLoadBodyRetain( TableReader & r, const TableNodeMap & nodes, Fold & value, TableRetain * retain, const TableRetainPath & path )
-{
-    (void) nodes;
-    if ( nodes.refused ) { return false; }
-    FoldReset( value ); // prefill declared defaults in place, then overlay
-    // A RETAINED RECORD DIES WITH THE BODY OCCURRENCE THAT CARRIED IT
-    // (docs/SPEC-TABLES.md §6.6): this body is being established, so
-    // whatever an earlier occurrence of it left is discarded before the
-    // winning one is read. The discard moves neither counter.
-    TableRetainDiscardBody( retain, path );
-    for ( ;; )
-    {
-        uint64_t field_ref = 0;
-        if ( !r.getleb( field_ref ) )
-        {
-            r.report->damaged = true;
-            return false;
-        }
-        if ( field_ref == 0 )
-        {
-            return true;
-        }
-        if ( r.ids == NULL || field_ref > (uint64_t) r.ids->count )
-        {
-            r.report->damaged = true;
-            return false;
-        } // a reference ABOVE the entry count
-        const uint64_t field_id = r.ids->at( field_ref );
-        if ( !r.has( 1 ) )
-        {
-            r.report->damaged = true;
-            return false;
-        }
-        uint8_t kind = r.get8();
-        if ( ( field_id == kTableNodeTableFieldId && r.nested ) || field_id == kTableBuildVersionFieldId || field_id == kTableMessageVocabularyFieldId )
-        {
-            // A RESERVED ID IN ANY BODY BUT THE ONE WHOSE TRANSPORT IT IS,
-            // IS MALFORMED (docs/SPEC-TABLES.md §3.1, §3.3). The node
-            // table's is the ROOT body's alone, on the numbering's own
-            // rule — a second numbering cannot exist — and the BUILD
-            // VERSION's rides in the announcement and nowhere else. That
-            // is damage, and damage discards the whole load (§4).
-            r.report->damaged = true;
-            return false;
-        }
-        switch ( field_id )
-        {
-            case 0x83cf8e8f9081468bull: // index
-            {
-                if ( kind != 9 )
-                {
-                    if ( TableKindWidens( kind, 9 ) )
-                    {
-                        // WIDENED (§4): a kind that grew since the writer decodes
-                        // exactly at its own width, the value lands, one widened counts
-                        uint64_t widened_v = 0;
-                        if ( !TableReadUnsignedAt( r, kind, widened_v ) )
-                        {
-                            r.report->damaged = true;
-                            return false;
-                        }
-                        uint64_t decoded_v = (uint64_t) widened_v;
-                        value.index = decoded_v;
-                        r.report->widened++;
-                        break;
-                    }
-                    // AT A POSITION THE READER DOES NAME, a field under
-                    // kind 31 or kind 32 takes this same rule and no other (§3)
-                    r.report->refused = true;
-                    r.report->refuse_reason = kind_mismatch;
-                    if ( !r.skip( kind ) )
-                    {
-                        r.report->damaged = true;
-                        return false;
-                    }
-                    break;
-                }
-                if ( !r.has( 8 ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                uint64_t decoded_v = uint64_t( r.get64() );
-                value.index = decoded_v;
-                break;
-            }
-            case 0xdf0ed011e7a2c72eull: // collapsed
-            {
-                if ( kind != 1 )
-                {
-                    // AT A POSITION THE READER DOES NAME, a field under
-                    // kind 31 or kind 32 takes this same rule and no other (§3)
-                    r.report->refused = true;
-                    r.report->refuse_reason = kind_mismatch;
-                    if ( !r.skip( kind ) )
-                    {
-                        r.report->damaged = true;
-                        return false;
-                    }
-                    break;
-                }
-                if ( !r.has( 1 ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                { const uint8_t bool_byte = r.get8(); if ( bool_byte > 1 )
-                {
-                    r.report->damaged = true;
-                    } value.collapsed = bool_byte != 0;
-                }
-                break;
-            }
-            case 0xffffffffffffffffull:
-            {
-                if ( !r.skip( kind ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                break;
-            }
-            default:
-            {
-                r.report->unknown++;
-                if ( !TableRetainCapture( retain, r, path, field_id, kind ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                break;
-            }
-        }
-    }
-}
-
-template <typename Ctx>
 inline int64_t SessionChangeMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numbering, TableRetainIds & ids, const SessionChange & value, TableRetain * retain, const TableRetainPath & path )
 {
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
-    if ( value.changed != false ) { bytes += TableLebBytes( ids.ref_at( 138, 0xdf38879af614707bull ) ) + 1 + 1; } // changed
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.changed != false ) { bytes += TableLebBytes( ids.ref_at( 133, 0xdf38879af614707bull ) ) + 1 + 1; } // changed
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBodyRetain( ctx, numbering, ids, value.info, retain, TableRetainStepInto( path, 2, (uint32_t) ( 0 ) ) );
         if ( body_info < 0 ) { return -1; }
         if ( body_info > 1 ) { bytes += TableLebBytes( ref_info ) + 1 + TableLebBytes( (uint64_t) ( body_info ) ) + ( body_info ); } // info
@@ -49845,20 +48096,20 @@ inline int64_t SessionChangeMeasureBodyRetain( const Ctx & ctx, const TableNumbe
     if ( value.activity != Activity::Idle )
     {
         if ( !TableEnumNamed( value.activity ) ) { return -1; } // no variant names this value
-        const uint64_t ref_activity = ids.ref_at( 98, 0xa62952ad3187308cull );
+        const uint64_t ref_activity = ids.ref_at( 95, 0xa62952ad3187308cull );
         uint64_t variant_activity = 0;
         if ( !TableEnumRef( ids, value.activity, variant_activity ) ) { return -1; }
         bytes += TableLebBytes( ref_activity ) + 1 + TableLebBytes( variant_activity ); // activity: the variant's reference
     }
-    if ( value.first != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x89d7ed7f996f1d41ull ) ) + 1 + 8; } // first
-    if ( value.keep_from != 0 ) { bytes += TableLebBytes( ids.ref_at( 89, 0x9c234ff528703a45ull ) ) + 1 + 8; } // keep_from
+    if ( value.first != 0 ) { bytes += TableLebBytes( ids.ref_at( 78, 0x89d7ed7f996f1d41ull ) ) + 1 + 8; } // first
+    if ( value.keep_from != 0 ) { bytes += TableLebBytes( ids.ref_at( 86, 0x9c234ff528703a45ull ) ) + 1 + 8; } // keep_from
     {
         // entries: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<EntryChange> cursor_entries = TableListElements( ctx, value.entries );
         if ( !cursor_entries.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_entries.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_entries = ids.ref_at( 121, 0xc5b2a72c0845a253ull );
+            const uint64_t ref_entries = ids.ref_at( 118, 0xc5b2a72c0845a253ull );
             int64_t body_entries = 0;
             body_entries += 1 + TableLebBytes( (uint64_t) ( cursor_entries.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_entries = 0; elem_i_entries < cursor_entries.count; elem_i_entries++ )
@@ -49870,14 +48121,14 @@ inline int64_t SessionChangeMeasureBodyRetain( const Ctx & ctx, const TableNumbe
             bytes += TableLebBytes( ref_entries ) + 1 + TableLebBytes( (uint64_t) ( body_entries ) ) + ( body_entries );
         }
     }
-    if ( value.queue_changed != false ) { bytes += TableLebBytes( ids.ref_at( 20, 0x1e51c98fb1beabbbull ) ) + 1 + 1; } // queue_changed
+    if ( value.queue_changed != false ) { bytes += TableLebBytes( ids.ref_at( 18, 0x1e51c98fb1beabbbull ) ) + 1 + 1; } // queue_changed
     {
         // queue: a kind 14 array of kind 12 elements, INDEX order (§2.9)
         TableListCursor<SessionChangeQueueText> cursor_queue = TableListElements( ctx, value.queue );
         if ( !cursor_queue.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -49890,15 +48141,15 @@ inline int64_t SessionChangeMeasureBodyRetain( const Ctx & ctx, const TableNumbe
             bytes += TableLebBytes( ref_queue ) + 1 + TableLebBytes( (uint64_t) ( body_queue ) ) + ( body_queue );
         }
     }
-    if ( value.active_agents != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xbfeb08aad574e406ull ) ) + 1 + 4; } // active_agents
-    if ( value.bus_senders_known != false ) { bytes += TableLebBytes( ids.ref_at( 33, 0x3cd29b5c25941ab8ull ) ) + 1 + 1; } // bus_senders_known
+    if ( value.active_agents != 0 ) { bytes += TableLebBytes( ids.ref_at( 114, 0xbfeb08aad574e406ull ) ) + 1 + 4; } // active_agents
+    if ( value.bus_senders_known != false ) { bytes += TableLebBytes( ids.ref_at( 31, 0x3cd29b5c25941ab8ull ) ) + 1 + 1; } // bus_senders_known
     {
         // bus_senders: a kind 14 array of kind 12 elements, INDEX order (§2.9)
         TableListCursor<SessionChangeBusSendersText> cursor_bus_senders = TableListElements( ctx, value.bus_senders );
         if ( !cursor_bus_senders.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_bus_senders.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_bus_senders = ids.ref_at( 125, 0xcb68e7f0012df3ccull );
+            const uint64_t ref_bus_senders = ids.ref_at( 122, 0xcb68e7f0012df3ccull );
             int64_t body_bus_senders = 0;
             body_bus_senders += 1 + TableLebBytes( (uint64_t) ( cursor_bus_senders.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_bus_senders = 0; elem_i_bus_senders < cursor_bus_senders.count; elem_i_bus_senders++ )
@@ -49922,31 +48173,13 @@ inline int64_t SessionChangeMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_primary_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) pointee_primary_account, index_primary_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 86, 0x8fd6d804ece1e65dull ) ) + 1 + TableLebBytes( index_primary_account );
-        }
-    }
-    {
-        // folds: a kind 14 array of kind 13 elements, INDEX order (§2.9)
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds );
-        if ( !cursor_folds.ok ) { return -1; } // the slot and the head disagree
-        if ( cursor_folds.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
-        {
-            const uint64_t ref_folds = ids.ref_at( 130, 0xd53294afa96a621bull );
-            int64_t body_folds = 0;
-            body_folds += 1 + TableLebBytes( (uint64_t) ( cursor_folds.count ) ); // the element kind byte and the count
-            for ( int32_t elem_i_folds = 0; elem_i_folds < cursor_folds.count; elem_i_folds++ )
-            {
-                const int64_t elem_bytes_folds = FoldMeasureBodyRetain( ctx, numbering, ids, cursor_folds[elem_i_folds], retain, TableRetainStepInto( path, 13, (uint32_t) ( elem_i_folds ) ) );
-                if ( elem_bytes_folds < 0 ) { return -1; }
-                body_folds += TableLebBytes( (uint64_t) ( elem_bytes_folds ) ) + ( elem_bytes_folds );
-            }
-            bytes += TableLebBytes( ref_folds ) + 1 + TableLebBytes( (uint64_t) ( body_folds ) ) + ( body_folds );
+            bytes += TableLebBytes( ids.ref_at( 83, 0x8fd6d804ece1e65dull ) ) + 1 + TableLebBytes( index_primary_account );
         }
     }
     {
         const int32_t mark_attention = ids.count;
-        const uint64_t ref_attention = ids.ref_at( 114, 0xbe5506cb0bb8f779ull );
-        const int64_t body_attention = AttentionMarkMeasureBodyRetain( ctx, numbering, ids, value.attention, retain, TableRetainStepInto( path, 14, (uint32_t) ( 0 ) ) );
+        const uint64_t ref_attention = ids.ref_at( 111, 0xbe5506cb0bb8f779ull );
+        const int64_t body_attention = AttentionMarkMeasureBodyRetain( ctx, numbering, ids, value.attention, retain, TableRetainStepInto( path, 13, (uint32_t) ( 0 ) ) );
         if ( body_attention < 0 ) { return -1; }
         if ( body_attention > 1 ) { bytes += TableLebBytes( ref_attention ) + 1 + TableLebBytes( (uint64_t) ( body_attention ) ) + ( body_attention ); } // attention
         else { ids.truncate( mark_attention ); } // an all-default nested table elides, and costs no entry
@@ -49962,17 +48195,17 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     if ( value.changed != false )
     {
-        w.header( ids.ref_at( 138, 0xdf38879af614707bull ), 1 ); // changed
+        w.header( ids.ref_at( 133, 0xdf38879af614707bull ), 1 ); // changed
         w.put8( value.changed ? 1 : 0 );
     }
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBodyRetain( ctx, numbering, ids, value.info, retain, TableRetainStepInto( path, 2, (uint32_t) ( 0 ) ) );
         if ( body_info < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_info > 1 ) // all-default nested elides
@@ -49986,19 +48219,19 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     if ( value.activity != Activity::Idle )
     {
         if ( !TableEnumNamed( value.activity ) ) { return false; }
-        const uint64_t ref_activity = ids.ref_at( 98, 0xa62952ad3187308cull );
+        const uint64_t ref_activity = ids.ref_at( 95, 0xa62952ad3187308cull );
         uint64_t variant_activity = 0;
         if ( !TableEnumRef( ids, value.activity, variant_activity ) ) { return false; }
         w.header( ref_activity, 30 ); w.putleb( variant_activity ); // activity
     }
     if ( value.first != 0 )
     {
-        w.header( ids.ref_at( 81, 0x89d7ed7f996f1d41ull ), 9 ); // first
+        w.header( ids.ref_at( 78, 0x89d7ed7f996f1d41ull ), 9 ); // first
         w.put64( uint64_t( value.first ) );
     }
     if ( value.keep_from != 0 )
     {
-        w.header( ids.ref_at( 89, 0x9c234ff528703a45ull ), 9 ); // keep_from
+        w.header( ids.ref_at( 86, 0x9c234ff528703a45ull ), 9 ); // keep_from
         w.put64( uint64_t( value.keep_from ) );
     }
     {
@@ -50006,7 +48239,7 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         if ( !cursor_entries.ok ) { return false; }
         if ( cursor_entries.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_entries = ids.ref_at( 121, 0xc5b2a72c0845a253ull );
+            const uint64_t ref_entries = ids.ref_at( 118, 0xc5b2a72c0845a253ull );
             int64_t body_entries = 0;
             body_entries += 1 + TableLebBytes( (uint64_t) ( cursor_entries.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_entries = 0; elem_i_entries < cursor_entries.count; elem_i_entries++ )
@@ -50032,7 +48265,7 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     }
     if ( value.queue_changed != false )
     {
-        w.header( ids.ref_at( 20, 0x1e51c98fb1beabbbull ), 1 ); // queue_changed
+        w.header( ids.ref_at( 18, 0x1e51c98fb1beabbbull ), 1 ); // queue_changed
         w.put8( value.queue_changed ? 1 : 0 );
     }
     {
@@ -50040,7 +48273,7 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         if ( !cursor_queue.ok ) { return false; }
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -50068,12 +48301,12 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     }
     if ( value.active_agents != 0 )
     {
-        w.header( ids.ref_at( 117, 0xbfeb08aad574e406ull ), 8 ); // active_agents
+        w.header( ids.ref_at( 114, 0xbfeb08aad574e406ull ), 8 ); // active_agents
         w.put32( uint32_t( value.active_agents ) );
     }
     if ( value.bus_senders_known != false )
     {
-        w.header( ids.ref_at( 33, 0x3cd29b5c25941ab8ull ), 1 ); // bus_senders_known
+        w.header( ids.ref_at( 31, 0x3cd29b5c25941ab8ull ), 1 ); // bus_senders_known
         w.put8( value.bus_senders_known ? 1 : 0 );
     }
     {
@@ -50081,7 +48314,7 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         if ( !cursor_bus_senders.ok ) { return false; }
         if ( cursor_bus_senders.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_bus_senders = ids.ref_at( 125, 0xcb68e7f0012df3ccull );
+            const uint64_t ref_bus_senders = ids.ref_at( 122, 0xcb68e7f0012df3ccull );
             int64_t body_bus_senders = 0;
             body_bus_senders += 1 + TableLebBytes( (uint64_t) ( cursor_bus_senders.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_bus_senders = 0; elem_i_bus_senders < cursor_bus_senders.count; elem_i_bus_senders++ )
@@ -50113,49 +48346,20 @@ inline bool SessionChangeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_primary_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) pointee_primary_account, index_primary_account ) ) { return false; }
-            w.header( ids.ref_at( 86, 0x8fd6d804ece1e65dull ), 17 ); // primary_account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 83, 0x8fd6d804ece1e65dull ), 17 ); // primary_account — a NODE INDEX into the flat node table
             w.putleb( index_primary_account );
         }
     }
     {
-        TableListCursor<Fold> cursor_folds = TableListElements( ctx, value.folds ); // folds
-        if ( !cursor_folds.ok ) { return false; }
-        if ( cursor_folds.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
-        {
-            const uint64_t ref_folds = ids.ref_at( 130, 0xd53294afa96a621bull );
-            int64_t body_folds = 0;
-            body_folds += 1 + TableLebBytes( (uint64_t) ( cursor_folds.count ) ); // the element kind byte and the count
-            for ( int32_t elem_i_folds = 0; elem_i_folds < cursor_folds.count; elem_i_folds++ )
-            {
-                const int64_t elem_bytes_folds = FoldMeasureBodyRetain( ctx, numbering, ids, cursor_folds[elem_i_folds], retain, TableRetainStepInto( path, 13, (uint32_t) ( elem_i_folds ) ) );
-                if ( elem_bytes_folds < 0 ) { return false; }
-                body_folds += TableLebBytes( (uint64_t) ( elem_bytes_folds ) ) + ( elem_bytes_folds );
-            }
-            w.header( ref_folds, 14 );
-            w.putleb( (uint64_t) body_folds ); // folds
-            w.put8( 13 );
-            w.putleb( (uint64_t) ( cursor_folds.count ) );
-            for ( int32_t elem_i_folds = 0; elem_i_folds < cursor_folds.count; elem_i_folds++ )
-            {
-                {
-                    const int64_t elem_len_folds = FoldMeasureBodyRetain( ctx, numbering, ids, cursor_folds[elem_i_folds], retain, TableRetainStepInto( path, 13, (uint32_t) ( elem_i_folds ) ) );
-                    if ( elem_len_folds < 0 ) return false;
-                    w.putleb( (uint64_t) elem_len_folds );
-                    if ( !FoldSaveBodyRetain( ctx, numbering, w, ids, cursor_folds[elem_i_folds], retain, TableRetainStepInto( path, 13, (uint32_t) ( elem_i_folds ) ) ) ) return false;
-                }
-            }
-        }
-    }
-    {
         const int32_t mark_attention = ids.count;
-        const uint64_t ref_attention = ids.ref_at( 114, 0xbe5506cb0bb8f779ull );
-        const int64_t body_attention = AttentionMarkMeasureBodyRetain( ctx, numbering, ids, value.attention, retain, TableRetainStepInto( path, 14, (uint32_t) ( 0 ) ) );
+        const uint64_t ref_attention = ids.ref_at( 111, 0xbe5506cb0bb8f779ull );
+        const int64_t body_attention = AttentionMarkMeasureBodyRetain( ctx, numbering, ids, value.attention, retain, TableRetainStepInto( path, 13, (uint32_t) ( 0 ) ) );
         if ( body_attention < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_attention > 1 ) // all-default nested elides
         {
             w.header( ref_attention, 13 );
             w.putleb( (uint64_t) body_attention ); // attention
-            if ( !AttentionMarkSaveBodyRetain( ctx, numbering, w, ids, value.attention, retain, TableRetainStepInto( path, 14, (uint32_t) ( 0 ) ) ) ) return false;
+            if ( !AttentionMarkSaveBodyRetain( ctx, numbering, w, ids, value.attention, retain, TableRetainStepInto( path, 13, (uint32_t) ( 0 ) ) ) ) return false;
         }
         else { ids.truncate( mark_attention ); }
     }
@@ -50901,124 +49105,6 @@ inline bool SessionChangeLoadBodyRetain( TableReader & r, const TableNodeMap & n
                 }
                 break;
             }
-            case 0xd53294afa96a621bull: // folds
-            {
-                if ( kind != 14 )
-                {
-                    // AT A POSITION THE READER DOES NAME, a field under
-                    // kind 31 or kind 32 takes this same rule and no other (§3)
-                    r.report->refused = true;
-                    r.report->refuse_reason = kind_mismatch;
-                    if ( !r.skip( kind ) )
-                    {
-                        r.report->damaged = true;
-                        return false;
-                    }
-                    break;
-                }
-                uint64_t body_len = 0;
-                if ( !r.getleb( body_len ) || !r.room( body_len ) )
-                {
-                    r.report->damaged = true;
-                    return false;
-                }
-                int64_t body_end = r.offset + (int64_t) body_len;
-                // A BODY TOO SHORT FOR ITS OWN HEADER is INERT (§4): the field keeps
-                // the value it has, no counter is raised, and the walk continues past L.
-                if ( body_len >= 2 )
-                {
-                    uint8_t elem_kind = r.get8();
-                    uint64_t count = 0;
-                    const bool counted_ok = r.getleb( count );
-                    if ( !counted_ok ) { r.report->damaged = true; }
-                    // AN ELEMENT KIND THAT DISAGREES with the reader's declaration is §3's
-                    // element-kind rule: the field reads EMPTY and one kind_mismatch counts
-                    else if ( elem_kind != 13 )
-                    {
-                        r.report->refused = true;
-                        r.report->refuse_reason = kind_mismatch;
-                        r.offset = body_end;
-                        break;
-                    }
-                    else
-                    {
-                        // THE COUNT IS THE DATA'S (§2.9): there is no bound, so out_of_range
-                        // cannot fire on it. A count above the int32 storage cap is the
-                        // fill's refusal, and it moves no counter, the widening included.
-                        // THE READ COMMITS TO REPLACE HERE (docs/SPEC-TABLES.md §6.6): the
-                        // records under this field go with the value it is about to lose.
-                        TableRetainDiscardField( retain, path, 13 );
-                        TableListFill<Fold> fill = TableListFillBegin( nodes, value.folds, count );
-                        if ( fill.refused )
-                        {
-                            nodes.refused = true;
-                            return false;
-                        }
-                        if ( !fill.ok )
-                        {
-                            r.report->damaged = true;
-                            r.offset = body_end;
-                            break;
-                        }
-                        // elements are BOUNDED by the field body: a count the length cannot
-                        // cover is damage, flags malformed, and the load is discarded
-                        // whole (§4)
-                        TableReader sub( r.buffer + r.offset, body_end - r.offset, r.report, r.ids );
-                        bool elements_consumed = true;
-                        for ( uint64_t i = 0; i < count; i++ )
-                        {
-                            Fold * slot = TableListFillNext( fill );
-                            if ( slot == NULL )
-                            {
-                                if ( fill.worker != NULL )
-                                {
-                                    nodes.refused = true;
-                                    return false;
-                                }
-                                r.report->damaged = true;
-                                elements_consumed = false;
-                                break;
-                            } // the arena could not carve
-                            bool landed = false;
-                            do
-                            {
-                                uint64_t elem_len_folds = 0;
-                                if ( !sub.getleb( elem_len_folds ) || !sub.room( elem_len_folds ) )
-                                {
-                                    r.report->damaged = true;
-                                    break;
-                                }
-                                {
-                                    TableReader elem_folds( sub.buffer + sub.offset, (int64_t) elem_len_folds, r.report, r.ids );
-                                    FoldLoadBodyRetain( elem_folds, nodes, ( *slot ), retain, TableRetainStepInto( path, 13, (uint32_t) ( i ) ) );
-                                    if ( nodes.refused ) { return false; }
-                                    if ( elem_folds.offset != elem_folds.size )
-                                    {
-                                        r.report->damaged = true;
-                                        FoldReset( ( *slot ) );
-                                    }
-                                }
-                                sub.offset += (int64_t) elem_len_folds;
-                                landed = true;
-                            } while ( 0 );
-                            if ( !landed )
-                            {
-                                TableListFillDrop( fill );
-                                elements_consumed = false;
-                                break;
-                            } // the element's own framing gave out before it decoded
-                        }
-                        TableListFillEnd( fill );
-                        // EVERY BYTE OF THE L IS AN ELEMENT'S (§2.9, §4): bytes left
-                        // inside the array frame after the count's elements are damage.
-                        // A narrower element kind that does not fill the frame the writer
-                        // sized is this case, and damage discards the load.
-                        if ( elements_consumed && sub.offset != sub.size ) { r.report->damaged = true; }
-                    }
-                }
-                r.offset = body_end; // the cursor closes the L (§4)
-                break;
-            }
             case 0xbe5506cb0bb8f779ull: // attention
             {
                 if ( kind != 13 )
@@ -51034,7 +49120,7 @@ inline bool SessionChangeLoadBodyRetain( TableReader & r, const TableNodeMap & n
                     }
                     break;
                 }
-                TableRetainDiscardField( retain, path, 14 );
+                TableRetainDiscardField( retain, path, 13 );
                 uint64_t body_len = 0;
                 if ( !r.getleb( body_len ) || !r.room( body_len ) )
                 {
@@ -51043,7 +49129,7 @@ inline bool SessionChangeLoadBodyRetain( TableReader & r, const TableNodeMap & n
                 }
                 {
                     TableReader sub( r.buffer + r.offset, (int64_t) body_len, r.report, r.ids );
-                    AttentionMarkLoadBodyRetain( sub, nodes, value.attention, retain, TableRetainStepInto( path, 14, (uint32_t) ( 0 ) ) );
+                    AttentionMarkLoadBodyRetain( sub, nodes, value.attention, retain, TableRetainStepInto( path, 13, (uint32_t) ( 0 ) ) );
                     if ( nodes.refused ) { return false; }
                     if ( sub.offset != sub.size )
                     {
@@ -51083,7 +49169,7 @@ inline int64_t SecretRequestMeasureBodyRetain( const Ctx & ctx, const TableNumbe
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
     {
         const TableBlob * blob_account = TableBlobAt( ctx, value.account ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -51094,7 +49180,7 @@ inline int64_t SecretRequestMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
     {
@@ -51107,10 +49193,10 @@ inline int64_t SecretRequestMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_what = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_what, index_what ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 88, 0x9be8c5f64f26c30full ) ) + 1 + TableLebBytes( index_what );
+            bytes += TableLebBytes( ids.ref_at( 85, 0x9be8c5f64f26c30full ) ) + 1 + TableLebBytes( index_what );
         }
     }
-    if ( value.asker != 0 ) { bytes += TableLebBytes( ids.ref_at( 154, 0xfb0aacbc4db97225ull ) ) + 1 + 8; } // asker
+    if ( value.asker != 0 ) { bytes += TableLebBytes( ids.ref_at( 149, 0xfb0aacbc4db97225ull ) ) + 1 + 8; } // asker
     {
         const TableBlob * blob_asker_name = TableBlobAt( ctx, value.asker_name ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -51121,7 +49207,7 @@ inline int64_t SecretRequestMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_asker_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_asker_name, index_asker_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 76, 0x8333fca36e80cc6dull ) ) + 1 + TableLebBytes( index_asker_name );
+            bytes += TableLebBytes( ids.ref_at( 74, 0x8333fca36e80cc6dull ) ) + 1 + TableLebBytes( index_asker_name );
         }
     }
     {
@@ -51134,7 +49220,7 @@ inline int64_t SecretRequestMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_why = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_why, index_why ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 52, 0x5ec5ea1948914a79ull ) ) + 1 + TableLebBytes( index_why );
+            bytes += TableLebBytes( ids.ref_at( 50, 0x5ec5ea1948914a79ull ) ) + 1 + TableLebBytes( index_why );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -51148,7 +49234,7 @@ inline bool SecretRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     {
@@ -51157,7 +49243,7 @@ inline bool SecretRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
@@ -51167,13 +49253,13 @@ inline bool SecretRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_what = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_what, index_what ) ) { return false; }
-            w.header( ids.ref_at( 88, 0x9be8c5f64f26c30full ), 17 ); // what — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 85, 0x9be8c5f64f26c30full ), 17 ); // what — a NODE INDEX into the flat node table
             w.putleb( index_what );
         }
     }
     if ( value.asker != 0 )
     {
-        w.header( ids.ref_at( 154, 0xfb0aacbc4db97225ull ), 9 ); // asker
+        w.header( ids.ref_at( 149, 0xfb0aacbc4db97225ull ), 9 ); // asker
         w.put64( uint64_t( value.asker ) );
     }
     {
@@ -51182,7 +49268,7 @@ inline bool SecretRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_asker_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_asker_name, index_asker_name ) ) { return false; }
-            w.header( ids.ref_at( 76, 0x8333fca36e80cc6dull ), 17 ); // asker_name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 74, 0x8333fca36e80cc6dull ), 17 ); // asker_name — a NODE INDEX into the flat node table
             w.putleb( index_asker_name );
         }
     }
@@ -51192,7 +49278,7 @@ inline bool SecretRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_why = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_why, index_why ) ) { return false; }
-            w.header( ids.ref_at( 52, 0x5ec5ea1948914a79ull ), 17 ); // why — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 50, 0x5ec5ea1948914a79ull ), 17 ); // why — a NODE INDEX into the flat node table
             w.putleb( index_why );
         }
     }
@@ -51488,7 +49574,7 @@ inline int64_t AccountChoiceMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 120, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 117, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -51501,10 +49587,10 @@ inline int64_t AccountChoiceMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_label, index_label ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 30, 0x39f7fcec8fcb623dull ) ) + 1 + TableLebBytes( index_label );
+            bytes += TableLebBytes( ids.ref_at( 28, 0x39f7fcec8fcb623dull ) ) + 1 + TableLebBytes( index_label );
         }
     }
-    if ( value.needs_sign_in != false ) { bytes += TableLebBytes( ids.ref_at( 60, 0x6ac9ccb3345d3744ull ) ) + 1 + 1; } // needs_sign_in
+    if ( value.needs_sign_in != false ) { bytes += TableLebBytes( ids.ref_at( 58, 0x6ac9ccb3345d3744ull ) ) + 1 + 1; } // needs_sign_in
     {
         const TableBlob * blob_email = TableBlobAt( ctx, value.email ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -51515,7 +49601,7 @@ inline int64_t AccountChoiceMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_email = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_email, index_email ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 13, 0x123467b419acbc07ull ) ) + 1 + TableLebBytes( index_email );
+            bytes += TableLebBytes( ids.ref_at( 12, 0x123467b419acbc07ull ) ) + 1 + TableLebBytes( index_email );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -51533,7 +49619,7 @@ inline bool AccountChoiceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 120, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 117, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -51543,13 +49629,13 @@ inline bool AccountChoiceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_label, index_label ) ) { return false; }
-            w.header( ids.ref_at( 30, 0x39f7fcec8fcb623dull ), 17 ); // label — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 28, 0x39f7fcec8fcb623dull ), 17 ); // label — a NODE INDEX into the flat node table
             w.putleb( index_label );
         }
     }
     if ( value.needs_sign_in != false )
     {
-        w.header( ids.ref_at( 60, 0x6ac9ccb3345d3744ull ), 1 ); // needs_sign_in
+        w.header( ids.ref_at( 58, 0x6ac9ccb3345d3744ull ), 1 ); // needs_sign_in
         w.put8( value.needs_sign_in ? 1 : 0 );
     }
     {
@@ -51558,7 +49644,7 @@ inline bool AccountChoiceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_email = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_email, index_email ) ) { return false; }
-            w.header( ids.ref_at( 13, 0x123467b419acbc07ull ), 17 ); // email — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 12, 0x123467b419acbc07ull ), 17 ); // email — a NODE INDEX into the flat node table
             w.putleb( index_email );
         }
     }
@@ -51774,7 +49860,7 @@ inline int64_t AIMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numb
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 120, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 117, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -51783,7 +49869,7 @@ inline int64_t AIMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numb
         if ( !cursor_accounts.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_accounts.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_accounts = ids.ref_at( 66, 0x769ca48154530abdull );
+            const uint64_t ref_accounts = ids.ref_at( 64, 0x769ca48154530abdull );
             int64_t body_accounts = 0;
             body_accounts += 1 + TableLebBytes( (uint64_t) ( cursor_accounts.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_accounts = 0; elem_i_accounts < cursor_accounts.count; elem_i_accounts++ )
@@ -51795,7 +49881,7 @@ inline int64_t AIMeasureBodyRetain( const Ctx & ctx, const TableNumbering & numb
             bytes += TableLebBytes( ref_accounts ) + 1 + TableLebBytes( (uint64_t) ( body_accounts ) ) + ( body_accounts );
         }
     }
-    if ( value.can_auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 112, 0xbb15df0a66f3b845ull ) ) + 1 + 1; } // can_auto_account
+    if ( value.can_auto_account != false ) { bytes += TableLebBytes( ids.ref_at( 109, 0xbb15df0a66f3b845ull ) ) + 1 + 1; } // can_auto_account
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -51811,7 +49897,7 @@ inline bool AISaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & numb
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 120, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 117, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -51820,7 +49906,7 @@ inline bool AISaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & numb
         if ( !cursor_accounts.ok ) { return false; }
         if ( cursor_accounts.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_accounts = ids.ref_at( 66, 0x769ca48154530abdull );
+            const uint64_t ref_accounts = ids.ref_at( 64, 0x769ca48154530abdull );
             int64_t body_accounts = 0;
             body_accounts += 1 + TableLebBytes( (uint64_t) ( cursor_accounts.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_accounts = 0; elem_i_accounts < cursor_accounts.count; elem_i_accounts++ )
@@ -51846,7 +49932,7 @@ inline bool AISaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & numb
     }
     if ( value.can_auto_account != false )
     {
-        w.header( ids.ref_at( 112, 0xbb15df0a66f3b845ull ), 1 ); // can_auto_account
+        w.header( ids.ref_at( 109, 0xbb15df0a66f3b845ull ), 1 ); // can_auto_account
         w.put8( value.can_auto_account ? 1 : 0 );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -52111,7 +50197,7 @@ inline int64_t SignInOfferMeasureBodyRetain( const Ctx & ctx, const TableNumberi
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
     {
         const TableBlob * blob_account = TableBlobAt( ctx, value.account ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -52122,7 +50208,7 @@ inline int64_t SignInOfferMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
     {
@@ -52135,7 +50221,7 @@ inline int64_t SignInOfferMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_provider = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_provider, index_provider ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 128, 0xd02b4c8c65fb54dcull ) ) + 1 + TableLebBytes( index_provider );
+            bytes += TableLebBytes( ids.ref_at( 125, 0xd02b4c8c65fb54dcull ) ) + 1 + TableLebBytes( index_provider );
         }
     }
     {
@@ -52148,7 +50234,7 @@ inline int64_t SignInOfferMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_opener = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_opener, index_opener ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 82, 0x8a28804a0a9ba5e2ull ) ) + 1 + TableLebBytes( index_opener );
+            bytes += TableLebBytes( ids.ref_at( 79, 0x8a28804a0a9ba5e2ull ) ) + 1 + TableLebBytes( index_opener );
         }
     }
     {
@@ -52161,7 +50247,7 @@ inline int64_t SignInOfferMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_host = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_host, index_host ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 36, 0x4077f8cc7eaf4d6full ) ) + 1 + TableLebBytes( index_host );
+            bytes += TableLebBytes( ids.ref_at( 34, 0x4077f8cc7eaf4d6full ) ) + 1 + TableLebBytes( index_host );
         }
     }
     {
@@ -52174,10 +50260,10 @@ inline int64_t SignInOfferMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
+            bytes += TableLebBytes( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
         }
     }
-    if ( value.code_wanted != false ) { bytes += TableLebBytes( ids.ref_at( 21, 0x20cc7f35d42125c2ull ) ) + 1 + 1; } // code_wanted
+    if ( value.code_wanted != false ) { bytes += TableLebBytes( ids.ref_at( 19, 0x20cc7f35d42125c2ull ) ) + 1 + 1; } // code_wanted
     if ( value.cancel_supported != false ) { bytes += TableLebBytes( ids.ref_at( 6, 0x074f6d151cf1eff2ull ) ) + 1 + 1; } // cancel_supported
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -52190,7 +50276,7 @@ inline bool SignInOfferSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     {
@@ -52199,7 +50285,7 @@ inline bool SignInOfferSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
@@ -52209,7 +50295,7 @@ inline bool SignInOfferSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_provider = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_provider, index_provider ) ) { return false; }
-            w.header( ids.ref_at( 128, 0xd02b4c8c65fb54dcull ), 17 ); // provider — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 125, 0xd02b4c8c65fb54dcull ), 17 ); // provider — a NODE INDEX into the flat node table
             w.putleb( index_provider );
         }
     }
@@ -52219,7 +50305,7 @@ inline bool SignInOfferSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_opener = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_opener, index_opener ) ) { return false; }
-            w.header( ids.ref_at( 82, 0x8a28804a0a9ba5e2ull ), 17 ); // opener — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 79, 0x8a28804a0a9ba5e2ull ), 17 ); // opener — a NODE INDEX into the flat node table
             w.putleb( index_opener );
         }
     }
@@ -52229,7 +50315,7 @@ inline bool SignInOfferSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_host = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_host, index_host ) ) { return false; }
-            w.header( ids.ref_at( 36, 0x4077f8cc7eaf4d6full ), 17 ); // host — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 34, 0x4077f8cc7eaf4d6full ), 17 ); // host — a NODE INDEX into the flat node table
             w.putleb( index_host );
         }
     }
@@ -52239,13 +50325,13 @@ inline bool SignInOfferSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return false; }
-            w.header( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
             w.putleb( index_url );
         }
     }
     if ( value.code_wanted != false )
     {
-        w.header( ids.ref_at( 21, 0x20cc7f35d42125c2ull ), 1 ); // code_wanted
+        w.header( ids.ref_at( 19, 0x20cc7f35d42125c2ull ), 1 ); // code_wanted
         w.put8( value.code_wanted ? 1 : 0 );
     }
     if ( value.cancel_supported != false )
@@ -52589,7 +50675,7 @@ inline int64_t DashboardMeasureBodyRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 120, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 117, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -52602,7 +50688,7 @@ inline int64_t DashboardMeasureBodyRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
+            bytes += TableLebBytes( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ) ) + 1 + TableLebBytes( index_url );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -52620,7 +50706,7 @@ inline bool DashboardSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 120, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 117, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -52630,7 +50716,7 @@ inline bool DashboardSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_url = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_url, index_url ) ) { return false; }
-            w.header( ids.ref_at( 44, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 42, 0x4c4e8b193dc8be7eull ), 17 ); // url — a NODE INDEX into the flat node table
             w.putleb( index_url );
         }
     }
@@ -52786,7 +50872,7 @@ inline int64_t SessionsDiffMeasureBodyRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_sessions.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             body_sessions += 1 + TableLebBytes( (uint64_t) ( cursor_sessions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_sessions = 0; elem_i_sessions < cursor_sessions.count; elem_i_sessions++ )
@@ -52804,7 +50890,7 @@ inline int64_t SessionsDiffMeasureBodyRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_requests.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_requests.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_requests = ids.ref_at( 64, 0x7166d3e80f26d1f3ull );
+            const uint64_t ref_requests = ids.ref_at( 62, 0x7166d3e80f26d1f3ull );
             int64_t body_requests = 0;
             body_requests += 1 + TableLebBytes( (uint64_t) ( cursor_requests.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_requests = 0; elem_i_requests < cursor_requests.count; elem_i_requests++ )
@@ -52816,14 +50902,14 @@ inline int64_t SessionsDiffMeasureBodyRetain( const Ctx & ctx, const TableNumber
             bytes += TableLebBytes( ref_requests ) + 1 + TableLebBytes( (uint64_t) ( body_requests ) ) + ( body_requests );
         }
     }
-    if ( value.ais_known != false ) { bytes += TableLebBytes( ids.ref_at( 104, 0xab40b3dce112851eull ) ) + 1 + 1; } // ais_known
+    if ( value.ais_known != false ) { bytes += TableLebBytes( ids.ref_at( 101, 0xab40b3dce112851eull ) ) + 1 + 1; } // ais_known
     {
         // ais: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<AI> cursor_ais = TableListElements( ctx, value.ais );
         if ( !cursor_ais.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_ais.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_ais = ids.ref_at( 75, 0x82a6b14733b2685aull );
+            const uint64_t ref_ais = ids.ref_at( 73, 0x82a6b14733b2685aull );
             int64_t body_ais = 0;
             body_ais += 1 + TableLebBytes( (uint64_t) ( cursor_ais.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_ais = 0; elem_i_ais < cursor_ais.count; elem_i_ais++ )
@@ -52835,14 +50921,14 @@ inline int64_t SessionsDiffMeasureBodyRetain( const Ctx & ctx, const TableNumber
             bytes += TableLebBytes( ref_ais ) + 1 + TableLebBytes( (uint64_t) ( body_ais ) ) + ( body_ais );
         }
     }
-    if ( value.ais_sent != false ) { bytes += TableLebBytes( ids.ref_at( 61, 0x6b65e9dac83a16e9ull ) ) + 1 + 1; } // ais_sent
+    if ( value.ais_sent != false ) { bytes += TableLebBytes( ids.ref_at( 59, 0x6b65e9dac83a16e9ull ) ) + 1 + 1; } // ais_sent
     {
         // signins: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<SignInOffer> cursor_signins = TableListElements( ctx, value.signins );
         if ( !cursor_signins.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_signins.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_signins = ids.ref_at( 53, 0x5fbecccd50c74838ull );
+            const uint64_t ref_signins = ids.ref_at( 51, 0x5fbecccd50c74838ull );
             int64_t body_signins = 0;
             body_signins += 1 + TableLebBytes( (uint64_t) ( cursor_signins.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_signins = 0; elem_i_signins < cursor_signins.count; elem_i_signins++ )
@@ -52854,14 +50940,14 @@ inline int64_t SessionsDiffMeasureBodyRetain( const Ctx & ctx, const TableNumber
             bytes += TableLebBytes( ref_signins ) + 1 + TableLebBytes( (uint64_t) ( body_signins ) ) + ( body_signins );
         }
     }
-    if ( value.next_action != 0 ) { bytes += TableLebBytes( ids.ref_at( 131, 0xd6bdffc29f42fe4full ) ) + 1 + 8; } // next_action
+    if ( value.next_action != 0 ) { bytes += TableLebBytes( ids.ref_at( 127, 0xd6bdffc29f42fe4full ) ) + 1 + 8; } // next_action
     {
         // dashboards: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<Dashboard> cursor_dashboards = TableListElements( ctx, value.dashboards );
         if ( !cursor_dashboards.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_dashboards.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_dashboards = ids.ref_at( 157, 0xff5b1282501e1438ull );
+            const uint64_t ref_dashboards = ids.ref_at( 152, 0xff5b1282501e1438ull );
             int64_t body_dashboards = 0;
             body_dashboards += 1 + TableLebBytes( (uint64_t) ( cursor_dashboards.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_dashboards = 0; elem_i_dashboards < cursor_dashboards.count; elem_i_dashboards++ )
@@ -52888,7 +50974,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_sessions.ok ) { return false; }
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             body_sessions += 1 + TableLebBytes( (uint64_t) ( cursor_sessions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_sessions = 0; elem_i_sessions < cursor_sessions.count; elem_i_sessions++ )
@@ -52917,7 +51003,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_requests.ok ) { return false; }
         if ( cursor_requests.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_requests = ids.ref_at( 64, 0x7166d3e80f26d1f3ull );
+            const uint64_t ref_requests = ids.ref_at( 62, 0x7166d3e80f26d1f3ull );
             int64_t body_requests = 0;
             body_requests += 1 + TableLebBytes( (uint64_t) ( cursor_requests.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_requests = 0; elem_i_requests < cursor_requests.count; elem_i_requests++ )
@@ -52943,7 +51029,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
     }
     if ( value.ais_known != false )
     {
-        w.header( ids.ref_at( 104, 0xab40b3dce112851eull ), 1 ); // ais_known
+        w.header( ids.ref_at( 101, 0xab40b3dce112851eull ), 1 ); // ais_known
         w.put8( value.ais_known ? 1 : 0 );
     }
     {
@@ -52951,7 +51037,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_ais.ok ) { return false; }
         if ( cursor_ais.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_ais = ids.ref_at( 75, 0x82a6b14733b2685aull );
+            const uint64_t ref_ais = ids.ref_at( 73, 0x82a6b14733b2685aull );
             int64_t body_ais = 0;
             body_ais += 1 + TableLebBytes( (uint64_t) ( cursor_ais.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_ais = 0; elem_i_ais < cursor_ais.count; elem_i_ais++ )
@@ -52977,7 +51063,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
     }
     if ( value.ais_sent != false )
     {
-        w.header( ids.ref_at( 61, 0x6b65e9dac83a16e9ull ), 1 ); // ais_sent
+        w.header( ids.ref_at( 59, 0x6b65e9dac83a16e9ull ), 1 ); // ais_sent
         w.put8( value.ais_sent ? 1 : 0 );
     }
     {
@@ -52985,7 +51071,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_signins.ok ) { return false; }
         if ( cursor_signins.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_signins = ids.ref_at( 53, 0x5fbecccd50c74838ull );
+            const uint64_t ref_signins = ids.ref_at( 51, 0x5fbecccd50c74838ull );
             int64_t body_signins = 0;
             body_signins += 1 + TableLebBytes( (uint64_t) ( cursor_signins.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_signins = 0; elem_i_signins < cursor_signins.count; elem_i_signins++ )
@@ -53011,7 +51097,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
     }
     if ( value.next_action != 0 )
     {
-        w.header( ids.ref_at( 131, 0xd6bdffc29f42fe4full ), 9 ); // next_action
+        w.header( ids.ref_at( 127, 0xd6bdffc29f42fe4full ), 9 ); // next_action
         w.put64( uint64_t( value.next_action ) );
     }
     {
@@ -53019,7 +51105,7 @@ inline bool SessionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_dashboards.ok ) { return false; }
         if ( cursor_dashboards.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_dashboards = ids.ref_at( 157, 0xff5b1282501e1438ull );
+            const uint64_t ref_dashboards = ids.ref_at( 152, 0xff5b1282501e1438ull );
             int64_t body_dashboards = 0;
             body_dashboards += 1 + TableLebBytes( (uint64_t) ( cursor_dashboards.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_dashboards = 0; elem_i_dashboards < cursor_dashboards.count; elem_i_dashboards++ )
@@ -53861,12 +51947,12 @@ inline int64_t ActionMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
     if ( value.kind != ActionKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
-    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 32, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
+    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
     {
         const TableBlob * blob_ai_name = TableBlobAt( ctx, value.ai_name ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -53877,7 +51963,7 @@ inline int64_t ActionMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
+            bytes += TableLebBytes( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ) ) + 1 + TableLebBytes( index_ai_name );
         }
     }
     {
@@ -53890,7 +51976,7 @@ inline int64_t ActionMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 153, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 148, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
     {
@@ -53903,10 +51989,10 @@ inline int64_t ActionMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 94, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
+            bytes += TableLebBytes( ids.ref_at( 91, 0xa23fd2965dc429bcull ) ) + 1 + TableLebBytes( index_account );
         }
     }
-    if ( value.request != 0 ) { bytes += TableLebBytes( ids.ref_at( 62, 0x6f4743b8bc5b4eb2ull ) ) + 1 + 8; } // request
+    if ( value.request != 0 ) { bytes += TableLebBytes( ids.ref_at( 60, 0x6f4743b8bc5b4eb2ull ) ) + 1 + 8; } // request
     {
         const TableBlob * blob_secret = TableBlobAt( ctx, value.secret ); // *bytes
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -53917,10 +52003,10 @@ inline int64_t ActionMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_secret = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_secret, index_secret ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 103, 0xab23f0eec020c951ull ) ) + 1 + TableLebBytes( index_secret );
+            bytes += TableLebBytes( ids.ref_at( 100, 0xab23f0eec020c951ull ) ) + 1 + TableLebBytes( index_secret );
         }
     }
-    if ( value.pastes_code != false ) { bytes += TableLebBytes( ids.ref_at( 140, 0xe24950f987c59117ull ) ) + 1 + 1; } // pastes_code
+    if ( value.pastes_code != false ) { bytes += TableLebBytes( ids.ref_at( 135, 0xe24950f987c59117ull ) ) + 1 + 1; } // pastes_code
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -53933,14 +52019,14 @@ inline bool ActionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
     if ( value.kind != ActionKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
     }
     if ( value.session != 0 )
     {
-        w.header( ids.ref_at( 32, 0x3ca2c49553a457d7ull ), 9 ); // session
+        w.header( ids.ref_at( 30, 0x3ca2c49553a457d7ull ), 9 ); // session
         w.put64( uint64_t( value.session ) );
     }
     {
@@ -53949,7 +52035,7 @@ inline bool ActionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_ai_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_ai_name, index_ai_name ) ) { return false; }
-            w.header( ids.ref_at( 26, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 24, 0x2bcee2fac7bb6eb5ull ), 17 ); // ai_name — a NODE INDEX into the flat node table
             w.putleb( index_ai_name );
         }
     }
@@ -53959,7 +52045,7 @@ inline bool ActionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 153, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 148, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
@@ -53969,13 +52055,13 @@ inline bool ActionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_account = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_account, index_account ) ) { return false; }
-            w.header( ids.ref_at( 94, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 91, 0xa23fd2965dc429bcull ), 17 ); // account — a NODE INDEX into the flat node table
             w.putleb( index_account );
         }
     }
     if ( value.request != 0 )
     {
-        w.header( ids.ref_at( 62, 0x6f4743b8bc5b4eb2ull ), 9 ); // request
+        w.header( ids.ref_at( 60, 0x6f4743b8bc5b4eb2ull ), 9 ); // request
         w.put64( uint64_t( value.request ) );
     }
     {
@@ -53984,13 +52070,13 @@ inline bool ActionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_secret = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_secret, index_secret ) ) { return false; }
-            w.header( ids.ref_at( 103, 0xab23f0eec020c951ull ), 17 ); // secret — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 100, 0xab23f0eec020c951ull ), 17 ); // secret — a NODE INDEX into the flat node table
             w.putleb( index_secret );
         }
     }
     if ( value.pastes_code != false )
     {
-        w.header( ids.ref_at( 140, 0xe24950f987c59117ull ), 1 ); // pastes_code
+        w.header( ids.ref_at( 135, 0xe24950f987c59117ull ), 1 ); // pastes_code
         w.put8( value.pastes_code ? 1 : 0 );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -54330,14 +52416,14 @@ inline int64_t ActionsDiffMeasureBodyRetain( const Ctx & ctx, const TableNumberi
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.start != 0 ) { bytes += TableLebBytes( ids.ref_at( 147, 0xee5d97ad45ad251full ) ) + 1 + 8; } // start
+    if ( value.start != 0 ) { bytes += TableLebBytes( ids.ref_at( 142, 0xee5d97ad45ad251full ) ) + 1 + 8; } // start
     {
         // actions: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<Action> cursor_actions = TableListElements( ctx, value.actions );
         if ( !cursor_actions.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_actions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_actions = ids.ref_at( 101, 0xaab8aab6b2814644ull );
+            const uint64_t ref_actions = ids.ref_at( 98, 0xaab8aab6b2814644ull );
             int64_t body_actions = 0;
             body_actions += 1 + TableLebBytes( (uint64_t) ( cursor_actions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_actions = 0; elem_i_actions < cursor_actions.count; elem_i_actions++ )
@@ -54360,7 +52446,7 @@ inline bool ActionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
     (void) numbering;
     if ( value.start != 0 )
     {
-        w.header( ids.ref_at( 147, 0xee5d97ad45ad251full ), 9 ); // start
+        w.header( ids.ref_at( 142, 0xee5d97ad45ad251full ), 9 ); // start
         w.put64( uint64_t( value.start ) );
     }
     {
@@ -54368,7 +52454,7 @@ inline bool ActionsDiffSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         if ( !cursor_actions.ok ) { return false; }
         if ( cursor_actions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_actions = ids.ref_at( 101, 0xaab8aab6b2814644ull );
+            const uint64_t ref_actions = ids.ref_at( 98, 0xaab8aab6b2814644ull );
             int64_t body_actions = 0;
             body_actions += 1 + TableLebBytes( (uint64_t) ( cursor_actions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_actions = 0; elem_i_actions < cursor_actions.count; elem_i_actions++ )
@@ -54640,12 +52726,12 @@ inline int64_t StoreEntryMeasureBodyRetain( const Ctx & ctx, const TableNumberin
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
-    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 78, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
+    if ( value.closed != false ) { bytes += TableLebBytes( ids.ref_at( 75, 0x85530f5090e836c5ull ) ) + 1 + 1; } // closed
     {
         const TableBlob * blob_text = TableBlobAt( ctx, value.text ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -54656,11 +52742,11 @@ inline int64_t StoreEntryMeasureBodyRetain( const Ctx & ctx, const TableNumberin
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 153, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 148, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
-    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
-    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 41, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
+    if ( value.account_email_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ) ) + 1 + 4; } // account_email_end
+    if ( value.detail_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 39, 0x432e562ffcfc6443ull ) ) + 1 + 4; } // detail_start
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -54673,14 +52759,14 @@ inline bool StoreEntrySaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
     if ( value.kind != EntryKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 148, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 143, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
     }
     if ( value.closed != false )
     {
-        w.header( ids.ref_at( 78, 0x85530f5090e836c5ull ), 1 ); // closed
+        w.header( ids.ref_at( 75, 0x85530f5090e836c5ull ), 1 ); // closed
         w.put8( value.closed ? 1 : 0 );
     }
     {
@@ -54689,18 +52775,18 @@ inline bool StoreEntrySaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 153, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 148, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
     if ( value.account_email_end != 0 )
     {
-        w.header( ids.ref_at( 109, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
+        w.header( ids.ref_at( 106, 0xb2ac393f2277c4d1ull ), 8 ); // account_email_end
         w.put32( uint32_t( value.account_email_end ) );
     }
     if ( value.detail_start != 0 )
     {
-        w.header( ids.ref_at( 41, 0x432e562ffcfc6443ull ), 8 ); // detail_start
+        w.header( ids.ref_at( 39, 0x432e562ffcfc6443ull ), 8 ); // detail_start
         w.put32( uint32_t( value.detail_start ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -54957,7 +53043,7 @@ inline int64_t DriverWaitingTextMeasureBodyRetain( const Ctx & ctx, const TableN
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -54974,7 +53060,7 @@ inline bool DriverWaitingTextSaveBodyFieldsRetain( const Ctx & ctx, const TableN
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -55103,8 +53189,8 @@ inline int64_t DriverMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.next_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 80, 0x86077082e7dbf9aaull ) ) + 1 + 8; } // next_turn
-    if ( value.open_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 107, 0xb0c9e7244d27f5b1ull ) ) + 1 + 8; } // open_turn
+    if ( value.next_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 77, 0x86077082e7dbf9aaull ) ) + 1 + 8; } // next_turn
+    if ( value.open_turn != 0 ) { bytes += TableLebBytes( ids.ref_at( 104, 0xb0c9e7244d27f5b1ull ) ) + 1 + 8; } // open_turn
     {
         const TableBlob * blob_session = TableBlobAt( ctx, value.session ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -55115,7 +53201,7 @@ inline int64_t DriverMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_session = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session, index_session ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 32, 0x3ca2c49553a457d7ull ) ) + 1 + TableLebBytes( index_session );
+            bytes += TableLebBytes( ids.ref_at( 30, 0x3ca2c49553a457d7ull ) ) + 1 + TableLebBytes( index_session );
         }
     }
     {
@@ -55124,7 +53210,7 @@ inline int64_t DriverMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_waiting.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_waiting.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_waiting = ids.ref_at( 144, 0xeac9afef1a00b5e8ull );
+            const uint64_t ref_waiting = ids.ref_at( 139, 0xeac9afef1a00b5e8ull );
             int64_t body_waiting = 0;
             body_waiting += 1 + TableLebBytes( (uint64_t) ( cursor_waiting.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_waiting = 0; elem_i_waiting < cursor_waiting.count; elem_i_waiting++ )
@@ -55137,7 +53223,7 @@ inline int64_t DriverMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             bytes += TableLebBytes( ref_waiting ) + 1 + TableLebBytes( (uint64_t) ( body_waiting ) ) + ( body_waiting );
         }
     }
-    if ( value.summary != false ) { bytes += TableLebBytes( ids.ref_at( 95, 0xa3c2813bcd780513ull ) ) + 1 + 1; } // summary
+    if ( value.summary != false ) { bytes += TableLebBytes( ids.ref_at( 92, 0xa3c2813bcd780513ull ) ) + 1 + 1; } // summary
     {
         const TableBlob * blob_session_dir = TableBlobAt( ctx, value.session_dir ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -55148,7 +53234,7 @@ inline int64_t DriverMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_session_dir = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session_dir, index_session_dir ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 19, 0x1b1474b0ca9c0b4full ) ) + 1 + TableLebBytes( index_session_dir );
+            bytes += TableLebBytes( ids.ref_at( 17, 0x1b1474b0ca9c0b4full ) ) + 1 + TableLebBytes( index_session_dir );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -55162,12 +53248,12 @@ inline bool DriverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
     (void) numbering;
     if ( value.next_turn != 0 )
     {
-        w.header( ids.ref_at( 80, 0x86077082e7dbf9aaull ), 9 ); // next_turn
+        w.header( ids.ref_at( 77, 0x86077082e7dbf9aaull ), 9 ); // next_turn
         w.put64( uint64_t( value.next_turn ) );
     }
     if ( value.open_turn != 0 )
     {
-        w.header( ids.ref_at( 107, 0xb0c9e7244d27f5b1ull ), 9 ); // open_turn
+        w.header( ids.ref_at( 104, 0xb0c9e7244d27f5b1ull ), 9 ); // open_turn
         w.put64( uint64_t( value.open_turn ) );
     }
     {
@@ -55176,7 +53262,7 @@ inline bool DriverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_session = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session, index_session ) ) { return false; }
-            w.header( ids.ref_at( 32, 0x3ca2c49553a457d7ull ), 17 ); // session — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 30, 0x3ca2c49553a457d7ull ), 17 ); // session — a NODE INDEX into the flat node table
             w.putleb( index_session );
         }
     }
@@ -55185,7 +53271,7 @@ inline bool DriverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_waiting.ok ) { return false; }
         if ( cursor_waiting.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_waiting = ids.ref_at( 144, 0xeac9afef1a00b5e8ull );
+            const uint64_t ref_waiting = ids.ref_at( 139, 0xeac9afef1a00b5e8ull );
             int64_t body_waiting = 0;
             body_waiting += 1 + TableLebBytes( (uint64_t) ( cursor_waiting.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_waiting = 0; elem_i_waiting < cursor_waiting.count; elem_i_waiting++ )
@@ -55213,7 +53299,7 @@ inline bool DriverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
     }
     if ( value.summary != false )
     {
-        w.header( ids.ref_at( 95, 0xa3c2813bcd780513ull ), 1 ); // summary
+        w.header( ids.ref_at( 92, 0xa3c2813bcd780513ull ), 1 ); // summary
         w.put8( value.summary ? 1 : 0 );
     }
     {
@@ -55222,7 +53308,7 @@ inline bool DriverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_session_dir = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_session_dir, index_session_dir ) ) { return false; }
-            w.header( ids.ref_at( 19, 0x1b1474b0ca9c0b4full ), 17 ); // session_dir — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 17, 0x1b1474b0ca9c0b4full ), 17 ); // session_dir — a NODE INDEX into the flat node table
             w.putleb( index_session_dir );
         }
     }
@@ -55595,14 +53681,14 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 32, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
+    if ( value.session != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0x3ca2c49553a457d7ull ) ) + 1 + 8; } // session
     {
         // changes: a kind 14 array of kind 15 elements, INDEX order (§2.9)
         TableListCursor<Change> cursor_changes = TableListElements( ctx, value.changes );
         if ( !cursor_changes.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_changes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_changes = ids.ref_at( 137, 0xdf387c9af6145dcaull );
+            const uint64_t ref_changes = ids.ref_at( 132, 0xdf387c9af6145dcaull );
             int64_t body_changes = 0;
             body_changes += 1 + TableLebBytes( (uint64_t) ( cursor_changes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_changes = 0; elem_i_changes < cursor_changes.count; elem_i_changes++ )
@@ -55616,7 +53702,7 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::Append:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 34, 0x3e7fe942f71f1e61ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 32, 0x3e7fe942f71f1e61ull );
                             {
                                 const int64_t arm_body_changesu = StoreEntryMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].append, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 0 ) ) );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -55628,7 +53714,7 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::Enqueue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 11, 0x0c88bce25446069dull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 10, 0x0c88bce25446069dull );
                             {
                                 const TableBlob * arm_blob_changesu = TableBlobAt( ctx, cursor_changes[elem_i_changes].enqueue );
                                 uint64_t arm_index_changesu = 0;
@@ -55641,7 +53727,7 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::SetDriver:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 129, 0xd0aef91bc49cc38aull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 126, 0xd0aef91bc49cc38aull );
                             {
                                 const int64_t arm_body_changesu = DriverMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].set_driver, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 2 ) ) );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -55653,7 +53739,7 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::Dequeue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 79, 0x85aac62a460aa5e5ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 76, 0x85aac62a460aa5e5ull );
                             // a payload-free arm: the arm reference, kind 32 and a zero L are the whole of it (§2.6, §3)
                             body_changes += TableLebBytes( arm_ref_changesu ) + 1 + TableLebBytes( (uint64_t) ( arm_payload_changesu ) ) + ( arm_payload_changesu );
                             break;
@@ -55661,7 +53747,7 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::SetInfo:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 49, 0x5d21aec9380ade68ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 47, 0x5d21aec9380ade68ull );
                             {
                                 const int64_t arm_body_changesu = SessionInfoMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].set_info, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 4 ) ) );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -55687,10 +53773,10 @@ inline int64_t RecordMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 119, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
+            bytes += TableLebBytes( ids.ref_at( 116, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
         }
     }
-    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 84, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
+    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -55702,7 +53788,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
     (void) numbering;
     if ( value.session != 0 )
     {
-        w.header( ids.ref_at( 32, 0x3ca2c49553a457d7ull ), 9 ); // session
+        w.header( ids.ref_at( 30, 0x3ca2c49553a457d7ull ), 9 ); // session
         w.put64( uint64_t( value.session ) );
     }
     {
@@ -55710,7 +53796,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         if ( !cursor_changes.ok ) { return false; }
         if ( cursor_changes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_changes = ids.ref_at( 137, 0xdf387c9af6145dcaull );
+            const uint64_t ref_changes = ids.ref_at( 132, 0xdf387c9af6145dcaull );
             int64_t body_changes = 0;
             body_changes += 1 + TableLebBytes( (uint64_t) ( cursor_changes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_changes = 0; elem_i_changes < cursor_changes.count; elem_i_changes++ )
@@ -55724,7 +53810,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::Append:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 34, 0x3e7fe942f71f1e61ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 32, 0x3e7fe942f71f1e61ull );
                             {
                                 const int64_t arm_body_changesu = StoreEntryMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].append, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 0 ) ) );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -55736,7 +53822,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::Enqueue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 11, 0x0c88bce25446069dull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 10, 0x0c88bce25446069dull );
                             {
                                 const TableBlob * arm_blob_changesu = TableBlobAt( ctx, cursor_changes[elem_i_changes].enqueue );
                                 uint64_t arm_index_changesu = 0;
@@ -55749,7 +53835,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::SetDriver:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 129, 0xd0aef91bc49cc38aull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 126, 0xd0aef91bc49cc38aull );
                             {
                                 const int64_t arm_body_changesu = DriverMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].set_driver, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 2 ) ) );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -55761,7 +53847,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::Dequeue:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 79, 0x85aac62a460aa5e5ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 76, 0x85aac62a460aa5e5ull );
                             // a payload-free arm: the arm reference, kind 32 and a zero L are the whole of it (§2.6, §3)
                             body_changes += TableLebBytes( arm_ref_changesu ) + 1 + TableLebBytes( (uint64_t) ( arm_payload_changesu ) ) + ( arm_payload_changesu );
                             break;
@@ -55769,7 +53855,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         case ChangeType::SetInfo:
                         {
                             int64_t arm_payload_changesu = 0;
-                            const uint64_t arm_ref_changesu = ids.ref_at( 49, 0x5d21aec9380ade68ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 47, 0x5d21aec9380ade68ull );
                             {
                                 const int64_t arm_body_changesu = SessionInfoMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].set_info, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 4 ) ) );
                                 if ( arm_body_changesu < 0 ) { return -1; }
@@ -55795,7 +53881,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                     {
                         case ChangeType::Append:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 34, 0x3e7fe942f71f1e61ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 32, 0x3e7fe942f71f1e61ull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const int64_t arm_body_changesu = StoreEntryMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].append, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 0 ) ) );
@@ -55809,7 +53895,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         }
                         case ChangeType::Enqueue:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 11, 0x0c88bce25446069dull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 10, 0x0c88bce25446069dull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const TableBlob * arm_blob_changesu = TableBlobAt( ctx, cursor_changes[elem_i_changes].enqueue );
@@ -55829,7 +53915,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         }
                         case ChangeType::SetDriver:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 129, 0xd0aef91bc49cc38aull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 126, 0xd0aef91bc49cc38aull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const int64_t arm_body_changesu = DriverMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].set_driver, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 2 ) ) );
@@ -55843,7 +53929,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         }
                         case ChangeType::Dequeue:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 79, 0x85aac62a460aa5e5ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 76, 0x85aac62a460aa5e5ull );
                             int64_t arm_payload_changesu = 0;
                             // a payload-free arm: the arm reference, kind 32 and a zero L are the whole of it (§2.6, §3)
                             w.header( arm_ref_changesu, 32 );
@@ -55853,7 +53939,7 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
                         }
                         case ChangeType::SetInfo:
                         {
-                            const uint64_t arm_ref_changesu = ids.ref_at( 49, 0x5d21aec9380ade68ull );
+                            const uint64_t arm_ref_changesu = ids.ref_at( 47, 0x5d21aec9380ade68ull );
                             int64_t arm_payload_changesu = 0;
                             {
                                 const int64_t arm_body_changesu = SessionInfoMeasureBodyRetain( ctx, numbering, ids, cursor_changes[elem_i_changes].set_info, retain, TableRetainStepInto( TableRetainStepInto( path, 1, (uint32_t) ( elem_i_changes ) ), 1, (uint32_t) ( 4 ) ) );
@@ -55877,13 +53963,13 @@ inline bool RecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return false; }
-            w.header( ids.ref_at( 119, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 116, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
             w.putleb( index_client );
         }
     }
     if ( value.applied != 0 )
     {
-        w.header( ids.ref_at( 84, 0x8bf75481a1d237caull ), 9 ); // applied
+        w.header( ids.ref_at( 81, 0x8bf75481a1d237caull ), 9 ); // applied
         w.put64( uint64_t( value.applied ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -56300,7 +54386,7 @@ inline int64_t StoreSessionQueueTextMeasureBodyRetain( const Ctx & ctx, const Ta
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -56317,7 +54403,7 @@ inline bool StoreSessionQueueTextSaveBodyFieldsRetain( const Ctx & ctx, const Ta
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 70, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -56446,10 +54532,10 @@ inline int64_t StoreSessionMeasureBodyRetain( const Ctx & ctx, const TableNumber
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
+    if ( value.id != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ) ) + 1 + 8; } // id
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBodyRetain( ctx, numbering, ids, value.info, retain, TableRetainStepInto( path, 1, (uint32_t) ( 0 ) ) );
         if ( body_info < 0 ) { return -1; }
         if ( body_info > 1 ) { bytes += TableLebBytes( ref_info ) + 1 + TableLebBytes( (uint64_t) ( body_info ) ) + ( body_info ); } // info
@@ -56461,7 +54547,7 @@ inline int64_t StoreSessionMeasureBodyRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_transcript.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_transcript.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_transcript = ids.ref_at( 141, 0xe4285b4aabc7d56bull );
+            const uint64_t ref_transcript = ids.ref_at( 136, 0xe4285b4aabc7d56bull );
             int64_t body_transcript = 0;
             body_transcript += 1 + TableLebBytes( (uint64_t) ( cursor_transcript.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_transcript = 0; elem_i_transcript < cursor_transcript.count; elem_i_transcript++ )
@@ -56479,7 +54565,7 @@ inline int64_t StoreSessionMeasureBodyRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_queue.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -56494,7 +54580,7 @@ inline int64_t StoreSessionMeasureBodyRetain( const Ctx & ctx, const TableNumber
     }
     {
         const int32_t mark_driver = ids.count;
-        const uint64_t ref_driver = ids.ref_at( 123, 0xc85b78e3dea334ffull );
+        const uint64_t ref_driver = ids.ref_at( 120, 0xc85b78e3dea334ffull );
         const int64_t body_driver = DriverMeasureBodyRetain( ctx, numbering, ids, value.driver, retain, TableRetainStepInto( path, 4, (uint32_t) ( 0 ) ) );
         if ( body_driver < 0 ) { return -1; }
         if ( body_driver > 1 ) { bytes += TableLebBytes( ref_driver ) + 1 + TableLebBytes( (uint64_t) ( body_driver ) ) + ( body_driver ); } // driver
@@ -56511,12 +54597,12 @@ inline bool StoreSessionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
     (void) numbering;
     if ( value.id != 0 )
     {
-        w.header( ids.ref_at( 10, 0x08b72e07b55c3ac0ull ), 9 ); // id
+        w.header( ids.ref_at( 9, 0x08b72e07b55c3ac0ull ), 9 ); // id
         w.put64( uint64_t( value.id ) );
     }
     {
         const int32_t mark_info = ids.count;
-        const uint64_t ref_info = ids.ref_at( 149, 0xf5d6a8c57ab94f05ull );
+        const uint64_t ref_info = ids.ref_at( 144, 0xf5d6a8c57ab94f05ull );
         const int64_t body_info = SessionInfoMeasureBodyRetain( ctx, numbering, ids, value.info, retain, TableRetainStepInto( path, 1, (uint32_t) ( 0 ) ) );
         if ( body_info < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_info > 1 ) // all-default nested elides
@@ -56532,7 +54618,7 @@ inline bool StoreSessionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_transcript.ok ) { return false; }
         if ( cursor_transcript.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_transcript = ids.ref_at( 141, 0xe4285b4aabc7d56bull );
+            const uint64_t ref_transcript = ids.ref_at( 136, 0xe4285b4aabc7d56bull );
             int64_t body_transcript = 0;
             body_transcript += 1 + TableLebBytes( (uint64_t) ( cursor_transcript.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_transcript = 0; elem_i_transcript < cursor_transcript.count; elem_i_transcript++ )
@@ -56561,7 +54647,7 @@ inline bool StoreSessionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
         if ( !cursor_queue.ok ) { return false; }
         if ( cursor_queue.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_queue = ids.ref_at( 108, 0xb11e8b146c5a21d8ull );
+            const uint64_t ref_queue = ids.ref_at( 105, 0xb11e8b146c5a21d8ull );
             int64_t body_queue = 0;
             body_queue += 1 + TableLebBytes( (uint64_t) ( cursor_queue.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_queue = 0; elem_i_queue < cursor_queue.count; elem_i_queue++ )
@@ -56589,7 +54675,7 @@ inline bool StoreSessionSaveBodyFieldsRetain( const Ctx & ctx, const TableNumber
     }
     {
         const int32_t mark_driver = ids.count;
-        const uint64_t ref_driver = ids.ref_at( 123, 0xc85b78e3dea334ffull );
+        const uint64_t ref_driver = ids.ref_at( 120, 0xc85b78e3dea334ffull );
         const int64_t body_driver = DriverMeasureBodyRetain( ctx, numbering, ids, value.driver, retain, TableRetainStepInto( path, 4, (uint32_t) ( 0 ) ) );
         if ( body_driver < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_driver > 1 ) // all-default nested elides
@@ -57043,10 +55129,10 @@ inline int64_t ClientCounterMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 119, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
+            bytes += TableLebBytes( ids.ref_at( 116, 0xc47ea73e7986f3deull ) ) + 1 + TableLebBytes( index_client );
         }
     }
-    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 84, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
+    if ( value.applied != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x8bf75481a1d237caull ) ) + 1 + 8; } // applied
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -57062,13 +55148,13 @@ inline bool ClientCounterSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_client = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_client, index_client ) ) { return false; }
-            w.header( ids.ref_at( 119, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 116, 0xc47ea73e7986f3deull ), 17 ); // client — a NODE INDEX into the flat node table
             w.putleb( index_client );
         }
     }
     if ( value.applied != 0 )
     {
-        w.header( ids.ref_at( 84, 0x8bf75481a1d237caull ), 9 ); // applied
+        w.header( ids.ref_at( 81, 0x8bf75481a1d237caull ), 9 ); // applied
         w.put64( uint64_t( value.applied ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -57227,14 +55313,14 @@ inline int64_t SnapshotMeasureBodyRetain( const Ctx & ctx, const TableNumbering 
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.next_session != 0 ) { bytes += TableLebBytes( ids.ref_at( 17, 0x17b96c48ba4cbde7ull ) ) + 1 + 8; } // next_session
+    if ( value.next_session != 0 ) { bytes += TableLebBytes( ids.ref_at( 16, 0x17b96c48ba4cbde7ull ) ) + 1 + 8; } // next_session
     {
         // sessions: a kind 14 array of kind 13 elements, INDEX order (§2.9)
         TableListCursor<StoreSession> cursor_sessions = TableListElements( ctx, value.sessions );
         if ( !cursor_sessions.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             body_sessions += 1 + TableLebBytes( (uint64_t) ( cursor_sessions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_sessions = 0; elem_i_sessions < cursor_sessions.count; elem_i_sessions++ )
@@ -57252,7 +55338,7 @@ inline int64_t SnapshotMeasureBodyRetain( const Ctx & ctx, const TableNumbering 
         if ( !cursor_clients.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_clients.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_clients = ids.ref_at( 59, 0x6a29dc2880500ef7ull );
+            const uint64_t ref_clients = ids.ref_at( 57, 0x6a29dc2880500ef7ull );
             int64_t body_clients = 0;
             body_clients += 1 + TableLebBytes( (uint64_t) ( cursor_clients.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_clients = 0; elem_i_clients < cursor_clients.count; elem_i_clients++ )
@@ -57275,7 +55361,7 @@ inline bool SnapshotSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering 
     (void) numbering;
     if ( value.next_session != 0 )
     {
-        w.header( ids.ref_at( 17, 0x17b96c48ba4cbde7ull ), 9 ); // next_session
+        w.header( ids.ref_at( 16, 0x17b96c48ba4cbde7ull ), 9 ); // next_session
         w.put64( uint64_t( value.next_session ) );
     }
     {
@@ -57283,7 +55369,7 @@ inline bool SnapshotSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering 
         if ( !cursor_sessions.ok ) { return false; }
         if ( cursor_sessions.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_sessions = ids.ref_at( 105, 0xacebadbd2040ebacull );
+            const uint64_t ref_sessions = ids.ref_at( 102, 0xacebadbd2040ebacull );
             int64_t body_sessions = 0;
             body_sessions += 1 + TableLebBytes( (uint64_t) ( cursor_sessions.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_sessions = 0; elem_i_sessions < cursor_sessions.count; elem_i_sessions++ )
@@ -57312,7 +55398,7 @@ inline bool SnapshotSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering 
         if ( !cursor_clients.ok ) { return false; }
         if ( cursor_clients.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_clients = ids.ref_at( 59, 0x6a29dc2880500ef7ull );
+            const uint64_t ref_clients = ids.ref_at( 57, 0x6a29dc2880500ef7ull );
             int64_t body_clients = 0;
             body_clients += 1 + TableLebBytes( (uint64_t) ( cursor_clients.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_clients = 0; elem_i_clients < cursor_clients.count; elem_i_clients++ )
@@ -59629,462 +57715,6 @@ inline int64_t EntryChangeSaveRetain( const EntryChange * root, TableRetain * re
     if ( root == NULL || report == NULL ) { return -1; }
     TableRegionCtx ctx;
     return EntryChangeSaveWireRetain( ctx, *root, retain, buffer, capacity, report );
-}
-
-// FoldNodeBodyRetain: PASS TWO's half — decode one record's body into the storage it
-// already owns.
-// EACH NODE BODY IS A PATH ROOT of its own (docs/SPEC-TABLES.md §6.6): the
-// index is the region directory's, which Load fills from the wire's framing
-// and nothing afterwards renumbers.
-inline void FoldNodeBodyRetain( uint64_t type_id, TableReader & r, const TableNodeMap & nodes, uint8_t * at, TableRetain * retain, uint32_t node )
-{
-    // the node's own EXTENT, where its lists' and maps' arrays are carved
-    // from, PRE-ORDER as the bodies decode (docs/SPEC-TABLES.md §2.8, §2.9).
-    // The tool's path carries a worker instead: there the arrays are the
-    // arena's.
-    TableExtentCarve carve;
-    carve.worker = nodes.worker;
-    if ( carve.worker == NULL )
-    {
-        TableRefuseReason reason = count_over_length; // pass one already refused what this could refuse
-        const int64_t storage = FoldNodeStorage( type_id, r.size, reason );
-        const int64_t record = storage > 0 ? FoldNodeRecordBytes( type_id ) : 0;
-        carve.at = at + record;
-        carve.left = storage > record ? storage - record : 0;
-    }
-    nodes.carve = &carve;
-    (void) nodes; // every node this root can name is a FIXED table
-    (void) retain;
-    (void) node;
-    nodes.carve = NULL; // the cursor is ONE node's, and this node's body is done
-}
-
-// FoldLoadRetain: decode the strict wire into the caller's exact-sized region and
-// return the root. LOAD IS A SCAN: the decode follows no reference, and a
-// cyclic graph is refused afterwards by one linear pass over the node
-// directory (docs/SPEC-TABLES.md §3.1). Damage discards the whole load
-// (§4). NULL means refusal, damage or a CALLER's buffer that was wrong.
-// UNDER RETENTION it also fills the caller's two stores with the fields
-// this build cannot name, and the report carries what it could not keep
-// (docs/SPEC-TABLES.md §6.6). It is Load's own path and nothing else: the
-// reader's data is exactly what it would have been with retention off.
-inline const Fold * FoldLoadRetain( uint8_t * region, int64_t region_bytes, const uint8_t * wire_file, int64_t wire_file_bytes, TableRetain * retain, TableReport * report )
-{
-    TableReport ignored;
-    TableReport * out = report != NULL ? report : &ignored;
-    const int32_t non_finite_before = out->non_finite_floats;
-    const bool damaged_before = out->damaged;
-    out->damaged = false;
-    TableRetainReset( retain, TableNodeMap(), NULL );
-    // THE FORM BYTE IS READ FIRST, then the trailer, and only then a body:
-    // a file that is both a newer form and damaged is a REFUSAL and never
-    // damage (docs/SPEC-TABLES.md §3).
-    TableIdTable ids_table;
-    int64_t body_bytes = 0;
-    const TableOpenVerdict verdict = TableOpen( wire_file, wire_file_bytes, ids_table, body_bytes );
-    if ( verdict != TableOpenOk )
-    {
-        if ( verdict == TableOpenDamaged )
-        {
-            out->damaged = true;
-            out->refuse_reason = wire_damaged;
-        }
-        else
-        {
-            out->damaged = damaged_before;
-            out->refused = true;
-            out->refuse_reason = unknown_form;
-            if ( wire_file_bytes > 0 && wire_file[0] == kTableWireMessageForm ) { out->reason = message_form_as_file; }
-            else
-            {
-                out->reason = newer_form;
-            }
-        }
-        return NULL;
-    }
-    if ( TableBodyEndsEarly( wire_file + 1, body_bytes, ids_table ) )
-    {
-        out->damaged = true; // a byte no field claims, before the table (§3)
-        out->refuse_reason = wire_damaged;
-        return NULL;
-    }
-    const uint8_t * const wire = wire_file + 1;
-    const int64_t wire_bytes = body_bytes;
-    if ( region != NULL && region_bytes > 0 && ( ( (uintptr_t) region ) & ( kTableAlign - 1 ) ) == 0 )
-    {
-        memset( region, 0, (size_t) region_bytes );
-    }
-    uint64_t type_id = 0;
-    const uint8_t * body = NULL;
-    int64_t length = 0;
-
-    // the record count and the data bytes, from the FRAMING alone
-    TableRefuseReason reason = count_over_length;
-    bool extent_ok = true;
-    int64_t root_extent = 0;
-    if ( !FoldWireExtent( wire, wire_bytes, root_extent, &ids_table, reason ) )
-    {
-        extent_ok = false;
-    }
-    int64_t data = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent );
-    int64_t records = 0;
-    {
-        TableReport counting;
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, &counting, &ids_table );
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            records++;
-            if ( extent_ok )
-            {
-                int64_t storage = FoldNodeStorage( type_id, length, reason );
-                if ( storage == kTableNodeRefused ) { extent_ok = false; }
-                else if ( storage > 0 ) { data += storage; }
-            }
-        }
-    }
-    if ( !extent_ok )
-    {
-        FoldBuilder builder;
-        Fold * root = builder.GetRoot();
-        const TableAllocator allocator = builder.arena.allocator;
-        TableNodeDirEntry * directory = root != NULL ? (TableNodeDirEntry *) table_allocate( allocator, ( records + 1 ) * (int64_t) sizeof( TableNodeDirEntry ) ) : NULL;
-        if ( directory == NULL )
-        {
-            out->damaged = true;
-            return NULL;
-        }
-        directory[0].offset = (uint64_t) builder.root_ref.value;
-        directory[0].type_id = 0x07a3fb850d994d6aull;
-        TableNodeMap nodes;
-        nodes.cycle_indices = true;
-        nodes.arena = true;
-        nodes.worker = &builder.main;
-        nodes.entries = directory;
-        nodes.count = records + 1;
-        nodes.once = true;
-        TableRetainReset( retain, nodes, NULL );
-        {
-            TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-            int64_t k = 0;
-            int32_t unknown_records = 0;
-            while ( TableNodeScanNext( scan, type_id, body, length ) )
-            {
-                uint32_t at = FoldNodeAlloc( type_id, builder.main, length );
-                if ( at == 0 )
-                {
-                    unknown_records++;
-                    directory[k + 1].offset = kTableNodeAbsent;
-                }
-                else
-                {
-                    directory[k + 1].offset = (uint64_t) at;
-                }
-                directory[k + 1].type_id = type_id;
-                k++;
-            }
-            nodes.good = TableNodeScanWhole( scan );
-            if ( nodes.good )
-            {
-                out->unknown += unknown_records;
-                out->retain_lost += unknown_records;
-            }
-            else
-            {
-                out->damaged = true;
-            }
-        }
-        if ( nodes.good )
-        {
-            TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-            int64_t k = 0;
-            while ( TableNodeScanNext( scan, type_id, body, length ) )
-            {
-                if ( directory[k + 1].offset != kTableNodeAbsent )
-                {
-                    TableReader sub( body, length, out, &ids_table );
-                    FoldNodeBodyRetain( type_id, sub, nodes, TableArenaAt( builder.arena, (uint32_t) directory[k + 1].offset ), retain, (uint32_t) ( k + 2 ) );
-                    if ( nodes.refused ) { break; }
-                }
-                k++;
-            }
-        }
-        if ( !nodes.refused )
-        {
-            TableReader r( wire, wire_bytes, out, &ids_table );
-            r.nested = false;
-            TableExtentCarve root_carve;
-            root_carve.worker = &builder.main;
-            nodes.carve = &root_carve;
-            FoldLoadBodyRetain( r, nodes, *root, retain, TableRetainPathRoot( (const void *) root, 1 ) );
-        }
-        table_release( allocator, directory );
-        TableRetainReset( retain, TableNodeMap(), NULL );
-        if ( TableNonFiniteRefused( out, non_finite_before ) )
-        {
-            out->damaged = out->damaged || damaged_before;
-            return NULL;
-        }
-        if ( nodes.refused && !out->damaged )
-        {
-            out->refused = true;
-            out->reason = count_over_extent_cap;
-            out->refuse_reason = count_over_extent_cap;
-            out->damaged = damaged_before;
-            return NULL;
-        }
-        out->damaged = true;
-        return NULL;
-    }
-    if ( region == NULL || region_bytes < (int64_t) sizeof( Fold ) )
-    {
-        out->damaged = true;
-        return NULL;
-    }
-    if ( ( ( (uintptr_t) region ) & ( kTableAlign - 1 ) ) != 0 )
-    {
-        out->damaged = true;
-        return NULL;
-    }
-    int64_t attribution = ( records + 1 ) * (int64_t) sizeof( TableNodeDirEntry );
-    if ( data + attribution > region_bytes )
-    {
-        out->damaged = true;
-        return NULL;
-    }
-
-    TableNodeMap nodes;
-    nodes.cycle_indices = true; // construction indices become offsets only after the cycle check
-    nodes.base = region;
-    nodes.entries = (TableNodeDirEntry *) ( region + data );
-    nodes.count = records + 1;
-    nodes.once = true; // the file read marks and counts a blob named twice (§2.5, §6.5)
-    TableNodeDirEntry * directory = (TableNodeDirEntry *) ( region + data );
-    directory[0].offset = 0; // position 0 is the ROOT, at offset 0 (§6.3)
-    directory[0].type_id = 0x07a3fb850d994d6aull;
-    Fold * root = new ( region ) Fold; // lifetime only: LoadBody's first act is FoldReset
-    FoldReset( *root );
-
-    // LoadRetain RESETS BOTH STORES and writes into neither id list: a
-    // retained record carries its field's identity in the record itself,
-    // with every reference resolved (docs/SPEC-TABLES.md §6.6). The buffer
-    // belongs to this region from here on.
-    TableRetainReset( retain, nodes, region );
-
-    // PASS ONE: fill the numbering from the framing, so that an index
-    // resolves whichever way it points. It reads no body.
-    {
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-        int64_t used = TableAlignUp64( TableAlignUp64( (int64_t) sizeof( Fold ) ) + root_extent );
-        int64_t k = 0;
-        int32_t unknown_records = 0; // counted once the scan is known whole
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            int64_t storage = FoldNodeStorage( type_id, length, reason );
-            if ( storage <= 0 )
-            {
-                // a record whose type id this build cannot name KEEPS ITS
-                // INDEX, is counted once here and not once per pointer, and
-                // every reference to it reads null (§3.1)
-                unknown_records++;
-                directory[k + 1].offset = kTableNodeAbsent;
-                directory[k + 1].type_id = type_id;
-            }
-            else
-            {
-                directory[k + 1].offset = (uint64_t) used;
-                directory[k + 1].type_id = type_id;
-                FoldNodePlace( type_id, region + used, length );
-                used += storage;
-            }
-            k++;
-        }
-        nodes.good = TableNodeScanWhole( scan );
-        // the table is whole or it is nothing: a scan that failed counts
-        // malformed and NOT the unknowns it met on the way, because the
-        // numbering they belonged to does not exist (§3.1)
-        // A NODE RECORD whose type id this reader cannot name is one of the
-        // SIX EXCLUDED CLASSES (§6.6): it is a whole node, and putting one
-        // back means renumbering a graph the writer numbers from its own edges.
-        if ( nodes.good )
-        {
-            out->unknown += unknown_records;
-            out->retain_lost += unknown_records;
-        }
-        else
-        {
-            out->damaged = true;
-        }
-    }
-
-    // PASS TWO: decode each body into its own storage. A forward index
-    // resolves without scratch, because pass one already placed every node.
-    if ( nodes.good )
-    {
-        TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, out, &ids_table );
-        int64_t k = 0;
-        while ( TableNodeScanNext( scan, type_id, body, length ) )
-        {
-            if ( directory[k + 1].offset != kTableNodeAbsent )
-            {
-                TableReader sub( body, length, out, &ids_table );
-                FoldNodeBodyRetain( type_id, sub, nodes, region + directory[k + 1].offset, retain, (uint32_t) ( k + 2 ) );
-            }
-            k++;
-        }
-    }
-
-    // and the ROOT's own body last, so every index it carries resolves
-    // against a numbering already known good or already known bad
-    TableReader r( wire, wire_bytes, out, &ids_table );
-    r.nested = false; // the ROOT body, the one that carries the node table
-    TableExtentCarve root_carve;
-    root_carve.at = region + TableAlignUp64( (int64_t) sizeof( Fold ) );
-    root_carve.left = root_extent;
-    nodes.carve = &root_carve; // the ROOT's extent is its own, like every node's
-    FoldLoadBodyRetain( r, nodes, *root, retain, TableRetainPathRoot( (const void *) root, 1 ) );
-    // A NON-FINITE FLOAT REFUSES THE READ, the strict one too, and nothing
-    // lands: the region holds no root (docs/SPEC-TABLES.md §3.3)
-    if ( TableNonFiniteRefused( out, non_finite_before ) )
-    {
-        out->damaged = out->damaged || damaged_before;
-        memset( region, 0, (size_t) region_bytes );
-        TableRetainReset( retain, nodes, region );
-        return NULL;
-    }
-    if ( !out->damaged && nodes.good )
-    {
-        TableCycle cycle;
-        TableRegionCtx cycle_ctx;
-        const bool acyclic = TableCycleBegin( cycle, directory, records + 1, region, NULL, &FoldCycleOrdinal ) &&
-            TableCycleAcyclic( cycle, cycle_ctx, &FoldCycleNode<TableRegionCtx> );
-        TableCycleRestore( cycle, 0, 0x07a3fb850d994d6aull );
-        {
-            TableReport restoring;
-            TableNodeScan scan = TableNodeScanBegin( wire, wire_bytes, &restoring, &ids_table );
-            int64_t k = 0;
-            while ( TableNodeScanNext( scan, type_id, body, length ) )
-            {
-                TableCycleRestore( cycle, k + 1, type_id );
-                k++;
-            }
-        }
-        TableCycleEnd( cycle );
-        if ( !acyclic ) { out->damaged = true; } // a cycle: no writer produces one
-    }
-    if ( out->damaged )
-    {
-        memset( region, 0, (size_t) region_bytes );
-        TableRetainReset( retain, nodes, region );
-        return NULL;
-    } // damage discards the whole load (§4)
-    out->damaged = damaged_before;
-    return root;
-}
-
-// FoldMeasureRetain and FoldSaveRetain: the pair, with the retained tail in
-// every body it belongs to (docs/SPEC-TABLES.md §6.6). They drop the same
-// records under the same walk, so Measure's answer is the size the save
-// writes even where a record could not be placed.
-template <typename Ctx>
-inline int64_t FoldMeasureWireRetain( const Ctx & ctx, const Fold & root, TableRetain * retain, TableAllocator allocator )
-{
-    TableNumbering numbering;
-    TableNumberingInit( numbering, allocator );
-    int64_t bytes = -1;
-    auto retain_measure = []( const Ctx & c, const TableNumbering & nn, TableRetainIds & ii, uint64_t type_id, const void * node, TableRetain * rt ) -> int64_t {
-        const TableRetainPath at = TableRetainPathRoot( node, 0 );
-        (void) c;
-        (void) nn;
-        (void) ii;
-        (void) rt;
-        (void) at;
-        (void) type_id;
-        return -1;
-    };
-    if ( FoldNumberFrom( ctx, numbering, root ) && !numbering.shared )
-    {
-        TableRetainIds ids( retain );
-        if ( retain != NULL ) { retain->id_used = 0; } // one walk fills the list, and the save's own walk refills it
-        bytes = FoldMeasureBodyRetain( ctx, numbering, ids, root, retain, TableRetainPathRoot( (const void *) &root, 1 ) );
-        if ( bytes >= 0 )
-        {
-            const int64_t table = TableNodeTableMeasureRetain( ctx, ids, numbering, retain, retain_measure );
-            bytes = table < 0 || ids.overflow ? -1 : 1 + bytes + table + TableRetainIdsBytes( ids );
-        }
-    }
-    TableNumberingShutdown( numbering );
-    return bytes;
-}
-
-template <typename Ctx>
-inline int64_t FoldSaveWireRetain( const Ctx & ctx, const Fold & root, TableRetain * retain, uint8_t * buffer, int64_t capacity, TableReport * report )
-{
-    TableNumbering numbering;
-    TableNumberingInit( numbering, TableDefaultAllocator() );
-    auto retain_measure = []( const Ctx & c, const TableNumbering & nn, TableRetainIds & ii, uint64_t type_id, const void * node, TableRetain * rt ) -> int64_t {
-        const TableRetainPath at = TableRetainPathRoot( node, 0 );
-        (void) c;
-        (void) nn;
-        (void) ii;
-        (void) rt;
-        (void) at;
-        (void) type_id;
-        return -1;
-    };
-    auto retain_save = []( const Ctx & c, const TableNumbering & nn, TableWriter & ww, TableRetainIds & ii, uint64_t type_id, const void * node, TableRetain * rt ) -> bool {
-        const TableRetainPath at = TableRetainPathRoot( node, 0 );
-        (void) c;
-        (void) nn;
-        (void) ww;
-        (void) ii;
-        (void) rt;
-        (void) at;
-        (void) type_id;
-        return false;
-    };
-    if ( !FoldNumberFrom( ctx, numbering, root ) || numbering.shared )
-    {
-        TableNumberingShutdown( numbering );
-        return -1;
-    }
-    TableWriter w( buffer, capacity );
-    TableRetainIds ids( retain );
-    if ( retain != NULL ) { retain->id_used = 0; }
-    TableRetainClearPlaced( retain );
-    w.put8( kTableWireForm ); // the FORM BYTE is the whole header (§3)
-    // the root's own fields, then the RETAINED TAIL, then the node table's
-    // field: a retained field is one of the root's own values, and the tail
-    // is pinned before the large and damage-prone part (§6.6, §3.1)
-    bool ok = FoldSaveBodyFieldsRetain( ctx, numbering, w, ids, root, retain, TableRetainPathRoot( (const void *) &root, 1 ) ) &&
-        TableNodeTableSaveRetain( ctx, w, ids, numbering, retain, retain_measure, retain_save );
-    TableNumberingShutdown( numbering );
-    if ( !ok || ids.overflow ) { return -1; }
-    w.put8( 0 ); // the ZERO REFERENCE that ends the root body
-    TableRetainIdsWrite( w, ids );
-    if ( w.overflow ) { return -1; } // the caller's buffer was too small
-    // THE SAVE'S OWN SHARE OF retain_lost, read after the save (§6.6): every
-    // record the walk did not place, counted once.
-    TableRetainCountLost( retain, report );
-    return w.offset;
-}
-
-inline int64_t FoldMeasureRetain( const Fold * root, TableRetain * retain, TableAllocator allocator = TableDefaultAllocator() )
-{
-    if ( root == NULL ) { return -1; }
-    TableRegionCtx ctx;
-    return FoldMeasureWireRetain( ctx, *root, retain, allocator );
-}
-
-// SaveRetain REFUSES A NULL REPORT and returns -1 (docs/SPEC-TABLES.md
-// §6.6): the save is the only place a caller learns that a record was
-// dropped, so the report is required here where it is optional everywhere
-// else. A surface that let a caller retain, save and never find out would
-// be a promise it could not check.
-inline int64_t FoldSaveRetain( const Fold * root, TableRetain * retain, uint8_t * buffer, int64_t capacity, TableReport * report )
-{
-    if ( root == NULL || report == NULL ) { return -1; }
-    TableRegionCtx ctx;
-    return FoldSaveWireRetain( ctx, *root, retain, buffer, capacity, report );
 }
 
 // SessionChangeNodeBodyRetain: PASS TWO's half — decode one record's body into the storage it
@@ -67665,37 +65295,6 @@ inline const EntryChange * EntryChangeOpen( const void * bytes, uint64_t length,
     return (const EntryChange *) TableCookOpen( bytes, length, (uint64_t) sizeof( EntryChange ), (uint64_t) 8, reason );
 }
 
-// FoldOpen: match the header and POINT. On a match the bytes ARE what this
-// build wrote, in this build's layout and this build's byte order, so there
-// is nothing to validate and nothing to fix up and the root comes back as it
-// lies. On ANY refusal it returns NULL and NAMES the refusal in the caller's
-// TableRefuseReason, the first failing clause in §7's order (a wrong build
-// version is a re-cook, a foreign order a cross-endian cook, a truncated
-// file a bad download, an unaligned base the caller's own buffer), and the
-// caller falls back to a wire load, which is the path that carries every
-// version. The reason is written on the refusal path only; a caller that
-// passes nothing gets the null alone.
-//
-// It is O(1) IN THE FILE'S SIZE — the header and nothing per node — so a one
-// megabyte cook and a one gigabyte cook open in the same time, and a mapped
-// file's pages are touched only as they are used. That is a property of
-// touching nothing at open rather than a separate mechanism.
-//
-// A REFERENCE INSIDE THE REGION IS DEREFERENCED THROUGH FoldAt: the slot holds
-// the signed self-relative byte delta of §6.3, so a deref is one add and
-// needs no base pointer, a whole region relocates by plain memcpy, and a
-// delta of zero is null.
-//
-// There is ONE entry point and no strict twin: a build either wrote this
-// file or it did not, and the build version is what says which. Validating a
-// file whose provenance a person doubts is schema cook-check, offline,
-// over the ATTRIBUTION part beside the data — a person's decision, never a
-// parameter on a load.
-inline const Fold * FoldOpen( const void * bytes, uint64_t length, TableRefuseReason * reason = NULL )
-{
-    return (const Fold *) TableCookOpen( bytes, length, (uint64_t) sizeof( Fold ), (uint64_t) 8, reason );
-}
-
 // SessionChangeOpen: match the header and POINT. On a match the bytes ARE what this
 // build wrote, in this build's layout and this build's byte order, so there
 // is nothing to validate and nothing to fix up and the root comes back as it
@@ -68181,8 +65780,6 @@ inline bool SessionChangeQueueTextCookBody( const Ctx & ctx, const TableCookRegi
 template <typename Ctx>
 inline bool SessionChangeBusSendersTextCookBody( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const SessionChangeBusSendersText & value, TableByteOrder order );
 template <typename Ctx>
-inline bool FoldCookBody( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const Fold & value, TableByteOrder order );
-template <typename Ctx>
 inline bool SessionChangeCookBody( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const SessionChange & value, TableByteOrder order );
 template <typename Ctx>
 inline bool SecretRequestCookBody( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const SecretRequest & value, TableByteOrder order );
@@ -68290,16 +65887,6 @@ inline bool SessionChangeBusSendersTextCookBody( const Ctx & ctx, const TableCoo
 }
 
 template <typename Ctx>
-inline bool FoldCookBody( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const Fold & value, TableByteOrder order )
-{
-    (void) ctx;
-    (void) region; // no reference resolves in this body: a list's and a map's slots are the extent writer's, and the class was decided elsewhere in the closure
-    table_cook_put( at + 0, (uint64_t) value.index, 8, order );
-    table_cook_put( at + 8, (uint64_t) ( value.collapsed ? 1 : 0 ), 1, order );
-    return true;
-}
-
-template <typename Ctx>
 inline bool SessionChangeCookBody( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const SessionChange & value, TableByteOrder order )
 {
     table_cook_put( at + 0, (uint64_t) value.id, 8, order );
@@ -68318,9 +65905,7 @@ inline bool SessionChangeCookBody( const Ctx & ctx, const TableCookRegion & regi
     table_cook_put( at + 200, 0, 8, order ); // bus_senders: the array's delta, filled by the extent writer
     table_cook_put( at + 208, 0, 4, order ); // and its count
     if ( !table_cook_ref( region, at + 216, (const void *) AccountChoiceAt( ctx, value.primary_account ), order ) ) { return false; } // primary_account
-    table_cook_put( at + 224, 0, 8, order ); // folds: the array's delta, filled by the extent writer
-    table_cook_put( at + 232, 0, 4, order ); // and its count
-    if ( !AttentionMarkCookBody( ctx, region, at + 240, value.attention, order ) ) { return false; }
+    if ( !AttentionMarkCookBody( ctx, region, at + 224, value.attention, order ) ) { return false; }
     return true;
 }
 
@@ -68527,8 +66112,6 @@ inline bool SessionChangeQueueTextCookExtent( const Ctx & ctx, const TableCookRe
 template <typename Ctx>
 inline bool SessionChangeBusSendersTextCookExtent( const Ctx & ctx, const TableCookRegion & region, uint8_t * extent, int64_t & at, uint8_t * record, const SessionChangeBusSendersText & value, TableByteOrder order );
 template <typename Ctx>
-inline bool FoldCookExtent( const Ctx & ctx, const TableCookRegion & region, uint8_t * extent, int64_t & at, uint8_t * record, const Fold & value, TableByteOrder order );
-template <typename Ctx>
 inline bool SessionChangeCookExtent( const Ctx & ctx, const TableCookRegion & region, uint8_t * extent, int64_t & at, uint8_t * record, const SessionChange & value, TableByteOrder order );
 template <typename Ctx>
 inline bool SecretRequestCookExtent( const Ctx & ctx, const TableCookRegion & region, uint8_t * extent, int64_t & at, uint8_t * record, const SecretRequest & value, TableByteOrder order );
@@ -68687,22 +66270,6 @@ inline bool SessionChangeBusSendersTextCookExtent( const Ctx & ctx, const TableC
     return true;
 }
 
-// FoldCookExtent: Fold's arrays into the node's extent, PRE-ORDER, a map's entries
-// in ASCENDING key order and a list's elements in INDEX order, each through its
-// own cook writer (§2.8, §2.9, §7.6).
-template <typename Ctx>
-inline bool FoldCookExtent( const Ctx & ctx, const TableCookRegion & region, uint8_t * extent, int64_t & at, uint8_t * record, const Fold & value, TableByteOrder order )
-{
-    (void) ctx;
-    (void) region;
-    (void) extent;
-    (void) at;
-    (void) record;
-    (void) value;
-    (void) order;
-    return true; // no list or map below this record
-}
-
 // SessionChangeCookExtent: SessionChange's arrays into the node's extent, PRE-ORDER, a map's entries
 // in ASCENDING key order and a list's elements in INDEX order, each through its
 // own cook writer (§2.8, §2.9, §7.6).
@@ -68758,20 +66325,6 @@ inline bool SessionChangeCookExtent( const Ctx & ctx, const TableCookRegion & re
         for ( int32_t i = 0; i < cursor.count; i++ ) // then, element by element in index order
         {
             if ( !SessionChangeBusSendersTextCookExtent( ctx, region, extent, at, array + i * 8, cursor[i], order ) ) { return false; }
-        }
-    }
-    { // folds: an unbounded array
-        TableListCursor<Fold> cursor = TableListElements( ctx, value.folds );
-        if ( !cursor.ok ) { return false; }
-        at = ( at + 7 ) & ~(int64_t) 7; // at alignof( Fold )
-        uint8_t * array = extent + at;
-        at += (int64_t) cursor.count * 16; // the whole array FIRST
-        // the SIXTEEN BYTES of the slot: the self-relative delta, then the count
-        table_cook_put( record + 224, cursor.count > 0 ? (uint64_t) (int64_t) ( array - ( record + 224 ) ) : 0, 8, order );
-        table_cook_put( record + 232, (uint64_t) (uint32_t) cursor.count, 4, order );
-        for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
-        {
-            if ( !FoldCookBody( ctx, region, array + i * 16, cursor[i], order ) ) { return false; }
         }
     }
     return true;
@@ -68877,17 +66430,17 @@ inline bool SessionsDiffCookExtent( const Ctx & ctx, const TableCookRegion & reg
         if ( !cursor.ok ) { return false; }
         at = ( at + 7 ) & ~(int64_t) 7; // at alignof( SessionChange )
         uint8_t * array = extent + at;
-        at += (int64_t) cursor.count * 264; // the whole array FIRST
+        at += (int64_t) cursor.count * 248; // the whole array FIRST
         // the SIXTEEN BYTES of the slot: the self-relative delta, then the count
         table_cook_put( record + 0, cursor.count > 0 ? (uint64_t) (int64_t) ( array - ( record + 0 ) ) : 0, 8, order );
         table_cook_put( record + 8, (uint64_t) (uint32_t) cursor.count, 4, order );
         for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
         {
-            if ( !SessionChangeCookBody( ctx, region, array + i * 264, cursor[i], order ) ) { return false; }
+            if ( !SessionChangeCookBody( ctx, region, array + i * 248, cursor[i], order ) ) { return false; }
         }
         for ( int32_t i = 0; i < cursor.count; i++ ) // then, element by element in index order
         {
-            if ( !SessionChangeCookExtent( ctx, region, extent, at, array + i * 264, cursor[i], order ) ) { return false; }
+            if ( !SessionChangeCookExtent( ctx, region, extent, at, array + i * 248, cursor[i], order ) ) { return false; }
         }
     }
     { // requests: an unbounded array
@@ -69318,22 +66871,13 @@ inline bool SessionChangeBusSendersTextCookNode( const Ctx & ctx, const TableCoo
     return extent_at == SessionChangeBusSendersTextExtent<Ctx, true>( ctx, value ); // the extent written is the extent measured, or no header is written
 }
 
-// FoldCookNode: one node, the record, then the extent its lists and maps take (§2.8, §2.9).
-template <typename Ctx>
-inline bool FoldCookNode( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const Fold & value, TableByteOrder order )
-{
-    if ( !FoldCookBody( ctx, region, at, value, order ) ) { return false; }
-    int64_t extent_at = 0;
-    return FoldCookExtent( ctx, region, at + 16, extent_at, at, value, order );
-}
-
 // SessionChangeCookNode: one node, the record, then the extent its lists and maps take (§2.8, §2.9).
 template <typename Ctx>
 inline bool SessionChangeCookNode( const Ctx & ctx, const TableCookRegion & region, uint8_t * at, const SessionChange & value, TableByteOrder order )
 {
     if ( !SessionChangeCookBody( ctx, region, at, value, order ) ) { return false; }
     int64_t extent_at = 0;
-    if ( !SessionChangeCookExtent( ctx, region, at + 264, extent_at, at, value, order ) ) { return false; }
+    if ( !SessionChangeCookExtent( ctx, region, at + 248, extent_at, at, value, order ) ) { return false; }
     return extent_at == SessionChangeExtent<Ctx, true>( ctx, value ); // the extent written is the extent measured, or no header is written
 }
 
@@ -70200,161 +67744,6 @@ inline bool EntryChangeCook( const EntryChangeBuilder & builder, void * out, uin
     return EntryChangeCookFrom( ctx, *(const EntryChange *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
 }
 
-// FoldCookLayout: the tool's own Layout (docs/SPEC-TABLES.md §7.2) over one
-// numbering — the root at zero, then every node in index order at
-// align_up( offset, alignof ) for its OWN type, no slack between them, the
-// data length rounded to the greatest alignment among them and never below
-// eight. The offsets go into the region's table when it has one, and are only
-// summed when it does not (a measure). A type id the numbering carries that
-// this root cannot name is the two walks disagreeing, and it is refused.
-// A NODE'S SIZE DEPENDS ON ITS VALUE where a list or a map rides in its extent
-// (docs/SPEC-TABLES.md §2.8), so the layout takes the resolution context
-// the numbering walked and reads the same arrays that walk read.
-template <typename Ctx>
-inline bool FoldCookLayout( const Ctx & ctx, const Fold & root, const TableNumbering & numbering, TableCookRegion & region )
-{
-    region.numbering = &numbering;
-    region.count = numbering.count + 1;
-    (void) root;
-    (void) ctx;
-    int64_t offset = 16; // the root, at zero
-    int64_t align = 8;
-    if ( region.offsets != NULL ) { region.offsets[0] = 0; }
-    for ( int64_t k = 0; k < numbering.count; k++ )
-    {
-        (void) numbering.entries[k].type_id;
-        return false;
-    }
-    region.bytes = ( offset + align - 1 ) & ~( align - 1 );
-    region.align = align;
-    return true;
-}
-
-// FoldCookMeasureFrom: the whole cooked file's bytes for one graph — the header,
-// the data part and the attribution part (§7.1). IT DEPENDS ON THE VALUE,
-// because the answer is the numbering: the depth-first walk of §3.1 is run
-// here and run again by the write, and neither carries the other's (§7.6). A
-// data cycle is refused by the walk and answers -1.
-template <typename Ctx>
-inline int64_t FoldCookMeasureFrom( const Ctx & ctx, const Fold & root, TableAllocator allocator )
-{
-    TableNumbering numbering;
-    TableNumberingInit( numbering, allocator );
-    TableCookRegion region;
-    int64_t bytes = -1;
-    if ( FoldNumberFrom( ctx, numbering, root ) && FoldCookLayout( ctx, root, numbering, region ) )
-    {
-        const int64_t data_offset = ( kTableCookHeaderBytes + region.align - 1 ) & ~( region.align - 1 );
-        bytes = data_offset + region.bytes + region.count * (int64_t) sizeof( TableNodeDirEntry );
-    }
-    TableNumberingShutdown( numbering );
-    return bytes;
-}
-
-// FoldCookFrom: write one cooked file of a pointered graph, in the byte order
-// the caller names. The bytes are `schema cook`'s, byte for byte (§7.6).
-//
-// THE CALLER OWNS THE OUTPUT and nothing is allocated toward it. What is
-// allocated is the numbering — the identity map, the entry array and one
-// offset per node — through the pair handed in, and released before this
-// returns (§6.5, §13.9). A capacity short of the measure writes nothing.
-//
-// THE HEADER IS WRITTEN LAST. A reference the numbering did not carry is
-// found while a body is being written, and a write that refuses there has
-// already put bytes in the buffer; with no magic ahead of them, no Open can
-// mistake them for a cook.
-template <typename Ctx>
-inline bool FoldCookFrom( const Ctx & ctx, const Fold & root, void * out, uint64_t capacity, TableByteOrder order, TableAllocator allocator )
-{
-    if ( out == NULL ) { return false; }
-    TableNumbering numbering;
-    TableNumberingInit( numbering, allocator );
-    TableCookRegion region;
-    bool ok = FoldNumberFrom( ctx, numbering, root );
-    if ( ok )
-    {
-        region.offsets = (int64_t *) table_allocate( allocator, ( numbering.count + 1 ) * (int64_t) sizeof( int64_t ) );
-        ok = region.offsets != NULL && FoldCookLayout( ctx, root, numbering, region );
-    }
-    if ( ok )
-    {
-        const int64_t data_offset = ( kTableCookHeaderBytes + region.align - 1 ) & ~( region.align - 1 );
-        const int64_t attribution = region.count * (int64_t) sizeof( TableNodeDirEntry );
-        const int64_t need = data_offset + region.bytes + attribution;
-        ok = (uint64_t) need <= capacity;
-        if ( ok )
-        {
-            uint8_t * raw = (uint8_t *) out;
-            memset( raw, 0, (size_t) need ); // EVERY BYTE NO FIELD COVERS IS ZERO (§7.2)
-            region.base = raw + data_offset;
-            // the DATA part: the root at the region's base, then every numbered
-            // node at the offset the layout gave it, each through its own writer
-            ok = FoldCookNode( ctx, region, region.base, root, order );
-            // the ATTRIBUTION part: the node directory (§6.3), one entry per node
-            // in index order, for `schema cook-check`
-            uint8_t * entry = raw + data_offset + region.bytes;
-            table_cook_put( entry, 0, 8, order );
-            table_cook_put( entry + 8, 0x07a3fb850d994d6aull, 8, order ); // the root: fnv1a64( "Fold" )
-            for ( int64_t k = 0; k < numbering.count; k++ )
-            {
-                entry += sizeof( TableNodeDirEntry );
-                table_cook_put( entry, (uint64_t) region.offsets[k + 1], 8, order );
-                table_cook_put( entry + 8, numbering.entries[k].type_id, 8, order );
-            }
-            // and the HEADER (§7.1), every word a u64 in the order the file is
-            // produced in; the two RESERVED words are the memset's zeros
-            if ( ok )
-            {
-                table_cook_put( raw + 0, TableCookMagic, 8, order );
-                table_cook_put( raw + 8, BuildVersion, 8, order );
-                table_cook_put( raw + 16, (uint64_t) ( order == TableByteOrder::Big ? 2 : 1 ), 8, order );
-                table_cook_put( raw + 24, (uint64_t) region.bytes, 8, order );
-                table_cook_put( raw + 32, (uint64_t) attribution, 8, order );
-                table_cook_put( raw + 40, (uint64_t) region.align, 8, order );
-            }
-        }
-    }
-    table_release( allocator, region.offsets );
-    TableNumberingShutdown( numbering );
-    return ok;
-}
-
-// FoldCookMeasure / FoldCook over a REGION root — a locked builder's AsConst, a
-// region FoldLoad produced, or an opened cook — with the pair the numbering
-// allocates through as an optional last argument, as the wire's own entries
-// take it (§13.9).
-inline int64_t FoldCookMeasure( const Fold * root, TableAllocator allocator = TableDefaultAllocator() )
-{
-    if ( root == NULL ) { return -1; }
-    TableRegionCtx ctx;
-    return FoldCookMeasureFrom( ctx, *root, allocator );
-}
-
-inline bool FoldCook( const Fold * root, void * out, uint64_t capacity, TableByteOrder order, TableAllocator allocator = TableDefaultAllocator() )
-{
-    if ( root == NULL ) { return false; }
-    TableRegionCtx ctx;
-    return FoldCookFrom( ctx, *root, out, capacity, order, allocator );
-}
-
-// and over a BUILDER, locked or not: the builder's own pair, and the arena
-// encoding while it is still mutable (§6.3).
-inline int64_t FoldCookMeasure( const FoldBuilder & builder )
-{
-    if ( builder.region != NULL ) { return FoldCookMeasure( builder.AsConst(), builder.arena.allocator ); }
-    if ( builder.root_ref.null() ) { return -1; } // the root allocation failed
-    TableArenaCtx ctx = { &builder.arena };
-    return FoldCookMeasureFrom( ctx, *(const Fold *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
-}
-
-inline bool FoldCook( const FoldBuilder & builder, void * out, uint64_t capacity, TableByteOrder order )
-{
-    if ( builder.region != NULL ) { return FoldCook( builder.AsConst(), out, capacity, order, builder.arena.allocator ); }
-    if ( builder.root_ref.null() ) { return false; } // the root allocation failed
-    TableArenaCtx ctx = { &builder.arena };
-    return FoldCookFrom( ctx, *(const Fold *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
-}
-
 // SessionChangeCookLayout: the tool's own Layout (docs/SPEC-TABLES.md §7.2) over one
 // numbering — the root at zero, then every node in index order at
 // align_up( offset, alignof ) for its OWN type, no slack between them, the
@@ -70372,7 +67761,7 @@ inline bool SessionChangeCookLayout( const Ctx & ctx, const SessionChange & root
     region.count = numbering.count + 1;
     const int64_t root_extent = SessionChangeExtent<Ctx, true>( ctx, root );
     if ( root_extent < 0 ) { return false; }
-    int64_t offset = 264 + root_extent; // the root at zero, its extent behind it
+    int64_t offset = 248 + root_extent; // the root at zero, its extent behind it
     int64_t align = 8;
     if ( region.offsets != NULL ) { region.offsets[0] = 0; }
     for ( int64_t k = 0; k < numbering.count; k++ )
@@ -73214,8 +70603,6 @@ static_assert( __is_trivially_copyable( SessionChangeQueueText ), "SessionChange
 static_assert( __is_standard_layout( SessionChangeQueueText ), "SessionChangeQueueText must stay standard-layout for offsetof" );
 static_assert( __is_trivially_copyable( SessionChangeBusSendersText ), "SessionChangeBusSendersText must stay relocatable" );
 static_assert( __is_standard_layout( SessionChangeBusSendersText ), "SessionChangeBusSendersText must stay standard-layout for offsetof" );
-static_assert( __is_trivially_copyable( Fold ), "Fold must stay relocatable" );
-static_assert( __is_standard_layout( Fold ), "Fold must stay standard-layout for offsetof" );
 static_assert( __is_trivially_copyable( SessionChange ), "SessionChange must stay relocatable" );
 static_assert( __is_standard_layout( SessionChange ), "SessionChange must stay standard-layout for offsetof" );
 static_assert( __is_trivially_copyable( SecretRequest ), "SecretRequest must stay relocatable" );
@@ -73298,11 +70685,7 @@ static_assert( offsetof( SessionChangeQueueText, value ) == 0, "SessionChangeQue
 static_assert( sizeof( SessionChangeBusSendersText ) == 8, "SessionChangeBusSendersText's sizeof moved: the build version was taken over 8, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( SessionChangeBusSendersText ) == 8, "SessionChangeBusSendersText's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SessionChangeBusSendersText, value ) == 0, "SessionChangeBusSendersText's field value moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( sizeof( Fold ) == 16, "Fold's sizeof moved: the build version was taken over 16, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
-static_assert( alignof( Fold ) == 8, "Fold's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( offsetof( Fold, index ) == 0, "Fold's field index moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( offsetof( Fold, collapsed ) == 8, "Fold's field collapsed moved: the build version was taken over offset 8 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( sizeof( SessionChange ) == 264, "SessionChange's sizeof moved: the build version was taken over 264, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
+static_assert( sizeof( SessionChange ) == 248, "SessionChange's sizeof moved: the build version was taken over 248, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( SessionChange ) == 8, "SessionChange's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SessionChange, id ) == 0, "SessionChange's field id moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SessionChange, changed ) == 8, "SessionChange's field changed moved: the build version was taken over offset 8 (docs/SPEC-TABLES.md §20.3)" );
@@ -73317,8 +70700,7 @@ static_assert( offsetof( SessionChange, active_agents ) == 192, "SessionChange's
 static_assert( offsetof( SessionChange, bus_senders_known ) == 196, "SessionChange's field bus_senders_known moved: the build version was taken over offset 196 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SessionChange, bus_senders ) == 200, "SessionChange's field bus_senders moved: the build version was taken over offset 200 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SessionChange, primary_account ) == 216, "SessionChange's field primary_account moved: the build version was taken over offset 216 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( offsetof( SessionChange, folds ) == 224, "SessionChange's field folds moved: the build version was taken over offset 224 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( offsetof( SessionChange, attention ) == 240, "SessionChange's field attention moved: the build version was taken over offset 240 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( SessionChange, attention ) == 224, "SessionChange's field attention moved: the build version was taken over offset 224 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( sizeof( SecretRequest ) == 48, "SecretRequest's sizeof moved: the build version was taken over 48, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( SecretRequest ) == 8, "SecretRequest's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( SecretRequest, id ) == 0, "SecretRequest's field id moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
@@ -73424,7 +70806,6 @@ static_assert( offsetof( Snapshot, clients ) == 24, "Snapshot's field clients mo
 static_assert( alignof( EntryChange ) <= kTableAlign, "SessionChange.entries: an unbounded array's element alignment must fit the arena's" );
 static_assert( alignof( SessionChangeQueueText ) <= kTableAlign, "SessionChange.queue: an unbounded array's element alignment must fit the arena's" );
 static_assert( alignof( SessionChangeBusSendersText ) <= kTableAlign, "SessionChange.bus_senders: an unbounded array's element alignment must fit the arena's" );
-static_assert( alignof( Fold ) <= kTableAlign, "SessionChange.folds: an unbounded array's element alignment must fit the arena's" );
 static_assert( alignof( AccountChoice ) <= kTableAlign, "AI.accounts: an unbounded array's element alignment must fit the arena's" );
 static_assert( alignof( SessionChange ) <= kTableAlign, "SessionsDiff.sessions: an unbounded array's element alignment must fit the arena's" );
 static_assert( alignof( SecretRequest ) <= kTableAlign, "SessionsDiff.requests: an unbounded array's element alignment must fit the arena's" );
@@ -73447,7 +70828,6 @@ inline const TableTypeInfo * SessionInfoTableType();
 inline const TableTypeInfo * EntryChangeTableType();
 inline const TableTypeInfo * SessionChangeQueueTextTableType();
 inline const TableTypeInfo * SessionChangeBusSendersTextTableType();
-inline const TableTypeInfo * FoldTableType();
 inline const TableTypeInfo * SessionChangeTableType();
 inline const TableTypeInfo * SecretRequestTableType();
 inline const TableTypeInfo * AccountChoiceTableType();
@@ -73477,7 +70857,6 @@ extern const TableTypeInfo SessionInfoTableInfo;
 extern const TableTypeInfo EntryChangeTableInfo;
 extern const TableTypeInfo SessionChangeQueueTextTableInfo;
 extern const TableTypeInfo SessionChangeBusSendersTextTableInfo;
-extern const TableTypeInfo FoldTableInfo;
 extern const TableTypeInfo SessionChangeTableInfo;
 extern const TableTypeInfo SecretRequestTableInfo;
 extern const TableTypeInfo AccountChoiceTableInfo;
@@ -73554,13 +70933,6 @@ inline const TableFieldInfo SessionChangeBusSendersTextTableFields[] = {
 inline const TableTypeInfo SessionChangeBusSendersTextTableInfo = { "SessionChangeBusSendersText", (uint32_t) sizeof( SessionChangeBusSendersText ), 1, SessionChangeBusSendersTextTableFields, +[]( void * p ) { SessionChangeBusSendersTextReset( *(SessionChangeBusSendersText *) p ); }, true, TableDocNone, 0, NULL, false };
 inline const TableTypeInfo * SessionChangeBusSendersTextTableType() { return &SessionChangeBusSendersTextTableInfo; }
 
-inline const TableFieldInfo FoldTableFields[] = {
-    { "index", "index", "uint64", 0x83cf8e8f9081468bull, 9, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Fold, index ), (uint32_t) sizeof( Fold::index ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
-    { "collapsed", "collapsed", "bool", 0xdf0ed011e7a2c72eull, 1, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Fold, collapsed ), (uint32_t) sizeof( Fold::collapsed ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
-};
-inline const TableTypeInfo FoldTableInfo = { "Fold", (uint32_t) sizeof( Fold ), 2, FoldTableFields, +[]( void * p ) { FoldReset( *(Fold *) p ); }, true, TableDocNone, 0, NULL, false };
-inline const TableTypeInfo * FoldTableType() { return &FoldTableInfo; }
-
 inline const TableFieldInfo SessionChangeTableFields[] = {
     { "id", "id", "uint64", 0x08b72e07b55c3ac0ull, 9, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( SessionChange, id ), (uint32_t) sizeof( SessionChange::id ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "changed", "changed", "bool", 0xdf38879af614707bull, 1, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( SessionChange, changed ), (uint32_t) sizeof( SessionChange::changed ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
@@ -73575,10 +70947,9 @@ inline const TableFieldInfo SessionChangeTableFields[] = {
     { "bus_senders_known", "bus_senders_known", "bool", 0x3cd29b5c25941ab8ull, 1, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( SessionChange, bus_senders_known ), (uint32_t) sizeof( SessionChange::bus_senders_known ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "bus_senders", "bus_senders", "SessionChangeBusSendersText", 0xcb68e7f0012df3ccull, 12, true, false, NULL, NULL, true, false, 0, (uint32_t) offsetof( SessionChange, bus_senders ), (uint32_t) sizeof( SessionChangeBusSendersText ), (uint32_t) offsetof( SessionChange, bus_senders.count ), 0xffffffffu, &SessionChangeBusSendersTextTableInfo, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, []( TableWorker & worker, void * slot, const char *, int32_t, int64_t cmd ) -> void * { if ( cmd < 0 ) { schema_table_list_drop_last_( *worker.arena, *(TableList<SessionChangeBusSendersText> *) slot ); return NULL; } return (void *) TableListPlace( worker, *(TableList<SessionChangeBusSendersText> *) slot ); }, "", TableDocNone, 0, NULL, true, false, 1, 0, false },
     { "primary_account", "primary_account", "AccountChoice", 0x8fd6d804ece1e65dull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) AccountChoiceAt( *(const TableRef *) slot ); }, []( TableWorker & worker, void * slot ) -> void * { return (void *) AccountChoiceEmplace( worker, *(TableRef *) slot ); }, false, false, 0, (uint32_t) offsetof( SessionChange, primary_account ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, &AccountChoiceTableInfo, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
-    { "folds", "folds", "Fold", 0xd53294afa96a621bull, 13, true, false, NULL, NULL, true, false, 0, (uint32_t) offsetof( SessionChange, folds ), (uint32_t) sizeof( Fold ), (uint32_t) offsetof( SessionChange, folds.count ), 0xffffffffu, &FoldTableInfo, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, []( TableWorker & worker, void * slot, const char *, int32_t, int64_t cmd ) -> void * { if ( cmd < 0 ) { schema_table_list_drop_last_( *worker.arena, *(TableList<Fold> *) slot ); return NULL; } return (void *) TableListPlace( worker, *(TableList<Fold> *) slot ); }, "", TableDocNone, 0, NULL, true, false, 0, 0, false },
     { "attention", "attention", "AttentionMark", 0xbe5506cb0bb8f779ull, 13, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( SessionChange, attention ), (uint32_t) sizeof( SessionChange::attention ), 0xffffffffu, 0xffffffffu, &AttentionMarkTableInfo, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
 };
-inline const TableTypeInfo SessionChangeTableInfo = { "SessionChange", (uint32_t) sizeof( SessionChange ), 15, SessionChangeTableFields, +[]( void * p ) { SessionChangeReset( *(SessionChange *) p ); }, true, TableDocNone, 0, NULL, false };
+inline const TableTypeInfo SessionChangeTableInfo = { "SessionChange", (uint32_t) sizeof( SessionChange ), 14, SessionChangeTableFields, +[]( void * p ) { SessionChangeReset( *(SessionChange *) p ); }, true, TableDocNone, 0, NULL, false };
 inline const TableTypeInfo * SessionChangeTableType() { return &SessionChangeTableInfo; }
 
 inline const TableFieldInfo SecretRequestTableFields[] = {
@@ -73644,7 +71015,7 @@ inline const TableTypeInfo SessionsDiffTableInfo = { "SessionsDiff", (uint32_t) 
 inline const TableTypeInfo * SessionsDiffTableType() { return &SessionsDiffTableInfo; }
 
 inline const TableFieldInfo ActionTableFields[] = {
-    { "kind", "kind", "ActionKind", 0xef9c96d721673243ull, 30, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Action, kind ), (uint32_t) sizeof( Action::kind ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, 27, +[]( uint64_t v ) { return EnumName( ActionKind( v ) ); }, +[]( uint64_t v ) -> uint64_t { uint64_t id = 0; TableEnumId( ActionKind( v ), id ); return id; }, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "kind", "kind", "ActionKind", 0xef9c96d721673243ull, 30, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Action, kind ), (uint32_t) sizeof( Action::kind ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, 26, +[]( uint64_t v ) { return EnumName( ActionKind( v ) ); }, +[]( uint64_t v ) -> uint64_t { uint64_t id = 0; TableEnumId( ActionKind( v ), id ); return id; }, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "session", "session", "uint64", 0x3ca2c49553a457d7ull, 9, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Action, session ), (uint32_t) sizeof( Action::session ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "ai_name", "ai_name", "string", 0x2bcee2fac7bb6eb5ull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Action, ai_name ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "text", "text", "string", 0xfa04f4ef1995407eull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( Action, text ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
@@ -73759,13 +71130,6 @@ int64_t SessionInfoToJson( const SessionInfo * root, char * buffer, int64_t capa
 bool EntryChangeFromJson( EntryChangeBuilder & builder, const char * text, int64_t bytes, TableReport * report );
 int64_t EntryChangeToJsonMeasure( const EntryChange * root, TableAllocator allocator = TableDefaultAllocator() );
 int64_t EntryChangeToJson( const EntryChange * root, char * buffer, int64_t capacity, TableAllocator allocator = TableDefaultAllocator() );
-
-// Fold in and out of a JSON text (docs/SPEC-TABLES.md §16.7): read into a
-// builder, written from a region's const root. A node named more than once
-// carries `&node` in the text. Defined in NexusTable.cpp; link it to use them.
-bool FoldFromJson( FoldBuilder & builder, const char * text, int64_t bytes, TableReport * report );
-int64_t FoldToJsonMeasure( const Fold * root, TableAllocator allocator = TableDefaultAllocator() );
-int64_t FoldToJson( const Fold * root, char * buffer, int64_t capacity, TableAllocator allocator = TableDefaultAllocator() );
 
 // SessionChange in and out of a JSON text (docs/SPEC-TABLES.md §16.7): read into a
 // builder, written from a region's const root. A node named more than once
@@ -73985,31 +71349,6 @@ int64_t EntryChangeSaveTextForm( const char * document, int64_t document_bytes, 
 // *edited_bytes set to what it needs. A refusal names itself in *refusal
 // and leaves the old document untouched.
 bool EntryChangeEditTextForm( const char * document, int64_t document_bytes, const TableTextFormEdit * edits, int64_t count, char * buffer, int64_t capacity, int64_t * edited_bytes, EntryChangeBuilder & builder, const char ** refusal );
-
-// FoldLoadTextForm reads one Fold from the hand-editable text form
-// (docs/SPEC-TABLES.md §16.9): the strict s-expression document, resolved
-// against the field kinds and landed through the JSON walk. A refusal
-// names itself in *refusal (§16.9.4).
-bool FoldLoadTextForm( const char * text, int64_t bytes, FoldBuilder & builder, const char ** refusal );
-
-// FoldLoadTextForm with the DOCUMENT retains the source bytes (§16.9.3):
-// *document and *document_bytes are the caller's own text, so a read then
-// FoldSaveTextForm with no edit is the input byte for byte.
-bool FoldLoadTextForm( const char * text, int64_t bytes, const char ** document, int64_t * document_bytes, FoldBuilder & builder, const char ** refusal );
-
-// FoldSaveTextForm writes the document a Load or Edit returned
-// (docs/SPEC-TABLES.md §16.9.3): the retained bytes, so a read then a
-// write with no edit is the input byte for byte. It answers the byte
-// count, or -1 when capacity cannot hold the document.
-int64_t FoldSaveTextForm( const char * document, int64_t document_bytes, char * buffer, int64_t capacity );
-
-// FoldEditTextForm replaces existing scalar values (§16.9.3): each edit's
-// token span and nothing else, all spans taken from the original document,
-// a semantic no-op keeping the old spelling. On success *edited_bytes is
-// the edited document's length; a short buffer answers false with
-// *edited_bytes set to what it needs. A refusal names itself in *refusal
-// and leaves the old document untouched.
-bool FoldEditTextForm( const char * document, int64_t document_bytes, const TableTextFormEdit * edits, int64_t count, char * buffer, int64_t capacity, int64_t * edited_bytes, FoldBuilder & builder, const char ** refusal );
 
 // SessionChangeLoadTextForm reads one SessionChange from the hand-editable text form
 // (docs/SPEC-TABLES.md §16.9): the strict s-expression document, resolved

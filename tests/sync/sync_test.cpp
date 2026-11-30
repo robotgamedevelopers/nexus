@@ -1425,6 +1425,64 @@ std::string fixture(const std::string& name) {
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+// Format 6 drops format 5's bus message folds (docs/formats.md), and each reads the other through: a format 5
+// server's state with folds in it (bytes main wrote at format 5, fixtures/main_folds_fixture.cpp) reads whole, the
+// folds skipped and counted; a format 5 window's SetFold reads as an unknown kind, which the server counts and
+// refuses alone, and the Send after it is applied. The two versions link: neither refuses the other's Hello.
+void folds_from_format_5() {
+    CHECK(kStateFormat == 6 && kMinPeer == 1);
+    CHECK(linkFormat(5, kStateFormat) == 5 && linkFormat(kStateFormat, 5) == 5);
+    CHECK(refusalOfWindow(Hello{5, 1}).empty() && refusalOfServer(Hello{5, 1}).empty());
+    CHECK(refusalOfWindow(kHello, Hello{5, 1}).empty() && refusalOfServer(kHello, Hello{5, 1}).empty());
+
+    Sessions state;
+    state.setFormat(5);
+    state.apply_string(fixture("main-5-folds.init"));
+    const SessionView* v = state.find(3);
+    CHECK(v != nullptr && v->entries.size() == 2);
+    if (v != nullptr && v->entries.size() == 2) {
+        CHECK(v->entries[0]->kind == EntryKind::Bus && v->entries[0]->text == "nexus/emma\nStatus\n\nAll green.");
+        CHECK(v->entries[1]->kind == EntryKind::AI && v->entries[1]->text == "ok");
+    }
+    CHECK(state.unknown() > 0);     // the folds, skipped and counted
+
+    std::vector<Action> up = Actions::parse(fixture("main-5-setfold.actions"), 5);
+    CHECK(up.size() == 2);
+    if (up.size() != 2) return;
+    CHECK(up[0].num == 1 && up[0].kind == ActionKind::Unknown);
+    CHECK(up[1].num == 2 && up[1].kind == ActionKind::Send && up[1].text == "hello");
+
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada"});
+    const SessionId ada = sid("ada");
+    const SessionView before = *hub.state().find(ada);
+    std::string why;
+    up[0].session = ada;
+    up[1].session = ada;
+    CHECK(!hub.apply(up[0], &why, "w") && why.find("does not know") != std::string::npos);
+    CHECK(store.applied("w") == 1);            // counted, so the window's numbers stay unbroken
+    CHECK(*hub.state().find(ada) == before);   // and nothing of the session changed
+    CHECK(hub.apply(up[1], &why, "w") && store.applied("w") == 2);
+}
+
+// The mirror gives each entry its index on the server (Entry::origin, 1 + the index; 0 for the window's own), which
+// the find bar's cursor keys by.
+void mirror_gives_each_entry_its_server_index() {
+    Model m({{"ada", "m"}});
+    Mirror mirror;
+    auto v = std::make_shared<SessionView>();
+    v->id = 1;
+    v->info = SessionInfo{"ada", "claude", {}, {}, {}};
+    v->first = 4;
+    v->entries = {entry(EntryKind::Person, "hi"), entry(EntryKind::Bus, "nexus/emma\nStatus\n\nAll green.")};
+    mirror.apply(m, Sessions({v}));
+    const auto& t = m.tab(0).transcript;
+    CHECK(t.size() == 3);   // the notice of the four not shown, then the two
+    if (t.size() != 3) return;
+    CHECK(t[0].origin == 0 && t[1].origin == 5 && t[2].origin == 6 && t[2].kind == EntryKind::Bus);
+}
+
 // Format 1 is what a nexus from before formats sends and reads, byte for byte: this build reads the bytes main wrote
 // (an older server's state, in a newer window), and writes, for a link of format 1, the very bytes main writes (a
 // newer server's state, in an older window). A session of format 1 reads idle; a tool line goes to it as the AI's
@@ -3285,6 +3343,8 @@ const Case kCases[] = {
     {"mirror_activity", mirror_activity},
     {"mirror_drops_open_with_the_session", mirror_drops_open_with_the_session},
     {"state_format_1_from_main", state_format_1_from_main},
+    {"folds_from_format_5", folds_from_format_5},
+    {"mirror_gives_each_entry_its_server_index", mirror_gives_each_entry_its_server_index},
     {"state_format_2_reads_later_formats", state_format_2_reads_later_formats},
     {"link_formats_agree", link_formats_agree},
     {"hello_min_peer", hello_min_peer},

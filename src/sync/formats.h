@@ -30,7 +30,11 @@ namespace nexus::sync {
 //      them (the field skipped, the kinds unknown and refused alone) but would never act on a flow, so the server
 //      must know which windows do, and that is the link's format, from the Hello: it writes the flows and takes the
 //      sign-in actions only on a link of 5 or later, and while no linked window is, it asks for a login by a paste.
-constexpr std::uint32_t kStateFormat = 5;
+//   6  format 5 without bus message folds (a bus message shows whole): SessionChange.folds, the table Fold and the
+//      action kind SetFold are out of the schema. Each end of 5 and 6 reads the other through (a SetFold from a window
+//      of 5 reads as an unknown kind, counted and refused alone; a server of 5's folds are skipped and counted), so
+//      kMinPeer stays 1; the number marks where folds left the wire (docs/formats.md).
+constexpr std::uint32_t kStateFormat = 6;
 
 // The first format that carries secret requests down and secret answers up.
 constexpr std::uint32_t kSecretsFormat = 3;

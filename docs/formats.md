@@ -30,6 +30,7 @@ cannot read what the current one writes is refused as current: `docs/builds.md`,
 | 3 | Format 2, then the open secret requests after the sessions (`docs/secrets.md`): a count, then each request framed by its length (its id, account, what is asked, the asker's session, the asker's AI, the asker's reason). The list is always written (count 0 for none), so a diff cut short before it is refused. Anything after a request's known fields, and after the list, is skipped. The actions up are framed from 3, with the secret dialog's answer (15) and cancel (16). A window of 2 receives no requests, and the server counts it as unable to take one; a secret action, which 2 cannot carry, is written as a stop naming session 0, refused by every server. |
 | 4 | schema's variable tables (`schema/Nexus.schema`): the state is a `SessionsDiff` and the actions an `ActionsDiff`, written and read by the generated code. Every field, enum value and union arm rides under the hash of its name, so rules 1 to 3 hold by construction: a field a reader does not know is skipped, an enum value it does not know reads None, and both are counted (`TableReport.unknown`), which the window logs when the count changes, for the state it receives. The server logs no such count: mosh hands it the actions re-encoded from those it kept, where an unknown field is already gone, and it refuses an unknown action kind with its reason instead. None reads as the plainest thing known: an entry kind as a Notice, an activity as Busy, an action kind as unknown (which the server refuses alone, never the link). It says the same as format 3. |
 | 5 | Format 4's tables with the in-app sign-in added (`docs/secrets.md` "Sign-in"): `SessionsDiff.signins`, the live sign-in flows as each window sees them (`SignInOffer`: its id, account, provider, the claim token of the window holding it or `*` to every other window, the server's host name, and its URL, set only in the holder's state), and the action kinds `SignInClaim`, `SignInOpened` and `SignInCallback`. A format 4 reader reads through all of it (rule 1: the field skipped and counted, the kinds read as unknown and refused alone), but a format 4 window would never act on a flow, so the server must know which windows do: that is why this is a new number rather than an added field. The server reads whether a window acts on flows at all from the window's Hello (the link's format, the older of the two protos) and nothing else; whether a window can take a pasted code, a later addition within format 5, it reads from that window's claim (`Action.pastes_code`, below). It writes `signins` only on a link of 5 or later, takes the three kinds only from one, and while no linked window is of 5 or later it asks for a claude account's login by a paste instead (`docs/secrets.md` "Versions"). The typed `SignOut` action adds an account name and session check on links of format 5 or later. Earlier servers on format 5 count the unfamiliar action as unknown. The hand-written codecs of 1 to 3 carry no sign-in. |
+| 6 | Format 5 without bus message folds: `SessionChange.folds`, the table `Fold` and the action kind `SetFold` are gone (below). Nothing else differs, and nothing is refused: a reader of 5 reads 6 (no folds: every message shows whole), and a reader of 6 reads 5 (the folds skipped and counted, a `SetFold` refused alone as an unknown kind). The number marks where folds left the wire, so a link's format and the builds' `formats` files say whether its ends still speak of folds; `min_peer` stays 1. |
 
 An account switch is a durable Notice whose text includes the destination address and label as they were when
 the switch succeeded. `EntryChange.account_email_end` and `StoreEntry.account_email_end` mark the byte just
@@ -62,13 +63,14 @@ later field goes after them.
   every bus row. A missing field identifies an older writer. A current window uses these names to update
   bubbles it has already displayed, including entries preceding the bounded tail. A reconnecting window
   can recover message bodies from the current tail, plus any earlier history the window already received.
-- Bus message folds (`src/sync/folds.h`, no format change): a table link's `SessionChange.folds` lists the server's
-  folds for the session, each a transcript `index` and `collapsed`, in index order and at most 4096, whole in every
-  diff that changes the session. A window from before skips the field; a server from before sends none, and every
-  message shows the window's default. The action kind `SetFold` names the session, the index in `request` and
-  `collapsed` or `expanded` in `text`; a server from before reads it as unknown, counts it and changes nothing. A link
-  of format 1 to 3 carries neither: a window's `SetFold` goes there as a stop naming session 0, refused and counted,
-  as a sign-in's does. Folds are held in the server's memory, never in the store.
+- Bus message folds, gone from format 6 (Glenn, 2026-11-29: a bus message shows whole, never folded). Format 5
+  carried them: `SessionChange.folds` (each a transcript `index` and `collapsed`) down, and the action kind `SetFold`
+  (the session, the index in `request`, `collapsed` or `expanded` in `text`) up, held in the server's memory only.
+  Both are out of `schema/Nexus.schema`. A window of 5 that sends `SetFold` to a server of 6: the kind reads None,
+  an unknown action, which the server counts and refuses alone, saying so in its log; the window shows the message
+  whole either way. A server of 5 that sends folds to a window of 6: the field is skipped and counted (rule 1),
+  and nothing folds. A fold never reached the store, so no store format changes (`sync_unit`
+  `folds_from_format_5`, against `tests/sync/fixtures/main-5-*`, bytes main wrote at format 5).
 - A format 1 link carries a Tool entry as an AI entry (the line's text unchanged) and no activity.
 - Absent secret requests (a link of format 2 or older): **none**. A window with none shows no dialog and sends no secret
   action; the server, which knows the link's format, never offers that window a request.
@@ -150,7 +152,7 @@ bytes crafted as many tiny elements load into ten times or more, and those are w
 
 ### Agreeing on a format when the window connects: the Hello
 
-A Hello (`schema/Nexus.schema`) is two numbers: `proto`, the protocol an end speaks (its state format, 5 today), and
+A Hello (`schema/Nexus.schema`) is two numbers: `proto`, the protocol an end speaks (its state format, 6 today), and
 `min_peer`, the oldest protocol of the other end it still works with (1 today). It travels as lowercase hex of its
 table bytes, so a later version can add to it like any table.
 

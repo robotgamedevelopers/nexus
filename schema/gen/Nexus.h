@@ -112,7 +112,7 @@ inline const char * EnumName( AttentionReason value )
     }
 }
 
-// enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 27] (SPEC §4.2)
+// enum ActionKind — None = 0 implicit, variants dense from 1, wire range [0, 26] (SPEC §4.2)
 enum class ActionKind : uint8_t
 {
     None = 0,
@@ -140,10 +140,9 @@ enum class ActionKind : uint8_t
     SignInCancel = 22,
     SignInCode = 23,
     Close = 24,
-    SetFold = 25,
-    View = 26,
-    TakeQueue = 27,
-    Max = 27, // the exported extent (SPEC §4.2)
+    View = 25,
+    TakeQueue = 26,
+    Max = 26, // the exported extent (SPEC §4.2)
 };
 
 // EnumName: debug/log name for any ActionKind value, out-of-set included
@@ -176,7 +175,6 @@ inline const char * EnumName( ActionKind value )
         case ActionKind::SignInCancel: return "SignInCancel";
         case ActionKind::SignInCode: return "SignInCode";
         case ActionKind::Close: return "Close";
-        case ActionKind::SetFold: return "SetFold";
         case ActionKind::View: return "View";
         case ActionKind::TakeQueue: return "TakeQueue";
         default: return "???";
