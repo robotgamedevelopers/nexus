@@ -217,7 +217,10 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
+    # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
+    add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
     set_tests_properties(window_functional_notch PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_functional_edges PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_ui_config COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")

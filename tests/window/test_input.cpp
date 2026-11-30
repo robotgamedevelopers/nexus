@@ -365,6 +365,17 @@ struct Harness {
         return kPrLayoutNodeNone;
     }
     bool hasText(PrLayoutNode node, const std::string& text) const { return findText(node, text) != kPrLayoutNodeNone; }
+    // The first text leaf that starts with `prefix`.
+    PrLayoutNode findTextStarting(PrLayoutNode node, const std::string& prefix) const {
+        if (node == kPrLayoutNodeNone) return kPrLayoutNodeNone;
+        if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+            const PrStringView t = prLayoutNodeText(tree, node);
+            return t.data && std::string_view(t.data, t.size).starts_with(prefix) ? node : kPrLayoutNodeNone;
+        }
+        for (PrLayoutNode n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            if (const auto found = findTextStarting(n, prefix)) return found;
+        return kPrLayoutNodeNone;
+    }
     PrVec2 centre(PrLayoutNode node) const {
         PrRect b = bounds(node);
         return PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
@@ -1525,14 +1536,20 @@ Edges transcriptEdges(Harness& h, bool held) {
         float left = 1e9f, right = -1e9f;
         extent(h, entry, left, right);
         e.starts.push_back(left);
-        if (!near(left, e.left)) std::fprintf(stderr, "transcriptEdges: an AI entry starts at %.1f, the command block at %.1f\n", left, e.left);
+        if (!near(left, e.left)) {
+            PrLayoutNode text = entry;
+            while (text != kPrLayoutNodeNone && prLayoutNodeKind(h.tree, text) != PrLayoutNodeKind_Text) text = prLayoutNodeFirstChild(h.tree, text);
+            const PrStringView t = text ? prLayoutNodeText(h.tree, text) : PrStringView{};
+            std::fprintf(stderr, "transcriptEdges: the AI entry \"%.*s\" starts at %.1f, the command block at %.1f\n",
+                int(t.size), t.data ? t.data : "", left, e.left);
+        }
         CHECK(near(left, e.left));
     }
 
     // The reply's parts by name: a heading, paragraphs and the code block start on the edge.
     for (const auto* text : {"The roadmap", "The paper is on the roadmap as a new row in the Width area.",
              "The roadmap page is regenerated and its check passes.", "nova-roadmap check"}) {
-        const auto found = h.findText(h.window(), text);
+        const auto found = h.findTextStarting(h.window(), text);
         CHECK(found);
         if (found) {
             const float at = h.bounds(found).left;
@@ -3056,8 +3073,8 @@ void stateCursorUnderTheLastText() {
     for (int zoom = 0; zoom < 2; ++zoom) {
         if (zoom) { h.larger(); h.frame(); }
         const auto caret = h.bounds(prLayoutNodeNextSibling(h.tree, h.view.prompt));
-        CHECK(near(h.bounds(lamps().front()).left, caret.left));
-        CHECK(near(h.bounds(h.findText(h.window(), "Hello.")).left, caret.left));
+        // The strip starts where the reply text does, on the AI's left edge (transcriptEdgesAreShared).
+        CHECK(near(h.bounds(lamps().front()).left, h.bounds(h.findText(h.window(), "Hello.")).left));
         for (auto cell : lamps()) {
             const auto segment = h.bounds(cell);
             CHECK(near(segment.right - segment.left, caret.right - caret.left));
@@ -5171,6 +5188,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
