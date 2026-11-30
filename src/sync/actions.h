@@ -67,10 +67,14 @@ enum class ActionKind : std::uint8_t {
     // reads it as Unknown and counts it; nothing of it is kept. (On the wire each kind rides under its name, so the
     // number here is this build's alone.)
     SignInCode = 23,
+    // A bus message's fold (sync/folds.h): the message at transcript index `request` of `session` shows collapsed or
+    // expanded (`text`: "collapsed" or "expanded") in every window. Held in the server's memory; a server from before
+    // reads it as Unknown and counts it. Links of formats 1 to 3 carry none.
+    SetFold = 24,
 };
 
 // The last kind this build knows.
-constexpr ActionKind kLastActionKind = ActionKind::SignInCode;
+constexpr ActionKind kLastActionKind = ActionKind::SetFold;
 
 struct Action {
     std::uint64_t num = 0;  // its place in the list, from 1, never reused

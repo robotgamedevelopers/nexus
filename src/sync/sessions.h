@@ -32,6 +32,7 @@
 
 #include "model.h"
 #include "sync/dashboards.h"
+#include "sync/folds.h"
 #include "sync/formats.h"
 #include "sync/secrets.h"
 #include "sync/signin.h"
@@ -114,6 +115,9 @@ struct SessionView {
     std::uint32_t activeAgents = 0;
     // Visible bus senders, sorted and unique. An older server supplies no roster.
     std::optional<std::vector<std::string>> busSenders{};
+    // The person's folds of the session's bus messages (sync/folds.h), in index order: whole, wherever in the
+    // transcript, since a window holds older entries than the tail. Empty from a server from before folds.
+    std::vector<Fold> folds{};
     std::uint64_t total() const { return first + entries.size(); }  // the transcript's length
     bool operator==(const SessionView& x) const;
 };

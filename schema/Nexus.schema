@@ -97,6 +97,16 @@ table SessionChange
     bus_senders_known bool
     bus_senders   []string
     primary_account *AccountChoice
+    folds         []Fold
+}
+
+// A bus message's fold as the server holds the person's choice (sync/folds.h): its transcript index and whether it
+// shows collapsed. A session's folds go whole, in index order, in every diff that changes the session; a message
+// with none shows the window's default. A window from before folds skips the field; a server from before sends none.
+table Fold
+{
+    index     uint64
+    collapsed bool
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file
@@ -204,7 +214,8 @@ enum ActionKind
     SignOut,
     ResolveLimit,
     SignInCancel,
-    SignInCode
+    SignInCode,
+    SetFold
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,
@@ -213,7 +224,9 @@ enum ActionKind
 // the window's claim token, and a callback's query rides in `secret`, as bytes. Its number is the diff's `start` plus
 // its place in the list. `pastes_code` is a claim's: the window takes a vendor's code in its own tab (SignInCode), so
 // a server may give it a flow that ends in a pasted code (Antigravity's); a window that leaves it false (one from
-// before) is refused such a flow with a plain line rather than left to the flow's deadline.
+// before) is refused such a flow with a plain line rather than left to the flow's deadline. SetFold's: `session`, the
+// message's transcript index in `request`, and `collapsed` or `expanded` in `text` (sync/folds.h); a server from
+// before reads it as None, counted and not applied.
 table Action
 {
     kind        ActionKind

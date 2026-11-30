@@ -9,6 +9,27 @@
 
 namespace nexus {
 
+std::string quoteForPrompt(std::string_view selected, std::string_view before) {
+    while (!selected.empty() && (selected.back() == '\n' || selected.back() == '\r' || selected.back() == ' ' ||
+                                 selected.back() == '\t'))
+        selected.remove_suffix(1);
+    while (!selected.empty() && (selected.front() == '\n' || selected.front() == '\r'))
+        selected.remove_prefix(1);
+    if (selected.empty()) return {};
+    std::string out = before.empty() || before.ends_with("\n\n") ? "" : before.ends_with('\n') ? "\n" : "\n\n";
+    for (;;) {
+        const auto end = selected.find('\n');
+        auto line = selected.substr(0, end);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        out += line.empty() ? ">" : "> ";
+        out += line;
+        out += '\n';
+        if (end == selected.npos) break;
+        selected.remove_prefix(end + 1);
+    }
+    return out + "\n";
+}
+
 void ChatSelection::clear() {
     origin_.reset(); tip_.reset(); reveal.reset();
     ranges_.clear();

@@ -53,6 +53,7 @@ const char* kindName(ActionKind kind) {
         case ActionKind::SignInCode: return "sign-in-code";
         case ActionKind::SignInCancel: return "sign-in-cancel";
         case ActionKind::ResolveLimit: return "resolve-limit";
+        case ActionKind::SetFold: return "set-fold";
     }
     return "unknown";
 }

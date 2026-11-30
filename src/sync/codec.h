@@ -49,6 +49,7 @@ struct SessionChange {
     std::vector<std::string> queue;
     std::uint32_t activeAgents = 0;
     std::optional<std::vector<std::string>> busSenders{};
+    std::vector<Fold> folds{};      // schema's tables only (format 4 on); the older formats carry none
 };
 
 // A sessions diff: every session of the state, in id order, then the open secret requests, then the server's AIs

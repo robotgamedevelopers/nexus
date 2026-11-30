@@ -87,8 +87,18 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
     target_compile_options(reply_images_walk PRIVATE ${warnings})
 
+    # Bus message folds across windows (src/sync/folds.h), for FoldsTrace.tla.
+    add_executable(fold_walk fold_walk.cpp)
+    target_link_libraries(fold_walk PRIVATE nexus_sync)
+    target_compile_options(fold_walk PRIVATE ${warnings})
+
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk strip_walk watch_walk account_menu_walk)
-    add_dependencies(model_checks reply_images_walk)
+    # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla.
+    add_executable(find_walk find_walk.cpp)
+    target_link_libraries(find_walk PRIVATE nexus_window_logic)
+    target_compile_options(find_walk PRIVATE ${warnings})
+
+    add_dependencies(model_checks reply_images_walk fold_walk find_walk)
 endif()
 
 add_test(NAME model_unit COMMAND model_test)
@@ -141,6 +151,8 @@ add_dependencies(model_checks reply_images_test)
 # FAULTY one of its faults (settings, refusal, latch, secret, bus); with DRIVERTESTS, the traces are those of the
 # driver's unit tests (test/unit/driver.test.ts). Both need `npm ci && npm run build` in drivers/claude first. Called from
 # tests/driver.
+# With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
+# [--faulty-<FAULTY>]` (fold_walk, find_walk).
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
@@ -155,7 +167,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK)
     cmake_parse_arguments(T "${options}"
-        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG" "" ${ARGN})
+        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
     # of the cfg is checked. TEMPORALCFG optionally appends model configuration to just the temporal parts.
@@ -230,6 +242,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DPICKERWALK=$<TARGET_FILE:account_picker_trace>)
     elseif(T_IMAGEWALK)
         list(APPEND defs -DIMAGEWALK=$<TARGET_FILE:reply_images_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_SIMPLEWALK)
+        list(APPEND defs -DSIMPLEWALK=$<TARGET_FILE:${T_SIMPLEWALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_PLUGINTRACE)
         list(APPEND defs -DWALK=$<TARGET_FILE:trace_walk> -DPLUGINTRACE=ON -DDATA=PluginTabTraceData)
     elseif(T_DRIVERWALK)
@@ -835,3 +849,26 @@ foreach(fault recheck cap retry)
     tlc_test(tlc_reply_images_trace_faulty_${fault} ReplyImagesTrace ReplyImagesTrace.cfg invariant PROPERTY Matches
              IMAGEWALK SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+
+# Bus message folds across windows (src/sync/folds.h, models/Folds.tla): the spec, its reversed witnesses (a window that
+# drops its choice at a state from before it was applied, one that keeps its choice to itself), the code's walks on
+# three seeds checked against it, and the walk of the window that drops early rejected.
+tlc_test(tlc_folds_spec Folds Folds.cfg pass WORKERS 4)
+tlc_test(tlc_folds_drop_early Folds witnesses/WFoldsDropEarly.cfg invariant PROPERTY NoStaleFlip)
+tlc_test(tlc_folds_local_only Folds witnesses/WFoldsLocalOnly.cfg liveness)
+foreach(seed 1 2 3)
+    tlc_test(tlc_folds_trace_${seed} FoldsTrace FoldsTrace.cfg pass SIMPLEWALK fold_walk DATA FoldsTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_folds_trace_faulty_drop_early FoldsTrace FoldsTrace.cfg invariant PROPERTY Matches
+         SIMPLEWALK fold_walk DATA FoldsTraceData SEED 1 STEPS 400 FAULTY drop-early)
+
+# The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
+# witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and
+# the walk of the finder that keeps its place rejected.
+tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
+tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)
+foreach(seed 1 2 3)
+    tlc_test(tlc_find_cursor_trace_${seed} FindCursorTrace FindCursorTrace.cfg pass SIMPLEWALK find_walk DATA FindCursorTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_find_cursor_trace_faulty_ordinal FindCursorTrace FindCursorTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK find_walk DATA FindCursorTraceData SEED 1 STEPS 400 FAULTY ordinal)
