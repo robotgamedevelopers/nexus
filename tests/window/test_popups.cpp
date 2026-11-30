@@ -273,11 +273,55 @@ void lock() {
     }
 }
 
+struct FailedBoard final : Board {
+    bool show(PrLayoutNode, PrVec2, std::string* problem) override { *problem = "long and farty"; return false; }
+    bool loadFailed() const override { return true; }
+    void hidden() override {}
+    void setTextScale(float) override {}
+    void home() override {}
+};
+struct BrokenShell final : Terminals {
+    bool open(std::size_t) override { return true; }
+    void close(std::size_t) override {}
+    void show(std::size_t, PrLayoutNode) override {}
+    void update(std::size_t) override {}
+    bool ended(std::size_t) override { return false; }
+    std::string problem(std::size_t) override { return "WSL2 is missing"; }
+    std::string title(std::size_t) override { return {}; }
+    void setTextScale(float) override {}
+};
+
+const int kScaleSteps[] = {0, 3};
+
+void showDashboard(Window& w) {
+    for (std::size_t i = 0; i < w.model.tab_count(); ++i)
+        if (w.model.tab(i).kind == TabKind::Dashboard) w.model.select_tab(i);
+    CHECK(w.model.tab(w.model.active()).kind == TabKind::Dashboard);
+}
+
+// A lone centred line is in the whole window's middle, not the content area's under the strip (owner, 2026-11-29: "IT IS
+// NOT VERTICALLY CENTERED"): the dashboard's failure line (a board that failed to load) and its wait line (no board),
+// the connecting word, and a shell that cannot run; at three window sizes and two text scales. Plant: put any back in
+// the tab's column (Part::BoardBox, Part::Column) instead of wholeWindowLine.
+void lines() {
+    for (const auto size : kSizes) for (const int steps : kScaleSteps) {
+        { Window w(size); FailedBoard board; w.view.board = &board; w.view.askedTextSteps = steps;
+          showDashboard(w); w.frames(4); CHECK(w.centred("dashboard_failed")); }
+        { Window w(size); w.view.askedTextSteps = steps; showDashboard(w); w.frames(4);
+          CHECK(w.centred("dashboard_failed")); }
+        { Window w(size); w.view.askedTextSteps = steps; showDashboard(w);
+          w.link.state.phase = sync::LinkPhase::Connecting; w.link.changed = true; w.frames(4);
+          CHECK(w.centred("connecting")); }
+        { Window w(size); BrokenShell shell; w.view.terminals = &shell; w.view.askedTextSteps = steps;
+          w.model.add_terminal(); w.frames(4); CHECK(w.centred("terminal_problem")); }
+    }
+}
+
 // Every kind the window names (view.h kPopupKinds) is walked above: a popup added without a walk here fails. Plant: a
-// new kind in kPopupKinds.
+// new kind in kPopupKinds. ("no_tabs", the window with no tab at all, is the model's own state, not reachable here.)
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "account_selector", "sign_in", "account_dialog",
-        "account_modal", "secret", "server", "lock"};
+        "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting", "terminal_problem", "no_tabs"};
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);
@@ -290,6 +334,7 @@ int main() {
     signIn();
     dialogs();
     lock();
+    lines();
     everyKindWalked();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);

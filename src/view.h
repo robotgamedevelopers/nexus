@@ -208,7 +208,7 @@ struct AccountMenuView {
 // Every kind of popup the window draws (View::popups, view.cpp popupShown), each in the window's middle; the popup test
 // (tests/window/test_popups.cpp) walks each one. A new popup names its kind here.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "account_selector", "sign_in", "account_dialog",
-    "account_modal", "secret", "server", "lock"};
+    "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting", "terminal_problem", "no_tabs"};
 
 struct View {
     WindowCalendar calendar;

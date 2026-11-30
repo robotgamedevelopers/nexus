@@ -1746,10 +1746,9 @@ struct Builder {
         // sprint tab's is.
         const std::string problem = view.terminals->problem(tab.id);
         if (!problem.empty()) {
-            PrLayoutNode box = element(window, Part::BoardBox);
-            PrLayoutNode column = element(box, Part::Column);
-            PrLayoutNode centered = element(column, Part::Centered);
-            caption(centered, problem, textStyle(PrKitTextRole_Body, kNoticeTone, PrKitTextAlign_Center));
+            element(window, Part::BoardBox);
+            caption(wholeWindowLine("terminal_problem"), problem,
+                textStyle(PrKitTextRole_Body, kNoticeTone, PrKitTextAlign_Center));
             return;
         }
         view.terminals->show(tab.id, window);
@@ -1777,18 +1776,17 @@ struct Builder {
         std::string problem = look.words.dashboard_unavailable;
         if (view.board == nullptr || !view.board->show(box, extent, &problem)) {
             if (view.board != nullptr && view.board->loadFailed()) problem = look.words.dashboard_failed;
-            PrLayoutNode column = element(box, Part::Column);
-            PrLayoutNode centered = element(column, Part::Centered);
             if (view.connecting) {
-                connectingMessage(centered);
+                connectingMessage(wholeWindowLine("connecting"));
                 return;
             }
-            caption(centered, problem, textStyle(PrKitTextRole_Body, kNoticeTone, PrKitTextAlign_Center));
+            caption(wholeWindowLine("dashboard_failed"), problem,
+                textStyle(PrKitTextRole_Body, kNoticeTone, PrKitTextAlign_Center));
             // A dashboard waits on the server, so the link's own line shows under it while there is one: connecting,
             // lost, or why it failed (a host key that changed, a key the server did not take), never hidden behind
             // the wait.
             if (!view.status.empty())
-                caption(centered, view.status, textStyle(PrKitTextRole_BodySmall, kStatusTone, PrKitTextAlign_Center));
+                caption(wholeWindowLine("dashboard_status", true), view.status, textStyle(PrKitTextRole_BodySmall, kStatusTone, PrKitTextAlign_Center));
         }
     }
 
@@ -2835,8 +2833,7 @@ struct Builder {
             }
         }
         if (model.tab_count() == 0) {
-            PrLayoutNode centered = element(column, Part::Centered);
-            caption(centered, view.notice, textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
+            caption(wholeWindowLine("no_tabs"), view.notice, textStyle(PrKitTextRole_Body, kStatusTone, PrKitTextAlign_Center));
             view.transcript = scroller;
             return;
         }
@@ -4543,6 +4540,31 @@ struct Builder {
     // A popup's card, drawn this round, by its kind (View::popups).
     void popupShown(const char* kind, PrLayoutNode card) {
         if (card != kPrLayoutNodeNone) view.popups.push_back({kind, card});
+    }
+
+    // A lone line the window says in its own middle (the dashboard's wait or failure, the connecting word, a terminal
+    // that cannot run, no tabs at all): the whole window's middle through popupLayer, never the content area's under
+    // the strip (owner, 2026-11-29: "IT IS NOT VERTICALLY CENTERED"). Returns the column to put the line in. A second
+    // line (the link's status) goes beneath the middle, so the first keeps the middle to itself.
+    PrLayoutNode wholeWindowLine(const char* kind, bool below = false) {
+        PrLayoutNode layer = kPrLayoutNodeNone;
+        if (below) {
+            const float line = look.ui.body_size * k();
+            layer = element(popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree), Part::SelectorLayer);
+            fixedLayer(layer, view.extent.y / 2 + 1.5f * line, 3 * line);
+        } else {
+            layer = popupLayer(false);
+        }
+        const auto column = element(layer, Part::Centered);
+        // As wide as the window, so that the line's own cap (a share of its container) is the window's, as it was in the tab.
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, column));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.width = px(view.extent.x);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, column, prLayoutStyleIntern(tree, &record));
+        if (!below) popupShown(kind, column);
+        return column;
     }
 
     // The server is lost (View::disconnected): one card in the window's middle (popupLayer), the tab dimmed behind it.
