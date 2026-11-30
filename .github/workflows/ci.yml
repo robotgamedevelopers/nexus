@@ -36,8 +36,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's run is superseded by a newer push to it. A run on main never is: each commit to main has a group of
+# its own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
+# finished result.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:

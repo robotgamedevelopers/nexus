@@ -24,8 +24,10 @@ on:
 permissions:
   contents: read
 
+# Each commit to main has a group of its own: a group holds one pending run, and a newer one would cancel it. Two runs
+# never share a build directory (each is its runner's own: fleet-build).
 concurrency:
-  group: cache-warm-${{ github.ref }}
+  group: cache-warm-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: false
 
 jobs:
