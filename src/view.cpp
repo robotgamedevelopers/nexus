@@ -2281,8 +2281,11 @@ struct Builder {
     // round; the quoted text in the muted ink the prompt dims its markup with; the bar this far from the text.
     struct QuoteLook { PrColor16 bar; float barWidth = 1; float barRadius = 0; PrColor16 text; float gap = 0;
         float indent = 0;       // from the block's left edge to its text: the bar and the gap
-        PrKitTextRole role = PrKitTextRole_Body;    // the quoted text's weight: regular, never the person's bold
     };
+
+    // The quoted text's face: the regular weight, never the person's bold. Apart from quoteLook so that a round with no
+    // quote does not read the quote style (a policy that has not loaded yet would be cached as the default).
+    static PrKitTextRole quoteRole() { return PrKitTextRole_Body; }
 
     QuoteLook quoteLook() const {
         QuoteLook q;
@@ -2809,7 +2812,7 @@ struct Builder {
                 // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
                 // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
                 // window, nor in my bubble after i go enter"), all of it in the muted ink.
-                const auto role = quoted ? quoteLook().role :
+                const auto role = quoted ? quoteRole() :
                     bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
                 auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
                 // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
@@ -4105,7 +4108,7 @@ struct Builder {
         area.text = sv(promptShownOf(view, model.tab(active).draft).text);
         const PrKitTextAreaStyle promptText[2] = {
             {PrKitTextRole(look.prompt.bold ? PrKitTextRole_Strong : PrKitTextRole_Body), PrKitTone_Secondary},
-            {quoteLook().role, PrKitTone_Secondary}};      // style 1: a quote's text (quoteLook)
+            {quoteRole(), PrKitTone_Secondary}};      // style 1: a quote's text (quoteLook)
         area.styles = promptText;
         area.styleCount = 2;
         promptQuoteBuffer(area);
