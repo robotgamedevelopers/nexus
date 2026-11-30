@@ -15,8 +15,24 @@ SCHEMA = {"type": "object", "properties": {
     "required": ["to", "subject", "body"], "additionalProperties": False}
 
 
+BUS_ID = "[0-9]+-[0-9]+"   # a nova-bus message id, as the hook delivers it ("1796003830024-0")
 NATIVE_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"],
-    "reply_to": {"type": "string", "pattern": "^nx-[1-9][0-9]*-[0-9a-f]{32}$"}}}
+    "reply_to": {"type": "string", "pattern": "^(?:nx-[1-9][0-9]*-[0-9a-f]{32}|" + BUS_ID + ")$"}}}
+
+
+def bus_reply(args):
+    """True when the reply answers a message that came over the nova-bus, not a Nexus-native one."""
+    return isinstance(args, dict) and isinstance(args.get("reply_to"), str) and re.fullmatch(BUS_ID, args["reply_to"]) is not None
+
+
+def native_args(args):
+    """A nova-bus reply sent where no nova-bus sender is granted: Nexus delivery, the id kept in the text."""
+    if not bus_reply(args):
+        return args
+    rest = {k: v for k, v in args.items() if k != "reply_to"}
+    if isinstance(rest.get("body"), str):
+        rest["body"] = "In reply to message bus id " + args["reply_to"] + "\n\n" + rest["body"]
+    return rest
 STATUS = "nexus_bus_status"
 ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake"]
 STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status for this conversation.",
