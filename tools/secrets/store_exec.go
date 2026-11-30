@@ -203,6 +203,8 @@ func runCommand(ctx context.Context, argv, env []string, dir string, out io.Writ
 }
 
 // serverHost is the real machine: nexus-server's login, its home and a plain PATH where sops and the fleet's tools are.
+// The system's directories come first, so a program in the login's own folders never stands in for one of the same
+// name that a command handed a secret was meant to find there; the login's folders still give what only they hold.
 func serverHost() (storeExecHost, error) {
 	// The drivers start helpers with an empty environment: the login comes from the account database.
 	login, err := user.Current()
@@ -210,8 +212,8 @@ func serverHost() (storeExecHost, error) {
 		return storeExecHost{}, errors.New("SECRETS EXEC REFUSED reason=no-store: the server login has no home")
 	}
 	home := login.HomeDir
-	path := strings.Join([]string{home + "/.local/bin", home + "/go/bin", "/opt/nova/sdk/bin", "/opt/homebrew/bin",
-		"/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":")
+	path := strings.Join([]string{"/opt/nova/sdk/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin",
+		"/sbin", home + "/.local/bin", home + "/go/bin"}, ":")
 	// exec.LookPath reads this process's PATH: the drivers start helpers with an empty environment.
 	if err := os.Setenv("PATH", path); err != nil {
 		return storeExecHost{}, err

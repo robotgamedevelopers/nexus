@@ -235,3 +235,27 @@ func TestRunCommandStopsWhatTheCommandLeftRunningWhenItExits(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.NoError(t, <-ended, "the child left behind was stopped with its command")
 }
+
+// A command handed a secret is found on the server login's PATH with the system's directories first: a program the
+// login's own folders hold (~/.local/bin, ~/go/bin) never stands in for one of the same name the system has.
+func TestServerHostPutsTheSystemDirectoriesBeforeTheLoginsOwn(t *testing.T) {
+	t.Setenv("PATH", os.Getenv("PATH")) // serverHost sets this process's PATH; restored after the test
+	host, err := serverHost()
+	require.NoError(t, err)
+	dirs := strings.Split(host.path, ":")
+	last := -1
+	for i, d := range dirs {
+		if !strings.HasPrefix(d, host.home+"/") {
+			last = i
+		}
+	}
+	for i, d := range dirs {
+		if strings.HasPrefix(d, host.home+"/") {
+			assert.Greater(t, i, last, "%s comes before a system directory in %s", d, host.path)
+		}
+	}
+	assert.Contains(t, dirs, host.home+"/.local/bin")
+	assert.Contains(t, dirs, "/usr/bin")
+	assert.Contains(t, host.environ, "PATH="+host.path)
+	assert.Equal(t, host.path, os.Getenv("PATH"))
+}
