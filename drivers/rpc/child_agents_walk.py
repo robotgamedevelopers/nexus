@@ -249,6 +249,7 @@ class Walk:
         self.idling = False         # Turn.idle runs
         self.reading = False        # the tracker took a tagged notification; Turn.child_agents reports it next
         self.failing = False        # the walk's step fails or stops the turn (--faulty-zero-on-success)
+        self.broken = []            # what went wrong in the driver's task, said by the walk after the step
         # The harness, as the walk knows it.
         self.running = set()        # agents with work
         self.on_host = set()        # agents started on this host
@@ -300,7 +301,7 @@ class Walk:
             self.open = False
             if fields["outcome"] == "ok":
                 if not self.hq or self.hq[0][0] != "done":
-                    raise RuntimeError("child_agents_walk.py: a turn ended well before its done was read")
+                    self.broken.append("child_agents_walk.py: a turn ended well before its done was read")
                 keep = self.turn.host is not None
                 if keep:
                     self.hq.pop(0)
@@ -308,6 +309,9 @@ class Walk:
                     self.reaped()
                 self.record("end", keep=keep)
             else:
+                if not self.failing:
+                    # Only the walk fails a turn (its fail, close and stop): any other failure is the walk's own.
+                    self.broken.append(f"child_agents_walk.py: the turn ended {fields['outcome']} unasked")
                 self.reaped()
                 self.record("fail")
 
@@ -366,7 +370,7 @@ class Walk:
                 walk.reading = False
                 kind, a = walk.hq.pop(0)
                 if kind not in ("start", "end"):
-                    raise RuntimeError(f"child_agents_walk.py: the driver read {kind} where the walk wrote an agent's")
+                    walk.broken.append(f"child_agents_walk.py: the driver read {kind} where the walk wrote an agent's")
                 walk.record("read", a)
 
         def reaped(turn):
@@ -512,6 +516,8 @@ class Walk:
             self.start_driver()
         await self.settle()
         self.failing = False
+        if self.broken:
+            raise RuntimeError("; ".join(self.broken))
         if op == "crash":
             await asyncio.gather(self.serving, return_exceptions=True)
             self.up, self.open, self.turn, self.app = False, False, None, None
