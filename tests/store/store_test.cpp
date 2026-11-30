@@ -298,6 +298,33 @@ void test_journal() {
         CHECK_OK(o.st);
         CHECK(o.j->last_seq() == 2 && (contents(o.rec) == std::vector<std::string>{rec_text(1), rec_text(2)}));
     }
+    // The same flush failing, and the cut back to the durable length failing too (Journal.tla TruncFail): the batch
+    // stays in the log, and the journal says both errors and that the server must not start again until the disk
+    // works. A restart of the machine then drops the batch, which never reached the disk, and nothing is lost.
+    {
+        MemFs io;
+        std::uint64_t durable_len = 0;
+        {
+            OpenedJournal o = open_journal(io);
+            CHECK_OK(o.j->append(span_of(rec_text(1))));
+            CHECK_OK(o.j->sync());
+            durable_len = o.j->log_bytes();
+            CHECK_OK(o.j->append(span_of(rec_text(2))));
+            io.fail_sync_at(2);
+            io.fail_next_truncate();
+            Status s = o.j->sync();
+            CHECK(s.code() == Status::Code::Failed &&
+                  s.message().find("injected I/O error on sync") != std::string::npos &&
+                  s.message().find("injected I/O error on truncate") != std::string::npos &&
+                  s.message().find("restart the server only once the disk works") != std::string::npos);
+            CHECK(o.j->failed() && io.data("j/log").size() > durable_len);
+            CHECK(!o.j->append(span_of(rec_text(3))).is_ok());
+        }
+        io.crash(io.plan_all(false));
+        OpenedJournal o = open_journal(io);
+        CHECK_OK(o.st);
+        CHECK(o.j->last_seq() == 1 && contents(o.rec) == std::vector<std::string>{rec_text(1)});
+    }
     // A process that ends between a batch's write and its flush leaves the bytes readable and not durable: the next
     // open syncs the log before it trusts what it read, so that nothing it builds on is lost to a power cut.
     {

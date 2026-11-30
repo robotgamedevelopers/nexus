@@ -60,6 +60,10 @@ Status MemFs::step(const char* what, const std::string& path) {
         sync_failed_ = true;
         return Status::failed(std::string("memfs: injected I/O error on sync ") + path);
     }
+    if (fail_truncate_ && std::string_view(what) == "truncate") {
+        fail_truncate_ = false;
+        return Status::failed(std::string("memfs: injected I/O error on truncate ") + path);
+    }
     if (fail_at_ != 0 && calls_ == fail_at_) {
         dead_ = true;
         return Status::failed(std::string("memfs: injected crash before ") + what + " " + path);
@@ -94,6 +98,7 @@ void MemFs::exit() {
     dead_ = false;
     fail_at_ = 0;
     fail_sync_at_ = 0;
+    fail_truncate_ = false;
     ++epoch_;
     opened_.clear();
     locks_.clear();
@@ -201,7 +206,8 @@ private:
 
 MemFs::MemFs(const MemFs& other)
     : dirs_(other.dirs_), files_(other.files_), live_(other.live_), epoch_(other.epoch_), calls_(other.calls_),
-      fail_at_(other.fail_at_), fail_sync_at_(other.fail_sync_at_), dead_(other.dead_) {}
+      fail_at_(other.fail_at_), fail_sync_at_(other.fail_sync_at_), fail_truncate_(other.fail_truncate_),
+      dead_(other.dead_) {}
 
 LockStep next_lock_step(bool exclusive_free, bool shared_free, std::uint64_t waited_ms, std::uint64_t reader_wait_ms) {
     if (exclusive_free) {

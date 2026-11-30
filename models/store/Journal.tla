@@ -39,6 +39,7 @@ CONSTANTS
     MaxCrashes,   \* bound: crashes
     MaxCompacts,  \* bound: compactions started
     MaxRots,      \* bound: damage to the log's durable bytes (a bad sector, a badly restored file)
+    CutFails,     \* TRUE: the cut after a failed sync can fail too (TruncFail)
     Bug
 
 ASSUME Hdr >= 1 /\ SnapHdr >= 1
@@ -46,6 +47,7 @@ ASSUME \A n \in RecLens : n > Hdr
 ASSUME \A n \in SnapLens : n >= SnapHdr
 ASSUME SnapCap \in Nat
 ASSUME MaxRots \in Nat
+ASSUME CutFails \in BOOLEAN
 
 Bugs == {"none", "accepttorn", "cuttoofar", "notruncate", "ackbeforesync", "renamebeforesync", "nodirsync",
          "compactnosync", "noskip", "truncoffbyone", "nosizecheck", "noopensync", "nofailcut",
@@ -252,14 +254,24 @@ SyncFail ==
     /\ pc' = IF Bug = "nofailcut" THEN "failed" ELSE "failcut"
     /\ UNCHANGED <<data, dur, dnow, ddur, dpend, seq, dseq, ghosts, damage>>
 
-\* Journal::fail_unsynced: the log cut back to the length its last sync made durable. (A cut that fails too is not
-\* modelled: the code says so and the server must not be started again until the disk works.)
+\* Journal::fail_unsynced: the log cut back to the length its last sync made durable.
 TruncAfterFail ==
     /\ pc = "failcut"
     /\ data' = [data EXCEPT ![LogI] = SubSeq(@, 1, Len(dur[LogI]))]
     /\ lost' = [lost EXCEPT ![LogI] = Clip(@, Len(dur[LogI]))]
     /\ pc' = "failed"
     /\ UNCHANGED <<dur, dnow, ddur, dpend, seq, dseq, ghosts, damage>>
+
+\* Journal::fail_unsynced when the cut fails too (an I/O error on the truncate; the process goes on): the log keeps
+\* the failed batch, readable and never durable, and the journal refuses with both errors, saying the server must
+\* not be started again until the disk works. Nothing the code can do from there keeps the batch from a process
+\* started next: it reads the batch as records, builds on them and acknowledges them, and a crash of the machine
+\* then finds them damaged. Only a restart of the machine, which drops the readable bytes, is safe. With CutFails
+\* NoAckedLost does not hold (witness JCutFails); the guard is the message, and the operator who reads it.
+TruncFail ==
+    /\ CutFails /\ pc = "failcut"
+    /\ pc' = "failed"
+    /\ UNCHANGED <<data, dur, dnow, ddur, dpend, seq, dseq, ghosts, lost, damage>>
 
 \* The process ends with no crash (killed, or exiting after a failure): memory is lost; every file and the directory
 \* stay as they are, durable or not, as the kernel keeps them for the next process (MemFs::exit).
@@ -486,7 +498,7 @@ Next ==
     \/ Crash
     \/ \E n \in {"snapshot.tmp", "log.new"} : RemoveTmp(n)
     \/ Recover \/ Truncate
-    \/ SyncFail \/ TruncAfterFail \/ Exit
+    \/ SyncFail \/ TruncAfterFail \/ TruncFail \/ Exit
     \/ KeepAside
     \/ pc = "up" /\ rots < MaxRots /\ \E u \in 1..Len(dur[LogI]) : Rot(u)
     \/ Idle

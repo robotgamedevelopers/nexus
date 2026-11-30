@@ -251,6 +251,9 @@ public:
     // reach the disk (Linux marks those pages clean after a failed fsync): a later sync writes them damaged, a crash
     // keeps them damaged, and a truncate below them drops them. 0: never.
     void fail_sync_at(std::uint64_t k);
+    // An I/O error, not a crash: the next truncate fails without effect and the process goes on (the cut after a
+    // failed sync failing too: Journal.tla TruncFail).
+    void fail_next_truncate(bool on = true) { fail_truncate_ = on; }
     // The process ends with no crash (killed, or exiting after a failure): its AppendFiles and locks go, and the files
     // and directories stay exactly as they are, durable or not, as the kernel keeps them for the next process.
     void exit();
@@ -312,6 +315,7 @@ private:
     std::uint64_t calls_ = 0;
     std::uint64_t fail_at_ = 0;
     std::uint64_t fail_sync_at_ = 0;
+    bool fail_truncate_ = false;
     bool sync_failed_ = false;      // the call step() just failed was fail_sync_at's
     bool dead_ = false;
 };
