@@ -1432,6 +1432,27 @@ void namedBusBubbles() {
     CHECK(h.bounds(h.findText(h.window(), "sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
 }
 
+// An AI's reply text starts at the left edge of the text in the bubbles above it (a bus message's), with no indent of its
+// own, in any conversation and at any zoom; its cursor (the scanner) starts there too, moved only by scanner_offset.
+void replyTextIsNotIndented() {
+    Harness h;
+    h.model.append(0, {EntryKind::Bus, "sage\nBus message body"});
+    h.model.append(0, {EntryKind::AI, "Finished reply."});
+    h.view.cursor = [](std::size_t) { return CursorState::Busy; };
+    for (int zoom = 0; zoom < 2; ++zoom) {
+        if (zoom) h.larger();
+        h.frame();
+        h.frame();
+        const auto bus = h.findText(h.window(), "Bus message body");
+        const auto reply = h.findText(h.window(), "Finished reply.");
+        CHECK(bus && reply);
+        if (!bus || !reply) return;
+        CHECK(near(h.bounds(reply).left, h.bounds(bus).left));
+        const auto lamp = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
+        CHECK(near(lamp.left, h.bounds(reply).left + h.look.transcriptStyle.scannerOffset * h.look.ui.scale(h.look.textSteps)));
+    }
+}
+
 void checkMarkdownQuote(Harness& h, bool marks) {
     const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
                               "The following line stays inside the same bubble.";
@@ -5623,6 +5644,7 @@ int main(int argc, char** argv) {
     noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();
+    replyTextIsNotIndented();
     copyMarkdownConversation();
     { Harness h; checkMarkdownQuote(h, false); }
     outputParagraphSelection();
