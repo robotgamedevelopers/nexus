@@ -2,6 +2,7 @@ package capabilities
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,4 +51,32 @@ func Granted(dir, principal, capability string) bool {
 		}
 	}
 	return allow
+}
+
+// ReadOwned reads a file the server keeps for a helper (its services, its registry settings, a config store's state):
+// a regular file, not a link, owned by this login and writable by no one else, of at most limit bytes. A file that is
+// absent is os.ErrNotExist; any other is refused, so what another login or an AI could write is never taken as the
+// server's word.
+func ReadOwned(path string, limit int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || !ok || st.Uid != uint32(os.Geteuid()) {
+		return nil, errors.New(path + " is not a file of this login's that only it can write")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, errors.New(path + " is too large")
+	}
+	return raw, nil
 }

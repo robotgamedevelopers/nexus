@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"nexus.local/capabilities"
 )
 
 // novaCommand is the one place a nexus tool names a nova-* command it runs: today the installed program on the
@@ -31,11 +33,14 @@ var defaultRegistry = registryConfig{"postgres://nova_config@127.0.0.1:5432/nova
 
 func readRegistry(serverDir string) (registryConfig, error) {
 	c := defaultRegistry
-	raw, err := os.ReadFile(filepath.Join(serverDir, "nova-registry.json"))
+	raw, err := capabilities.ReadOwned(filepath.Join(serverDir, "nova-registry.json"), 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return c, nil
 	}
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.DSN == "" || !envName.MatchString(c.PasswordSecret) {
+	if err != nil {
+		return c, errors.New("CONFIG REFUSED: nova-registry.json in the server directory must be this login's, writable by no one else: " + err.Error())
+	}
+	if json.Unmarshal(raw, &c) != nil || c.DSN == "" || !envName.MatchString(c.PasswordSecret) {
 		return c, errors.New("CONFIG REFUSED: nova-registry.json in the server directory is not {\"dsn\": ..., \"passwordSecret\": NAME}")
 	}
 	return c, nil

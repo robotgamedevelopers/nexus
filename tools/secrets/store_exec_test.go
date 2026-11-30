@@ -158,6 +158,21 @@ func TestRegistryConfigFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "nova-registry.json"), []byte(`{"dsn":"x","passwordSecret":"a b"}`), 0o600))
 	_, err = readRegistry(dir)
 	assert.Error(t, err)
+	// Only a file of this login's that no one else can write names where the registry is: never a group- or
+	// world-writable one, nor a link to one.
+	good := filepath.Join(dir, "good.json")
+	require.NoError(t, os.WriteFile(good, []byte(`{"dsn":"postgres://nova_config@10.0.0.2:5432/nova","passwordSecret":"PG_PW"}`), 0o600))
+	require.NoError(t, os.Rename(good, filepath.Join(dir, "nova-registry.json")))
+	for _, mode := range []os.FileMode{0o620, 0o602, 0o666} {
+		require.NoError(t, os.Chmod(filepath.Join(dir, "nova-registry.json"), mode))
+		_, err = readRegistry(dir)
+		assert.ErrorContains(t, err, "writable by no one else", mode.String())
+	}
+	require.NoError(t, os.Chmod(filepath.Join(dir, "nova-registry.json"), 0o600))
+	require.NoError(t, os.Rename(filepath.Join(dir, "nova-registry.json"), good))
+	require.NoError(t, os.Symlink(good, filepath.Join(dir, "nova-registry.json")))
+	_, err = readRegistry(dir)
+	assert.ErrorContains(t, err, "writable by no one else")
 }
 
 func TestStoreExecDecryptsWithTheServerBuildsOwnSops(t *testing.T) {
