@@ -7,7 +7,8 @@ BrokenStopRunning(n) ==
     /\ stopping' = TRUE
     /\ intFor' = n
     /\ wrote' = <<>>
-    /\ UNCHANGED <<phase, resume, open, stage, textOpen, failure, pending, carry, inUse, last, secretVars, ghost>>
+    /\ UNCHANGED <<phase, resume, open, stage, textOpen, failure, pending, carry, inUse, last, secretVars,
+                   ghost, wakeVars>>
 
 BrokenStop(n) == StopWith(n, Finish("stopped"), BrokenStopRunning(n))
 
