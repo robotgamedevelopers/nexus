@@ -82,7 +82,7 @@ Properties:
 | `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | per commit | pass: 2,408 distinct states, 1 s on 4 workers |
 | `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | per commit | pass: 153,698 distinct states, 92 s on 4 workers |
 | `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
-| `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | per commit | pass: AGENTSTOP_STATES |
+| `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | per commit | pass: 18,723 distinct states, 8 s on 4 workers |
 | `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
 
 ## Reversed witnesses
@@ -106,7 +106,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HIgnoresAgents` | the server before no-interrupt: the drain counts only the open turn, so background agents are killed | `NeverCutsWork` | 213 |
 | `HDeferStops` | a handover without `--interrupt` stops a server whose drain was withdrawn | `NeverCutsWork` | 201 |
 | `HHoldLockStart` | the code before 2026-11-29 (the studio, 2026-11-28): with `Agent`, the command kicks the agent and awaits `SERVING` holding the lock, so the supervisor never starts anything; the start times out, the rollback's start times out, the command fails, and only then does the supervisor roll back | `StartServes` | 65 |
-| `HInterruptMarksStopped` | the code before 2026-11-29 (the studio, 2026-11-29): `--interrupt` stops the old server with `stop`, which leaves `supervise/stopped`; the supervisor the start is handed to exits `stopped`, launchd restarts no clean exit, and nothing serves | `ServingOrRestarting` | IMS_STATES |
+| `HInterruptMarksStopped` | the code before 2026-11-29 (the studio, 2026-11-29): `--interrupt` stops the old server with `stop`, which leaves `supervise/stopped`; the supervisor the start is handed to exits `stopped`, launchd restarts no clean exit, and nothing serves | `ServingOrRestarting` | 72 |
 
 ## The code bound to the model
 
@@ -133,4 +133,4 @@ rollback builds. Rejected (`pass`, no behaviour reaches the end): all 13 C++ fau
 | `agents-ignored` | 7 | 286 | the server exits (`srv_exit`) while a background agent runs |
 | `defer-stops` | 8 | 159 | `drain_wait` of a plain `to` stops the server after its `withdraw` |
 | `hold-lock-start` (`--agent`) | 1 | 179 | `start` kicks the agent but keeps the lock instead of going to `await` |
-| `stop-marks` (`--agent`) | STOPSEED_V | STOPSEED_STATES | the stop of `drain_wait` leaves `supervise/stopped` and the supervisor does not start |
+| `stop-marks` (`--agent`) | 10 | 33 | the stop of `drain_wait` leaves `supervise/stopped` and the supervisor does not start |
