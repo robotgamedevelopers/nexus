@@ -686,7 +686,7 @@ enable_testing()
 # The TLC model checks run in the nightly alone, and a nightly test has no time limit (only per-commit unit and
 # functional tests have one, 2 minutes): there, NEXUS_TLC_UNCAPPED=ON drops each check's cap and ctest's timeout, and a
 # check runs until TLC finishes. A configure without it (a local run) keeps each check's cap.
-option(NEXUS_TLC_UNCAPPED "Run the TLC model checks with no time cap (the nightly)" OFF)
+option(NEXUS_TLC_UNCAPPED "No time limit on any test: no TLC cap, and every test's TIMEOUT 0 (the nightly)" OFF)
 # nexus_tlc_limits(<cap> <cap-var> <timeout-var>): <cap-var> is the cap tlc.cmake applies (0 for none), and
 # <timeout-var> the TIMEOUT property for set_tests_properties (empty for none).
 function(nexus_tlc_limits cap cap_var timeout_var)
@@ -807,3 +807,5 @@ endif()
 # Each test's tier (tier_pr or tier_nightly, cmake/tiers.cmake and tests/tiers.txt), given once every test above is
 # registered.
 include(cmake/tiers.cmake)
+# With NEXUS_TLC_UNCAPPED=ON, the nightly's configure: no test has a time limit (cmake/no_test_timeouts.cmake).
+include(cmake/no_test_timeouts.cmake)

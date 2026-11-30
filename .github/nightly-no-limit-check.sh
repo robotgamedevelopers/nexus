@@ -9,6 +9,9 @@
 #     `--timeout`, `--test-timeout` or CTEST_TEST_TIMEOUT;
 #   - every `cmake -S` configure has -DNEXUS_TLC_UNCAPPED=ON (CMakeLists.txt: no TLC cap and no ctest TIMEOUT on a
 #     model check), and every step that uses the nexus-build or windows-build action gives it `tlc-uncapped: "ON"`;
+#   - CMakeLists.txt includes cmake/no_test_timeouts.cmake, which under NEXUS_TLC_UNCAPPED=ON sets every test's TIMEOUT to
+#     0 (the per-test caps of the per-pull-request unit and functional tests stay in their definitions; a nightly test
+#     has none; .github/test-timeouts-selftest.sh plants both configures);
 #   - a job that calls a workflow (`uses: ./.github/workflows/X.yml`) passes `prime: true`, and in X every
 #     `timeout-minutes` is exactly `${{ inputs.prime && 7200 || 2 }}`: 7200 for the nightly's call, and the 2 minutes
 #     of a pull request's call (ci.yml, prime false) untouched.
@@ -79,6 +82,10 @@ check() {
     END { flush_cmake(); endjob(); exit bad }
   ' "$f" 2>&1)
   local rc=$?
+  if ! grep -qE '^include\(cmake/no_test_timeouts\.cmake\)' "$root/CMakeLists.txt" 2>/dev/null; then
+    echo "::error file=CMakeLists.txt::it does not include(cmake/no_test_timeouts.cmake): with NEXUS_TLC_UNCAPPED=ON every test's TIMEOUT must be 0, or a slow nightly runner fails a test on its per-pull-request cap"
+    rc=1
+  fi
   if [ -n "$out" ]; then printf '%s\n' "$out"; fi
   # the workflows nightly.yml calls: only their `prime` branch is the nightly's
   while IFS= read -r name; do
@@ -96,7 +103,7 @@ check() {
     fi
   done < <(sed -n 's#^[[:space:]]*uses:[[:space:]]*\./\.github/workflows/\([^[:space:]@]*\).*#\1#p' "$f" | sort -u)
   if [ "$rc" = 0 ]; then
-    echo "nightly.yml has no time limit: $(grep -c '^    timeout-minutes: 7200$' "$f") jobs at 7200 minutes, no step timeout, no timeout wrapper, every configure with NEXUS_TLC_UNCAPPED=ON"
+    echo "nightly.yml has no time limit: $(grep -c '^    timeout-minutes: 7200$' "$f") jobs at 7200 minutes, no step timeout, no timeout wrapper, every configure with NEXUS_TLC_UNCAPPED=ON, and no per-test TIMEOUT under it"
   fi
   return "$rc"
 }
@@ -128,6 +135,7 @@ configure-capped|lacks -DNEXUS_TLC_UNCAPPED=ON
 action-capped|without `tlc-uncapped: "ON"`
 called-no-prime|without `prime: true`
 called-short|inputs.prime && 7200 || 2
+cmake-keeps-timeouts|does not include(cmake/no_test_timeouts.cmake)
 CASES
   exit "$bad"
 fi
