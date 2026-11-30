@@ -92,6 +92,31 @@ int run(const std::vector<std::string>& args, std::string* out) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+// Every agent in the seam's agents directory whose plist reads.
+std::vector<Agent> agentsIn(const Seam& seam) {
+    std::vector<Agent> agents;
+    if (DIR* d = ::opendir(seam.agentsDir.c_str())) {
+        std::vector<std::string> names;
+        while (const dirent* e = ::readdir(d)) {
+            const std::string n = e->d_name;
+            if (n.size() > 6 && n.compare(n.size() - 6, 6, ".plist") == 0 && n[0] != '.') {
+                names.push_back(n);
+            }
+        }
+        ::closedir(d);
+        std::sort(names.begin(), names.end());
+        for (const std::string& n : names) {
+            std::string json;
+            if (run({seam.plutil, "-convert", "json", "-o", "-", seam.agentsDir + "/" + n}, &json) == 0) {
+                if (std::optional<Agent> a = readAgentJson(json)) {
+                    agents.push_back(std::move(*a));
+                }
+            }
+        }
+    }
+    return agents;
+}
+
 } // namespace
 
 std::optional<Agent> readAgentJson(std::string_view json) {
@@ -195,26 +220,7 @@ std::optional<std::string> Launcher::agentToStart(const std::string& serverDir, 
     if (!seam_.enabled || seam_.agentsDir.empty()) {
         return std::nullopt;
     }
-    std::vector<Agent> agents;
-    if (DIR* d = ::opendir(seam_.agentsDir.c_str())) {
-        std::vector<std::string> names;
-        while (const dirent* e = ::readdir(d)) {
-            const std::string n = e->d_name;
-            if (n.size() > 6 && n.compare(n.size() - 6, 6, ".plist") == 0 && n[0] != '.') {
-                names.push_back(n);
-            }
-        }
-        ::closedir(d);
-        std::sort(names.begin(), names.end());
-        for (const std::string& n : names) {
-            std::string json;
-            if (run({seam_.plutil, "-convert", "json", "-o", "-", seam_.agentsDir + "/" + n}, &json) == 0) {
-                if (std::optional<Agent> a = readAgentJson(json)) {
-                    agents.push_back(std::move(*a));
-                }
-            }
-        }
-    }
+    const std::vector<Agent> agents = agentsIn(seam_);
     const std::optional<std::string> label = agentFor(agents, serverDir, home);
     if (!label) {
         return std::nullopt;
@@ -244,6 +250,63 @@ bool Launcher::kickstart(const std::string& label, std::string* why, bool restar
         return false;
     }
     return true;
+}
+
+int runTool(const std::vector<std::string>& args, std::string* out) {
+    return run(args, out);
+}
+
+pid_t parsePrintPid(const std::string& text) {
+    // `launchctl print` names the job's process on a line of its own, `\tpid = <n>`, while it runs.
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        const std::size_t first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line.compare(first, 6, "pid = ") != 0) {
+            continue;
+        }
+        const std::string digits = line.substr(first + 6);
+        if (digits.empty() || digits.size() > 9 || digits.find_first_not_of("0123456789") != std::string::npos) {
+            return 0;
+        }
+        return static_cast<pid_t>(std::stol(digits));
+    }
+    return 0;
+}
+
+std::optional<std::string> Launcher::agentOf(const std::string& serverDir, const std::string& home, bool* loaded,
+                                             bool* supervising) const {
+    *loaded = false;
+    *supervising = false;
+    if (!seam_.enabled || seam_.agentsDir.empty()) {
+        return std::nullopt;
+    }
+    const std::vector<Agent> agents = agentsIn(seam_);
+    const std::optional<std::string> label = agentFor(agents, serverDir, home);
+    if (!label) {
+        return std::nullopt;
+    }
+    *loaded = run({seam_.launchctl, "print", serviceTarget(seam_.uid, *label)}, nullptr) == 0;
+    for (const Agent& a : agents) {
+        if (a.label == *label && runsServerFor(a, serverDir, home)) {
+            *supervising = supervises(a);
+            break;
+        }
+    }
+    return label;
+}
+
+pid_t Launcher::jobPid(const std::string& label) const {
+    std::string text;
+    if (run({seam_.launchctl, "print", serviceTarget(seam_.uid, label)}, &text) != 0) {
+        return 0;
+    }
+    return parsePrintPid(text);
 }
 
 } // namespace nexus::server::launch

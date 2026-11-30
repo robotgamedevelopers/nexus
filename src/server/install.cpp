@@ -1,0 +1,1004 @@
+// Install (server/install.h; docs/builds.md "Install"; models/Install.tla).
+
+#include "server/install.h"
+
+#include "server/builds.h"
+#include "server/launch_agent.h"
+#include "server/supervision.h"
+
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <poll.h>
+#include <sstream>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <Security/AuthSession.h>
+#include <libproc.h>
+#include <sys/proc_info.h>
+#include <sys/sysctl.h>
+#endif
+
+namespace nexus::server::install {
+
+using store::Status;
+
+namespace {
+
+std::uint64_t steadyMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+std::string trimSlash(std::string p) {
+    while (p.size() > 1 && p.back() == '/') {
+        p.pop_back();
+    }
+    return p;
+}
+
+bool readPid(const std::string& text, pid_t* out) {
+    if (text.empty() || text.size() > 10) {
+        return false;
+    }
+    long long v = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        v = v * 10 + (c - '0');
+    }
+    if (v <= 0 || v > 0x7fffffff) {
+        return false;
+    }
+    *out = static_cast<pid_t>(v);
+    return true;
+}
+
+bool readId(const std::string& text, std::uint64_t* out) {
+    if (text.empty() || text.size() > 19) {
+        return false;
+    }
+    std::uint64_t v = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        v = v * 10 + static_cast<std::uint64_t>(c - '0');
+    }
+    *out = v;
+    return true;
+}
+
+} // namespace
+
+std::string formatProcesses(const Processes& p) {
+    std::string out = "pid " + std::to_string(p.pid) + "\n" + "session " + p.session + "\n";
+    for (const auto& [id, pid] : p.drivers) {
+        out += "driver " + std::to_string(id) + " " + std::to_string(pid) + "\n";
+    }
+    for (const auto& [name, pid] : p.services) {
+        out += "service " + name + " " + std::to_string(pid) + "\n";
+    }
+    return out + "OK\n";
+}
+
+bool readProcesses(const std::string& text, Processes* out, std::string* why) {
+    *out = Processes{};
+    std::istringstream in(text);
+    std::string line;
+    bool havePid = false;
+    bool haveSession = false;
+    bool ended = false;
+    while (std::getline(in, line)) {
+        if (ended) {
+            if (!line.empty()) {
+                *why = "a line after `OK`: `" + line + "`";
+                return false;
+            }
+            continue;
+        }
+        if (line == "OK") {
+            ended = true;
+            continue;
+        }
+        std::istringstream words(line);
+        std::string key;
+        std::string a;
+        std::string b;
+        std::string extra;
+        words >> key >> a >> b >> extra;
+        if (!extra.empty()) {
+            *why = "a line with more words than it has: `" + line + "`";
+            return false;
+        }
+        if (key == "pid" && b.empty() && !havePid && readPid(a, &out->pid)) {
+            havePid = true;
+        } else if (key == "session" && b.empty() && !haveSession && (a == "login" || a == "background")) {
+            out->session = a;
+            haveSession = true;
+        } else if (key == "driver") {
+            std::uint64_t id = 0;
+            pid_t pid = 0;
+            if (!readId(a, &id) || !readPid(b, &pid) || !out->drivers.emplace(id, pid).second) {
+                *why = "a driver line that does not read: `" + line + "`";
+                return false;
+            }
+        } else if (key == "service") {
+            pid_t pid = 0;
+            if (a.empty() || !readPid(b, &pid) || !out->services.emplace(a, pid).second) {
+                *why = "a service line that does not read: `" + line + "`";
+                return false;
+            }
+        } else {
+            *why = "a line that does not read: `" + line + "`";
+            return false;
+        }
+    }
+    if (!ended) {
+        *why = "no `OK` at its end";
+        return false;
+    }
+    if (!havePid || !haveSession) {
+        *why = "no `pid` or no `session` line";
+        return false;
+    }
+    return true;
+}
+
+std::string thisSession() {
+#if defined(__APPLE__)
+    SecuritySessionId id = 0;
+    SessionAttributeBits bits = 0;
+    if (SessionGetInfo(callerSecuritySession, &id, &bits) == errSessionSuccess && (bits & sessionHasGraphicAccess) != 0) {
+        return "login";
+    }
+    return "background";
+#else
+    std::ifstream in("/proc/self/cgroup");
+    const std::string user = "/user@" + std::to_string(::getuid()) + ".service/";
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find(user) != std::string::npos) {
+            return "login";
+        }
+    }
+    return "background";
+#endif
+}
+
+// ---- the engine ----
+
+Engine::Engine(std::string serverDir, std::string home, Manager& manager, Os& os, Control& control,
+               HandoverRun handover, Options options)
+    : serverDir_(trimSlash(std::move(serverDir))),
+      home_(std::move(home)),
+      manager_(manager),
+      os_(os),
+      control_(control),
+      handover_(std::move(handover)),
+      options_(std::move(options)) {}
+
+void Engine::emit(const char* event) {
+    if (options_.hook) {
+        options_.hook(event);
+    }
+}
+
+std::uint64_t Engine::now() const {
+    return options_.now_ms ? options_.now_ms() : steadyMs();
+}
+
+void Engine::pause(std::uint64_t ms) const {
+    if (options_.sleep_ms) {
+        options_.sleep_ms(ms);
+    } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+}
+
+bool Engine::underJob(pid_t pid, const Job& job) {
+    return pid > 0 && job.pid > 0 && (pid == job.pid || os_.parent(pid) == job.pid);
+}
+
+bool Engine::inspect(const Job& job, Result& r) {
+    before_ = Before{};
+    ServerSeen seen;
+    const Status s = control_.status(&seen);
+    if (!s.is_ok()) {
+        r.err.push_back(s.message());
+        return false;
+    }
+    before_.serving = seen.serving && !seen.legacy;
+    if (!before_.serving) {
+        if (seen.serving) {
+            r.out.push_back("a server from before placed builds serves: it is drained and the job starts the target");
+        }
+        return true;
+    }
+    before_.build = seen.build;
+    before_.pid = seen.pid;
+    std::string why;
+    before_.known = control_.processes(&before_.processes, &before_.known, &why);
+    if (!before_.known && !why.empty()) {
+        r.err.push_back("the running server's `processes` did not read: " + why);
+        return false;
+    }
+    if (before_.pid == 0 && before_.known) {
+        before_.pid = before_.processes.pid;
+    }
+    if (before_.pid == 0) {
+        // A server from before the swap says no process: it cannot be swapped, so it drains, and the job's supervisor
+        // starts the target.
+        return true;
+    }
+    before_.outside = !underJob(before_.pid, job);
+    if (before_.outside) {
+        const pid_t parent = os_.parent(before_.pid);
+        if (parent > 1) {
+            launch::Agent a{"", os_.args(parent)};
+            if (launch::runsServerFor(a, serverDir_, home_) && launch::supervises(a)) {
+                before_.outsideSupervisor = parent;
+            }
+        }
+    }
+    return true;
+}
+
+bool Engine::endOutsideSupervisor(std::string* why) {
+    const pid_t sup = before_.outsideSupervisor;
+    if (sup <= 0 || !os_.alive(sup)) {
+        before_.outsideSupervisor = 0;
+        return true;
+    }
+    // The same process still (not a pid used again): a supervisor of this directory.
+    launch::Agent a{"", os_.args(sup)};
+    if (!launch::runsServerFor(a, serverDir_, home_) || !launch::supervises(a)) {
+        before_.outsideSupervisor = 0;
+        return true;
+    }
+    for (int sig : {SIGTERM, SIGKILL}) {
+        if (!os_.signal(sup, sig) && os_.alive(sup)) {
+            *why = "cannot end the supervisor running outside the service manager (process " + std::to_string(sup) +
+                   "): " + std::strerror(errno);
+            return false;
+        }
+        const std::uint64_t began = now();
+        const std::uint64_t limit = sig == SIGTERM ? options_.supervisor_end_ms : 5'000;
+        while (os_.alive(sup) && now() - began < limit) {
+            pause(kPollMs);
+        }
+        if (!os_.alive(sup)) {
+            before_.outsideSupervisor = 0;
+            return true;
+        }
+    }
+    *why = "the supervisor running outside the service manager (process " + std::to_string(sup) +
+           ") did not end on SIGTERM or SIGKILL";
+    return false;
+}
+
+bool Engine::startThroughManager(std::string* why) {
+    // The server has gone (drained at a quiet point, or none ran): its work ended with nothing open.
+    emit("drained");
+    if (before_.outsideSupervisor > 0) {
+        if (!endOutsideSupervisor(why)) {
+            return false;
+        }
+        emit("sup-ended");
+    }
+    if (!manager_.start(why)) {
+        return false;
+    }
+    emit("started");
+    return true;
+}
+
+bool Engine::confirm(const std::string& target, const Job& job, std::vector<std::string>* problems) {
+    ServerSeen seen;
+    const Status s = control_.status(&seen);
+    if (!s.is_ok()) {
+        problems->push_back(s.message());
+        return false;
+    }
+    if (!seen.serving || seen.legacy || seen.build != target || seen.draining) {
+        problems->push_back(!seen.serving ? std::string("no server answers SERVING")
+                                          : "the server serves " + (seen.build.empty() ? std::string("none") : seen.build) +
+                                                (seen.draining ? " and is draining" : "") + ", not " + target);
+        return false;
+    }
+    if (seen.pid == 0) {
+        problems->push_back("the server does not say its process on `status`");
+        return false;
+    }
+    bool ok = true;
+    if (!underJob(seen.pid, job)) {
+        problems->push_back("the server (process " + std::to_string(seen.pid) + ") does not run under " + job.name +
+                            (job.pid > 0 ? " (process " + std::to_string(job.pid) + ")" : std::string(", which is not running")));
+        ok = false;
+    }
+    Processes after;
+    bool known = false;
+    std::string why;
+    if (!control_.processes(&after, &known, &why)) {
+        problems->push_back(known || !why.empty() ? "its `processes` did not read: " + why
+                                                  : std::string("it does not answer `processes`"));
+        return false;
+    }
+    if (after.session != "login") {
+        problems->push_back("it runs in a " + after.session + " session, where the login keychain is not readable");
+        ok = false;
+    }
+    if (before_.serving && before_.pid == seen.pid && before_.known) {
+        for (const auto& [id, pid] : before_.processes.drivers) {
+            const auto it = after.drivers.find(id);
+            if (it == after.drivers.end() || it->second != pid || !os_.alive(pid)) {
+                problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
+                                    ") did not go on through the swap");
+                ok = false;
+            }
+        }
+        for (const auto& [name, pid] : before_.processes.services) {
+            const auto it = after.services.find(name);
+            if (it == after.services.end() || it->second != pid || !os_.alive(pid)) {
+                problems->push_back("service " + name + " (process " + std::to_string(pid) +
+                                    ") did not go on through the swap");
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
+int Engine::run(const std::string& hash, Result& r) {
+    std::string why;
+    const std::optional<Job> job = manager_.find(&why);
+    if (!job || !job->loaded || !job->supervises) {
+        if (!why.empty()) {
+            r.err.push_back(why);
+            r.exit = kExitFailed;
+        } else {
+            r.err.push_back(
+                !job ? "no service manager job runs the server for " + serverDir_ +
+                           ": install never starts a server itself. Write the unit with `nexus-server supervise unit` "
+                           "(docs/builds.md \"OS service units\") and load it, then install again"
+                : !job->loaded ? job->name + " is not loaded: load it (launchctl bootstrap, systemctl --user enable "
+                                             "--now), then install again"
+                               : job->name + " runs `nexus-server serve`, not `supervise`: write the unit with "
+                                             "`nexus-server supervise unit`, load it, then install again");
+            r.exit = kExitRefused;
+        }
+        emit("refused");
+        return r.exit;
+    }
+    if (!inspect(*job, r)) {
+        r.exit = kExitFailed;
+        emit("failed");
+        return r.exit;
+    }
+    emit("inspected");
+    if (before_.outside) {
+        r.out.push_back("the server (process " + std::to_string(before_.pid) + ") runs outside " + job->name +
+                        (before_.outsideSupervisor > 0
+                             ? ", under a supervisor of its own (process " + std::to_string(before_.outsideSupervisor) + ")"
+                             : std::string()) +
+                        ": it drains at a quiet point and " + job->name + " starts the target");
+    }
+    if (options_.fault == Fault::EarlyStop && before_.outsideSupervisor > 0) {
+        std::string ew;
+        (void)endOutsideSupervisor(&ew);
+        emit("sup-ended");
+    }
+    std::vector<std::string> out;
+    std::vector<std::string> err;
+    const int hc = handover_(hash, swapAllowed(), &out, &err);
+    r.out.insert(r.out.end(), out.begin(), out.end());
+    r.err.insert(r.err.end(), err.begin(), err.end());
+    if (hc == handover::kExitDeferred) {
+        r.exit = kExitDeferred;
+        emit("deferred");
+        return r.exit;
+    }
+    if (hc == handover::kExitRolledBack) {
+        r.exit = kExitRolledBack;
+        emit("rolled-back");
+        return r.exit;
+    }
+    if (hc != handover::kExitOk) {
+        r.exit = hc == handover::kExitRefused || hc == handover::kExitBusy || hc == handover::kExitUsage ? hc : kExitFailed;
+        emit("failed");
+        return r.exit;
+    }
+    emit("handed");
+    if (options_.fault == Fault::NoConfirm) {
+        r.out.push_back("installed " + hash);
+        r.exit = kExitOk;
+        emit("confirmed");
+        return r.exit;
+    }
+    std::string jw;
+    const std::optional<Job> now = manager_.find(&jw);
+    std::vector<std::string> problems;
+    if (now && confirm(hash, *now, &problems)) {
+        ServerSeen seen;
+        (void)control_.status(&seen);
+        const bool swapped = before_.serving && before_.pid == seen.pid;
+        r.out.push_back("installed " + hash + ": serving under " + now->name + " (process " + std::to_string(seen.pid) +
+                        "), in the login session");
+        if (swapped) {
+            r.out.push_back("swapped in place: " + std::to_string(before_.processes.drivers.size()) + " drivers and " +
+                            std::to_string(before_.processes.services.size()) +
+                            " services went on, the same processes");
+        } else if (before_.serving) {
+            r.out.push_back("handed over at a quiet point: no turn or background agent was open; drivers start again at "
+                            "the next prompt, and services were started again by the new server");
+        }
+        r.exit = kExitOk;
+        emit("confirmed");
+        return r.exit;
+    }
+    if (!now) {
+        problems.push_back(jw.empty() ? "the service manager's job is gone" : jw);
+    }
+    for (const std::string& p : problems) {
+        r.err.push_back("not confirmed: " + p);
+    }
+    emit("rollback");
+    if (!before_.serving || before_.build.empty() || before_.build == hash) {
+        r.err.push_back("no other build served before, so there is nothing to roll back to");
+        r.exit = kExitFailed;
+        emit("failed");
+        return r.exit;
+    }
+    ServerSeen seen;
+    (void)control_.status(&seen);
+    const bool swapBack = now && seen.serving && underJob(seen.pid, *now);
+    std::vector<std::string> rout;
+    std::vector<std::string> rerr;
+    const int rc = handover_(before_.build, swapBack, &rout, &rerr);
+    r.out.insert(r.out.end(), rout.begin(), rout.end());
+    r.err.insert(r.err.end(), rerr.begin(), rerr.end());
+    if (rc == handover::kExitOk) {
+        r.out.push_back("rolled back to " + before_.build + ", which serves");
+        r.exit = kExitRolledBack;
+        emit("rolled-back");
+        return r.exit;
+    }
+    r.err.push_back("the rollback to " + before_.build + " did not finish (handover exit " + std::to_string(rc) +
+                    "); `nexus-server handover status`");
+    r.exit = kExitFailed;
+    emit("failed");
+    return r.exit;
+}
+
+// ---- the real ports ----
+
+namespace {
+
+// Runs a tool with no input; its output in *out. Exit status, or -1.
+int tool(const std::vector<std::string>& args, std::string* out) {
+    return launch::runTool(args, out);
+}
+
+std::string firstExisting(std::initializer_list<const char*> paths) {
+    for (const char* p : paths) {
+        if (::access(p, X_OK) == 0) {
+            return p;
+        }
+    }
+    return std::string();
+}
+
+class LaunchdManager final : public Manager {
+public:
+    LaunchdManager(std::string serverDir, std::string home)
+        : serverDir_(std::move(serverDir)), home_(std::move(home)), launcher_(launch::defaultSeam(home_)) {}
+
+    std::optional<Job> find(std::string* why) override {
+        (void)why;
+        bool loaded = false;
+        bool supervising = false;
+        const std::optional<std::string> label = launcher_.agentOf(serverDir_, home_, &loaded, &supervising);
+        if (!label) {
+            return std::nullopt;
+        }
+        label_ = *label;
+        Job j;
+        j.kind = "launchd";
+        j.name = launch::serviceTarget(launcher_.seam().uid, *label);
+        j.loaded = loaded;
+        j.supervises = supervising;
+        j.pid = loaded ? launcher_.jobPid(*label) : 0;
+        return j;
+    }
+
+    bool start(std::string* why) override {
+        if (label_.empty()) {
+            std::string fw;
+            if (!find(&fw) || label_.empty()) {
+                *why = "no launch agent runs the server for " + serverDir_;
+                return false;
+            }
+        }
+        return launcher_.kickstart(label_, why, false);
+    }
+
+private:
+    std::string serverDir_;
+    std::string home_;
+    launch::Launcher launcher_;
+    std::string label_;
+};
+
+class SystemdManager final : public Manager {
+public:
+    SystemdManager(std::string serverDir, std::string home)
+        : serverDir_(std::move(serverDir)), home_(std::move(home)),
+          systemctl_(firstExisting({"/usr/bin/systemctl", "/bin/systemctl"})) {
+        const supervision::ServiceUnitPaths up =
+            supervision::serviceUnitPaths(serverDir_, home_, trimSlash(home_) + "/.nexus/server");
+        unit_ = up.systemdUnitName + ".service";
+    }
+
+    std::optional<Job> find(std::string* why) override {
+        if (systemctl_.empty()) {
+            *why = "no systemctl on this machine: install starts the server only through its service manager";
+            return std::nullopt;
+        }
+        std::string text;
+        const int rc = tool({systemctl_, "--user", "show", unit_, "-p", "LoadState", "-p", "MainPID", "-p",
+                             "ExecStart"}, &text);
+        if (rc != 0) {
+            *why = "`systemctl --user show " + unit_ + "` failed (" +
+                   (rc < 0 ? std::string("it did not run") : "exit " + std::to_string(rc)) +
+                   "): is the user's systemd manager running (lingering on)?";
+            return std::nullopt;
+        }
+        Job j;
+        if (!readSystemdShow(text, &j)) {
+            return std::nullopt;
+        }
+        j.kind = "systemd";
+        j.name = unit_;
+        return j;
+    }
+
+    bool start(std::string* why) override {
+        const int rc = tool({systemctl_, "--user", "start", unit_}, nullptr);
+        if (rc != 0) {
+            *why = "`systemctl --user start " + unit_ + "` failed (" +
+                   (rc < 0 ? std::string("it did not run") : "exit " + std::to_string(rc)) + ")";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    std::string serverDir_;
+    std::string home_;
+    std::string systemctl_;
+    std::string unit_;
+};
+
+class RealOs final : public Os {
+public:
+    pid_t parent(pid_t pid) override {
+#if defined(__APPLE__)
+        proc_bsdinfo info{};
+        if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) {
+            return 0;
+        }
+        return static_cast<pid_t>(info.pbi_ppid);
+#else
+        std::string state;
+        pid_t ppid = 0;
+        return statOf(pid, &state, &ppid) ? ppid : 0;
+#endif
+    }
+
+    bool alive(pid_t pid) override {
+        if (pid <= 0 || (::kill(pid, 0) != 0 && errno != EPERM)) {
+            return false;
+        }
+#if defined(__APPLE__)
+        proc_bsdinfo info{};
+        if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info)) {
+            return info.pbi_status != SZOMB;
+        }
+        return true;
+#else
+        std::string state;
+        pid_t ppid = 0;
+        return !statOf(pid, &state, &ppid) || state != "Z";
+#endif
+    }
+
+    std::vector<std::string> args(pid_t pid) override {
+        std::vector<std::string> out;
+#if defined(__APPLE__)
+        int mib[3] = {CTL_KERN, KERN_PROCARGS2, static_cast<int>(pid)};
+        std::size_t size = 0;
+        if (::sysctl(mib, 3, nullptr, &size, nullptr, 0) != 0 || size < sizeof(int)) {
+            return out;
+        }
+        std::vector<char> buf(size);
+        if (::sysctl(mib, 3, buf.data(), &size, nullptr, 0) != 0 || size < sizeof(int)) {
+            return out;
+        }
+        int argc = 0;
+        std::memcpy(&argc, buf.data(), sizeof argc);
+        std::size_t at = sizeof argc;
+        while (at < size && buf[at] != '\0') {
+            ++at;   // the executable's path
+        }
+        while (at < size && buf[at] == '\0') {
+            ++at;
+        }
+        for (int i = 0; i < argc && at < size; ++i) {
+            const std::size_t begin = at;
+            while (at < size && buf[at] != '\0') {
+                ++at;
+            }
+            out.emplace_back(buf.data() + begin, at - begin);
+            ++at;
+        }
+#else
+        std::ifstream in("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
+        std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::size_t begin = 0;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (all[i] == '\0') {
+                out.push_back(all.substr(begin, i - begin));
+                begin = i + 1;
+            }
+        }
+#endif
+        return out;
+    }
+
+    bool signal(pid_t pid, int sig) override {
+        return pid > 1 && ::kill(pid, sig) == 0;
+    }
+
+private:
+#if !defined(__APPLE__)
+    static bool statOf(pid_t pid, std::string* state, pid_t* ppid) {
+        std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+        std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::size_t close = all.rfind(')');
+        if (close == std::string::npos) {
+            return false;
+        }
+        std::istringstream rest(all.substr(close + 1));
+        long long p = 0;
+        if (!(rest >> *state >> p)) {
+            return false;
+        }
+        *ppid = static_cast<pid_t>(p);
+        return true;
+    }
+#endif
+};
+
+bool connectTo(const std::string& path, int* out) {
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    if (path.size() >= sizeof addr.sun_path) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    std::memcpy(addr.sun_path, path.data(), path.size());
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    const int one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) {
+        const int e = errno;
+        ::close(fd);
+        errno = e;
+        return false;
+    }
+    *out = fd;
+    return true;
+}
+
+class SocketControl final : public Control {
+public:
+    explicit SocketControl(std::string serverDir)
+        : socketPath_(serverDir + "/server.sock"), port_(handover::makePosixServerPort(serverDir)) {}
+
+    Status status(ServerSeen* out) override { return port_->probe(out); }
+
+    bool processes(Processes* out, bool* known, std::string* why) override {
+        *known = false;
+        int fd = -1;
+        if (!connectTo(socketPath_, &fd)) {
+            *why = "connect " + socketPath_ + ": " + std::strerror(errno);
+            return false;
+        }
+        const std::string request = "processes\n";
+        int flags = 0;
+#ifdef MSG_NOSIGNAL
+        flags |= MSG_NOSIGNAL;
+#endif
+        std::string text;
+        bool ok = ::send(fd, request.data(), request.size(), flags) == static_cast<ssize_t>(request.size());
+        const std::uint64_t began = steadyMs();
+        while (ok) {
+            if (text.rfind("OK\n") != std::string::npos && (text == "OK\n" || text.size() >= 4)) {
+                const std::size_t at = text.rfind("OK\n");
+                if (at == 0 || text[at - 1] == '\n') {
+                    break;
+                }
+            }
+            if (text.rfind("ERROR", 0) == 0 && text.find('\n') != std::string::npos) {
+                break;
+            }
+            const std::uint64_t spent = steadyMs() - began;
+            if (spent >= 4000 || text.size() > (1u << 20)) {
+                ok = false;
+                break;
+            }
+            pollfd pfd{fd, POLLIN, 0};
+            const int pr = ::poll(&pfd, 1, static_cast<int>(4000 - spent));
+            if (pr < 0 && errno == EINTR) {
+                continue;
+            }
+            if (pr <= 0) {
+                ok = false;
+                break;
+            }
+            char buf[4096];
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                ok = false;
+                break;
+            }
+            text.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        if (!ok) {
+            *why = "no whole answer to `processes` on " + socketPath_;
+            return false;
+        }
+        if (text.rfind("ERROR unknown request;", 0) == 0) {
+            why->clear();
+            return false;
+        }
+        if (text.rfind("ERROR", 0) == 0) {
+            *known = true;
+            *why = text.substr(0, text.find('\n'));
+            return false;
+        }
+        *known = true;
+        return readProcesses(text, out, why);
+    }
+
+private:
+    std::string socketPath_;
+    std::unique_ptr<handover::ServerPort> port_;
+};
+
+// The handover's ports, as install wraps them.
+class GatedPlacement final : public handover::PlacementPort {
+public:
+    GatedPlacement(std::unique_ptr<handover::PlacementPort> inner, bool allowSwap)
+        : inner_(std::move(inner)), allowSwap_(allowSwap) {}
+    int active(std::string* c, std::string* p, builds::Result& r) override { return inner_->active(c, p, r); }
+    int checkSwitch(const std::string& h, builds::Result& r, bool u) override { return inner_->checkSwitch(h, r, u); }
+    int makeCurrent(const std::string& h, builds::Result& r, bool u) override { return inner_->makeCurrent(h, r, u); }
+    int rollback(const std::string& h, builds::Result& r) override { return inner_->rollback(h, r); }
+    bool takesSwap(const std::string& h) override { return allowSwap_ && inner_->takesSwap(h); }
+
+private:
+    std::unique_ptr<handover::PlacementPort> inner_;
+    bool allowSwap_;
+};
+
+class ManagedStart final : public handover::ServerPort {
+public:
+    ManagedStart(std::unique_ptr<handover::ServerPort> inner, Engine& engine)
+        : inner_(std::move(inner)), engine_(engine) {}
+    Status probe(ServerSeen* out) override { return inner_->probe(out); }
+    handover::DrainReply requestDrain(std::string* why) override { return inner_->requestDrain(why); }
+    handover::SwapReply requestSwap(const std::string& h, std::string* why) override {
+        return inner_->requestSwap(h, why);
+    }
+    bool alive(pid_t pid) override { return inner_->alive(pid); }
+    Status stop() override { return inner_->stop(); }
+    // Never forks: the manager's job starts the server, and its supervisor finishes the handover (Delegated).
+    handover::StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
+                                   std::string* why) override {
+        (void)expectedBuild;
+        (void)elapsed_ms;
+        (void)limit_ms;
+        return engine_.startThroughManager(why) ? handover::StartReply::Delegated : handover::StartReply::Failed;
+    }
+    void keepStarted() override {}
+    void abortStarted() override {}
+
+private:
+    std::unique_ptr<handover::ServerPort> inner_;
+    Engine& engine_;
+};
+
+} // namespace
+
+bool readSystemdShow(const std::string& text, Job* out) {
+    std::istringstream in(text);
+    std::string line;
+    bool any = false;
+    while (std::getline(in, line)) {
+        if (line.rfind("LoadState=", 0) == 0) {
+            out->loaded = line.substr(10) == "loaded";
+            any = true;
+        } else if (line.rfind("MainPID=", 0) == 0) {
+            pid_t pid = 0;
+            out->pid = readPid(line.substr(8), &pid) ? pid : 0;
+        } else if (line.rfind("ExecStart=", 0) == 0) {
+            // ExecStart={ path=/…/nexus-server ; argv[]=/…/nexus-server supervise --dir … ; … }
+            const std::size_t argv = line.find("argv[]=");
+            const std::string rest = argv == std::string::npos ? std::string() : line.substr(argv + 7);
+            const std::size_t first = rest.find(' ');
+            out->supervises = first != std::string::npos && rest.compare(first, 11, " supervise ") == 0;
+        }
+    }
+    return any;
+}
+
+std::unique_ptr<Manager> makeManager(const std::string& serverDir, const std::string& home) {
+#if defined(__APPLE__)
+    return std::make_unique<LaunchdManager>(trimSlash(serverDir), home);
+#else
+    return std::make_unique<SystemdManager>(trimSlash(serverDir), home);
+#endif
+}
+
+std::unique_ptr<Os> makeOs() {
+    return std::make_unique<RealOs>();
+}
+
+std::unique_ptr<Control> makeControl(const std::string& serverDir) {
+    return std::make_unique<SocketControl>(trimSlash(serverDir));
+}
+
+std::string help() {
+    return "nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]\n"
+           "  puts a tested build in place of the running server, under the service manager, from any session:\n"
+           "  1. check: a build directory is placed with its evidence (`builds place`; refused without it), a hash\n"
+           "     must be placed and tested\n"
+           "  2. find: the launch agent in gui/<uid> (macOS) or the systemd user unit (Linux) whose job is\n"
+           "     `nexus-server supervise --dir DIR`; refused when there is none (install never starts a server itself)\n"
+           "  3. inspect: the running server's process, drivers and services, and whether it runs under that job\n"
+           "  4. handover: a server under the job swaps in place (every driver, turn, background agent and service goes\n"
+           "     on); one outside it, or of a build that takes no swap, drains at a quiet point (never cutting work: a\n"
+           "     drain that outlasts its deadline defers, exit 6), an outside supervisor is then ended, and the job\n"
+           "     starts the target\n"
+           "  5. confirm: SERVING on the target under the job, in the login session (keychain readable), and after a\n"
+           "     swap the same process with every driver and service it had\n"
+           "  6. otherwise roll back to the build that served before, through the same path, and exit 5\n"
+           "exit statuses: 0 installed, 1 failed, 2 usage, 3 refused, 4 busy, 5 rolled back, 6 deferred\n";
+}
+
+int command(const std::string& serverDir, const std::string& home, const std::vector<std::string>& args, Result& r) {
+    r = Result{};
+    ::signal(SIGPIPE, SIG_IGN);
+    std::string target;
+    std::string evidence;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--evidence" && i + 1 < args.size()) {
+            evidence = args[++i];
+        } else if (target.empty() && !args[i].empty() && args[i][0] != '-') {
+            target = args[i];
+        } else {
+            target.clear();
+            break;
+        }
+    }
+    if (target == "help") {
+        std::istringstream in(help());
+        std::string line;
+        while (std::getline(in, line)) {
+            r.out.push_back(line);
+        }
+        return r.exit = kExitOk;
+    }
+    if (target.empty()) {
+        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]");
+        return r.exit = kExitUsage;
+    }
+    const std::string dir = trimSlash(serverDir);
+
+    // check: placed and tested.
+    std::string hash;
+    struct stat st{};
+    if (::stat(target.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (evidence.empty()) {
+            r.err.push_back("no --evidence for " + target + ": an untested build is never installed");
+            return r.exit = kExitRefused;
+        }
+        const Status hs = builds::hashTree(target, &hash);
+        if (!hs.is_ok()) {
+            r.err.push_back(hs.message());
+            return r.exit = kExitRefused;
+        }
+        builds::Builds b(dir, {});
+        builds::Result br;
+        const int pc = b.place(target, evidence, br);
+        r.out.insert(r.out.end(), br.out.begin(), br.out.end());
+        r.err.insert(r.err.end(), br.err.begin(), br.err.end());
+        if (pc != builds::kExitOk) {
+            return r.exit = pc;
+        }
+    } else if (builds::isHash(target)) {
+        if (!evidence.empty()) {
+            r.err.push_back("--evidence goes with a build directory; " + target + " is a placed build's hash");
+            return r.exit = kExitUsage;
+        }
+        hash = target;
+    } else {
+        r.err.push_back(target + " is neither a build directory nor a build's hash (64 hex digits)");
+        return r.exit = kExitUsage;
+    }
+    builds::Manifest m;
+    const Status cs = builds::checkBuild(dir + "/builds", hash, &m);
+    if (!cs.is_ok()) {
+        r.err.push_back(cs.code() == Status::Code::NotFound ? "build " + hash + " is not placed" : cs.message());
+        return r.exit = cs.code() == Status::Code::NotFound ? kExitRefused : kExitFailed;
+    }
+    if (!m.tested) {
+        r.err.push_back("build " + hash + " is placed untested: an untested build is never installed");
+        return r.exit = kExitRefused;
+    }
+
+#if !defined(__APPLE__)
+    // systemctl --user from ssh finds the user's manager by XDG_RUNTIME_DIR, which a session without pam_systemd lacks.
+    if (std::getenv("XDG_RUNTIME_DIR") == nullptr) {
+        const std::string runtime = "/run/user/" + std::to_string(::getuid());
+        ::setenv("XDG_RUNTIME_DIR", runtime.c_str(), 0);
+    }
+#endif
+    std::unique_ptr<Manager> manager = makeManager(dir, home);
+    std::unique_ptr<Os> os = makeOs();
+    std::unique_ptr<Control> control = makeControl(dir);
+    Engine* enginePtr = nullptr;
+    HandoverRun run = [&](const std::string& h, bool allowSwap, std::vector<std::string>* out,
+                          std::vector<std::string>* err) {
+        handover::Options ho;
+        ho.wrap_placement = [allowSwap](std::unique_ptr<handover::PlacementPort> inner)
+            -> std::unique_ptr<handover::PlacementPort> {
+            return std::make_unique<GatedPlacement>(std::move(inner), allowSwap);
+        };
+        ho.wrap_server = [&](std::unique_ptr<handover::ServerPort> inner) -> std::unique_ptr<handover::ServerPort> {
+            return std::make_unique<ManagedStart>(std::move(inner), *enginePtr);
+        };
+        handover::Result hr;
+        const int rc = handover::command(dir, {h}, ho, hr);
+        out->insert(out->end(), hr.out.begin(), hr.out.end());
+        err->insert(err->end(), hr.err.begin(), hr.err.end());
+        return rc;
+    };
+    Engine engine(dir, home, *manager, *os, *control, run);
+    enginePtr = &engine;
+    return engine.run(hash, r);
+}
+
+} // namespace nexus::server::install

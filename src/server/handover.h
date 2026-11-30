@@ -198,6 +198,10 @@ struct Options {
     Fault fault = Fault::None;
     // How a start reaches launchd (server/launch_agent.h); unset: the real one for $HOME.
     std::optional<launch::Seam> launch;
+    // `nexus-server install` (server/install.h): wraps the ports `command` builds, so that a swap is asked only of a
+    // server under the service manager and a start never forks a server. Unset: the ports as built.
+    std::function<std::unique_ptr<PlacementPort>(std::unique_ptr<PlacementPort>)> wrap_placement;
+    std::function<std::unique_ptr<ServerPort>(std::unique_ptr<ServerPort>)> wrap_server;
 };
 
 struct Result {

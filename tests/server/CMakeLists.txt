@@ -1126,3 +1126,46 @@ foreach(group midturn refusals)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+
+# Install (src/server/install.h, docs/builds.md "Install", models/Install.tla):
+#   unit   install_test (install_unit_*): the `processes` answer, the service managers' text (systemctl show, launchctl
+#          print), the engine over fakes (a swap under the job; a server outside it drained, its supervisor ended only
+#          after, the job started; a drain deferred by work; refusals; a confirm failed and rolled back), and the
+#          command line's refusals. No real time, files, processes, sockets or network.
+#   model  TLC: Install.tla, a reversed witness for each of a forked start, an outside supervisor ended before its
+#          server drained, a swap of a server outside the job and an install taken as done without the confirm; and
+#          install_walk's traces of the real engine checked against InstallTrace.tla on every start of the world
+#          (seeds 1 to 14), with three faulty engines' walks rejected.
+add_executable(install_test install_test.cpp)
+target_link_libraries(install_test PRIVATE nexus_install)
+target_compile_options(install_test PRIVATE ${warnings})
+foreach(group processes tools engine command)
+    add_test(NAME install_unit_${group} COMMAND install_test ${group})
+    set_tests_properties(install_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+add_executable(install_walk install_walk.cpp)
+target_link_libraries(install_walk PRIVATE nexus_install)
+target_compile_options(install_walk PRIVATE ${warnings})
+add_dependencies(model_checks install_walk install_test)
+tlc_test(tlc_install Install Install.cfg pass)
+foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_install_witness_${lower} Install witnesses/WInstall${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed RANGE 1 14)
+    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
+# fails the confirm.
+foreach(faulty swap-outside:5 early-stop:5 no-confirm:2)
+    string(REPLACE ":" ";" parts "${faulty}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    tlc_test(tlc_install_trace_faulty_${fault}_rejected InstallTrace InstallTrace.cfg deadlock
+             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200 FAULTY ${fault})
+endforeach()

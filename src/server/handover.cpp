@@ -1661,6 +1661,12 @@ int command(const std::string& serverDir, const std::vector<std::string>& given,
     std::unique_ptr<ServerPort> server =
         makePosixServerPort(serverDir, options.now_ms, options.sleep_ms, options.adopted_pid_out,
                             options.launch ? *options.launch : launch::defaultSeam(homeDir()));
+    if (options.wrap_placement) {
+        placement = options.wrap_placement(std::move(placement));
+    }
+    if (options.wrap_server) {
+        server = options.wrap_server(std::move(server));
+    }
 
     const bool statusVerb = (!args.empty() && args[0] == "status");
     if (!statusVerb && !options.lock_already_held) {
