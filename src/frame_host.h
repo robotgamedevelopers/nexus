@@ -365,7 +365,6 @@ private:
     bool tapping_ = false;
     PrVec2 tapDown_{};
     PrLayoutNode pressedControl_ = kPrLayoutNodeNone;  // the transcript control (View::controls) a press began on
-    std::map<std::size_t, std::uint64_t> foldEpochs_;    // by Tab::id: the context the tab's folds belong to
     std::size_t tapTab_ = ~std::size_t(0);      // the active tab's id when the prompt was dismissed
     PromptAttachments attachments_;
     struct LoadedAttachment {

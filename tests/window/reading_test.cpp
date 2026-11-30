@@ -1,5 +1,5 @@
 // The reading features' pure logic: a quoted AI selection's text and its insertion into a draft (chat_selection.h
-// quoteForPrompt, Model::insert_text), a bus message's collapsed line (bus_line.h), and the find bar's matches and
+// quoteForPrompt, Model::insert_text), a bus message's sender and body (bus_line.h), and the find bar's matches and
 // cursor (transcript_find.h). No OS, no clock, no window, no network.
 
 #include <cstdio>
@@ -42,29 +42,11 @@ void quotes() {
     CHECK(m.insert_text(0, 99, "!", &after) && m.tab(0).draft.back() == '!' && after == m.tab(0).draft.size());
 }
 
+// A bus message's sender line and body, which the window shows whole under "message from <sender>".
 void busLines() {
     const auto line = busLine("nexus/emma\n## **Build is green**\n\nDetails follow.");
-    CHECK(line.sender == "nexus/emma" && line.subject == "Build is green");
-    CHECK(line.size == byteSize(line.body.size()));
-    CHECK(byteSize(820) == "820 B" && byteSize(2458) == "2.4 KB" && byteSize(1363149) == "1.3 MB");
-    CHECK(busLine("peer\n\n\n  first words").subject == "first words");
-    const auto long_ = busLine("peer\n" + std::string(200, 'a'));
-    CHECK(long_.subject.size() == kSubjectBytes + std::string("…").size());
-    CHECK(busLine("no sender line").sender.empty());
-}
-
-// The collapsed bubble's summary (Glenn, 2026-11-29: "message from nexus/stella", and "If a nice human readable
-// summary can be written, then great!"): hashes and PR numbers dropped, a dangling connector dropped, and none when
-// the line is long, code-like or mostly jargon.
-void busSummaries() {
-    CHECK(busSummary("Final re-review 17e83f7: original cases cleared; two spill fixes for #166") ==
-          "Final re-review: original cases cleared; two spill fixes");
-    CHECK(busSummary("Review passed, two small fixes") == "Review passed, two small fixes");
-    CHECK(busSummary("17e83f7 #166").empty());
-    CHECK(busSummary("see src/server/drivers.cpp line 12").empty());
-    CHECK(busSummary("ok").empty());
-    CHECK(busSummary(std::string(100, 'a') + " b").empty());
-    CHECK(busSummary("").empty());
+    CHECK(line.sender == "nexus/emma" && line.body == "## **Build is green**\n\nDetails follow.");
+    CHECK(busLine("no sender line").sender.empty() && busLine("no sender line").body == "no sender line");
 }
 
 void finds() {
@@ -103,7 +85,6 @@ void finds() {
 int main() {
     quotes();
     busLines();
-    busSummaries();
     finds();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);

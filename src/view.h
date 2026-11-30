@@ -42,7 +42,6 @@
 #include "hitch.h"
 #include "model.h"
 #include "sync/disconnected.h"
-#include "sync/folds.h"
 #include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
@@ -311,11 +310,6 @@ struct View {
     std::optional<uint32_t> marginAnchor;
     std::function<bool(const std::string&)> copy;
     std::function<void(const std::string&)> openLink;
-    // Bus message folds (sync/folds.h), by Tab::id: the server's folds and the person's choices not yet applied.
-    std::map<std::size_t, sync::FoldView> folds;
-    // With a server: sends a SetFold for the message at transcript index `index` of the session an AI's tab (Tab::id)
-    // shows, and returns the action's number; 0 when nothing was sent. Unset: a fold is the window's alone.
-    std::function<std::uint64_t(std::size_t tab, std::uint64_t index, bool collapsed)> sendFold;
     // With a server: whether entries older than the window holds are still being fetched for an AI's tab (Tab::id).
     std::function<bool(std::size_t tab)> historyLoading;
     // The find bar (Command-F) over one AI tab's transcript (transcript_find.h). It belongs to the tab it was opened

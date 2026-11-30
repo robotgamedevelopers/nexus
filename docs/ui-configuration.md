@@ -328,7 +328,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_empty` | `"No files could be read from the clipboard."` |
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
-| `bus_collapsed` | `"message from {sender}{summary}"` (a collapsed bus message's line; `{summary}` is `": <short summary>"` made from the message's first line by `busSummary`, or empty when none is to be had) |
+| `bus_label` | `"message from {sender}"` (the line above a bus message's body) |
 | `find_count` | `"{current} of {total}"` |
 | `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
 | `find_none` | `"No matches"` |
@@ -359,7 +359,6 @@ lists them. Every one uses Command, as the overlay's keys do.
 |---|---|---|
 | `output_selection_keys` | `Shift+ArrowUp` / `Shift+ArrowDown` / `Escape` / `Enter` | With an AI paragraph double-clicked: extend, dismiss, and `quote`: the selection goes into the prompt at its caret as a Markdown quote (`> ` lines) followed by two line feeds, the prompt takes the focus with the caret after it, and nothing is sent. The sent message draws the quote in its own outlined box (`quote_style`). |
 | `copy_message_keys` | `Command+Shift+C` | Copies the message holding the output selection, or the newest reply, as its Markdown source (a bus message's body without its sender line). |
-| `bus_fold_keys` | `Command+Shift+E` | Collapses or expands the bus message nearest the bottom of the view (else the newest). |
 | `find_keys` | `Command+F` (`open`), `Command+G` (`next`), `Command+Shift+G` (`previous`) | Opens the find bar over this tab's transcript and focuses its field; the stepping keys are taken only while it is open. |
 | `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
 
@@ -370,12 +369,10 @@ focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Ente
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
 
-**Bus messages.** A bus (AI-to-AI) message whose body is longer than `transcript_style.bus_collapse_bytes` (shipped
-600; 0 never collapses by default) shows as one line, `bus_collapsed`. A press on that line expands it, and a press on
-an expanded message's first line (its sender) collapses it. Each message's fold is kept by the server (`SetFold`,
-`docs/formats.md`) and shown by every window of that server; a window shows its own choice until the server's state
-says it applied it (`models/Folds.tla`). The server keeps folds in memory: after it restarts every message shows its
-default. A collapsed message holding the find bar's current match shows whole while the match is there.
+**Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
+messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short
+line, `ui_text.bus_label` ("message from nexus/stella"), both in `transcript_style.bus_ink` (blue). Nothing folds or
+expands. The AI receives the message exactly as before; only the display is this.
 
 **Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
 please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the

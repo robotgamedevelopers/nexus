@@ -1,4 +1,5 @@
 #include "server/supervisor.h"
+#include "server/driver_messages.h"
 
 #include <algorithm>
 #include <cstdio>

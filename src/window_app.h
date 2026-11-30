@@ -14,7 +14,7 @@
 
 namespace nexus {
 
-enum class WindowCommand { OutputSelection, Find, CopyMessage, BusFold, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu };
+enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu };
 struct Shortcut {
     PrAppKey key;
     PrAppModifierFlags modifiers;
@@ -119,8 +119,6 @@ struct TranscriptStyle {
     unsigned ink = 0xf3f3f3;
     unsigned personInk = ink;
     unsigned busInk = 0x86c5ff;
-    unsigned busTitleInk = 0xffffff;    // the bus bubble's title line ("message from ..."), white (Glenn, 2026-11-29)
-    float busCollapseBytes = 600;   // a bus message whose body is longer shows as one line until expanded; 0: never
     std::map<std::string, unsigned, std::less<>> messageInks;
     std::optional<unsigned> panelFill, linkInk, readPathInk, commandInk, codeInk;
     unsigned codeFill = 0x303030;

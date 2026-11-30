@@ -750,25 +750,6 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
 }
 
-// Whether the bus message at a place shows as its one line: the person's fold (sync/folds.h), else collapsed when its
-// body is longer than the policy's bus_collapse_bytes (0: never by default). Free functions, as the transcript's
-// controls act between frames, when no Builder is alive.
-bool busFolded(const View& view, const Tab& tab, std::size_t i) {
-    const Entry& e = tab.transcript[i];
-    const float limit = view.look->transcriptStyle.busCollapseBytes;
-    const bool byDefault = limit > 0 && float(busLine(e.text).body.size()) > limit;
-    const auto it = view.folds.find(tab.id);
-    return it == view.folds.end() ? byDefault : it->second.collapsed(sync::FoldView::key(e.origin, i), byDefault);
-}
-
-void toggleBusFold(View& view, const Tab& tab, std::size_t i) {
-    if (i >= tab.transcript.size() || tab.transcript[i].kind != EntryKind::Bus) return;
-    const Entry& e = tab.transcript[i];
-    const bool want = !busFolded(view, tab, i);
-    const std::uint64_t action = e.origin && view.sendFold ? view.sendFold(tab.id, e.origin - 1, want) : 0;
-    view.folds[tab.id].choose(sync::FoldView::key(e.origin, i), want, action);
-}
-
 void copyFrom(View& view, const std::string& text) {
     if (text.empty() || !view.copy || !view.copy(text)) return;
     view.chirp(view.windowApp.surface.copyChirp);
@@ -2220,7 +2201,7 @@ struct Builder {
         return table;
     }
 
-    // ---- Reading: bus folds, the find bar (docs/ui-configuration.md) ----
+    // ---- Reading: the find bar (docs/ui-configuration.md) ----
 
     // An entry the transcript leaves out (a hidden tool or notice): the items skip it and the find bar finds nothing in
     // it.
@@ -2232,8 +2213,10 @@ struct Builder {
                (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e.text));
     }
 
-    bool busCollapsed(const Tab& tab, std::size_t i) const { return busFolded(view, tab, i); }
-    void toggleFold(const Tab& tab, std::size_t i) { toggleBusFold(view, tab, i); }
+    // The line above a bus message's body, as the window shows it (ui_text bus_label: "message from <sender>").
+    std::string busLabel(std::string_view sender) const {
+        return uiFormat(look.words.bus_label, {{"sender", sender}});
+    }
     static std::string copySource(const Entry& e) {
         return e.kind == EntryKind::Bus ? std::string(busLine(e.text).body) : e.text;
     }
@@ -2247,7 +2230,7 @@ struct Builder {
         std::string_view source = e.text;
         if (e.kind == EntryKind::Bus) {
             const auto line = busLine(e.text);
-            if (!line.sender.empty()) units.emplace_back(line.sender);
+            if (!line.sender.empty()) units.emplace_back(busLabel(line.sender));
             source = line.body;
         }
         if (e.kind == EntryKind::Tool || !look.transcriptStyle.markdown) {
@@ -2380,25 +2363,6 @@ struct Builder {
         view.find.open = false;
         view.find.field = kPrLayoutNodeNone;
         if (view.prompt) prUiSetFocus(ui, view.prompt);
-    }
-
-    // The bus message the fold key acts on: the newest one whose bubble stands in the transcript's view, else the newest.
-    std::optional<std::size_t> foldTarget(const Tab& tab) {
-        if (tab.id < view.items.size() && view.transcript != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.transcript)) {
-            const auto port = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
-            const auto& items = view.items[tab.id];
-            for (auto it = items.declared.rbegin(); it != items.declared.rend(); ++it) {
-                if (it->first >= items.first.size()) continue;
-                const std::size_t entry = items.first[it->first];
-                if (entry >= tab.transcript.size() || tab.transcript[entry].kind != EntryKind::Bus ||
-                        !prLayoutNodeIsValid(tree, it->second)) continue;
-                const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, it->second, PrLayoutCoordinates_Viewport));
-                if (r.bottom > port.top && r.top < port.bottom) return entry;
-            }
-        }
-        for (std::size_t i = tab.transcript.size(); i-- > 0;)
-            if (tab.transcript[i].kind == EntryKind::Bus) return i;
-        return std::nullopt;
     }
 
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
@@ -2707,35 +2671,17 @@ struct Builder {
         const Entry& e = tab.transcript[items.first[i]];
         switch (e.kind) {
             case EntryKind::Bus: {
-                // A bus message: its first line (its sender) and its body, or, collapsed, one quiet line, "message from" its
-                // sender and a short summary of it when one is to be had (busSummary). A press on that first line collapses or expands it (sync/folds.h). A collapsed
-                // message holding the find bar's current match shows whole while the match is there.
+                // A bus message, always whole (Glenn, 2026-11-29: "I would like AI messages sent between them just to show
+                // up in full. I don't want to see the expandable summary OK?"): a short label, "message from <sender>",
+                // above its body, the label and the body in the bus ink.
                 const auto row = element(column, Part::ReplyRow, 0, key);
                 const auto bubble = element(row, Part::Bubble);
-                const std::size_t index = items.first[i];
-                const auto line = busLine(e.text);
-                const auto* current = view.find.open && view.find.tab == tab.id ? view.find.matches.current() : nullptr;
-                const bool collapsed = busCollapsed(tab, index) && !(current && current->entry == index);
-                const auto fold = [v = &view, id = tab.id, index] {
-                    for (std::size_t t = 0; t < v->model->tab_count(); ++t)
-                        if (v->model->tab(t).id == id) toggleBusFold(*v, v->model->tab(t), index);
-                };
-                if (collapsed) {
-                    const auto summary = label(bubble, uiFormat(look.words.bus_collapsed,
-                        {{"sender", line.sender}, {"summary", busSummary(line.subject).empty() ? std::string() :
-                            ": " + busSummary(line.subject)}}),
-                        textStyle(PrKitTextRole_Meta, kChatTone));
-                    ink(summary, look.transcriptStyle.busTitleInk);
-                    view.controls.push_back({summary, fold});
-                    return row;
-                }
                 std::string_view body = e.text;
                 const auto separator = body.find('\n');
                 if (separator != body.npos) {
-                    const auto sender = label(bubble, body.substr(0, separator), textStyle(PrKitTextRole_Meta, kChatTone));
-                    ink(sender, look.transcriptStyle.busTitleInk);
+                    const auto sender = label(bubble, busLabel(body.substr(0, separator)), textStyle(PrKitTextRole_Meta, kChatTone));
+                    ink(sender, look.transcriptStyle.busInk);
                     view.selection.paragraph(sender, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
-                    view.controls.push_back({sender, fold});
                     body.remove_prefix(separator + 1);
                 }
                 message(bubble, body, e.kind);
@@ -4387,12 +4333,6 @@ struct Builder {
                 }
                 break;
             }
-            case WindowCommand::BusFold:
-                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI) {
-                    const Tab& tab = model.tab(model.active());
-                    if (const auto target = foldTarget(tab)) toggleFold(tab, *target);
-                }
-                break;
             case WindowCommand::ScrollTranscript: {
                 PrLayoutScrollInfo info{};
                 if (!view.transcript || !prLayoutNodeScrollInfo(tree, view.transcript, &info)) break;
