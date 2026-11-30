@@ -115,9 +115,6 @@ std::string tlaEntry(const sync::SessionEntry& e) {
     if (e.text == "Stopped.") {
         return "[k |-> \"K\", t |-> 0, p |-> <<0, 0>>]";
     }
-    if (e.text.rfind("The reply was cut short", 0) == 0) {
-        return "[k |-> \"X\", t |-> 0, p |-> <<0, 0>>]";
-    }
     std::fprintf(stderr, "pass_walk: unexpected notice entry '%s'\n", e.text.c_str());
     std::exit(1);
 }

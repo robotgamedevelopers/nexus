@@ -19,13 +19,28 @@ Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every
 5. The record: its rows in `tools/toolkit/assets/ports.json`, then `python3 tools/toolkit/check_ports.py --write-page` for this page.
 6. The tests: a unit test per tool with a fake runner (argument mapping, error pass-through, and for secrets that no value reaches the AI or the log), red when planted; no real time, sockets, network or outside services.
 
-### After the thin wrapper: native
+### After the thin wrapper: native, in server Starlark
 
-Glenn, 2026-11-29: Nexus re-implements what AIs use of nova-tools and nova-sprint, so no nova-* program is needed. Each wrapper's insides are replaced behind the same MCP tool and the same indirection:
+Glenn, 2026-11-29: Nexus re-implements what AIs use of nova-tools and nova-sprint, so no nova-* program is needed, and it does so the way the client does its UI: "We must stay true to this design philosophy we have developed in the nexus client w. starlark." A tool's behaviour (argument checks, refusals and their words, what to run, how the answer reads) is server Starlark under `policy/rules/server/`. It goes through the same engine, bundle, `nexus-policy apply` (validated, atomic, rolled back by applying again) and reload as the client's UI, so changing a tool needs no new Nexus binary and no restart. The C++ server gives that Starlark only small, generic primitives. Not a new Go program, and no more tool logic in a helper.
 
-- Only what AIs use, with the same behaviour and the same errors. The same test cases run against the wrapper and the native code before the switch. TLA+ covers anything with state.
-- The behaviour lives in Starlark modules loaded at run time (like `policy/rules`, applied with `nexus-policy apply` with validation and rollback, then hot-loaded), so a tool changes without a new Nexus binary or a restart. The binary gives the modules only generic primitives: the store, files, processes, network, secrets injection and logging.
+- Only what AIs use, with the same behaviour and errors. The same test cases run against the thin wrapper and the Starlark version before each switch, and TLA+ covers anything with state.
 - Do first what removes the most dependencies. Each switch is reported so it can be deployed.
+- Starlark stays pure, as the server's rules are today: no host callbacks, metered steps. A tool is a short exchange. The server sends the event `tool.call` (tool, arguments, AI, account, session directory). The module answers either `{"reply": text, "error": bool}`, or `{"run": [ops], "then": state}`, in which case the server runs the ops, each validated before the first runs, and sends `tool.step` with `then` and the ops' results, at most 16 times. The exchange is a state machine with a TLA+ model.
+- A secret's value never enters Starlark. Starlark names secrets, the primitive injects them into the one process it starts, and the same primitive replaces each value in that process's output with its name before Starlark or the log sees it. That keeps the guarantee in the binary, where a module cannot undo it. The refusals, mapping and shaping are Starlark.
+
+Primitives (`op` values a module returns), and what exists today:
+
+| Primitive | What it does | Exists |
+| --- | --- | --- |
+| the exchange | a driver's tool call reaches the server, and its answer goes back by nonce, like `bus-send`/`bus-result` | the pattern only: `BusSend`/`BusResult` and `AskSecret` in src/driver/protocol.h; tool calls go from the driver straight to a helper today |
+| server Starlark host, bundle, apply, reload | load `policy/rules/server.star` and its modules, answer an event, hot-reload a new bundle | yes: src/policy/host.cpp, policy/native (the starlark crate), `nexus-policy apply server`; events such as `app.message`, `app.notice`, `long_turn_seconds` |
+| plan validation | validate every op of an answer before running the first | yes for message plans (`messagePlan`, src/policy/application.h); tool ops need their own |
+| `exec` | start argv in a directory with an environment, named secrets injected, a deadline, the process group stopped at it, output capped and secret values redacted; returns status and output | in Go only: tools/secrets/store_exec.go (runCommand, limitedBuffer, redact) |
+| `secrets.names`, `secrets.decrypt` (for `exec` only) | list a seat's names; open a seat's age-sealed sops file with the login's key, values kept in the binary | in Go only: tools/secrets (sops through the bundled nexus-sops); the server's own account files are src/server/secret_files.h |
+| `file.read`, `file.write` | read or atomically replace a file under an allowed root (a store, a config) | partly: the server's durable store and its fs layer (src/store); nothing generic for modules |
+| `sql` | one PostgreSQL statement or transaction with parameters, the password a named secret (the registry, the sprint store) | no: nexus_registry runs nova-config today |
+| `net.redis` | a command on the fleet bus's Redis, the password a named secret | no: the server's bus listeners start a launcher that holds the Redis connection (src/server/bus_listener.cpp) |
+| `log` | one server log line, never a value | yes: `Drivers::log` and the drivers' `nexus-mcp:` line |
 
 ## nova-bus
 

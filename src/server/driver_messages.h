@@ -30,12 +30,28 @@ inline constexpr std::string_view kServerCode = "server";
 // is the last failure's.
 inline constexpr std::string_view kStartsHeldCode = "starts-held";
 
+// The code of the server's notice that an AI starts a fresh harness session, given a summary of the conversation (its
+// account or working folder changed: Supervisor::startDriver). Told in the log only.
+inline constexpr std::string_view kSessionFreshCode = "session-fresh";
+
 // The message id of an error of `code` whose cause (or the server's whole report) is `cause`. Rules are tried in
 // order, the first that matches wins; matching ignores ASCII case.
 std::string_view driverMessageId(std::string_view code, std::string_view cause);
 
 // Every id driverMessageId can give, kUnrecognized among them: the policy must word each.
 std::vector<std::string_view> driverMessageIds();
+
+// What the person is told of a failure with this id. Glenn, live, 2026-11-29: "Hide these. they don't really add value
+// to me. they are just noise." and "if the session is broken, just make the cursor red. the end." So a failure is
+// never a transcript item: it goes to the server log with its cause, and a broken session shows its state cursor red.
+//   Shown   - an answer to something the person just asked for (a model, an effort, a setting, a pasted image, a
+//             conversation that restarts fresh): not a failure of the session, so it stays a notice.
+//   Quiet   - the server stopping, or a session that starts afresh with a summary: logged, shown nowhere, and the session is not broken (it is idle again when the
+//             server is back).
+//   Broken  - everything else (sign-in needed, a limit, a harness that failed or will not start, a crash, a turn that
+//             ended in an error): logged, and the session's state cursor is red until it works again.
+enum class MessageShown { Shown, Quiet, Broken };
+MessageShown driverMessageShown(std::string_view id);
 
 // The cause as a sentence for a message that quotes it ({cause}): without the launcher's "Nexus driver policy: "
 // prefix, and its first letter upper-case.

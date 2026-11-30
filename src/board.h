@@ -102,6 +102,7 @@ public:
     bool event(const PrAppEvent& event);
 
     bool show(PrLayoutNode parent, PrVec2 extent, std::string* problem) override;
+    bool loadFailed() const override { return loadFailedShown_; }
     void hidden() override;
     void setTextScale(float k) override;
     void setScrollStyle(const UiScroll& style) override;
@@ -197,6 +198,7 @@ private:
     PrApp* app_;
 
     // The window's thread's.
+    bool loadFailedShown_ = false;          // the last show() gave no page for a failed load
     std::string said_;                      // the line show() gave last, or empty if it showed the page
     PrDrawList* showing_ = nullptr;         // the list the pane embeds, one reference held here
     double windowTime_ = 0;

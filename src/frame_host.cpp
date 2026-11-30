@@ -622,21 +622,6 @@ void FrameHost::pollLink() {
     mirror.apply(*model, s.sessions);
     attentionChanged_ = true;
     if (s.phase == sync::LinkPhase::Connected) {
-        // Each AI tab's bus folds, as the server holds them (sync/folds.h); a new context drops the old ones.
-        for (std::size_t i = 0; i < model->tab_count(); ++i) {
-            const auto id = model->tab(i).id;
-            const auto* session = s.sessions.find(mirror.session(id));
-            if (!session) continue;
-            auto& folds = view->folds[id];
-            auto [epoch, added] = foldEpochs_.try_emplace(id, session->info.contextEpoch);
-            if (!added && epoch->second != session->info.contextEpoch) {
-                folds.clear();
-                epoch->second = session->info.contextEpoch;
-            }
-            folds.server(session->folds, s.sessions.nextAction());
-        }
-    }
-    if (s.phase == sync::LinkPhase::Connected) {
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             const auto id = model->tab(i).id;
             if (!mirror.missingHistory(id)) continue;
@@ -1508,18 +1493,6 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     // Command-Escape: a stop of the session the tab shows, sent whatever the window shows and whether or not the link
     // is up (it waits in order with the other actions); the server decides what it stops. Before any state has held a
     // session of the AI there is no session to name, and nothing is sent.
-    // A bus message's fold, for every window of the server (sync/folds.h): sent whatever the link's state, in order with
-    // the other actions.
-    view->sendFold = [this](std::size_t tab, std::uint64_t index, bool collapsed) -> std::uint64_t {
-        const auto session = mirror.session(tab);
-        if (!link || !session) return 0;
-        sync::Action action;
-        action.kind = sync::ActionKind::SetFold;
-        action.session = session;
-        action.request = index;
-        action.text = std::string(collapsed ? sync::kFoldCollapsed : sync::kFoldExpanded);
-        return link->send(std::move(action));
-    };
     view->historyLoading = [this](std::size_t tab) { return mirror.missingHistory(tab); };
     view->stop = [this] {
         sync::SessionId session = 0;

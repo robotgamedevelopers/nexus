@@ -148,7 +148,8 @@ turn must be greater than the last turn that driver process saw.
 
 The server writes each prompt to a driver at most once and never sends it again. If a driver exits while a turn is
 open, the server ends that turn itself and marks it as cut short: whether the harness took the prompt, or finished its
-reply, is unknown, and the person decides whether to send it again.
+reply, is unknown, and the person decides whether to send it again. Nothing of this is a transcript item: the server logs the
+cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value to me. they are just noise.").
 
 ## Driver to server
 
@@ -371,7 +372,7 @@ the server sends it as the next turn's prompt:
 > {"kind":"send","turn":5,"prompt":"And commit."}
 ```
 
-A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit. The rpc driver counts Codex's spawned agents (Codex's `subAgentActivity` and `collabAgentToolCall` items, and each agent's own turns) and writes zero when a turn ends, however it ends, before its `done`: the harness process, and every agent in it, ends with the turn (`models/RpcChildAgents.tla`). Its Antigravity, Grok and Muse profiles give the model no tool that starts an agent, so it reports none for them.
+A driver can emit `{"kind":"child-agents","count":2}` after hello to publish its current number of active child agents. This process-scoped snapshot excludes the parent. Send zero when the last child ends. The supervisor resets the count on driver exit. The Claude driver counts Claude Code's `task_started` messages for agents (`local_agent`, never a shell or an `ambient` task) by task and run, ends one on the `task_notification` for that same run, keeps background agents counted after the parent's turn ends until they finish, and writes zero when it starts a new harness (`models/ClaudeChildAgents.tla`, bound to the driver by a trace check). The rpc driver counts Codex's spawned agents (Codex's `subAgentActivity` and `collabAgentToolCall` items, and each agent's own turns) and Muse's `subagent` and `reminderChild` items, and writes zero when a turn ends, however it ends, before its `done`: the harness process, and every agent in it, ends with the turn (`models/RpcChildAgents.tla`). Codex 0.167.2 offers its model the agent tools even with `features.multi_agent=false`, so a Codex AI can start agents. Muse's toolset under the rpc profile is empty, and the Antigravity and Grok profiles give the model no tool that starts an agent, so they report none.
 
 A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
 included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates

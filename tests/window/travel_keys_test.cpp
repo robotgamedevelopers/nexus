@@ -9,7 +9,7 @@
 //   - With a draft typed, plain arrows stay the prompt's (no account switch).
 //   - Command+F opens the find bar (find_keys); while it is open Enter / Shift+Enter and Command+G / Command+Shift+G
 //     step through its matches and Escape closes it (find_bar_keys), and plain arrows switch no account.
-//   - Command+Shift+C copies a message (copy_message_keys); Command+Shift+E folds a bus message (bus_fold_keys).
+//   - Command+Shift+C copies a message (copy_message_keys).
 // Pure logic: no files, no clock, no network. tests/window/test_account_menu.cpp drives /select through the window.
 
 #include <cstdio>
@@ -116,8 +116,8 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, "select"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
-    // Reading keys on an AI tab: Command+F opens the find bar, Command+Shift+C copies a message, Command+Shift+E folds a
-    // bus message; Command+G is not taken until the bar is open.
+    // Reading keys on an AI tab: Command+F opens the find bar, Command+Shift+C copies a message; Command+G is not taken
+    // until the bar is open, and Command+Shift+E folds nothing (a bus message always shows whole).
     {
         nexus::WindowApplication window;
         describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":"")");
@@ -125,8 +125,7 @@ int main() {
         CHECK(bound(window, "Command+G") == nullptr);
         const auto* copy = bound(window, "Command+Shift+C");
         CHECK(copy != nullptr && copy->command == WindowCommand::CopyMessage);
-        const auto* fold = bound(window, "Command+Shift+E");
-        CHECK(fold != nullptr && fold->command == WindowCommand::BusFold);
+        CHECK(bound(window, "Command+Shift+E") == nullptr);     // a bus message is never folded
         CHECK(is(bound(window, "ArrowUp"), WindowCommand::AccountAction, "switch:a2"));
         CHECK(window.panels.empty() || window.panels.front() != nexus::Panel::Find);
     }

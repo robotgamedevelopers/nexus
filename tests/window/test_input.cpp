@@ -172,6 +172,8 @@ struct FakeBoard final : Board {
     float scale = 1;
     bool ready = true;
     bool prepared() override { return ready; }
+    bool failedLoad = false;                    // the problem is a page that failed to load
+    bool loadFailed() const override { return failedLoad; }
     int homes = 0;                              // times the sprint tab was chosen (Board::home)
 
     bool show(PrLayoutNode, PrVec2 e, std::string* why) override {
@@ -1548,17 +1550,6 @@ void quoteSelectionIntoPrompt() {
     CHECK(box != kPrLayoutNodeNone && h.findText(box, "Why that one?") == kPrLayoutNodeNone);
 }
 
-// A press and release over a node, through the host as the window gives them.
-void clickNode(Harness& h, FrameHost& host, PrLayoutNode node) {
-    const auto r = h.bounds(node);
-    const PrVec2 at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
-    auto down = pointerEvent(PrAppEventKind_PointerDown, at);
-    if (!host.event(down)) h.push(down);
-    auto up = pointerEvent(PrAppEventKind_PointerUp, at);
-    if (!host.event(up)) h.push(up);
-    h.frame(); h.frame();
-}
-
 // The pointer over a node, which Prax's hover sees.
 void hoverNode(Harness& h, FrameHost& host, PrLayoutNode node) {
     const auto r = h.bounds(node);
@@ -1567,72 +1558,27 @@ void hoverNode(Harness& h, FrameHost& host, PrLayoutNode node) {
     h.frame(); h.frame();
 }
 
-// A bus message longer than the policy's bus_collapse_bytes shows as one line (sender, subject, size); a short one
-// shows whole. A press on the line expands it, and on the expanded message's first line collapses it again; the fold
-// key acts on the newest bus message in view. With a server, a fold is a SetFold action for the message's transcript
-// index, the person's choice stays while the server has not applied it, and another window's fold shows here.
-void busMessagesFold() {
+// A bus message shows whole, always (Glenn, 2026-11-29: "I would like AI messages sent between them just to show up in
+// full. I don't want to see the expandable summary OK?"): the short label "message from <sender>" above its full body,
+// however long, with no fold control and no key that folds it.
+void busMessagesShowWhole() {
     Harness h;
-    FrameHost host;
-    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
     const std::string body = "Status report\n\n" + std::string(700, 'z') + " end of report";
     h.model.append(0, {EntryKind::Bus, "nexus/emma\n" + body});
     h.model.append(0, {EntryKind::Bus, "nexus/emma\nShort note\n\nAll green."});
     h.frame(); h.frame();
-    const std::string line = "nexus/emma · Status report · " + byteSize(body.size());
-    CHECK(h.hasText(h.window(), line) && !h.hasText(h.window(), "Status report"));
-    CHECK(h.hasText(h.window(), "All green."));
-    clickNode(h, host, h.findText(h.window(), line));
-    CHECK(!h.hasText(h.window(), line) && h.hasText(h.window(), "Status report"));
-    const auto header = h.findText(h.window(), "nexus/emma");
-    CHECK(header);
-    if (header) clickNode(h, host, header);
-    CHECK(h.hasText(h.window(), line));
+    CHECK(h.hasText(h.window(), "message from nexus/emma"));
+    CHECK(h.hasText(h.window(), "Status report") && h.hasText(h.window(), "end of report"));
+    CHECK(h.hasText(h.window(), "Short note") && h.hasText(h.window(), "All green."));
+    CHECK(!h.hasText(h.window(), "nexus/emma ·"));
+    CHECK(h.view.controls.empty());
     h.key(PrAppKey('E'), PrAppKeyCode_KeyE, style::kCommand | PrAppModifierFlag_Shift);
     h.frame();
-    CHECK(!h.hasText(h.window(), "All green.") &&
-          h.hasText(h.window(), "nexus/emma · Short note · " + byteSize(std::string("Short note\n\nAll green.").size())));
-
-    // Through a server.
-    Harness w;
-    test::FakeLink link;
-    FrameHost linked;
-    linked.ui = w.ui; linked.model = &w.model; linked.view = &w.view;
-    linked.connect(&link, "test");
-    const auto publish = [&](std::vector<sync::Fold> folds, std::uint64_t next) {
-        auto session = std::make_shared<sync::SessionView>();
-        session->id = 7;
-        session->info = {"alex", "claude", "", "", ""};
-        session->entries = {std::make_shared<sync::SessionEntry>(EntryKind::Person, "hello"),
-            std::make_shared<sync::SessionEntry>(EntryKind::Bus, "nexus/emma\n" + body),
-            std::make_shared<sync::SessionEntry>(EntryKind::Bus, "nexus/emma\nShort note\n\nAll green.")};
-        session->folds = std::move(folds);
-        link.state.phase = sync::LinkPhase::Connected;
-        link.state.sessions = sync::Sessions({session});
-        link.state.sessions.setAIs({{"alex"}, {"emma"}});
-        link.state.sessions.setNextAction(next);
-        link.changed = true;
-        linked.pollLink();
-        w.frame(); w.frame();
-    };
-    publish({}, 1);
-    CHECK(w.model.tab_count() > 0 && w.model.tab(0).name == "alex");
-    CHECK(w.hasText(w.window(), line));
-    const auto before = link.sent.size();
-    clickNode(w, linked, w.findText(w.window(), line));
-    CHECK(link.sent.size() == before + 1);
-    if (link.sent.size() == before + 1) {
-        const auto& a = link.sent.back();
-        CHECK(a.kind == sync::ActionKind::SetFold && a.session == 7 && a.request == 1 && a.text == "expanded");
-    }
-    publish({}, 1);                     // a state from before the fold was applied: it stays expanded
-    CHECK(w.hasText(w.window(), "Status report") && !w.hasText(w.window(), line));
-    publish({{1, false}, {2, true}}, link.sent.size() + 1);   // applied, and another window collapsed the short one
-    CHECK(w.hasText(w.window(), "Status report") && !w.hasText(w.window(), "All green."));
+    CHECK(h.hasText(h.window(), "Status report") && h.hasText(h.window(), "All green."));
 }
 
 // There are no copy buttons (Glenn, 2026-11-29): hovering a message or a code block, or selecting in it, draws no Copy
-// button and registers no press region (View::controls holds only bus folds), a press where a button used to stand
+// button and registers no press region (View::controls holds nothing), a press where a button used to stand
 // copies nothing; the copy key still copies the newest reply's source and the message holding an output selection, and
 // a selected code block copies as its lines.
 void copyButtons() {
@@ -4667,6 +4613,13 @@ void sprintTabSaysWhyThereIsNoPage() {
     h.frame();
     h.frame();
     CHECK(h.hasText(prLayoutTreeRoot(h.tree), h.board.problem));
+    // A load that failed is one short line, never the detail (Glenn, 2026-11-29: "that's a nasty error message there
+    // (long and farty)").
+    h.board.failedLoad = true;
+    h.frame();
+    h.frame();
+    CHECK(h.hasText(prLayoutTreeRoot(h.tree), "Dashboard unavailable") && !h.hasText(prLayoutTreeRoot(h.tree), h.board.problem));
+    h.board.failedLoad = false;
     h.view.board = nullptr;
     h.frame();
     h.frame();
@@ -5649,7 +5602,7 @@ int main(int argc, char** argv) {
     { Harness h; checkMarkdownQuote(h, false); }
     outputParagraphSelection();
     quoteSelectionIntoPrompt();
-    busMessagesFold();
+    busMessagesShowWhole();
     copyButtons();
     findInTranscript();
     listItemSelectionLeavesOutTheMarker();

@@ -482,14 +482,16 @@ void anUnreachableBoardSaysWhyAndRecovers() {
     Harness h;
     h.server.down = true;
     h.frames(10);
-    CHECK(has(h.board->problem(), "cannot load the dashboard from http://board.test:8080/"));
+    CHECK(has(h.board->problem(), "cannot load the dashboard from http://board.test:8080/"));     // the log's detail
     CHECK(has(h.board->problem(), "`dashboard` line in nexus-server's config"));
+    CHECK(h.board->loadFailed());       // the window shows only its short line (ui_text dashboard_failed)
     h.server.down = false;
     h.frames(100);      // 5 s: not yet
     CHECK(!h.board->problem().empty() && h.server.pages == 0);
     h.frames(120);      // past 10 s
     CHECK(h.server.pages == 1);
     CHECK(h.board->problem().empty() && has(h.text(), "landed 1,234,567"));
+    CHECK(!h.board->loadFailed());
 }
 
 // The board waits for the address the server gives and says so; an empty one is none, and it keeps waiting. Once

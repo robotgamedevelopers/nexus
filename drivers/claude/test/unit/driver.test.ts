@@ -1,6 +1,7 @@
 // Unit tests of the driver's logic against a scripted query (FakeHarness): no process, no clock, no network.
 
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -57,6 +58,52 @@ void test('child agent counts follow starts and finishes independently of ordina
         {...base, subtype: 'task_notification', task_id: 'second', status: 'failed', output_file: '', summary: ''} as const);
     await settle();
     assert.deepEqual(host.take(), [1, 2, 1, 0].map(count => ({kind: 'child-agents', count})));
+});
+
+void test('child agent counts follow Claude Code 2.1.322 as it reports them', async () => {
+    // Its own task messages, recorded from the SDK's CLI against a scripted Messages API (test/fixtures): two agents in
+    // the foreground; one in the background that outlives the parent's turn; a background and a foreground one at
+    // once; agents nested two deep; and a stop of the parent with a foreground agent, a background one, or a nested
+    // pair running, which ends every one of them. The shells they run are tasks too, and never count.
+    const fixtures = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures');
+    const cases: [string, number[]][] = [['fg', [1, 2, 1, 0]], ['bg', [1, 0]], ['mixed', [1, 2, 1, 0]],
+        ['stopnest', [1, 2, 1, 0]], ['stopfg', [1, 0]], ['stopbg', [1, 0]]];
+    for (const [name, counts] of cases) {
+        const { host } = await started();
+        const messages = readFileSync(join(fixtures, `claude-2.1.322-${name}.jsonl`), 'utf8').trim().split('\n')
+            .map((l) => JSON.parse(l) as Parameters<typeof host.harness.emit>[0]);
+        host.harness.emit(...messages);
+        await settle();
+        assert.deepEqual(host.take().flatMap((m) => m.kind === 'child-agents' ? [m.count] : []), counts, name);
+    }
+});
+
+void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
+    const host = new TestHost();
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-3', settingSources: [] });
+    driver.start();
+    await settle();
+    host.take();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: 'gone-3'} as const;
+    const start = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', run_id: 'r1', description: '' } as const;
+    const end = { ...base, subtype: 'task_notification', task_id: 'a', status: 'completed', output_file: '', summary: '' } as const;
+    host.harness.emit(
+        // Housekeeping the SDK marks ambient: no activity.
+        {...start, task_id: 'memory', ambient: true},
+        // Agent a runs, ends, and is given work again: a new run of the same task.
+        start, {...end, run_id: 'r1'}, {...start, run_id: 'r2'},
+        // The first run's notification, late: it does not end the second.
+        {...end, run_id: 'r1'},
+        {...start, task_id: 'b', run_id: 'r1'});
+    await settle();
+    assert.deepEqual(host.take(), [1, 0, 1, 2].map(count => ({kind: 'child-agents', count})));
+    // Claude does not know the --resume id: a new harness starts, and the old process, with its agents, is gone.
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'go on' }));
+    await settle();
+    host.harness.emit(result('gone-3', { subtype: 'error_during_execution', errors: ['No conversation found with session ID: gone-3'] }));
+    await settle();
+    assert.equal(host.harnesses.length, 2);
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 0}]);
 });
 
 void test('a turn: streamed text, a tool, more text, done with the session cost and usage', async () => {

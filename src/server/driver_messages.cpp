@@ -19,6 +19,7 @@ struct Rule {
 // by that cause; then what the server says of a driver that failed; then the harnesses' many ways of saying one thing.
 const std::vector<Rule>& rules() {
     static const std::vector<Rule> kRules = {
+    {"session_fresh", {"session-fresh"}, {}},
     {"home_unreadable", {}, {"home folder (", "home folder "}},
     {"launcher_setup", {}, {"nexus driver policy:"}},
     {"sign_in_needed", {"no-credential"}, {}},
@@ -93,6 +94,15 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
         }
     }
     return kUnrecognized;
+}
+
+MessageShown driverMessageShown(std::string_view id) {
+    if (id == "server_stopping" || id == "session_fresh") return MessageShown::Quiet;
+    for (const std::string_view shown : {"conversation_not_resumed", "model_unavailable", "effort_unavailable",
+                                         "setting_refused", "image_not_seen"}) {
+        if (id == shown) return MessageShown::Shown;
+    }
+    return MessageShown::Broken;
 }
 
 std::vector<std::string_view> driverMessageIds() {
