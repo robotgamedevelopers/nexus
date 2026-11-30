@@ -802,8 +802,8 @@ if(WIN32)
 endif()
 
 enable_testing()
-# The TLC model checks (label model) run on every pull request in 2-minute shards (.github/workflows/models.yml), with
-# each check's cap; the nightly runs them again with the largest instances (model_nightly), and a nightly test has no
+# The TLC model checks (label model: every witness and trace check, and the smaller specs) run on every pull request in
+# 2-minute shards (.github/workflows/models.yml), with each check's cap; the nightly runs every shard with the largest instances (model_nightly), and a nightly test has no
 # time limit: there, NEXUS_TLC_UNCAPPED=ON drops each check's cap and ctest's timeout, and a check runs until TLC
 # finishes. A configure without it (a pull request's, a local run) keeps each check's cap.
 option(NEXUS_TLC_UNCAPPED "No time limit on any test: no TLC cap, and every test's TIMEOUT 0 (the nightly)" OFF)
