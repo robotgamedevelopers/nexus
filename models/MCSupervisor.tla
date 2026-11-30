@@ -12,6 +12,10 @@ NoLimitChanges == FALSE
 \* For the witness of a session that breaks and stays broken (`Recovering <- NoRecovering`: WSupBrokenStays.cfg).
 NoRecovering == FALSE
 
+\* For the witness of a recovery owed for work that a stop forgets (`KeepsOwedWork <- NoKeepsOwedWork`:
+\* WSupOwedWorkLost.cfg).
+NoKeepsOwedWork == FALSE
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

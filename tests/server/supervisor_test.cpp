@@ -2124,6 +2124,56 @@ void testRecover() {
     CHECK(!off.owed() && off.activity() == sync::Activity::Down);
 }
 
+
+// A recovery owed when the server stops (found by the agents soak, tests/link/agents_soak.cpp): the AI was working,
+// its driver failed, and the server stopped before the backoff ran the recovery. The recovery is in memory only, so
+// the next server must know from the durable state that the AI was working and tell it to go on, once; an AI that
+// failed while idle is told nothing. Before the fix the failure cleared the working mark, the owed recovery went with
+// the server, and the AI sat grey with its work dropped (Glenn, 2026-11-30: "AIs should not go red cursor overnight").
+void testRecoverAcrossRestart() {
+    const std::string resume = kInterruptedPrompt;
+
+    // The driver crashes with a turn open; the server stops before the recovery's backoff.
+    Supervisor c = recovering();
+    c.exited("was killed by signal 9", kStart + 2);
+    CHECK(c.owed() && c.owedWork());
+    CHECK(c.state().working);
+    Output first;
+    Supervisor next = make(committed(c), &first);
+    CHECK(whats(first) == std::vector<What>{What::Prompt} && first.effects[0].text == resume);
+    CHECK(next.state().waiting == std::vector<std::string>{resume} && !next.state().working);
+
+    // The turn's harness fails (an error, then the done): the same.
+    Supervisor h = recovering();
+    harnessFails(h, kStart + 2);
+    CHECK(h.owed() && h.owedWork() && h.state().working);
+    Supervisor nextH = make(committed(h), &first);
+    CHECK(nextH.state().waiting == std::vector<std::string>{resume});
+
+    // The recovery ran before the stop: its prompt waits, durable, and the next server sends it once, adding none.
+    Supervisor r = recovering();
+    harnessFails(r, kStart + 2);
+    r.tick(kStart + 12);
+    CHECK(!r.owed() && r.state().waiting == std::vector<std::string>{resume} && !r.state().working);
+    Supervisor nextR = make(committed(r), &first);
+    CHECK(nextR.state().waiting == std::vector<std::string>{resume});
+
+    // A driver that crashes idle: nothing was working, so the next server says nothing.
+    Supervisor i = recovering();
+    i.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    i.exited("exited with status 1", kStart + 3);
+    CHECK(i.owed() && !i.owedWork() && !i.state().working);
+    Supervisor nextI = make(committed(i), &first);
+    CHECK(first.effects.empty() && nextI.state().waiting.empty());
+
+    // The person's prompt settles the owed recovery: the mark follows that turn, and goes when it is answered.
+    Supervisor p = recovering();
+    harnessFails(p, kStart + 2);
+    p.prompt("something else", kStart + 3);
+    CHECK(!p.owed() && p.state().working);
+    p.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+    CHECK(!p.state().working);
+}
 // Out of credits (Glenn, 2026-11-30; server/credits.h, models/OutOfCredits.tla): a usage limit with no account to take
 // the work puts the AI out of credits, once, with when they reset as the harness said it; nothing of it reaches the
 // transcript; the cursor is red at rest and the next turn is the check; a turn answered brings the credits back. A
@@ -2671,6 +2721,7 @@ const Group kGroups[] = {
     {"restart", testRestart},
     {"interrupted", testInterrupted},
     {"recover", testRecover},
+    {"recover_restart", testRecoverAcrossRestart},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"settings", testSettings},
