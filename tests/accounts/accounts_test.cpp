@@ -651,7 +651,7 @@ void hubInstances() {
     CHECK(has(report, "AI ada's instance studio removed"));
     CHECK(has(report, "session 1 (ada): instance studio -> rocketnet"));
     CHECK(store.find(1)->info.instance == "rocketnet");
-    CHECK(has({lastNotice(store, 1)}, "The instance studio is no longer one of ada's"));
+    CHECK(has(report, "session 1 (ada): The instance studio is no longer one of ada's"));     // in the log, not the transcript
     edit.ais[0].instances.insert(edit.ais[0].instances.begin(), {"studio", "studio", "/a"});
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(store.find(1)->info.instance == "rocketnet");     // its instance is still there: it stays
@@ -666,9 +666,9 @@ void hubInstances() {
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "session 1 (ada): instance rocketnet moved, on studio in /b -> on studio in /c"));
     CHECK(has(report, "session 3 (ada): instance rocketnet moved"));
-    CHECK(store.find(1)->info.instance == "rocketnet" && store.find(1)->transcript.size() == notices1 + 1);
-    CHECK(has({lastNotice(store, 1)}, "ada's instance rocketnet moved"));
-    CHECK(has({lastNotice(store, 1)}, "is now on studio in /c"));
+    CHECK(store.find(1)->info.instance == "rocketnet" && store.find(1)->transcript.size() == notices1);
+    CHECK(has(report, "session 1 (ada): ada's instance rocketnet moved"));       // told in the log, no transcript item
+    CHECK(has(report, "is now on studio in /c"));
     CHECK(store.find(2)->transcript.size() == notices2);    // bo's: not told
     // An AI's first instance: its sessions on none take it, told (a session belongs to one of its AI's
     // instances while it has any).
@@ -676,7 +676,7 @@ void hubInstances() {
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(store.find(2)->info.instance == "laptop" && store.find(4)->info.instance == "laptop");
     CHECK(has(report, "session 2 (bo): instance none -> laptop"));
-    CHECK(has({lastNotice(store, 2)}, "bo's default instance, laptop (on laptop in /home/bo)"));
+    CHECK(has(report, "session 2 (bo): This session now belongs to bo's default instance, laptop (on laptop in /home/bo)"));
     // The same at a start: a session on none whose AI has instances takes the default.
     {
         sync::MemoryStore store2;
@@ -880,7 +880,7 @@ void limits() {
     edit.aiNamed("ada")->limit = true;
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "AI ada's limit false -> true") && has(report, "session 1 (ada): limit false -> true"));
-    CHECK(has({lastNotice(store, 1)}, "ada is now limited to its directory"));
+    CHECK(has(report, "ada is now limited to its directory"));
     CHECK(lastNotice(store, 2).empty());   // worker's session: its AI's limit did not change
     CHECK(accounts::limitedFor(hub.accounts(), "ada", "work"));
 }
@@ -948,7 +948,7 @@ void keepsOut() {
     std::vector<std::string> report;
     CHECK(hub.applyAccounts(edit, "reload", &report));
     CHECK(has(report, "limit_keeps_out [] -> [/data]"));
-    CHECK(has({lastNotice(store, 1)}, "kept out of, on top of its own, are now /data"));
+    CHECK(has(report, "kept out of, on top of its own, are now /data"));
     CHECK(lastNotice(store, 2).empty());
     CHECK(hub.accounts()->keepsOut == std::vector<std::string>{"/data"});
 }
