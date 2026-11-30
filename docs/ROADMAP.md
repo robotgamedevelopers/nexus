@@ -63,12 +63,12 @@ One robust way to put a new server and client in place, built on the takeover la
 
 | feature | done |
 |---|:---:|
-| 7. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock | ❌ |
-| 8. One install command: `nexus-server install <build>` checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager | ❌ |
+| 7. Handover through the service manager: when launchd or systemd runs the server, a handover starts the target through it without deadlocking (the supervisor the agent starts serves the handover's target while the handover waits), with a reversed witness of the 2026-11-28 deadlock | ✅ |
+| 8. One install command: `nexus-server install <build>` checks test evidence, places, hands over through the supervisor, confirms SERVING with drivers up in the login session (keychain readable), and rolls back otherwise; safe from ssh or an AI's room because it never forks the server; finds and repairs a supervisor running outside the service manager | ✅ |
 | 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| complete | 0% |
+| complete | 40% |
 
 [Source data](roadmap.sexp)
 
@@ -232,7 +232,7 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus | ❌ |
 | 10. Every nova-tools command an AI uses is a nexus MCP tool, the same under every harness, and sessions are steered off the nova-* commands (the native Starlark step is row 14) | ✅ |
 | 11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
-| 12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ❌ |
+| 12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ✅ |
 | 13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
 | 14. nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives (docs/nova-tools.md, "After the thin wrapper") | ❌ |
 | 15. The bus held in Nexus's own store, retiring Redis | ❌ |
@@ -240,7 +240,10 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 17. The Claude driver without Node.js | ❌ |
 | 18. Sandbox lockdown steps 2 and 3, each gated by the per-AI readiness check (nexus-server check-ais): network limited to the harness's own model API and package registries, and writes only in the AI's own directory and temporary directories (step 1, credential stores out of reach, is built: docs/secrets.md "Lockdown") | ❌ |
 | 19. Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (sub-agents and background programs outlive the turn, and their results open a turn): the TLA+ model and the rule in docs/policy.md | ✅ |
-| complete | 10% |
+| 20. nexus_sandbox and local services: a command run without netDeny still reaches every TCP service listening on loopback (a database, a dev server, another session's listener). Reach only the loopback ports the command names, as netAllow does under netDeny, on macOS and Linux | ❌ |
+| 21. Claude's file tools judged at the open, not before it: one OS wall around Claude's whole process, so a link swapped in between the hook's check and the open is refused by the kernel (docs/secrets.md, the file tools' race) | ❌ |
+| 22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI | ❌ |
+| complete | 13% |
 
 [Source data](roadmap.sexp)
 
