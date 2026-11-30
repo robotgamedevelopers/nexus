@@ -741,6 +741,8 @@ if(NOT WIN32)
                       PROPERTY NothingAsPerson)
     handover_tlc_test(tlc_handover_witness_swap_to_older witnesses/HSwapToOlder.cfg Handover invariant
                       PROPERTY NoOrphanDriver)
+    handover_tlc_test(tlc_handover_witness_swap_keeps_drain witnesses/HSwapKeepsDrain.cfg Handover invariant
+                      PROPERTY SwapNotDraining)
     handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
                       PROPERTY StartServes)
 
@@ -1157,9 +1159,11 @@ endforeach()
 #          after, the job started; a drain deferred by work; refusals; a confirm failed and rolled back), and the
 #          command line's refusals. No real time, files, processes, sockets or network.
 #   model  TLC: Install.tla, a reversed witness for each of a forked start, an outside supervisor ended before its
-#          server drained, a swap of a server outside the job and an install taken as done without the confirm; and
-#          install_walk's traces of the real engine checked against InstallTrace.tla on every start of the world
-#          (seeds 1 to 14), with three faulty engines' walks rejected.
+#          server drained, a swap of a server outside the job, an install taken as done without the confirm, a swap
+#          under a supervisor from before the swap (the confirm refuses a server serving the target) and a rollback
+#          that cannot swap handed over anyway (it cuts work); and install_walk's traces of the real engine checked
+#          against InstallTrace.tla on every start of the world (seeds 1 to 56), with five faulty engines' walks
+#          rejected.
 add_executable(install_test install_test.cpp)
 target_link_libraries(install_test PRIVATE nexus_install)
 target_compile_options(install_test PRIVATE ${warnings})

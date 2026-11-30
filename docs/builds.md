@@ -489,11 +489,23 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   ordinary path.
 - **`status`.** A server that takes a swap answers `status` with a third line, `pid <n>`, which a swap leaves the same,
   with ` swapping <hash>` while a swap it took waits for its swap point; it is not `draining` then (it ends only by the
-  swap, or, the swap given up at the deadline, by draining). The handover waits while it says `swapping`, and while
+  swap, or, the swap given up at the deadline, by draining). A drain asked before the swap (by a supervisor, or a
+  handover before this one) is set aside when the swap is accepted, as Handover.tla's DrainStep has it: a swapping
+  server goes on serving everything a draining one stops (the usage refresh, the bus listeners, the health check), and
+  a usage refresh already running is always finished, so nothing it holds keeps the swap point away. Until 2026-11-30 a
+  swap asked of a draining server waited for a usage refresh nothing would ever finish, and never came. The handover waits while it says `swapping`, and while
   the control socket is gone during the exec it waits on that pid rather than concluding the server is down.
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
-  by the build the child reports on `status`, never by the build it spawned, so it never drains a swapped child that
-  serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).
+  by the build the child reports on `status`, never by the build it spawned, and looks again just before it drains
+  (a swap may have finished between its look and the handover's lock coming free), so it never drains a swapped child
+  that serves `current` (`NeverDrainsCurrent` in `models/supervision/Supervision.tla`, witness `SSwapDrainsCurrent`).
+  A drain it asks of a stale child ends the child only at a quiet point; past the drain's deadline a child that still
+  answers SERVING withdrew it, and the supervisor watches on and kills nothing (`SupNeverCutsWork`, witness
+  `SDrainKills`). Only a child that no longer answers is ended. A build whose supervisor does this states
+  `format supervise-swap 1 1`; install swaps only under such a supervisor (Install, step 4).
+  A supervisor from before (the studio's on 2026-11-30, build 89af07c1) drained a swapped server as stale and killed
+  it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
+  swap back that never came, and ten minutes later the kill cut three AIs' turns.
 
 ## Install
 
@@ -529,13 +541,17 @@ The steps:
    ssh, or a `supervise` run by hand), and install repairs that. Its parent is that outside supervisor when the
    parent's command line is `nexus-server supervise` (or the one program's `Nexus server supervise`) for DIR.
 4. **handover.** `handover <target>` (above) with two of its ports wrapped:
-   - A swap is asked only of a server under the job. A swap keeps the process, so a server outside the job would stay
-     outside. A server outside the job drains instead. The handover waits for a quiet point (no turn open, no driver
-     starting, no background agent). Work that outlasts the drain's deadline is never cut: the handover defers, and
-     install exits 6 with nothing changed. Install again at a quiet point.
-   - A start never forks. When the server has gone (drained, or none ran), an outside supervisor is ended first:
-     SIGTERM, then SIGKILL after 10 s. It has no server then, so nothing it ran ends. A supervisor that outlived its
-     server would otherwise restart it outside again. Then the job is started (`launchctl kickstart` without `-k`, or
+   - A swap is asked only of a server under the job, and only when the job's supervisor keeps a swapped server: the
+     build of the job's process (its executable, under `builds/<hash>/`) states `supervise-swap`. A swap keeps the
+     process, so a server outside the job would stay outside; and a supervisor from before the swap would drain the
+     swapped server as stale and kill it with its work at the drain's deadline (says `not swapped: ...`). Such a server
+     drains instead. The handover waits for a quiet point (no turn open, no driver starting, no background agent).
+     Work that outlasts the drain's deadline is never cut: the handover defers, and install exits 6 with nothing
+     changed. Install again at a quiet point.
+   - A start never forks. When the server has gone (drained, or none ran), an outside supervisor, and the job's own
+     supervisor from before the swap, are ended first: SIGTERM, then SIGKILL after 10 s. Neither has a server then, so
+     nothing it ran ends. A supervisor that outlived its server would otherwise restart it outside again, or keep the
+     next install from swapping. Then the job is started (its supervisor now of the current build) (`launchctl kickstart` without `-k`, or
      `systemctl --user start`), and its supervisor finishes the handover. It resumes `handover/state` once the lock is
      free and starts the target, or rolls back (Handover, steps 4 and 5).
 5. **confirm.** The server answers SERVING with the target's build, not draining. Its process runs under the job,
@@ -543,11 +559,15 @@ The steps:
    login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
    the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
    before and after), every driver and every service that was up before is still up under the same process.
-6. **rollback.** When the confirm fails, install hands over back to the build that served before, through the same
-   ports: a swap back where the server runs under the job, else a drain and the job's start. It exits 5 and says why
-   (`not confirmed: ...`). When the rollback does not finish, it exits 1 and says to run `nexus-server handover
-   status`. The rollback is a handover to the old build, so `builds/active` afterwards holds the old build current and
-   the failed build previous.
+6. **rollback.** When the confirm fails, install swaps back to the build that served before: the same process, its
+   drivers and turns going on. It exits 5 and says why (`not confirmed: ...`). A rollback is only ever a swap: a server
+   that serves and cannot be swapped back (it runs outside the job, the job's supervisor is from before the swap, or
+   the build before takes no swap) is left serving the target with nothing stopped, and install exits 1 saying so
+   (`not rolled back: ... a rollback never stops work`; `NeverCutsWork` in `models/Install.tla`, witness
+   `rollback-stop`). Only when no server serves at all does the job start the build before. When the swap back does not
+   finish (no swap point before its deadline: the server then drains at a quiet point by itself), install exits 1 and
+   says to run `nexus-server handover status`. The rollback is a handover to the old build, so `builds/active`
+   afterwards holds the old build current and the failed build previous.
 
 Exit statuses: `0` installed; `1` failed; `2` usage; `3` refused (untested, not placed, formats, no job); `4` another
 handover held the lock; `5` rolled back (the target did not serve, or failed the confirm), and the build before serves;
@@ -570,18 +590,24 @@ Install does not place the client (`nexus.app`), the PATH link or the policy bun
 (`docs/roadmap.sexp`, `install-client`). It does not write, load or change a service unit.
 
 The model (`models/Install.tla`) states install's own decisions above the handover, whose steps are
-`models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork`, `OkIsConfirmed` (installed means the
-target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is installed or deferred:
-a server outside the job is repaired), and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended
-before its server drained, a swap of a server outside the job, and an install taken as done without the confirm.
-`install_walk` drives the real engine (`Engine::run`) over a world of its own from every start (seeds 1 to 14). TLC
-checks each trace against `InstallTrace.tla`, and rejects the walks of three faulty engines. The tests:
+`models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork` (a rollback too), `OkIsConfirmed`
+(installed means the target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is
+installed or deferred: a server outside the job is repaired, and one that serves the target under the job is confirmed),
+and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
+a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
+(`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
+(`rollback-stop`: the rollback cuts work). `install_walk` drives the real engine (`Engine::run`) over a world of its own
+from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
+a swap or not). TLC checks each trace against `InstallTrace.tla`, and rejects the walks of five faulty engines. The tests:
 `install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`
-(functional, every pull request). That one serves a placed build as the test's child, with a fake driver streaming a
+and `link_e2e_install_stale_supervisor` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
 same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
 once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own
-there (`Options::session`), as ssh and CI jobs have no login session.
+there (`Options::session`), as ssh and CI jobs have no login session. The second plays a supervisor from before the swap
+as well, on a thread (it drains a child serving another build than the one it spawned, and kills it at the drain's
+deadline), and installs mid-turn: no swap, the drain outlasted by the turn, exit 6, the same server and driver, the turn
+done with every word, and that supervisor never drains or kills anything.
 
 ## Supervision
 

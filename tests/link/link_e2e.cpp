@@ -2304,8 +2304,7 @@ struct ThisProcessJob final : server::install::Manager {
     int starts = 0;
     bool keepsSwap = true;
     std::optional<server::install::Job> find(std::string*) override {
-        server::install::Job j{"test", "this test's process", true, true, ::getpid()};
-        j.keepsSwap = keepsSwap;
+        server::install::Job j{"test", "this test's process", true, true, ::getpid(), keepsSwap};
         return j;
     }
     bool start(std::string* why) override {

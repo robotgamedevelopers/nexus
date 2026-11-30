@@ -141,8 +141,7 @@ struct FakeManager final : Manager {
     explicit FakeManager(World& world) : w(world) {}
     std::optional<Job> find(std::string*) override {
         if (!w.hasJob) return std::nullopt;
-        Job j{"launchd", "gui/501/com.robotgamedevelopers.nexus-server", w.loaded, w.supervises, kJobPid};
-        j.keepsSwap = w.keepsSwap;
+        Job j{"launchd", "gui/501/com.robotgamedevelopers.nexus-server", w.loaded, w.supervises, kJobPid, w.keepsSwap};
         return j;
     }
     bool start(std::string*) override {

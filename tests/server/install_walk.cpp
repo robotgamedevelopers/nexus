@@ -72,8 +72,7 @@ class FakeManager final : public install::Manager {
 public:
     explicit FakeManager(World& w) : w_(w) {}
     std::optional<install::Job> find(std::string*) override {
-        install::Job j{"launchd", "gui/501/walk", true, true, kJob};
-        j.keepsSwap = !w_.stale;
+        install::Job j{"launchd", "gui/501/walk", true, true, kJob, !w_.stale};
         return j;
     }
     bool start(std::string*) override {
