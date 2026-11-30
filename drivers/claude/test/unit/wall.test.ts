@@ -13,7 +13,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -807,21 +807,20 @@ void test('the hook judges a list of paths and nested ones, of any tool, and ref
 // directory and each other AI's are writable, the work root itself is not (it holds the session's own settings files),
 // and nothing in ~/.ssh is read.
 void test('the production layout: an AI under the work root writes its directory and the other AIs\', never the root or ~/.ssh', () => {
-    const home = realpathSync(mkdtempSync(join(scratch, 'home-')));
-    const root = join(home, 'NexusWorkspaces');
-    for (const d of ['emma', 'johnny']) mkdirSync(join(root, d), { recursive: true });
-    mkdirSync(join(home, '.ssh'));
-    writeFileSync(join(home, '.ssh/id_ed25519'), 'made up');
-    const emma = join(root, 'emma');
-    const johnny = join(root, 'johnny');
-    const list = [root, emma, johnny].join(':');
-    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
-        token: 'not-a-token' };
-    const o = wallOptions(account, home, emma, () => undefined, 1, { NEXUS_WALL_READ: list, NEXUS_WALL_WRITE: list, PATH: '/usr/bin:/bin' });
-    const fsys = o.sandbox.filesystem;
-    assert.ok(fsys?.allowWrite?.includes(emma) && fsys.allowWrite.includes(johnny), 'its directory and the other AI\'s');
-    assert.ok(!fsys?.allowWrite?.includes(root), 'never the work root');
-    assert.ok(fsys?.denyRead?.includes(home), 'HOME is not read');
-    assert.ok(!(fsys?.allowRead ?? []).some((p) => p === home || p.startsWith(join(home, '.ssh'))), 'nothing in ~/.ssh is read again');
-    assert.ok(JSON.stringify(o.settings).includes(`Read(/${join(home, '.ssh')}/**)`), 'nor by the file tools');
+    const home = '/Users/me';
+    const root = `${home}/NexusWorkspaces`;
+    const emma = `${root}/emma`;
+    const configDir = `${home}/.nexus/server/harness/claude/a`;
+    const env = { NEXUS_WALL_READ: `/usr:${root}:${emma}:${root}/johnny:/tmp`, NEXUS_WALL_WRITE: `${root}:${emma}:${root}/johnny:/tmp` };
+    const wide = processWallDirs(env, home, emma, (p) => p, () => true);
+    assert.ok(wide !== undefined);
+    const limit = limitOf(home, emma, configDir, [], 'darwin', {}, '/usr/local/bin/node', (p) => p, () => true);
+    const w = wallOf(home, emma, configDir, (p) => p, [], {}, () => true);
+    widenToWall(limit, wide, [...w.secrets, ...w.config]);
+    assert.ok(limit.allowWrite.includes(emma) && limit.allowWrite.includes(`${root}/johnny`), 'its directory and the other AI\'s');
+    assert.ok(limit.roots.includes(`${root}/johnny`));
+    assert.ok(!limit.allowWrite.includes(root) && !limit.roots.includes(root), 'never the work root, which holds its settings files');
+    assert.ok(limit.denyRead.includes(home), 'HOME is not read');
+    assert.ok(!limit.allowRead.some((p) => p === home || p.startsWith(`${home}/.ssh`)), 'nothing in ~/.ssh is read again');
+    assert.ok(wallDenyRules(w, limit).includes(`Read(/${home}/.ssh/**)`), 'nor by the file tools');
 });
