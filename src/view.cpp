@@ -198,6 +198,7 @@ enum class Part : unsigned char {
     ScannerSegment,
     Spacer,
     Paragraphs,
+    ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
 };
 
 // The height of the kit text area with one line at text scale `k`, which the plus beside it centres on: the line, the
@@ -336,6 +337,12 @@ struct BoxRecipe {
                 [[fallthrough]];
             case Part::ReplyRow:
                 box.display = PrLayoutDisplay_Flex;
+                break;
+            case Part::ContinuedReply:
+                // The column's gap less a paragraph's is taken back above it: the AI's text reads on as one reply where
+                // hide mode left out what stood between (docs/policy.md, "Hide mode").
+                box.display = PrLayoutDisplay_Flex;
+                box.margin[PrRectSide_Top] = px(-(look.ui.entry_gap - look.ui.line_pitch) * k);
                 break;
             case Part::ActionRow:
                 box.display = PrLayoutDisplay_Flex;
@@ -583,6 +590,7 @@ struct FlexRecipe {
                 flex.shrink = 0;
                 break;
             case Part::ReplyRow:
+            case Part::ContinuedReply:
                 flex.direction = PrLayoutFlexDirection_Column;
                 flex.alignItems = PrLayoutAlignment_FlexStart;
                 break;
@@ -1700,6 +1708,40 @@ struct Builder {
                 info.offset.y.raw < info.range.bottom.raw ? prLayoutUnitToPx(info.offset.y) : View::kAtEnd;
     }
 
+    // Hide mode's key (docs/policy.md, "Hide mode"): every AI's transcript changes mode at once. Each that is scrolled
+    // up keeps the entry at the top of its view there (View::hideAnchors, taken up by transcript()); one at its end
+    // stays at its end, following what arrives. Nothing else moves: the prompt, its draft and the selection of tabs.
+    void toggleHideMode() {
+        leaveTranscript();
+        view.hideAnchors.assign(view.scrolls.size(), std::nullopt);
+        for (std::size_t t = 0; t < model.tab_count(); ++t) {
+            const Tab& tab = model.tab(t);
+            if (tab.kind != TabKind::AI || tab.id >= view.scrolls.size() || view.scrolls[tab.id] == View::kAtEnd)
+                continue;
+            TranscriptItems& items = itemsOf(tab);
+            const float offset = view.scrolls[tab.id];
+            float y = items.inset;
+            for (std::size_t i = 0; i < items.first.size(); ++i) {
+                const float h = heightOf(items, i, tab);
+                if (y + h > offset) {
+                    view.hideAnchors[tab.id] = HideAnchor{items.first[i], offset - y};
+                    break;
+                }
+                y += h;
+            }
+        }
+        // What the last round declared belongs to the mode it showed: neither mode measures it again.
+        for (auto* all : {&view.items, &view.hiddenItems}) {
+            for (auto& items : *all) {
+                items.declared.clear();
+                items.column = kPrLayoutNodeNone;
+            }
+        }
+        view.hideMode = !view.hideMode;
+        view.findStale = true;
+        if (view.hideModeChanged) view.hideModeChanged();
+    }
+
     // The prompt is not declared this round. A focus left on it goes with it: what shows in its place may reuse its
     // parent's node (a terminal tab's view is the first element under `window`, as an AI's panels, which hold the
     // prompt, were), so a focus kept on the gone prompt reads as within the new view (prUiIsFocusWithin), the terminal
@@ -1800,20 +1842,37 @@ struct Builder {
     }
 
     // The AI's transcript as laid out (TranscriptItems), with the entries that arrived since grouped into items:
-    // an entry each, and a run of tool lines one item.
-    TranscriptItems& itemsOf(const Tab& tab) {
-        if (view.items.size() <= tab.id)
-            view.items.resize(tab.id + 1);
-        TranscriptItems& items = view.items[tab.id];
+    // an entry each, and a run of tool lines one item. Each mode of hide mode keeps its own (View::hiddenItems), so
+    // that a change of mode finds the heights it laid out before; an item of one entry the other mode has laid out
+    // starts with its height from there.
+    TranscriptItems& itemsOf(const Tab& tab) { return itemsOf(tab, view.hideMode); }
+    TranscriptItems& itemsOf(const Tab& tab, bool hide) {
+        auto& all = hide ? view.hiddenItems : view.items;
+        auto& other = hide ? view.items : view.hiddenItems;
+        if (all.size() <= tab.id)
+            all.resize(tab.id + 1);
+        TranscriptItems& items = all[tab.id];
         if (items.generation != tab.transcriptGeneration) {
             items = {};
             items.generation = tab.transcriptGeneration;
+            items.steps = look.textSteps;
         }
+        // The other mode's items, where their heights hold at this text scale: an item of one entry stands the same in
+        // both modes but for the gap after it.
+        const TranscriptItems* known = other.size() > tab.id && other[tab.id].generation == tab.transcriptGeneration &&
+            other[tab.id].steps == look.textSteps && items.steps == look.textSteps ? &other[tab.id] : nullptr;
+        const float shorter = (look.ui.entry_gap - look.ui.line_pitch) * k();   // a paragraph's gap, not an entry's
         const std::vector<Entry>& entries = tab.transcript;
         for (std::size_t i = items.entries; i < entries.size(); ++i) {
             const Entry& e = entries[i];
-            if (hiddenEntry(e))
+            if (hiddenEntry(e, hide))
                 continue;
+            // AI text after AI text with only hidden entries between reads as one reply (hide mode only: with every
+            // entry shown, the transcript stands as it always has).
+            const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() &&
+                entries[items.first.back()].kind == EntryKind::AI;
+            if (continues && items.height.back() > 0)
+                items.height.back() = std::max(items.height.back() - shorter, 0.0f);
             uint32_t lines = 1;
             for (char c : e.text)
                 lines += c == '\n' ? 1 : 0;
@@ -1826,11 +1885,22 @@ struct Builder {
                 items.height.back() = 0;    // it grew: laid out again before its height is known
                 continue;
             }
+            float height = 0;
+            if (known != nullptr && e.kind != EntryKind::Tool) {
+                const auto at = std::lower_bound(known->first.begin(), known->first.end(), uint32_t(i));
+                const auto j = std::size_t(at - known->first.begin());
+                if (at != known->first.end() && *at == i && known->count[j] == 1 && known->height[j] > 0) {
+                    // Its height there with an entry's gap after it, however the other mode spaced what follows.
+                    const bool shortened = j + 1 < known->continues.size() && known->continues[j + 1];
+                    height = known->height[j] + (shortened ? shorter : 0);
+                }
+            }
             items.first.push_back(uint32_t(i));
             items.lines.push_back(lines);
             items.chars.push_back(uint32_t(e.text.size()));
             items.count.push_back(1);
-            items.height.push_back(0);
+            items.height.push_back(height);
+            items.continues.push_back(std::uint8_t(continues));
         }
         items.entries = entries.size();
         return items;
@@ -1850,7 +1920,7 @@ struct Builder {
             for (const auto& [item, node] : items.declared) {
                 PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Layout));
                 if (item < items.height.size() && r.bottom - r.top > 0)
-                    items.height[item] = r.bottom - r.top + look.ui.entry_gap * k();
+                    items.height[item] = r.bottom - r.top + gapAfter(items, item);
             }
         }
         items.declared.clear();
@@ -1858,12 +1928,21 @@ struct Builder {
             items.width = view.extent.x * look.prompt.width / 100;
     }
 
+    // The gap below an item: the column's, an entry's, or a paragraph's where the next item continues its reply (hide
+    // mode, TranscriptItems::continues), which stands that much higher (Part::ContinuedReply).
+    float gapAfter(const TranscriptItems& items, std::size_t i) const {
+        return continues(items, i + 1) ? look.ui.line_pitch * k() : look.ui.entry_gap * k();
+    }
+    static bool continues(const TranscriptItems& items, std::size_t i) {
+        return i < items.continues.size() && items.continues[i] != 0;
+    }
+
     // An item's height with the gap after it: as last laid out, or an estimate from its text until it is.
     float heightOf(const TranscriptItems& items, std::size_t i, const Tab& tab) const {
         if (items.height[i] > 0)
             return items.height[i];
         const float s = k();
-        const float gap = look.ui.entry_gap * s;
+        const float gap = gapAfter(items, i);
         const EntryKind kind = tab.transcript[items.first[i]].kind;
         if (kind == EntryKind::Tool)
             return float(items.count[i]) * look.ui.tool_pitch * s + (float(items.count[i] - 1) * look.transcriptStyle.toolGap + 2 * look.transcriptStyle.captionPaddingY) * s + gap;
@@ -1883,8 +1962,11 @@ struct Builder {
 
     // Declares the items from the scroll's `offset` (or the end) a screen either side of the `viewport`, the spacers
     // for the items before and after them, and keeps which items it declared for the next round to measure.
+    // With `fromTop` the items start at the one at `offset`, none above it: where the view stands again after a change of
+    // hide mode (View::hideAnchors), the item there is placed exactly where the heights say, whatever the layout of the
+    // items above it would make of their estimates.
     void declareItems(PrLayoutNode column, const Tab& tab, TranscriptItems& items, bool atEnd,
-            float offset, float viewport, float columnInset) {
+            float offset, float viewport, float columnInset, bool fromTop = false) {
         const std::size_t n = items.first.size();
         if (n == 0)
             return;
@@ -1903,7 +1985,7 @@ struct Builder {
             for (std::size_t i = 0; i < first; ++i)
                 above += heightOf(items, i, tab);
         } else {
-            const float top = offset - viewport;
+            const float top = fromTop ? offset : offset - viewport;
             const float bottom = offset + 2 * viewport;
             float y = columnInset;
             first = n;
@@ -1932,13 +2014,15 @@ struct Builder {
                 below += heightOf(items, i, tab);
         }
         const uint64_t base = uint64_t(tab.id) << 8;
-        // A spacer is followed by the column's gap, as an item is: its own height leaves that out.
+        // A spacer is followed by the column's gap, as an item is: its own height leaves that out. Before an item that
+        // continues the reply above it (hide mode), the gap in the heights is a paragraph's, which the item's own
+        // margin makes of the column's.
         if (first != 0)
-            spacer(column, prHashMixKeys(base | 1, 0), above - look.ui.entry_gap * k());
+            spacer(column, prHashMixKeys(base | 1, 0), above - gapAfter(items, first - 1));
         for (std::size_t i = first; i < end; ++i)
             items.declared.emplace_back(uint32_t(i), declareItem(column, tab, items, i, base));
         if (end != n)
-            spacer(column, prHashMixKeys(base | 1, 1), below - look.ui.entry_gap * k());
+            spacer(column, prHashMixKeys(base | 1, 1), below - gapAfter(items, end - 1));
     }
 
     void spacer(PrLayoutNode column, PrUiKey key, float height) {
@@ -2217,8 +2301,10 @@ struct Builder {
 
     // An entry the transcript leaves out (a hidden tool or notice): the items skip it and the find bar finds nothing in
     // it.
-    bool hiddenEntry(const Entry& e) const {
-        return (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
+    bool hiddenEntry(const Entry& e) const { return hiddenEntry(e, view.hideMode); }
+    // In hide mode (`hide`), every entry but the AI's prose and the person's messages too (hideModeKeeps).
+    bool hiddenEntry(const Entry& e, bool hide) const {
+        return !hideModeKeeps(e.kind, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
                     e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
                     e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
                     e.text.starts_with("nexus_bus_send:"))) ||
@@ -2685,7 +2771,8 @@ struct Builder {
             case EntryKind::Person:
             case EntryKind::AI:
             case EntryKind::Notice: {
-                PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry : Part::ReplyRow, 0, key);
+                PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry :
+                    continues(items, i) ? Part::ContinuedReply : Part::ReplyRow, 0, key);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
                     e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) : element(entry, Part::CaptionBubble);
                 if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
@@ -2878,6 +2965,32 @@ struct Builder {
             prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::TranscriptAtEnd, flushTop));
         const float columnInset = look.transcriptStyle.conversationPanel ?
             (flushTop ? look.ui.footer_padding * k() : 0) : look.ui.column_inset * k();
+        items.inset = columnInset;
+        // Hide mode just changed (toggleHideMode): the view stands again on the entry that was at its top, as far
+        // into it as it was; where that entry is hidden now, on the first entry after it that shows. With none after
+        // it, the view goes to the end.
+        bool fromTop = false;
+        if (tab.id < view.hideAnchors.size() && view.hideAnchors[tab.id]) {
+            const HideAnchor anchor = *view.hideAnchors[tab.id];
+            view.hideAnchors[tab.id].reset();
+            float y = columnInset;
+            std::size_t i = 0;
+            while (i < items.first.size() && items.first[i] + items.count[i] <= anchor.entry)
+                y += heightOf(items, i++, tab);
+            if (i < items.first.size()) {
+                if (items.first[i] <= anchor.entry)
+                    y += std::clamp(anchor.into, 0.0f, std::max(heightOf(items, i, tab) - 1, 0.0f));
+                offset = y;
+                prLayoutNodeSetScroll(tree, scroller, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+                prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::Transcript, flushTop));
+                atEnd = false;
+                fromTop = true;
+            } else if (!atEnd) {
+                prLayoutNodeSetScroll(tree, scroller, PrLayoutVec{prLayoutUnitFromPx(0), PrLayoutUnit{INT32_MAX}});
+                prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::TranscriptAtEnd, flushTop));
+                atEnd = true;
+            }
+        }
         if (auto target = view.selection.reveal; target && !view.selection.visible(*target)) {
             offset = columnInset;
             for (size_t i = 0; i < items.first.size() && items.first[i] < target->entry; ++i)
@@ -2888,7 +3001,8 @@ struct Builder {
         // The find bar's current match, scrolled to when it changed and its item stands outside the view; the view then
         // reveals its very line (lightMatches).
         if (view.find.open && view.find.tab == tab.id) {
-            view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); });
+            view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); },
+                std::exchange(view.findStale, false));
             const auto* current = view.find.matches.current();
             if (view.find.reveal && current) {
                 float top = columnInset, bottom = top;
@@ -2907,7 +3021,7 @@ struct Builder {
                 }
             }
         }
-        declareItems(column, tab, items, atEnd, offset, viewport, columnInset);
+        declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
         // The AI's text still growing (the open entry), after the transcript, a label a paragraph: only its last
         // paragraph is set again as it grows. It joins the transcript, closed, when its block ends.
@@ -2921,7 +3035,11 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
-            message(element(element(column, Part::ReplyRow), Part::AssistantMessage), *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
+            // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
+            const bool continued = view.hideMode && !items.first.empty() &&
+                tab.transcript[items.first.back()].kind == EntryKind::AI;
+            message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
+                *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -4415,6 +4533,9 @@ struct Builder {
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
                 break;
             }
+            case WindowCommand::HideMode:
+                toggleHideMode();
+                break;
             case WindowCommand::Zoom:
                 view.askedTextSteps = policy::textZoom(*view.application, {}, view.askedTextSteps,
                     key.argument, int(std::ceil((look.ui.zoom_min - 1) / look.ui.zoom_step)),

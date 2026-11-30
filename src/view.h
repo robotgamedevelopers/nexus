@@ -180,6 +180,24 @@ struct TranscriptItems {
     PrLayoutNode column = kPrLayoutNodeNone;    // the transcript's column, as the last round built it
     float width = 0;                            // the column's width at the last layout, px
     int steps = 0;                              // the text scale the heights were laid out at
+    std::vector<std::uint8_t> continues;        // each item continues the AI's reply above it (hide mode: AI text
+                                                // after AI text, with only hidden entries between), so it stands a
+                                                // paragraph's gap below it rather than an entry's
+    float inset = 0;                            // the column's inset above the first item at the last layout, px
+};
+
+// Hide mode (docs/policy.md, "Hide mode"): whether an entry of `kind` stays in an AI's transcript. With the mode on, only
+// the AI's own prose and the person's own messages stay; tool lines (commands and their output), notices (wakes and
+// the rest) and bus messages (from another AI: cards, notes, replies) are hidden. Off, every kind stays. Pure.
+constexpr bool hideModeKeeps(EntryKind kind, bool hide) {
+    return !hide || kind == EntryKind::AI || kind == EntryKind::Person;
+}
+
+// Where a transcript's view stood when hide mode changed, to stand there again in the other mode: the entry of the item
+// at the top of the view and how far into it the view's top was, px.
+struct HideAnchor {
+    std::size_t entry = 0;
+    float into = 0;
 };
 
 // The account menu that drops from the active AI's tab, and the /account, /login and /logout dialogs (account_menu.h,
@@ -495,6 +513,14 @@ struct View {
     std::vector<float> scrolls;
     std::optional<std::size_t> followEndTab; // a prompt action requests the newest transcript before the next layout
     std::vector<TranscriptItems> items;         // each AI's transcript as laid out, by Tab::id
+    std::vector<TranscriptItems> hiddenItems;   // the same in hide mode, kept apart so each mode keeps its heights
+    // Hide mode (docs/policy.md, "Hide mode"; Command-H, the policy's hide_mode command): one setting for every AI's
+    // tab. main.cpp sets it from the saved choice (tab_order.h loadHideMode: on when nothing is saved); unset here, so
+    // a window made without a home shows everything.
+    bool hideMode = false;
+    std::function<void()> hideModeChanged;      // after the key changed it: saves it (tab_order.h saveHideMode)
+    std::vector<std::optional<HideAnchor>> hideAnchors; // by Tab::id: where its view stands again after a change
+    bool findStale = false;                     // the find bar counts its matches again (the entries it searches changed)
     std::size_t shown = ~std::size_t(0);        // the AI (Tab::id) the transcript showed last round
     std::size_t prompted = ~std::size_t(0);     // the AI (Tab::id) whose draft the prompt edited last round
     std::optional<std::uint32_t> promptCaret;   // where the caret goes when the draft comes back (a quote's end); its end

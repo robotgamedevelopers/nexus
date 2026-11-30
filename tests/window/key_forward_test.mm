@@ -139,6 +139,32 @@ int main() {
         press(panel, kVK_Escape, @"\x1b", NSEventModifierFlagCommand);
         CHECK(delivered.size() == 2);
         CHECK(!reachedProgram(cmdEscape));
+
+        // Command-H is hide mode's key, never the app's Hide (key_forward.h releaseHideKey). The main menu is made as
+        // Prax makes it (app_appkit_menu.mm applicationMenuItem: Hide on Command-H, Hide Others on Command-Option-H).
+        // With the key released the chord reaches the program once and the app stays shown; Hide stays in the menu.
+        // With NEXUS_KEY_FORWARD_OFF=1 it is not released, and the press hides the app, as it did.
+        NSMenu* bar = [[NSMenu alloc] init];
+        NSMenu* appMenu = [[NSMenu alloc] init];
+        NSMenuItem* hide = [appMenu addItemWithTitle:@"Hide test" action:@selector(hide:) keyEquivalent:@"h"];
+        NSMenuItem* others = [appMenu addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:)
+            keyEquivalent:@"h"];
+        others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+        [appMenu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+        NSMenuItem* top = [[NSMenuItem alloc] init];
+        top.submenu = appMenu;
+        [bar addItem:top];
+        NSApp.mainMenu = bar;
+        if (!std::getenv("NEXUS_KEY_FORWARD_OFF"))
+            CHECK(nexus::releaseHideKey() == 1);
+        CHECK(hide.keyEquivalent.length == 0 && [appMenu indexOfItem:hide] == 0);
+        CHECK([others.keyEquivalent isEqualToString:@"h"]);
+        program.clear();
+        press(panel, kVK_ANSI_H, @"h", NSEventModifierFlagCommand);
+        CHECK(!NSApp.isHidden);
+        CHECK(reachedProgram(std::to_string(kVK_ANSI_H) + "/" + std::to_string(cmd)));
+        CHECK(program.size() == 1);
+        if (NSApp.isHidden) [NSApp unhide:nil];
         [panel orderOut:nil];
     }
     if (failures) std::fprintf(stderr, "key_forward_test: %d failed\n", failures);

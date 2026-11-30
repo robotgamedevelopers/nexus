@@ -91,6 +91,7 @@ void clientHomeFiles() {
     CHECK(fileTabOrderStore().where == dir + "/tab-order.txt");
     CHECK(fileSelectedTabStore().where == dir + "/selected-tab.txt");
     CHECK(fileTextScaleStore().where == dir + "/text-scale.txt");
+    CHECK(fileHideModeStore().where == dir + "/hide-mode.txt");
     CHECK(fileTerminalsStore().where == dir + "/terminals.txt");
     CHECK(modeOf(top) == -1);
     std::string error;

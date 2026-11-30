@@ -103,7 +103,7 @@ with positive body size/line pitches and safe percentage/zoom limits. Scroll val
 formatted clock text is at most 256 bytes.
 
 The higher-level binding maps (`tab_navigation`, `tab_reorder`, `account_picker_keys`, `account_shortcuts`,
-`transcript_scroll_keys`, `clear_draft_keys`, etc.) remain Starlark-configurable. `/help` documents the shipped keys
+`transcript_scroll_keys`, `clear_draft_keys`, `hide_mode_keys`, etc.) remain Starlark-configurable. `/help` documents the shipped keys
 and uses the configured submit/queue and binding maps. Forks can extend command descriptions with `command_help`.
 Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform behavior.
 

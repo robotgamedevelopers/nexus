@@ -75,6 +75,11 @@ _COMMAND_HELP = {
 # choice. A fork changes or empties them with model_effort_keys in its config.
 _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
 
+# The keys that toggle hide mode, on every tab (docs/policy.md, "Hide mode"). Command-H (Glenn, 2026-11-30: "For
+# example, if I go cmd-h"); macOS's own Hide in the application menu loses the key (src/key_forward.h). A fork changes
+# or empties them with hide_mode_keys in its config.
+_HIDE_MODE_KEYS = ["Command+H"]
+
 # What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
 # close_session in its config.
 _CLOSE_SESSION = {
@@ -139,6 +144,9 @@ def _help(config):
         (_key("ArrowUp / ArrowDown") + ", `Enter`", "Move through model and effort choices, then confirm. Escape cancels."),
         ("Double-click", "Quote the double-clicked paragraph of the transcript at the end of the prompt, with the cursor on the line below it, ready to reply. Nothing is sent."),
     ]
+    hide_keys = config.get("hide_mode_keys", _HIDE_MODE_KEYS)
+    if hide_keys:
+        prompt.append((" / ".join(["`" + k + "`" for k in hide_keys]), "Hide mode, on by default: every AI's transcript shows only the AI's own writing and yours, and hides commands, tool output, notices and messages from other AIs. Press again to show everything; the choice is kept."))
     editing = [
         ("`⌘/Control+A` / `C` / `X` / `V`", "Select all / copy / cut / paste in the prompt. Nexus also accepts its Command+V paste shortcut."),
         (_key("ArrowUp / ArrowDown"), "Move the prompt cursor by a displayed line, wrapped lines included. Shift extends the selection."),
@@ -272,6 +280,8 @@ def handle(event, state, config):
         return {"idle_minutes": config.get("lock_idle_minutes", 10)}
     if event == "window":
         shortcuts = _shortcuts()
+        for chord in config.get("hide_mode_keys", _HIDE_MODE_KEYS):
+            shortcuts = _bind(shortcuts, chord, ["hide_mode"])
         count = state.get("tab_count", 0)
         if count:
             for chord, direction in config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}).items():

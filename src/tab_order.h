@@ -156,6 +156,28 @@ int loadTextScale(const TabOrderStore& store, int lo, int hi, std::string* warni
 // Saves the steps. Returns false, with one line in `error` naming the file and the cause.
 bool saveTextScale(const TabOrderStore& store, int steps, std::string* error);
 
+// Hide mode (Command-H, docs/policy.md "Hide mode"): an AI's transcript shows only the AI's own prose and the
+// person's messages, and hides every tool line, notice and message from another AI. One setting for every AI's tab,
+// kept across launches beside the order. Nothing saved means hidden: hide mode is the default (Glenn, 2026-11-30:
+// "Make hide the default.").
+//
+// The file's text: a header line, then "hide" or "show". Pure.
+std::string formatHideMode(bool hide);
+
+// Reads the file's text into `hide`. Returns false, with `error` saying what is wrong, for text that is not a hide mode
+// file. Pure.
+bool parseHideMode(std::string_view text, bool* hide, std::string* error);
+
+// The store in a file, hide-mode.txt beside tab-order.txt. `where` is empty if there is no home.
+TabOrderStore fileHideModeStore();
+
+// Whether to start in hide mode: true if nothing is saved, and on an unreadable or malformed file, with `warning` one
+// line naming the file, what was wrong and that deleting it resets the mode.
+bool loadHideMode(const TabOrderStore& store, std::string* warning);
+
+// Saves the mode. Returns false, with one line in `error` naming the file and the cause.
+bool saveHideMode(const TabOrderStore& store, bool hide, std::string* error);
+
 // The terminal tabs, kept across launches beside the order: one per terminal tab, in the order they stand, with the
 // directory its shell worked in. At launch each is a new login shell in that directory; what the terminal showed and
 // the programs running in it are not kept.
