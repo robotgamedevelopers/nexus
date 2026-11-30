@@ -410,7 +410,11 @@ class Walk:
 
         @contextlib.asynccontextmanager
         async def no_tools(*a, **k):
-            yield self.room, str(self.room / "no-socket")
+            # The tools' room is inside the walk's own: the session's name for it (project_tools.keep_room) is
+            # written beside it, so it stays in the walk's folder and never meets another walk's.
+            room = self.room / "tools"
+            room.mkdir(exist_ok=True)
+            yield room, str(self.room / "no-socket")
 
         import nexus_rpc.project_tools
         nexus_rpc.project_tools.project_tools = no_tools
