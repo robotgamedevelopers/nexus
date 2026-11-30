@@ -520,8 +520,8 @@ endforeach()
 #               fork/_exit crash at every hook step followed by resume, concurrent handovers, and unlockable filesystem
 #               refusals.
 #   model       TLC: Handover.tla (spec, cut-and-resume, legacy, and both again where a launchd agent's supervisor
-#               runs the server), 15 reversed witnesses, and handover_walk traces (with and without --agent) checked
-#               against HandoverTrace.tla (plus 12 faulty walks rejected).
+#               runs the server, and a person's stop), 16 reversed witnesses, and handover_walk traces (with and
+#               without --agent) checked against HandoverTrace.tla (plus 13 faulty walks rejected).
 #   model_nightly  Handover.tla on its larger two-actor, two-command, two-crash instance.
 add_executable(handover_test handover_test.cpp)
 target_link_libraries(handover_test PRIVATE nexus_handover)
@@ -554,7 +554,7 @@ if(NOT WIN32)
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
     set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
     foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
-                 concurrent_and_locks launch_agent)
+                 concurrent_and_locks launch_agent launch_agent_supervise)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${handover_func_base}-${case})
         set_tests_properties(handover_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)

@@ -29,7 +29,8 @@ Variables:
 | `hdir`, `hdirD`, `hpend` | directory entries in `handover/`, now, as last `fsync`'d, and pending changes since |
 | `srv` | running server: `b` (`0` down, `1..3`, or `LegacyBuild`), `draining`, `turn` (open turn or starting driver), `agents` (a background agent runs), `late` (drain deadline passed; stays set after a withdrawal until the next `drain`) |
 | `failed` | each command's outcome: `TRUE` once it ended with neither its target nor its previous build serving |
-| `ops`, `crashes`, `deaths`, `turns` | bounds |
+| `stopMark` | `supervise/stopped`: `"none"`, `"person"` (a person's `nexus-server stop`) or `"handover"` (left by a handover's stop of an older server, or by the bug) |
+| `ops`, `crashes`, `deaths`, `turns`, `stops` | bounds (`stops`: a person's `stop`, `PersonStop`, at most `MaxStops`) |
 
 With `Agent = TRUE` a launchd agent whose job is `nexus-server supervise` runs the server (`src/server/launch_agent.h`),
 and a third process, `Sup` (`"sup"`), is its supervisor: whenever the handover lock is free and `handover/state` is
@@ -66,10 +67,11 @@ Properties:
 | `IdleCurrentWorks` | invariant | whenever no handover is active and `~HasState`, `cur` is a working tested build |
 | `DrainCutsOnlyLate` | action | a non-legacy server with an open turn stops for handover only once its drain deadline has passed |
 | `StopOnlyLegacy` | action | a non-draining server stops without a crash only when it is `LegacyBuild`, or one whose drain was withdrawn that `--interrupt` stops |
-| `NeverCutsWork` | action | a non-legacy server holding work (open turn, starting driver, background agent) is never stopped without a crash, except by an actor running `to!` (`--interrupt`) |
+| `NeverCutsWork` | action | a non-legacy server holding work (open turn, starting driver, background agent) is never stopped without a crash, except by an actor running `to!` (`--interrupt`); a person's `stop` (`PersonStop`) is exempt from this and from `StopOnlyLegacy` |
 | `HandoverEnds` | temporal | every handover or resume begun returns to `"idle"` |
 | `StartServes` | temporal | a command that reaches `"start"` (with a working target, or a previous build to roll back to) ends without `failed`: its target or its previous build serves. A command killed or cut by a crash does not fail; resume finishes it |
 | `AlwaysRecoversToServing` | temporal | cut anywhere (`Die` or `Crash`, target working or broken, turn open or not), `handover resume` brings a working tested build to `SERVING`, clears `handover/state`, and leaves `cur = srv.b`, or work keeps running on the build serving (a deferral) |
+| `ServingOrRestarting` | invariant | with `Agent`, whenever no command is mid-handover, some build serves or the supervisor will start one (`SupWants`): a stop's `supervise/stopped` never outlasts an unfinished `handover/state`, and only a person's stop leaves nothing serving |
 
 ## Instances
 
@@ -80,6 +82,7 @@ Properties:
 | `HandoverLegacy.cfg` | starts from `LegacyBuild` serving with open turns, death and crash | per commit | pass: 2,408 distinct states, 1 s on 4 workers |
 | `HandoverAgent.cfg` | as `Handover.cfg` with `Agent = TRUE`: two commands and the agent's supervisor, death (of either) + crash + one piece of work; `StartServes` | per commit | pass: 153,698 distinct states, 92 s on 4 workers |
 | `HandoverAgentCutResume.cfg` | as `HandoverCutResume.cfg` with `Agent = TRUE` (`AlwaysRecoversToServing`, `StartServes`) | per commit | pass: 10,090 distinct states, 7 s on 4 workers |
+| `HandoverAgentStop.cfg` | one command with `Agent = TRUE`, a death, a turn, and a person's `stop` (`MaxStops = 1`): `ServingOrRestarting`, `StartServes` | per commit | pass: AGENTSTOP_STATES |
 | `HandoverLarge.cfg` | two actors, two commands each, two crashes, two deaths, two pieces of work | nightly | pass: 443,020 distinct states, 3 s on 8 workers |
 
 ## Reversed witnesses
@@ -103,6 +106,7 @@ Each config in `witnesses/` enables one break; TLC must reject it with the prope
 | `HIgnoresAgents` | the server before no-interrupt: the drain counts only the open turn, so background agents are killed | `NeverCutsWork` | 213 |
 | `HDeferStops` | a handover without `--interrupt` stops a server whose drain was withdrawn | `NeverCutsWork` | 201 |
 | `HHoldLockStart` | the code before 2026-11-29 (the studio, 2026-11-28): with `Agent`, the command kicks the agent and awaits `SERVING` holding the lock, so the supervisor never starts anything; the start times out, the rollback's start times out, the command fails, and only then does the supervisor roll back | `StartServes` | 65 |
+| `HInterruptMarksStopped` | the code before 2026-11-29 (the studio, 2026-11-29): `--interrupt` stops the old server with `stop`, which leaves `supervise/stopped`; the supervisor the start is handed to exits `stopped`, launchd restarts no clean exit, and nothing serves | `ServingOrRestarting` | IMS_STATES |
 
 ## The code bound to the model
 
@@ -113,7 +117,7 @@ server's own `drainVerdict` (`src/server/drain.h`), and its handovers run `to` a
 seed 1 has a withdrawal, seed 9 four), and the same seeds with `--agent` (`tlc_handover_trace_agent_seed_*`, `TAgent`):
 a third thread runs the agent's supervisor `sup` (`resume()` whenever `SupStart` allows it), and a1's and a2's starts
 only kick it (`StartReply::Delegated`), so every trace has `await` and `sup_start` steps and `sup` forking target and
-rollback builds. Rejected (`pass`, no behaviour reaches the end): all 12 C++ faults (`tlc_handover_trace_*_rejected`):
+rollback builds. Rejected (`pass`, no behaviour reaches the end): all 13 C++ faults (`tlc_handover_trace_*_rejected`):
 
 | fault | seed | distinct states | where the trace leaves the model |
 |---|---|---|---|
@@ -129,3 +133,4 @@ rollback builds. Rejected (`pass`, no behaviour reaches the end): all 12 C++ fau
 | `agents-ignored` | 7 | 286 | the server exits (`srv_exit`) while a background agent runs |
 | `defer-stops` | 8 | 159 | `drain_wait` of a plain `to` stops the server after its `withdraw` |
 | `hold-lock-start` (`--agent`) | 1 | 179 | `start` kicks the agent but keeps the lock instead of going to `await` |
+| `stop-marks` (`--agent`) | STOPSEED_V | STOPSEED_STATES | the stop of `drain_wait` leaves `supervise/stopped` and the supervisor does not start |

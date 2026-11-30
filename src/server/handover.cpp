@@ -1326,7 +1326,7 @@ struct Handover::Run {
                             " stays for its supervisor or `nexus-server handover resume` to finish "
                             "(`nexus-server handover status`)" +
                             (supervision::hasStoppedMarker(h.fs_, siblingSuperviseDir(h.handoverDir_))
-                                 ? "; supervise/stopped is set, so a supervisor from before 2026-11-30 will not start "
+                                 ? "; supervise/stopped is set, so a supervisor from before 2026-11-29 will not start "
                                    "one: `nexus-server supervise --start`"
                                  : std::string()) +
                             "; the supervisor says why in " + h.handoverDir_ + "/../server.log");

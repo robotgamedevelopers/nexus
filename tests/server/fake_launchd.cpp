@@ -4,8 +4,11 @@
 //   fake_launchd print gui/<uid>/<label>     as launchctl: exit 0 when <state>/loaded names <label>
 //   fake_launchd kickstart [-k] gui/<uid>/<label>
 //                                            as launchctl: appends the call to <state>/calls, then starts
-//                                            `<state>/program serve --dir <state>/dir` in a session of its own, its
-//                                            output to <dir>/server.log, and exits 0 without waiting, as launchd does
+//                                            `<state>/program serve --dir <state>/dir` (or, when <state>/job says
+//                                            `supervise`, `<state>/program supervise --launchd --dir <state>/dir` with
+//                                            XPC_SERVICE_NAME=<label>, as launchd sets for its job) in a session of its
+//                                            own, its output to <dir>/server.log, and exits 0 without waiting, as
+//                                            launchd does
 // Anything else exits 64.
 
 #include <cstdio>
@@ -69,8 +72,14 @@ int main(int argc, char** argv) {
         std::string program = firstLine(state + "/program");
         std::string dir = firstLine(state + "/dir");
         std::string log = dir + "/server.log";
-        std::string serve = "serve";
+        const bool supervise = firstLine(state + "/job") == "supervise";
+        std::string serve = supervise ? "supervise" : "serve";
+        std::string launchdFlag = "--launchd";
         std::string dirFlag = "--dir";
+        const std::string label = a.back().substr(a.back().rfind('/') + 1);
+        if (supervise) {
+            ::setenv("XPC_SERVICE_NAME", label.c_str(), 1);
+        }
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
@@ -79,7 +88,9 @@ int main(int argc, char** argv) {
         posix_spawnattr_t attr;
         posix_spawnattr_init(&attr);
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-        char* args[] = {program.data(), serve.data(), dirFlag.data(), dir.data(), nullptr};
+        char* serveArgs[] = {program.data(), serve.data(), dirFlag.data(), dir.data(), nullptr};
+        char* superviseArgs[] = {program.data(), serve.data(), launchdFlag.data(), dirFlag.data(), dir.data(), nullptr};
+        char** args = supervise ? superviseArgs : serveArgs;
         pid_t pid = -1;
         const int rc = ::posix_spawn(&pid, program.c_str(), &files, &attr, args, environ);
         posix_spawn_file_actions_destroy(&files);
