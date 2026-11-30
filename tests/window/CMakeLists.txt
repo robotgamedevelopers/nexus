@@ -184,6 +184,14 @@ target_link_libraries(nexus_scroll_glide_tests PRIVATE nexus_scroll)
 add_test(NAME scroll_glide_unit COMMAND nexus_scroll_glide_tests)
 set_tests_properties(scroll_glide_unit PROPERTIES LABELS unit)
 
+# The scanner's afterglow (src/scanner_glow.h): ui_style scanner_decay_seconds drives the glow, and a sweep drawn frame
+# after frame never flickers. Time is an argument.
+add_executable(nexus_scanner_glow_tests scanner_glow_test.cpp)
+target_compile_options(nexus_scanner_glow_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
+set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
+
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null

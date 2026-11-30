@@ -3393,9 +3393,11 @@ void stateCursorUnderTheLastText() {
     };
     const auto rightPeak = blueAt(0.52, 3);
     CHECK(blueAt(0.56, 3) == rightPeak);
-    CHECK(blueAt(0.57, 0) < rightPeak * 0.5f);
-    const auto returning = blueAt(0.79, 1);
-    CHECK(returning > blueAt(0.80, 3));
+    // The first lamp, which the head left 0.73 s before, glows below the head (the afterglow, scanner_glow.h); on the
+    // way back the head's lamp is brighter than the one it left.
+    CHECK(blueAt(0.57, 0) < rightPeak * 0.9f);
+    const auto returning = blueAt(0.83, 1);
+    CHECK(returning > blueAt(0.83, 3) + 0.05f);
     CHECK(near(blueAt(1.02, 0), rightPeak));
     CHECK(near(blueAt(1.06, 0), rightPeak));
     for (int zoom = 0; zoom < 2; ++zoom) {
@@ -3681,6 +3683,98 @@ int alignShot(const char* dir) {
         if (lampX != caretX) status = 1;
     }
     return status;
+}
+
+// The scanner's lamps, left to right, under the last text, `phase` of a cycle into a working sweep of `agents` lamps.
+std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool reduced = false) {
+    Harness h;
+    h.view.windowApp.surface.ui.scanner_decay_seconds = decay;   // as the client policy gives it (ui_style)
+    h.preferences.reducedMotion = reduced;
+    h.model.append(0, Entry{EntryKind::AI, "Hello."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [agents](std::size_t) { return agents; };
+    h.frame();
+    h.frame();
+    h.time = h.view.scannerStarted + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
+    h.frame();
+    std::vector<PrColor> lamps;
+    for (auto n = prLayoutNodeFirstChild(h.tree, h.entries().back()); n != kPrLayoutNodeNone;
+         n = prLayoutNodeNextSibling(h.tree, n)) lamps.push_back(fillOf(h, n));
+    return lamps;
+}
+
+// ui_style scanner_decay_seconds is what the window draws (scanner_glow.h): with the head at the last lamp, the first,
+// which the head left 0.73 s before, glows with the shipped decay, brighter with a slower one, and is dark with none;
+// the head's lamp is the same whatever the decay. Plant: the render path not reading the setting.
+void scannerDecaySettingIsDrawn() {
+    const auto none = scannerAt(0, 4, 0.57), shipped = scannerAt(0.7f, 4, 0.57), slower = scannerAt(1.5f, 4, 0.57);
+    CHECK(none.size() == 4 && shipped.size() == 4 && slower.size() == 4);
+    if (none.size() != 4 || shipped.size() != 4 || slower.size() != 4) return;
+    std::printf("scanner lamp 0 blue at decay 0, 0.7 (shipped), 1.5: %.3f %.3f %.3f; head %.3f\n", double(none[0].b),
+        double(shipped[0].b), double(slower[0].b), double(shipped[3].b));
+    CHECK(shipped[0].b > none[0].b + 0.2f && slower[0].b > shipped[0].b);
+    const auto same = [](PrColor a, PrColor b) {
+        return std::abs(a.r - b.r) < 0.001f && std::abs(a.g - b.g) < 0.001f && std::abs(a.b - b.b) < 0.001f;
+    };
+    CHECK(same(none[3], shipped[3]) && same(shipped[3], slower[3]));
+    // A trail: the lamps behind the head fall off toward the oldest.
+    CHECK(shipped[2].b > shipped[1].b && shipped[1].b > shipped[0].b && shipped[3].b > shipped[2].b);
+    // Reduced motion holds the head still and leaves no glow, whatever the decay.
+    const auto still = scannerAt(0, 4, 0.57, true), stillSlow = scannerAt(1.5f, 4, 0.57, true);
+    CHECK(still.size() == stillSlow.size());
+    for (size_t i = 0; i < std::min(still.size(), stillSlow.size()); ++i) CHECK(same(still[i], stillSlow[i]));
+}
+
+// `nexus_input_tests --scanner-shot DIR`: the working scanner of eight lamps, the second cycle of its sweep drawn at 2x
+// every 6 frames of made-up 60 Hz time (offscreen.h), each frame's strip zoomed 3x and stacked top to bottom in
+// DIR/scanner-sweep.png; the shipped ui_style scanner_decay_seconds. Prints each lamp's level per row.
+int scannerShot(const char* dir) {
+    const PrVec2 extent{520, 260};
+    const float ratio = 2;
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.model.append(0, Entry{EntryKind::AI, "Working with eight agents."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [](std::size_t) { return 8u; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    constexpr uint32_t kZoom = 3, kPad = 8;
+    std::vector<uint8_t> sheet;
+    uint32_t cropW = 0, cropH = 0, rows = 0;
+    for (int f = 0; f < 180; ++f) {
+        shot.frame();
+        if (f < 90 || f % 6 != 0) continue;
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        PrLayoutNode last = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            last = n;
+        PrRect strip{1e9f, 1e9f, -1e9f, -1e9f};
+        std::printf("frame %3d:", f);
+        for (auto n = prLayoutNodeFirstChild(tree, last); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+            const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+            strip = {std::min(strip.left, r.left), std::min(strip.top, r.top), std::max(strip.right, r.right),
+                std::max(strip.bottom, r.bottom)};
+            PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, n));
+            std::printf(" %3d", int(std::lround(double(prLayoutDecorationStyleRecord(tree,
+                record.groups[PrLayoutGroup_Decoration]).background.b) * 255)));
+        }
+        std::printf("\n");
+        std::vector<uint8_t> bytes;
+        if (!shot.pixels(bytes, false)) return 1;
+        const uint32_t x0 = uint32_t(std::max(0.f, strip.left * ratio - kPad)), y0 = uint32_t(std::max(0.f, strip.top * ratio - kPad));
+        const uint32_t cw = std::min(w - x0, uint32_t((strip.right - strip.left) * ratio) + 2 * kPad);
+        const PrRect lamp = prLayoutRectToPx(prLayoutNodeBounds(tree, prLayoutNodeFirstChild(tree, last), PrLayoutCoordinates_Viewport));
+        const uint32_t ch = std::min(hgt - y0, uint32_t((lamp.bottom - lamp.top) * ratio) + 2 * kPad);
+        if (!cropW) { cropW = cw; cropH = ch; }
+        sheet.resize(size_t(cropW * kZoom) * 4 * cropH * kZoom * (rows + 1));
+        for (uint32_t y = 0; y < cropH * kZoom; ++y)
+            for (uint32_t x = 0; x < cropW * kZoom; ++x)
+                std::memcpy(&sheet[((size_t(rows) * cropH * kZoom + y) * cropW * kZoom + x) * 4],
+                    &bytes[(size_t(y0 + y / kZoom) * w + x0 + x / kZoom) * 4], 4);
+        ++rows;
+    }
+    return writePng(sheet, {cropW * kZoom, cropH * kZoom * rows}, (std::string(dir) + "/scanner-sweep.png").c_str()) ? 0 : 1;
 }
 
 // `nexus_input_tests --cursor-states-shot DIR`: the state cursor in its four looks (cursor.h CursorLook) drawn at 2x
@@ -5981,6 +6075,8 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--scanner") { scannerDecaySettingIsDrawn(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--cursor-states") {
         lostDrawsTheOutlineNotTheIdleSquare();
         stateCursorChangesNeverFlicker();
@@ -6633,6 +6729,7 @@ int main(int argc, char** argv) {
     stateCursorUnderTheLastText();
     lostDrawsTheOutlineNotTheIdleSquare();
     stateCursorChangesNeverFlicker();
+    scannerDecaySettingIsDrawn();
     compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();

@@ -48,6 +48,10 @@ int main() {
             joined(expected).c_str());
     CHECK(window.surface.tabTitles == expected);
     CHECK(window.centeredAccounts);
+    // The scanner's afterglow (scanner_glow.h): the shipped decay is the slow one the render path consumes.
+    if (window.surface.ui.scanner_decay_seconds != 0.7f)
+        std::fprintf(stderr, "scanner_decay_seconds: %.2f, expected 0.70\n", double(window.surface.ui.scanner_decay_seconds));
+    CHECK(window.surface.ui.scanner_decay_seconds == 0.7f);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
