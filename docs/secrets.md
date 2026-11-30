@@ -744,8 +744,12 @@ What it costs:
   addresses.
 - *Every OS: the hook checks a path, then Claude opens it.* A command run between the two can swap a link along the
   path (a folder checked as harmless made a link into a protected one), and the tool then opens what the link names.
-  Layers 2 and 4 still stand behind the hook for the accounts' directory; for the files of layer 5 that Claude's rules
-  do not name by every spelling, the hook may be the only check, and this race goes round it (not tested).
+  Nothing else stands behind the hook at that moment: Claude's file tools run in Claude's own process, outside the
+  sandbox (layer 2 never applies to them), and Claude's deny rules and working-directory limit (layer 4, and a limited
+  AI's) are checks made on the path before the open too. So the race reaches whatever Claude's own process can open:
+  the accounts' directory, the files of layer 5, and for a limited AI anything outside its directory (not tested; a
+  background command in the sandbox can run the swap in a loop). Closing it needs Claude's own process inside an OS
+  sandbox profile of its own, as the sign-in's Claude already runs (`nexus-claude-auth`), not built for the driver.
 - *Every OS: the list of what runs outside the sandbox is not complete.* Layer 5 names the common shells' start-up
   files, login agents, and the config of git, ssh, tmux, editors and the tools above; it does not name every file a
   program the person runs later reads commands from. Not on it, for example: `~/.bash_aliases` and other files a
