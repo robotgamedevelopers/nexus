@@ -3,6 +3,7 @@
 
 #include "store/store.h"
 
+#include <algorithm>
 #include <chrono>
 
 namespace nexus::store {
@@ -295,7 +296,11 @@ Status tooNew(const std::string& dir, const std::string& what, unsigned format, 
 } // namespace
 
 Store::Store(Fs& fs, std::string dir, const StoreOptions& options)
-    : dir_(std::move(dir)), options_(options), journal_(fs, dir_) {}
+    : dir_(std::move(dir)), options_(options), journal_(fs, dir_) {
+    if (options_.test_max_payload != 0) {
+        journal_.test_max_payload(options_.test_max_payload);
+    }
+}
 
 Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, std::unique_ptr<Store>& out,
                    OpenReport* report) {
@@ -602,10 +607,7 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
         return Status::ok();    // durable, and compacted if need be, at flush()
     }
     // The step is durable whatever compaction does: a failure here only stops later steps.
-    if (journal_.log_bytes() > options_.compact_bytes && !(s = journal_.compact(encode_snapshot())).is_ok()) {
-        failed_ = true;
-        cause_ = "compacting the log: " + s.message();
-    }
+    compact_if_due();
     return Status::ok();
 }
 
@@ -628,11 +630,27 @@ Status Store::flush() {
         return s;
     }
     // The batch is durable whatever compaction does: a failure here only stops later steps.
-    if (journal_.log_bytes() > options_.compact_bytes && !(s = journal_.compact(encode_snapshot())).is_ok()) {
+    compact_if_due();
+    return Status::ok();
+}
+
+// A compaction once the log is past compact_bytes. Refused (a snapshot too long for its format): nothing changed on
+// disk, so the store goes on with the log as it is, says so once (take_note), and tries again only once the log has
+// grown by another compact_bytes. Failed: what is on disk is unknown, and every later step is refused.
+void Store::compact_if_due() {
+    if (journal_.log_bytes() <= std::max(options_.compact_bytes, compact_at_)) {
+        return;
+    }
+    const Status s = journal_.compact(encode_snapshot());
+    if (s.code() == Status::Code::Refused) {
+        compact_at_ = journal_.log_bytes() + options_.compact_bytes;
+        note_ = s.message();
+    } else if (!s.is_ok()) {
         failed_ = true;
         cause_ = "compacting the log: " + s.message();
+    } else {
+        compact_at_ = 0;
     }
-    return Status::ok();
 }
 
 // The session an older format's AI tab became; with `make`, a tab not seen before becomes the next session.

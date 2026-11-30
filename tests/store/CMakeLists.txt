@@ -128,6 +128,7 @@ store_tlc_test(tlc_journal_witness_compact_no_sync Journal witnesses/JCompactNoS
 store_tlc_test(tlc_journal_witness_no_skip        Journal witnesses/JNoSkip.cfg           invariant
                PROPERTY RecoveredWritten)
 store_tlc_test(tlc_journal_witness_trunc_off_by_one Journal witnesses/JTruncOffByOne.cfg  invariant PROPERTY CutExact)
+store_tlc_test(tlc_journal_witness_snap_too_long  Journal witnesses/JSnapTooLong.cfg      invariant PROPERTY NotBroken)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
 foreach(seed 1 2 3 4 5)

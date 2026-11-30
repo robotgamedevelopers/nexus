@@ -1,5 +1,6 @@
 #include "server/durable.h"
 
+#include <cstdio>
 #include <optional>
 
 namespace nexus::server {
@@ -153,6 +154,7 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
         out.push_back(std::move(sc));
     }
     store::Status s = store_->commit(id, out, client, num);
+    sayNote();
     if (!s.is_ok()) {
         if (why != nullptr) {
             *why = s.message();
@@ -172,6 +174,13 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
     return true;
 }
 
+// A compaction the store refused (store::Store::take_note): said in the server's log, once.
+void DurableStore::sayNote() {
+    if (const std::string note = store_->take_note(); !note.empty()) {
+        std::fprintf(stderr, "nexus-server: store: %s\n", note.c_str());
+    }
+}
+
 void DurableStore::beginBatch() {
     if (store_ != nullptr) {
         store_->begin_batch();
@@ -186,6 +195,7 @@ bool DurableStore::flush(std::string* why) {
         return false;
     }
     const store::Status s = store_->flush();
+    sayNote();
     if (!s.is_ok()) {
         if (why != nullptr) {
             *why = s.message();

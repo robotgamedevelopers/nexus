@@ -43,12 +43,17 @@ namespace nexus::store {
 // the directory). A crash anywhere in that leaves either the old snapshot with the whole old log, or the new snapshot
 // with the old log or the empty one; the records the snapshot covers are skipped on replay.
 //
+// A record's or a snapshot's payload is at most kMaxPayload bytes, the most its u32 length holds: a longer one is
+// refused before anything is written (append() and compact() return Refused, the journal is as it was and goes on), so
+// a length is never cut short on disk.
+//
 // After any failed write or sync the journal refuses every later call: what reached the disk is unknown until the
 // process restarts and open() reads it back.
 class Journal {
 public:
     static constexpr std::uint32_t kRecordHeader = 16;
     static constexpr std::uint32_t kSnapshotHeader = 24;
+    static constexpr std::uint64_t kMaxPayload = 0xFFFFFFFFu;
 
     // Test-only faults, for the trace binding's negative checks (each must be rejected by TLC):
     //   AcceptTorn  open keeps a record whose checksum fails when its length fits
@@ -85,6 +90,8 @@ public:
     std::uint64_t log_bytes() const { return log_bytes_; }
     bool failed() const { return failed_; }
     const std::string& dir() const { return dir_; }
+    // Test-only: a smaller payload limit than kMaxPayload, so a test reaches the limit without 4 GiB of payload.
+    void test_max_payload(std::uint64_t n) { max_payload_ = n; }
 
 private:
     Status fail(Status s);
@@ -102,6 +109,7 @@ private:
     std::uint64_t log_bytes_ = 0;
     bool open_ = false;
     bool failed_ = false;
+    std::uint64_t max_payload_ = kMaxPayload;
 };
 
 } // namespace nexus::store

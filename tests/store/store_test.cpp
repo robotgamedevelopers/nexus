@@ -234,6 +234,14 @@ void test_journal() {
         CHECK(fs.calls() == calls + 2);
         CHECK(fs.durable("j/log").size() == o.j->log_bytes());
         CHECK(o.j->append(Bytes{}).code() == Status::Code::Refused);
+        // past the payload limit (4 GiB; 4 bytes here): refused before anything is written, and the journal goes on
+        o.j->test_max_payload(4);
+        const std::uint64_t at = fs.calls();
+        CHECK(o.j->append(span_of("12345")).code() == Status::Code::Refused);
+        CHECK(o.j->compact(span_of("12345")).code() == Status::Code::Refused);
+        CHECK(fs.calls() == at && !fs.has("j/snapshot") && !fs.has("j/snapshot.tmp") && !o.j->failed());
+        CHECK(o.j->last_seq() == 3 && o.j->durable_seq() == 3);
+        o.j->test_max_payload(Journal::kMaxPayload);
     }
     fs.crash(fs.plan_all(false));
     {
@@ -674,6 +682,38 @@ void test_store() {
     Status after = g.s->flush();
     CHECK(after.code() == Status::Code::Failed);
     CHECK(after.message().find("compacting the log: memfs: injected crash before create") != std::string::npos);
+
+    // a snapshot past what its u32 length holds (a limit of 400 bytes here, through the test seam, for 4 GiB): refused
+    // before anything changes on disk; the store goes on, says so once, and the log is kept and grows. It never
+    // writes a snapshot with its length cut short, which the next open would refuse as damaged.
+    StoreOptions capped;
+    capped.compact_bytes = 1;
+    capped.test_max_payload = 400;
+    MemFs fs6;
+    Opened h = open_store(fs6, capped);
+    CHECK_OK(h.st);
+    CHECK_OK(h.s->commit(1, made("ada"), "w1", 1));
+    CHECK(fs6.has("store/snapshot") && h.s->take_note().empty());       // compacted: the snapshot still fits
+    std::string said;
+    Bytes snapBefore;
+    std::uint64_t num = 2;
+    for (; num < 40 && said.empty(); ++num) {
+        snapBefore = fs6.data("store/snapshot");
+        CHECK_OK(h.s->commit(1, std::vector<Change>{append("message " + std::to_string(num))}, "w1", num));
+        said = h.s->take_note();
+    }
+    CHECK(said.find("is past the 400 its length holds") != std::string::npos);
+    CHECK(!h.s->failed() && h.s->take_note().empty());
+    CHECK(fs6.data("store/snapshot") == snapBefore && !fs6.has("store/snapshot.tmp"));   // nothing changed on disk
+    const std::uint64_t grown = h.s->journal().log_bytes();
+    CHECK_OK(h.s->commit(1, std::vector<Change>{append("more")}, "w1", num));
+    CHECK(!h.s->failed() && h.s->journal().log_bytes() > grown);
+    const std::string kept = digest(*h.s, {"w1"});
+    h.s.reset();
+    fs6.crash(fs6.plan_all(false));
+    Opened h2 = open_store(fs6);
+    CHECK_OK(h2.st);
+    CHECK(digest(*h2.s, {"w1"}) == kept);
 }
 
 // Ids are never reused: the next id is durable, across a crash, a compaction and a reopen, and a snapshot that names

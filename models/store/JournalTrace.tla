@@ -39,7 +39,10 @@ VARIABLES data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, acked, write
 
 Unbounded == 1000000
 
+\* SnapCap: the code's is 2^32 - 1, past what TLC's integers hold; the walk's snapshots are at most 8 bytes, so every one
+\* fits under either, and Unbounded stands for it.
 J == INSTANCE Journal WITH Hdr <- 16, SnapHdr <- 24, RecLens <- TraceRecLens, SnapLens <- TraceSnapLens,
+                           SnapCap <- Unbounded,
                            MaxWrites <- Unbounded, MaxCrashes <- Unbounded, MaxCompacts <- Unbounded, Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
