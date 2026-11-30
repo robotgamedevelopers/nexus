@@ -346,7 +346,7 @@ class Turn:
                 # has its own ssh alias (--git-alias), never a key or token in the sandbox. The admin has no sandbox
                 # and runs git as the login itself.
                 from .git_grant import GitGrant
-                ai = (getattr(self, "bus_sender", None) or "").split("@")[0]
+                ai = ai_name(self)
                 grant = await resources.enter_async_context(
                     GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
                 if self.harness == "codex":
@@ -359,7 +359,7 @@ class Turn:
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
-            broker = ({"ai": (getattr(self, "bus_sender", None) or "").split("@")[0], "home": self.cwd}
+            broker = ({"ai": ai_name(self), "home": self.cwd}
                       if self.harness == "codex" or project else None)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
@@ -596,6 +596,7 @@ async def serve(args):
                 principal = msg.get("toolPrincipal", "")
                 if not isinstance(principal, str):
                     raise ValueError("Invalid tool principal")
+                args.tool_principal = principal
                 config, store = msg.get("fleetConfig"), msg.get("fleetStore")
                 if config is None and store is None:
                     args.fleet_config = None
@@ -636,6 +637,12 @@ async def serve(args):
             active.cancel()
             await asyncio.gather(active, return_exceptions=True)
         transport.close()
+
+
+def ai_name(turn):
+    """The AI a brokered call is logged as (nexus broker: ai=...): its bus name, else the server's tool principal,
+    which an AI on the native bus (Grok, Muse) has without a --bus-sender; logged "-" on Studio, 2026-11-29."""
+    return (getattr(turn, "bus_sender", None) or "").split("@")[0] or getattr(turn, "tool_principal", None) or ""
 
 
 def main():
