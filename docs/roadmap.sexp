@@ -109,6 +109,7 @@
      ("login-switch-trace" "Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses")
      ("ios-client" "iOS client (one universal app for iPhone and iPad), a second client of the server: builds, draws and links in the simulator and on an iPad (docs/ios.md); next the phone's own form, voice, and the iPhone's side of the watch's relay (docs/watch.md)")
      ("install-through-ai" "Install through AI, no installer: a person in their own AI, on their own subscription, points it at this repo; the AI builds nexus from source by README, installs nexus-server as a login item, and sets nexus up with one AI, its own harness and account. No sprint, no fleet. README is the installer and is proven by a cold run on a clean Mac. After the AIs layer." :later t)
+     ("platforms-back" "Bring Windows, iOS and watch back to per-pull-request CI and main pushes once Nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: \"Please punt on all platforms for the moment. We focus on releasing first with MacOS only.\"); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md \"Parked platforms\"). The macOS app and the Linux server are always supported and never parked." :later t)
      ("real-isolation" "Real isolation, for people who need it: everything on the fleet (AIs, fleet workers on API billing, and CI workers) runs inside a sandboxed VM or container, so nothing it runs can reach the machine's own files, logins or services. The token wall today is best effort (docs/secrets.md). Candidates to try, none chosen, by host, in docs/secrets.md \"Real isolation: candidates\": on Mac hosts Tart (a separate program only: source-available, never taken in), Apple's containerization and container tool, Lima, lume, vfkit, Podman's VM mode; on Linux and WSL2 libkrun through BoxLite or microsandbox, Firecracker with Fireactions for CI runners, Cloud Hypervisor, gVisor, Kata Containers, Podman, Incus; on any host Kubernetes (agent-sandbox, a runner controller) or VMs on GCP or AWS; bubblewrap and nsjail as the process-level baseline. Day-to-day AIs on a Mac stay on the process sandbox (GPU and Xcode natively)." :later t)
      )
    :columns (("done" "done"))
@@ -137,6 +138,7 @@
      ("ios-lock-trace" "done" "t-ios-lock-trace")
      ("login-switch-trace" "done" "t-login-switch-trace")
      ("install-through-ai" "done" "t-install-through-ai")
+     ("platforms-back" "done" "t-platforms-back")
      ("real-isolation" "done" "t-real-isolation")
      ))
   (:id "window-features" :type :roadmap :title "Window features"
@@ -521,6 +523,7 @@
   (:id "t-ios-client" :type :task :title "iOS client: one universal iPhone and iPad app, a second client of the server (docs/ios.md): the window over Prax's UIKit backend, the link with an in-app ssh, signed for a device by tools/ios-device-run" :state :doing
    :note "Built and tested in CI (.github/workflows/ios.yml): tests/ios (window_ios_state_shot_*, window_ios_status_no_tabs, ios_ssh_unit, ios_ssh_gate, ios_ssh_functional). Next: the iPhone's form (a menu of tabs), voice in and out, and the iPhone's side of the watch's relay (docs/watch.md).")
   (:id "t-install-through-ai" :type :task :title "Install through AI: README as the installer, one AI (the installing AI), proven by a cold run on a clean Mac" :state :todo)
+  (:id "t-platforms-back" :type :task :title "Windows, iOS and watch back on per-pull-request CI after Nexus is feature complete on macOS" :state :todo)
   (:id "t-real-isolation" :type :task :title "Real isolation: AIs, API-billed fleet workers and CI workers in a sandboxed microVM, VM or container (local hypervisor, or GCP or AWS)" :state :todo)
   (:id "t-win-hold-until-hello" :type :task :title "Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets" :state :todo)
   (:id "t-win-handle-list" :type :task :title "Windows depth: start wsl.exe with PROC_THREAD_ATTRIBUTE_HANDLE_LIST (relay_port_win.cpp:136) so it does not inherit the pipes of other child processes" :state :todo)

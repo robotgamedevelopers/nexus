@@ -28,20 +28,24 @@ A unit test stays per pull request only while it is fast. One that takes 1 s or 
 
 ## What a pull request builds
 
-The per-pull-request build jobs (`build-macos`, `build-linux`, `windows`, and ios.yml's `ios-simulator`) build `tier_pr_build` alone: the targets the `tier_pr` tests run, and nothing else. A change that relinks every program (the policy runtime's archive after a `policy/rules` edit, say) then relinks only those. The nightly and cache-warm build everything.
+The per-pull-request build jobs (`macos` and `linux`; `windows` and ios.yml's `ios-simulator` when run by hand) build `tier_pr_build` alone: the targets the `tier_pr` tests run, and nothing else. A change that relinks every program (the policy runtime's archive after a `policy/rules` edit, say) then relinks only those. The nightly and cache-warm build everything.
 
 `cmake/test_targets.cmake` wraps `add_test` and records each test's command line; at the end of the configure `cmake/tiers.cmake` makes `tier_pr_build` depend on, for each `tier_pr` test, the target its command names and every target an argument names with `$<TARGET_FILE:...>` (or `_FILE_DIR`, `_LINKER_FILE`, `_BUNDLE_DIR`). A program a test starts by a path of its own goes in the test's `NEXUS_NEEDS` property. The configure fails for a `tier_pr` test registered before the wrapper, or one whose command is a build-tree file that no target makes. A program the list still misses fails its test, never skips it (`.github/ctest.sh`). `.github/tiers-selftest.sh` checks both against planted cases.
 
 ## Who runs what
 
-Per pull request (`ci.yml`), with `-L '^tier_pr$'`:
+Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 
-- `tests-macos`: macOS Debug.
-- `tests-linux`: Linux.
-- `windows`: Windows.
-- `tailscale.yml`: the shim's unit tests.
+- `runners`: every workflow names fleet runners only.
+- `macos`: macOS Debug.
+- `linux`: Linux (nexus-server, the link, the window's logic).
+- `tailscale.yml`: the shim's unit tests, macOS and Linux.
 - `server-policy`: the Python tests.
 - `claude-driver`: the Claude driver's own unit tests.
+- `schema-generated`: the checked-in generated code is what the schema pin makes.
+
+By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and
+
 - `watch`: the Apple Watch core's unit tests (the still-frames test among them) from the watch's own build (`cmake -S watch`, where every test is a fast unit test, so it selects `-L unit`), and the watchOS app compiled for the simulator and a watch (docs/watch.md). nexus's own build leaves the watch out of its default targets; the nightly builds its walks and speech tools by name.
 
 Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
@@ -55,3 +59,17 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 - `python-native`: the Python tests that need a real Mac (`.github/python-native-tests.txt`), on the fleet Mac. `.github/python-tests.py` holds them to the same rule as ctest: a skip fails the run.
 
 Every ctest call goes through `.github/ctest.sh` (`ctest.ps1` on Windows). It fails a skipped or disabled test and a selection of no tests.
+
+## Always supported: the macOS app and the Linux server
+
+This is a permanent rule (Glenn, 2026-11-30: "Yes, we must always support macos and linux server."). The macOS app and the Linux server are always supported, and their jobs (`macos`, `linux`, `tailscale.yml`'s macOS and Linux, `server-policy`, `claude-driver`, `schema-generated`, `runners`) always run on every pull request and every push to main. They are never parked, moved to the nightly or run by hand only.
+
+## Parked platforms: Windows, iOS and watch
+
+Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only." Only Windows, iOS and watch are parked:
+
+- `ci.yml`'s `windows` and `watch` jobs, and `ios.yml` (`ios-device`, `ios-simulator`), run by hand only (`gh workflow run ci.yml --ref <branch>`, `gh workflow run ios.yml --ref <branch>`), never per pull request or on a push to main.
+- `cache-warm.yml`'s `windows`, `ios` and `watch` jobs run by hand only too, so a push to main warms only the macOS and Linux directories.
+- The workflows, the code and the nightly's jobs for them stay as they are; nothing is deleted.
+
+They come back once Nexus is feature complete on macOS (Glenn, 2026-11-30), not right after the first release: restore `ios.yml`'s push and pull_request triggers, drop the `if: github.event_name == 'workflow_dispatch'` lines in `ci.yml` and `cache-warm.yml`, warm the runners by hand (`gh workflow run cache-warm.yml --ref main`), and bring each job back inside the 2 minutes before it gates. The roadmap row `platforms-back` (docs/roadmap.sexp) tracks it.
