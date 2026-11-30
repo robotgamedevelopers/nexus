@@ -1435,15 +1435,15 @@ void namedBusBubbles() {
     }
     const TranscriptStyle& shipped = h.look.transcriptStyle;
     CHECK(h.look.transcriptStyle.linkInk == 0x00ff00);
-    const auto first = checkTextPaint(h, "sage", shipped.busInk, shipped.fill);
+    const auto first = checkTextPaint(h, "message from sage", shipped.busInk, shipped.fill);
     CHECK(checkTextPaint(h, "Build passed", shipped.busInk, shipped.fill) == first);
     CHECK(checkTextPaint(h, "logs", shipped.busInk, shipped.fill) == first);
-    const auto second = checkTextPaint(h, "birch", shipped.busInk, shipped.fill);
+    const auto second = checkTextPaint(h, "message from birch", shipped.busInk, shipped.fill);
     CHECK(checkTextPaint(h, "message.txt (4097 bytes)", shipped.busInk, shipped.fill) == second);
     CHECK(first != second);
     const auto human = checkTextPaint(h, "nova-bus: this is ordinary human text", shipped.personInk, shipped.fill);
     CHECK(h.bounds(first).left < h.bounds(human).left);
-    CHECK(h.bounds(h.findText(h.window(), "sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
+    CHECK(h.bounds(h.findText(h.window(), "message from sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
 }
 
 // The transcript has two edges (docs/policy.md, "One left edge, one right edge"; Glenn, 2026-11-29: "All stuff from AI
@@ -1736,7 +1736,7 @@ void hoverNode(Harness& h, FrameHost& host, PrLayoutNode node) {
 // however long, with no fold control and no key that folds it.
 void busMessagesShowWhole() {
     Harness h;
-    const std::string body = "Status report\n\n" + std::string(700, 'z') + " end of report";
+    const std::string body = "Status report\n\n" + std::string(700, 'z') + "\n\nend of report";
     h.model.append(0, {EntryKind::Bus, "nexus/emma\n" + body});
     h.model.append(0, {EntryKind::Bus, "nexus/emma\nShort note\n\nAll green."});
     h.frame(); h.frame();
@@ -1791,7 +1791,7 @@ void copyButtons() {
 
 // Command-F opens the find bar over the tab's transcript with its field focused; typing counts the matches, lights
 // them, and starts on the newest; Command-G and Enter step to the next, wrapping, Shift-Enter and Command-Shift-G to the
-// previous; a match in a collapsed bus message opens it while it is current; Escape closes the bar (the overlay stays)
+// previous; a match in a bus message (always shown whole) is current like any other; Escape closes the bar (the overlay stays)
 // and gives the prompt back.
 void findInTranscript() {
     Harness h;
@@ -1810,13 +1810,13 @@ void findInTranscript() {
     CHECK(h.view.find.matches.query() == "apple" && h.view.find.matches.count() == 4);
     CHECK(h.hasText(h.window(), "4 of 4"));
     CHECK(h.model.tab(0).draft.empty());
-    // The newest match is in the collapsed bus message, which shows whole while it is current.
+    // The newest match is in the bus message, which always shows whole.
     CHECK(h.hasText(h.window(), "Orchard"));
     const auto pie = h.findText(h.view.transcript, "apple");
     CHECK(pie && prLayoutNodeHighlights(h.tree, pie, nullptr, 0) == 1);
     h.key(PrAppKey('G'), PrAppKeyCode_KeyG, style::kCommand);
     h.frame();
-    CHECK(h.hasText(h.window(), "1 of 4") && !h.hasText(h.window(), "Orchard"));
+    CHECK(h.hasText(h.window(), "1 of 4") && h.hasText(h.window(), "Orchard"));
     h.enter();
     h.frame();
     CHECK(h.hasText(h.window(), "2 of 4"));
