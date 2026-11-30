@@ -459,16 +459,58 @@ Output Supervisor::stop(Millis now) {
     return finish();
 }
 
-// An empty Enter the server policy took: the open turn stopped (once), and the next take joined. Nothing without a turn
-// open or with nothing queued.
+// An empty Enter the server policy took: the queue written into the open turn when the driver takes it there; else the
+// next take joined, and the open turn stopped (once) only when no child agent runs, since a stop ends them
+// (fixtures/claude-2.1.322-interrupt-agent.jsonl; docs/driver-protocol.md rule 7). Nothing without a turn open or with
+// nothing queued.
 Output Supervisor::takeQueue(const std::string& join, Millis now) {
     if ((phase_ == Phase::Working || phase_ == Phase::Stopping) && state_.openTurn != 0 && !queue_.empty()) {
-        joinNext_ = join;
-        if (phase_ == Phase::Working) {
-            stopOpen(now);
+        if (phase_ == Phase::Working && queueIntoTurn(join)) {
+            if (!queue_.empty()) {
+                joinNext_ = join;
+            }
+        } else {
+            joinNext_ = join;
+            if (phase_ == Phase::Working && childAgents_ == 0) {
+                stopOpen(now);
+            }
         }
     }
     return finish();
+}
+
+bool Supervisor::queueIntoTurn(const std::string& join) {
+    if (!driverSteers_ || settled_ || written_.size() >= kMaxQueued) {
+        return false;
+    }
+    std::string joined;
+    std::size_t parts = 0;
+    for (const std::string& next : queue_) {
+        const std::size_t size = joined.size() + (parts != 0 ? join.size() : 0) + next.size();
+        if (parts != 0 && size > config_.maxEntryBytes) {
+            break;
+        }
+        if (parts != 0) {
+            joined += join;
+        }
+        joined += next;
+        ++parts;
+    }
+    if (!fits(joined).empty()) {
+        return false;
+    }
+    const std::uint64_t id = nextWritten_;
+    const Encoded line = encode(driver::Steer{state_.openTurn, id, joined});
+    if (!line.error.empty()) {
+        return false;
+    }
+    queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(parts));
+    out_.taken += parts;
+    ++nextWritten_;
+    effect(Effect::What::Prompt, joined, state_.openTurn);
+    written_.push_back(Written{id, false, joined});
+    command(Command::Kind::Write, {}, line.line);
+    return true;
 }
 
 // The stop of the open turn, once: its line to the driver, and the deadline for its done.

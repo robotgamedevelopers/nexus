@@ -2281,6 +2281,90 @@ Done doneOf(std::uint64_t turn, Outcome outcome = Outcome::Ok) {
     return Done{turn, outcome, std::nullopt, std::nullopt};
 }
 
+// ---- an empty Enter never ends the AI's sub-agents (Glenn, 2026-11-30; models/TakeQueue.tla KeepsAgents) ----
+
+void testTakeQueueKeepsAgents() {
+    {
+        // A driver that takes a message into the turn (Claude's, from 2026-11-30), with two child agents running and
+        // three prompts queued: the whole queue, oldest first and joined, is written into the open turn as one steer,
+        // shown as the person's entry of that turn. No stop: the turn runs on, and the child agents with it.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(ChildAgents{2}, kStart + 2);
+        for (const char* q : {"q1", "q2", "q3"}) {
+            s.queued(q, kStart + 2);
+        }
+        Output o = s.takeQueue("\n\n", kStart + 3);
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "q1\n\nq2\n\nq3"}}));
+        CHECK(s.phase() == Phase::Working && s.activeAgents() == 3 && !s.joining());
+        CHECK(o.taken == 3 && whats(o) == std::vector<What>{What::Prompt} && o.effects[0].turn == 1);
+        CHECK(o.effects[0].text == "q1\n\nq2\n\nq3" && s.queue().empty());
+        // The AI reads it at its next tool boundary; the turn ends on its own, with nothing to give back.
+        s.message(driver::Queue{1, {1}, {}}, kStart + 4);
+        s.message(driver::Queue{1, {}, {}}, kStart + 5);
+        s.message(Settled{1, false}, kStart + 6);
+        o = s.message(doneOf(1), kStart + 7);
+        CHECK(s.phase() == Phase::Idle && s.state().waiting.empty() && s.activeAgents() == 2);
+    }
+    {
+        // With no child agent running it is written into the turn all the same: never a stop.
+        Supervisor s = steered({"steer", "settled"});
+        s.queued("a", kStart + 2);
+        const Output o = s.takeQueue("+", kStart + 3);
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "a"}}) && s.phase() == Phase::Working);
+    }
+    {
+        // Not taken in before the turn's end (the driver's last queue still names it): it waits again, first, and is
+        // the next turn's one prompt.
+        Supervisor s = steered({"steer", "settled"});
+        s.queued("a", kStart + 2);
+        s.queued("b", kStart + 2);
+        s.takeQueue("+", kStart + 3);
+        s.message(driver::Queue{1, {1}, {}}, kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        const Output o = s.message(doneOf(1), kStart + 6);
+        CHECK(sends(o, 2, "a+b") && s.queue().empty());
+    }
+    {
+        // Past the hub's text limit (this config's maxEntryBytes, 10) what fits goes into the turn, and the rest at the
+        // turn's end as one prompt.
+        Supervisor s = steered({"steer", "settled"});
+        for (const char* q : {"1234", "5678", "9a"}) {
+            s.queued(q, kStart + 2);
+        }
+        Output o = s.takeQueue("\n\n", kStart + 3);
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "1234\n\n5678"}}) && s.joining());
+        CHECK(o.taken == 2 && s.queue() == std::vector<std::string>{"9a"});
+        s.message(driver::Queue{1, {1}, {}}, kStart + 4);
+        s.message(driver::Queue{1, {}, {}}, kStart + 5);
+        s.message(Settled{1, false}, kStart + 6);
+        o = s.message(doneOf(1), kStart + 7);
+        CHECK(o.taken == 1 && sends(o, 2, "9a"));
+    }
+    {
+        // A driver that takes nothing into a turn (an rpc harness's), with a child agent running: the turn is not
+        // stopped, since a stop ends the agent with it; the queue goes as the next turn's one prompt at its end.
+        Supervisor s = working("go");
+        s.message(ChildAgents{1}, kStart + 2);
+        s.queued("a", kStart + 2);
+        s.queued("b", kStart + 2);
+        Output o = s.takeQueue("\n\n", kStart + 3);
+        CHECK(o.commands.empty() && o.effects.empty() && s.phase() == Phase::Working && s.joining());
+        CHECK(s.activeAgents() == 2 && s.queue().size() == 2);
+        o = s.message(doneOf(1), kStart + 4);
+        CHECK(o.taken == 2 && sends(o, 2, "a\n\nb") && s.activeAgents() == 2);
+    }
+    {
+        // A steering driver whose turn has settled takes nothing more into it: with a child agent running, it waits
+        // for the turn's end the same way.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(ChildAgents{1}, kStart + 2);
+        s.message(Settled{1, false}, kStart + 3);
+        s.queued("a", kStart + 4);
+        const Output o = s.takeQueue("\n\n", kStart + 5);
+        CHECK(o.commands.empty() && s.phase() == Phase::Working && s.joining());
+    }
+}
+
 bool noticeHas(const Output& o, const std::string& part) {
     return std::any_of(o.effects.begin(), o.effects.end(), [&](const Effect& e) {
         return (e.what == What::Notice || e.what == What::Cut) && contains(e.text, part);
@@ -2490,6 +2574,7 @@ const Group kGroups[] = {
     {"hub_ai_removed", testHubAIRemoved},
     {"queue", testQueue},
     {"take_queue", testTakeQueue},
+    {"take_queue_keeps_agents", testTakeQueueKeepsAgents},
     {"shutdown", testShutdown},
     {"restart", testRestart},
     {"interrupted", testInterrupted},

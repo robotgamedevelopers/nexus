@@ -849,11 +849,20 @@ std::vector<sync::SessionChange> Drivers::takeQueue(sync::SessionId id, const st
     const Phase before = it->second.sup.phase();
     const std::uint64_t turn = it->second.sup.state().openTurn;
     const std::size_t queued = it->second.sup.queue().size();
+    const std::uint32_t agents = it->second.sup.activeAgents() - (turn != 0 ? 1 : 0);
     pendingSup_ = it->second.sup;
     append(pendingOut_, pendingSup_->takeQueue(join, options_.clock()));
-    log(id, pendingSup_->joining() ? "take-queue: turn " + std::to_string(turn) + (before == Phase::Working ?
-        " is being stopped" : " is already being stopped") + "; the " + std::to_string(queued) +
-        " queued go as the next turn's one prompt" : "take-queue: no turn open or nothing queued, nothing taken");
+    const Phase after = pendingSup_->phase();
+    const std::string t = "take-queue: turn " + std::to_string(turn);
+    log(id, pendingOut_.taken != 0 ? t + ": " + std::to_string(pendingOut_.taken) + " of the " + std::to_string(queued) +
+            " queued written into it, nothing stopped"
+        : !pendingSup_->joining() ? "take-queue: no turn open or nothing queued, nothing taken"
+        : before == Phase::Working && after == Phase::Stopping ? t + " is being stopped; the " +
+            std::to_string(queued) + " queued go as the next turn's one prompt"
+        : before == Phase::Stopping ? t + " is already being stopped; the " + std::to_string(queued) +
+            " queued go as the next turn's one prompt"
+        : t + " runs on (" + std::to_string(agents) + " child agents, which a stop would end); the " +
+            std::to_string(queued) + " queued go as the next turn's one prompt at its end");
     return changes(pendingOut_, *pendingSup_);
 }
 

@@ -231,12 +231,20 @@ public:
     // driver starts, the turn about to begin is cancelled. Otherwise nothing: no stop is kept for a later turn.
     Output stop(Millis now);
     // The person pressed Enter on an empty prompt while the AI works with prompts queued, and the server policy took
-    // the queue (sync::ActionKind::TakeQueue, decide("take_queue")): with a turn open and prompts queued, the open turn
-    // is stopped as stop() stops it (none written again while one is out), and the next take is joined: at the turn's
-    // end every queued prompt, oldest first, leaves the queue as one prompt, the prompts joined by `join`, shown as
-    // the person's one entry and written as the next turn (take()). What was written into the stopped turn and not
-    // taken in still goes first, as at every done (giveBack). Otherwise nothing, and nothing is kept for later: with
-    // no turn open the queue is taken as it always is. models/TakeQueue.tla, bound by tests/server/take_queue_walk.cpp.
+    // the queue (sync::ActionKind::TakeQueue, decide("take_queue")). It wakes the AI's primary session with the queue
+    // and never ends the AI's sub-agents or background work (models/TakeQueue.tla KeepsAgents; Glenn, 2026-11-30:
+    // "just to wake up his primary session"). With a turn open and prompts queued:
+    //  - a driver that takes a message into the turn (its hello named steer; the turn open, not settled, with room in
+    //    it and in the waiting limits) is written the queue, oldest first, the prompts joined by `join`, as one steer:
+    //    the AI reads it at its next tool boundary, and nothing is stopped. What does not fit the hub's text limit
+    //    stays queued, and goes joined at the turn's end;
+    //  - otherwise, with child agents running, the turn runs on and the next take is joined: at the turn's end every
+    //    queued prompt leaves the queue as one prompt, shown as the person's one entry and written as the next turn
+    //    (take());
+    //  - otherwise the open turn is stopped as stop() stops it (none written again while one is out), and the next
+    //    take is joined. What was written into the stopped turn and not taken in still goes first (giveBack).
+    // With no turn open or nothing queued, nothing, and nothing is kept for later. Bound by
+    // tests/server/take_queue_walk.cpp.
     Output takeQueue(const std::string& join, Millis now);
     bool joining() const { return joinNext_.has_value(); }  // the next take joins the whole queue
     // A message the driver wrote.
@@ -386,6 +394,9 @@ private:
     void flush();
     void cutOpen();
     Output into(const std::string& text, bool followUp, Millis now);
+    // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
+    // driver takes it there now (takeQueue). Whether it was.
+    bool queueIntoTurn(const std::string& join);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
     void giveBack();
     void cutWritten();
