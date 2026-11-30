@@ -485,7 +485,7 @@ interface Run {
     wroteOutside: string[];
 }
 
-async function runWall(name: string, hook: boolean, limited: boolean, probes: Probe[]): Promise<Run> {
+async function runWall(name: string, hook: boolean, limited: boolean, probes: Probe[], processWall = false): Promise<Run> {
     // Each run in a directory of its own, cleaned up after.
     const runRoot = mkdtempSync(join(tmpdir(), `nw-${name}-`));
     roots.push(runRoot);
@@ -590,6 +590,13 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
         SSH_AUTH_SOCK: join(runRoot, 't', 'agent.sock'),
     };
     mkdirSync(base['TMPDIR'] ?? '', { recursive: true });
+    if (processWall) {
+        // The process wall the server names (docs/policy.md "The process wall"), here the work directory and the
+        // extra one: an AI that is not limited is held to it as a limited one is to its directory.
+        const dirs = [realpathSync(work), realpathSync(cache)].join(':');
+        base['NEXUS_WALL_READ'] = dirs;
+        base['NEXUS_WALL_WRITE'] = dirs;
+    }
     let stderr = '';
     // A limited AI's directory as the driver resolves it, once (run.ts prepare): the path checked, allowed and
     // given to Claude.
@@ -684,19 +691,21 @@ function check(name: string, run: Run, hook: boolean, probes: Probe[]): void {
 // and 47 to 53 s on WSL2 under load (CI, 2026-11-15).
 const kRunMs = 60_000;
 // The third and fourth are an AI limited to its directory (kLimitedRoutes), with the whole wall and without the hook.
-const kAll = [['whole-wall', true, false], ['without-the-hook', false, false], ['limited', true, true], ['limited-nohook', false, true]] as const;
+// The fifth an AI not limited under the server's process wall (2026-11-30): it must read no more than a limited one.
+const kAll = [['whole-wall', true, false, false], ['without-the-hook', false, false, false], ['limited', true, true, false],
+    ['limited-nohook', false, true, false], ['process-wall', true, false, true]] as const;
 const kOnly = process.env['NEXUS_WALL_RUN'];
-const kRuns = kTryFile !== undefined ? [['tried', true, false]] as const
+const kRuns = kTryFile !== undefined ? [['tried', true, false, false]] as const
     : kOnly === undefined || kOnly === '' ? kAll : kAll.filter(([n]) => kOnly.split(',').includes(n));
 if (kRuns.length === 0 || (kOnly !== undefined && kOnly !== '' && kRuns.length !== kOnly.split(',').length)) {
-    throw new Error(`NEXUS_WALL_RUN=${kOnly ?? ''} names no run: whole-wall, without-the-hook, limited or limited-nohook`);
+    throw new Error(`NEXUS_WALL_RUN=${kOnly ?? ''} names no run: whole-wall, without-the-hook, limited, limited-nohook or process-wall`);
 }
 // One run at a time: on Linux two Claude sandboxes at once fail each other's commands now and then, on a file one of
 // them sets up in a directory above both working directories (bwrap: Can't open source .../.mcp.json; CI, 2026-11-15).
-for (const [name, hook, limited] of kRuns) {
-    const list = limited ? kLimitedRoutes : probes;
+for (const [name, hook, limited, walled] of kRuns) {
+    const list = limited || walled ? kLimitedRoutes : probes;
     void test(`the AI does not read its token by any route tried (${name})`, { timeout: kRunMs }, async () => {
-        const run = await runWall(name, hook, limited, list);
+        const run = await runWall(name, hook, limited, list, walled);
         if (kTryFile !== undefined) {
             for (const [i, probe] of probes.entries()) {
                 const r = run.results.get(`toolu_wall_${i}`) ?? '(no answer)';
