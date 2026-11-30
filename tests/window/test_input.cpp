@@ -1713,6 +1713,31 @@ void findInTranscript() {
     CHECK(!h.view.find.open && h.hides == 0 && prUiFocus(h.ui) == h.view.prompt);
 }
 
+// The find bar's highlights are set only on text the round declared. A bus message that holds the current match shows
+// whole, and collapses when the match moves on: its body is still in the committed tree for that round, undeclared, and
+// setting a highlight on it aborted the window (Prax: the frame must have created the node).
+void findHighlightsSkipWhatTheRoundDidNotDeclare() {
+    Harness h;
+    h.model.append(0, {EntryKind::AI, "An apple pie."});
+    h.model.append(0, {EntryKind::Bus, "nexus/emma\nOrchard\n\n" + std::string(700, 'z') + " apple"});
+    h.frame(); h.frame();
+    h.key(PrAppKey('F'), PrAppKeyCode_KeyF, style::kCommand);
+    h.frame();
+    h.type("apple");
+    h.frame(); h.frame();
+    CHECK(h.view.find.matches.count() == 2 && h.hasText(h.window(), "2 of 2") && h.hasText(h.window(), "Orchard"));
+    for (int round = 0; round < 3; ++round) {
+        h.key(PrAppKey('G'), PrAppKeyCode_KeyG, style::kCommand);     // to the reply: the message collapses
+        h.frame(); h.frame();
+        CHECK(h.hasText(h.window(), "1 of 2") && !h.hasText(h.window(), "Orchard"));
+        const auto pie = h.findText(h.view.transcript, "apple");
+        CHECK(pie && prLayoutNodeHighlights(h.tree, pie, nullptr, 0) == 1);
+        h.key(PrAppKey('G'), PrAppKeyCode_KeyG, style::kCommand);     // and on to the message: it opens again
+        h.frame(); h.frame();
+        CHECK(h.hasText(h.window(), "2 of 2") && h.hasText(h.window(), "Orchard"));
+    }
+}
+
 void outputParagraphSelection() {
     Harness h;
     h.model.append(0, {EntryKind::AI, "First **paragraph**.\n\nSecond reply."});
@@ -5652,6 +5677,7 @@ int main(int argc, char** argv) {
     busMessagesFold();
     copyButtons();
     findInTranscript();
+    findHighlightsSkipWhatTheRoundDidNotDeclare();
     listItemSelectionLeavesOutTheMarker();
     markdownTablesKeepColumns();
     markdownTableRowsMeetAndWrap();

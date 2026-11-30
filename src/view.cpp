@@ -2286,6 +2286,10 @@ struct Builder {
             std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
                 if (std::find(controls.begin(), controls.end(), n) != controls.end()) return;
                 if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
+                    // The walk reads the committed tree, which still holds what the frame has not declared again: the
+                    // body of a bus message that collapsed this round, an item that changed shape. Those nodes are
+                    // erased at the commit, take no highlight (Prax asserts it) and count no ordinal.
+                    if (prLayoutTreeFrameOrder(tree, n) == kPrLayoutFrameNotCreated) return;
                     const auto text = prLayoutNodeText(tree, n);
                     const auto at = TranscriptFind::find({text.data, text.size}, bar.matches.query());
                     if (at.empty()) return;
