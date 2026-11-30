@@ -491,7 +491,7 @@ AttachmentLoad checkPng(std::string bytes, std::string failed) {
     };
 }
 
-// The files of a source (the clipboard, a drop, the file picker's answer), each an attachment. A source other than the
+// The files of a source (the clipboard, a drop), each an attachment. A source other than the
 // clipboard is retained until its last read ends.
 struct FileRead {
     App& app;
@@ -713,18 +713,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.play(a.view.windowApp.surface.copyChirp);
         return true;
     };
-    // The plus by the prompt: the system's file picker, whose files become attachments above the prompt.
-    a.view.attachFiles = [&a] {
-        if (a.window == nullptr) return;
-        PrAppFileDialogDesc desc{};
-        desc.kind = PrAppFileDialogKind_Open;
-        desc.flags = PrAppFileDialogFlag_Multiple;
-        desc.parent = prStudioWindowAppWindow(a.window);
-        prAppFileDialog(prStudioWindowApp(a.window), &desc, [](void* ctx, PrStatus status, PrAppDataSource source) {
-            App& app = appOf(ctx);
-            if (status == PrStatus_Ok) attachFilesOf(app, source);
-        }, &a);
-    };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
     a.view.paste = [&a] {
@@ -793,7 +781,6 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     a.wakeApp = nullptr;
     a.window = nullptr;
     a.view.paste = nullptr;
-    a.view.attachFiles = nullptr;
     a.view.dropFiles = nullptr;
     a.view.openLink = nullptr;
     a.host.signIn.lost();

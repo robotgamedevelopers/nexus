@@ -76,7 +76,6 @@
     "fill": "#272728",
     "ink": "#f3f3f3",
     "radius": 20.16,
-    "show_plus": true,
     "text_peak": 1.8,
     "width": 98
   },
@@ -283,7 +282,6 @@
     "bubble_max_percent": 66.666667,
     "person_bubble_max_percent": 66.666667,
     "desktop_person_viewport_percent": 50,
-    "plus_size": 36.4,
     "attachment_stamp_size": 72,
     "attachment_stamp_offset": 14,
     "attachment_stamp_stack": 4,

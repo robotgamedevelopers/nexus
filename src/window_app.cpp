@@ -677,8 +677,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             !readPoints(doc, box, {"caret_aspect", 12}, prompt.caretAspect, 0.1f, 4) ||
             !readPoints(doc, box, {"text_peak", 9}, prompt.textPeak, 1, 8) ||
             !readPoints(doc, box, {"caret_peak", 10}, prompt.caretPeak, 1, 8) ||
-            !readFlag(doc, box, {"bold", 4}, prompt.bold) ||
-            !readFlag(doc, box, {"show_plus", 9}, prompt.showPlus))) return false;
+            !readFlag(doc, box, {"bold", 4}, prompt.bold))) return false;
     if (!readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
             !readFlag(doc, 0, {"show_tabs", 9}, surface.showTabs) ||
             !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs)) return false;

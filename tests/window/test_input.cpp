@@ -1163,10 +1163,8 @@ void checkPromptBox(const Harness& h) {
     for (PrLayoutLength r : d.radii)
         CHECK(r.bits == radius.bits);
     PrRect outer = h.bounds(box);
-    // With the shipped plus (prompt_style.show_plus) it comes first, the area after it.
-    const auto first = prLayoutNodeFirstChild(h.tree, box);
-    const auto plus = h.look.prompt.showPlus ? first : kPrLayoutNodeNone;
-    CHECK((plus != kPrLayoutNodeNone ? prLayoutNodeNextSibling(h.tree, plus) : first) == h.view.prompt);
+    // The prompt's plus is removed (owner, 2026-11-29): the text area is the box's first child, no icon before it.
+    CHECK(prLayoutNodeFirstChild(h.tree, box) == h.view.prompt);
     const auto segment = prLayoutNodeNextSibling(h.tree, h.view.prompt);
     CHECK(segment != kPrLayoutNodeNone);
     if (segment != kPrLayoutNodeNone) {
@@ -1180,12 +1178,8 @@ void checkPromptBox(const Harness& h) {
     }
     PrRect area = h.bounds(h.view.prompt);
     CHECK(inside(area, outer));
-    if (plus != kPrLayoutNodeNone) {
-        const auto icon = h.bounds(plus);
-        CHECK(inside(icon, outer) && icon.right <= area.left && near(icon.left - outer.left, style::kPromptPadX * k + 1));
-    } else {
-        CHECK(near(area.left - outer.left, style::kPromptPadX * k + 1));
-    }
+    // The text, and so the caret, starts at the box's text inset.
+    CHECK(near(area.left - outer.left, style::kPromptPadX * k + 1));
     // One line: the box is kPromptHeight tall. It is the shipped prompt_style width (98%) of the window wide, centred,
     // and so is the transcript's column.
     CHECK(near(outer.bottom - outer.top, style::kPromptHeight * k));
@@ -1623,6 +1617,19 @@ int edgesShot(const char* path) {
     h.extent = h.view.extent = {1000, 1800};
     edgesTranscript(h.model);
     h.view.cursor = [](std::size_t) { return CursorState::Busy; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// `nexus_input_tests --prompt-shot FILE`: the prompt of an AI's tab at 2x as the window draws it (offscreen.h), to look
+// at: no plus before the text.
+int promptShot(const char* path) {
+    Harness h;
+    h.extent = h.view.extent = {900, 360};
+    h.type("Hello");
+    h.frame();
     h.frame();
     OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
     for (int i = 0; i < 4; ++i) shot.frame();
@@ -2810,7 +2817,6 @@ void primaryChatUsesTheOrdinaryComposer() {
     CHECK(h.labels() == std::vector<std::string>({"Chat"}));
     if (h.model.tab_count() != 1) return;
     CHECK(h.view.prompt != kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
-    h.view.windowApp.surface.prompt.showPlus = true;
     h.frame();
     CHECK(prLayoutNodeFirstChild(h.tree, h.view.promptBox) == h.view.prompt);
     CHECK(link.sent.empty());
@@ -4003,20 +4009,25 @@ void trayStampsAreStillAndShowNoNames() {
     CHECK(h.view.trayStamps.size() == 2);
 }
 
-// The plus by the prompt (shipped prompt_style.show_plus) opens the file picker (View::attachFiles); a file dropped on
-// the window reads its files (View::dropFiles). Both list attachments as a paste does, through the same loads.
-void plusOpensTheFilePicker() {
+// The prompt has no plus (owner, 2026-11-29): its box holds the text area and the insertion segment and nothing else,
+// the area at the box's left text inset, in the same place at every still frame, and nothing in the box takes a click.
+// A file dropped on the window reads its files (View::dropFiles), listed as attachments as a paste does.
+void noPlusInThePrompt() {
     Harness h;
-    int pickers = 0;
-    h.view.attachFiles = [&] { ++pickers; };
     h.frame();
     h.frame();
-    const auto plus = prLayoutNodeFirstChild(h.tree, h.view.promptBox);
-    CHECK(h.look.prompt.showPlus && plus != kPrLayoutNodeNone && plus != h.view.prompt);
-    if (plus == kPrLayoutNodeNone || plus == h.view.prompt) return;
-    h.pointer(PrAppEventKind_PointerDown, h.centre(plus));
-    h.pointer(PrAppEventKind_PointerUp, h.centre(plus));
-    CHECK(pickers == 1);
+    const auto left = [&] { return h.bounds(h.view.prompt).left - h.bounds(h.view.promptBox).left; };
+    const float k = style::textScale(h.look.textSteps);
+    CHECK(prLayoutNodeFirstChild(h.tree, h.view.promptBox) == h.view.prompt);
+    CHECK(near(left(), style::kPromptPadX * k + 1));
+    const float before = left();
+    h.frame();
+    h.frame();
+    CHECK(left() == before);
+    std::size_t children = 0;
+    for (auto c = prLayoutNodeFirstChild(h.tree, h.view.promptBox); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+        ++children;
+    CHECK(children == 2);
     // A drag of files from another app over the window, dropped: the drop's source goes to View::dropFiles.
     std::vector<PrAppDataSource> drops;
     h.view.dropFiles = [&](PrAppDataSource source) { drops.push_back(source); };
@@ -5261,6 +5272,7 @@ void headerSeparatorIsOneUniformLine(const char* png) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
@@ -5553,7 +5565,7 @@ int main(int argc, char** argv) {
             CHECK(h.look.transcriptStyle.scannerCurve.size() == 3);
             CHECK(h.look.transcriptStyle.scannerCurve.front().second == 1);
             CHECK(h.look.transcriptStyle.scannerGap == 8);
-            CHECK(h.look.prompt.fill == 0x221144 && h.look.prompt.width == 72 && !h.look.prompt.showPlus);
+            CHECK(h.look.prompt.fill == 0x221144 && h.look.prompt.width == 72 );
             CHECK(h.look.messageCard.fill == 0x223344 && h.look.messageCard.selectorWidthEm == 19);
             std::string error;
             const auto hotkey = overlayBinding(*h.view.application, error);
@@ -5820,7 +5832,7 @@ int main(int argc, char** argv) {
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
     pasteReturnsBeforeItsLoad();
-    plusOpensTheFilePicker();
+    noPlusInThePrompt();
     typingDuringALoadKeepsTheDraft();
     severalPastesInFlight();
     trayStampsAreStillAndShowNoNames();
