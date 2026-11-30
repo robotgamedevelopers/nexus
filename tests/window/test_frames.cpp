@@ -786,6 +786,45 @@ void switchingTabs(Window& w) {
     }
 }
 
+// The person's applied client policy fails (its window application raises, as an edit with a mistake does): on each
+// change of context the window falls back to the packaged rules (window_app.cpp), which are made and compiled once,
+// off the frame (stockClient), and never on a frame. Here four tabs are chosen in one frame, a context change each, and
+// again. Plant: make the stock host on the frame (policy::Host("client") in WindowApplication::update), which
+// compiles the packaged rules once per change, about 2.4 ms each.
+void brokenClientPolicy(Window& w) {
+    const std::string path = w.terminals->directory + "/broken.bundle.json";
+    {
+        std::FILE* file = std::fopen(path.c_str(), "w");
+        CHECK(file != nullptr);
+        if (file == nullptr) return;
+        std::fputs("{\"version\":1,\"side\":\"client\",\"config\":{},\"sources\":{\"client.star\":"
+            "\"def decide(event, context, config):\\n    return None\\n\\n"
+            "def handle(event, state, config):\\n    fail(\\\"a mistake in the applied window rules\\\")\\n\"}}", file);
+        std::fclose(file);
+    }
+    // Applied before the case's frames, as at a launch: the bundle compiled by watch, off the frames measured.
+    auto broken = std::make_shared<policy::Host>("client");
+    broken->watch(path);
+    w.view.application = broken;
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(30, true);
+    const auto atOnce = [&](int digit) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = style::kCommand;
+        e.keyboard.key = PrAppKey('0' + digit);
+        e.keyboard.code = PrAppKeyCode(PrAppKeyCode_Digit1 + digit - 1);
+        w.push(e);
+        e.kind = PrAppEventKind_KeyUp;
+        w.push(e);
+    };
+    for (int round = 0; round < 4; ++round) {
+        for (int digit : {2, 3, 4, 1}) atOnce(digit);
+        w.frames(3);
+    }
+    std::remove(path.c_str());
+}
+
 // The sprint tab shown for the first time (its page made, loaded and painted), polled for a few seconds, and left.
 void sprintTab(Window& w) {
     w.frames(5);
@@ -1179,6 +1218,7 @@ const Case kCases[] = {
     {"streaming_reply", streamingReply},
     {"big_paste", bigPaste},
     {"switching_tabs", switchingTabs},
+    {"broken_client_policy", brokenClientPolicy},
     {"sprint_tab", sprintTab},
     {"terminals", terminals},
     {"text_scale", textScale},

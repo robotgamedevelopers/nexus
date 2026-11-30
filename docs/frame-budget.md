@@ -47,6 +47,7 @@ reports every hitch with its frame and phases.
 | `streaming_reply` | a reply streams a few hundred bytes a frame to 32 KB |
 | `big_paste` | 1 MB pasted with Command-V (through the prompt's own paste), another tab the next frame, edits of the full prompt, typing at the limit, the prompt selected and typed over, 40 KB pasted and sent the next frame |
 | `switching_tabs` | Command-digits between AIs with 3,000 entries each and the sprint tab |
+| `broken_client_policy` | an applied client policy whose window rules fail, and four tabs chosen in one frame, four times: the window falls back to the packaged rules, made and compiled once off the frame (`stockClient`, `window_app.h`), never on a frame |
 | `sprint_tab` | the board's page made, loaded and painted for the first time, polled, left and shown again |
 | `terminals` | a command typed into a new tab before its shell has started, three Command-Ts, 10,000 lines of output, Command-W three times, a shell that cannot start |
 | `text_scale` | Command-plus and minus over a long history and a terminal with 10,000 lines |

@@ -180,6 +180,13 @@ struct LimitOffer {
     bool operator==(const LimitOffer&) const = default;
 };
 
+// The packaged client rules (policy::Host("client") with no applied bundle), the window application's fallback when the
+// person's applied policy fails: made and compiled once per process, on a thread of their own, never on a frame.
+// prepareStockClient starts that (once; WindowApplication::update calls it too); stockClient gives the host once made,
+// and null while it is still being made, never waiting. Called from the frame thread alone.
+void prepareStockClient();
+policy::Host* stockClient();
+
 class WindowApplication {
 public:
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
