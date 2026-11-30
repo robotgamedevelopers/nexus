@@ -605,7 +605,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
             !held_ && !down_ && config_.here && config_.present && fits(w->prompt).empty() &&
             encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
-            effect(Effect::What::Notice, w->prompt);
+            // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's turn.
             state_.waiting.insert(state_.waiting.begin(), w->prompt);
             wakeNext_ = true;
             out_.durable = true;
@@ -735,9 +735,6 @@ void Supervisor::giveBack() {
         }
     }
     if (!back.empty()) {
-        effect(Effect::What::Notice, plural(back.size(), "message", "messages") + " written into the turn " +
-            (back.size() == 1 ? "was" : "were") + " not taken in by " + config_.name + " before it ended, so " +
-            (back.size() == 1 ? "it goes" : "they go, in order,") + " as the next prompt.");
         state_.waiting.insert(state_.waiting.begin(), std::make_move_iterator(back.begin()),
             std::make_move_iterator(back.end()));
         out_.durable = true;
