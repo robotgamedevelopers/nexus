@@ -13,6 +13,8 @@ import {logLine} from './tool-helper.js';
 export const kNovaTimeoutMs = 10815000;
 /** What the result keeps: the end of a long play (its recap and its failure) matters most. */
 export const kNovaKeep = 131072;
+/** Output lines waiting to stream as progress, at most: a flood of short lines holds no more than this in memory. */
+export const kNovaLinesQueued = 1024;
 
 /** fleet: nexus_fleet's context for the helper, from the server and never the AI: '--admin' for ais.json's admin, then the
  * server's fleet-config directory and the AI's name, whose tool-grants may hold fleet.run (tools/nova fleetAllowed). */
@@ -28,15 +30,38 @@ export function novaArgv(context: NovaContext, name: NovaName): string[] {
 /** Runs nexus-nova: each output line to `line` as it comes. Resolves to the exit and the output kept. */
 export type NovaRun = (argv: string[], body: string, line: (text: string) => Promise<void>) => Promise<{code: number | string; text: string}>;
 
-export const runNova: NovaRun = (argv, body, line) => new Promise(resolve => {
+/** runNova with `start` in place of spawn: a seam for the unit tests. */
+export const runNovaOn = (start: typeof spawn): NovaRun => (argv, body, line) => new Promise(resolve => {
     const [program, ...args] = argv;
-    const child = spawn(program ?? '', args, {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
-    let kept = '', cut = false, partial = '', pending = Promise.resolve();
+    const child = start(program ?? '', args, {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
+    let kept = '', cut = false, partial = '', pending = Promise.resolve(), waiting = 0, skipped = 0;
+    // Each line streams once the one before it has. At most kNovaLinesQueued wait: a line past that is not streamed,
+    // and the next streamed says how many were not. The result keeps the output's end whatever streams.
+    const queue = (text: string) => {
+        waiting += 1;
+        pending = pending.then(() => line(text)).catch(() => undefined).finally(() => { waiting -= 1; });
+    };
+    const notice = () => {
+        if (skipped) queue(`[${skipped} lines not streamed: the result holds the output's end]`);
+        skipped = 0;
+    };
+    const stream = (l: string) => {
+        if (waiting + (skipped ? 2 : 1) > kNovaLinesQueued) {
+            skipped += 1;
+            return;
+        }
+        notice();
+        queue(l);
+    };
     const take = (chunk: Buffer) => {
-        const text = partial + chunk.toString('utf8');
-        const lines = text.split('\n');
+        const lines = (partial + chunk.toString('utf8')).split('\n');
         partial = lines.pop() ?? '';
-        for (const l of lines) pending = pending.then(() => line(l)).catch(() => undefined);
+        // A line with no end yet streams in pieces of kNovaKeep, never held whole.
+        while (partial.length > kNovaKeep) {
+            lines.push(partial.slice(0, kNovaKeep));
+            partial = partial.slice(kNovaKeep);
+        }
+        for (const l of lines) stream(l);
         kept += chunk.toString('utf8');
         if (kept.length > kNovaKeep) { kept = kept.slice(kept.length - kNovaKeep); cut = true; }
     };
@@ -46,12 +71,15 @@ export const runNova: NovaRun = (argv, body, line) => new Promise(resolve => {
     child.on('error', error => { clearTimeout(timer); resolve({code: 'error', text: `nexus-nova: ${error.message}\n`}); });
     child.on('close', (code, signal) => {
         clearTimeout(timer);
-        if (partial) pending = pending.then(() => line(partial)).catch(() => undefined);
+        if (partial) stream(partial);
+        notice();
         void pending.then(() => { resolve({code: code ?? signal ?? 'error', text: (cut ? '[earlier output cut]\n' : '') + kept}); });
     });
     child.stdin.on('error', () => { /* the exit reports it */ });
     child.stdin.end(body);
 });
+
+export const runNova: NovaRun = runNovaOn(spawn);
 
 /** What the SDK's MCP server gives a tool call beside its arguments: the caller's progress token and a way to notify. */
 interface CallExtra {
