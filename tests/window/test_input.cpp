@@ -489,6 +489,37 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
     CHECK(h.active().held.empty() && h.active().draft.empty());
 }
 
+// An empty Enter while the AI works with prompts queued, and nothing held, asks the server to stop the turn and read the
+// queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). Idle, with
+// nothing queued, or with something held (which the empty Enter releases), it asks nothing; text in the prompt is held.
+void emptyEnterWhileWorkingTakesTheQueue() {
+    Harness h;
+    int takes = 0;
+    h.view.takeQueue = [&] { ++takes; };
+    CursorState cursor = CursorState::Working;
+    h.view.cursor = [&](std::size_t) { return cursor; };
+    h.enter();                                      // working, nothing queued: nothing
+    CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
+    h.model.set_draft(0, "q1");
+    CHECK(h.model.queue(0));
+    h.model.set_draft(0, "q2");
+    CHECK(h.model.queue(0));
+    CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
+    h.enter();                                      // working, two queued: the take
+    CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
+    h.type("   ");
+    h.enter();                                      // whitespace only is empty
+    CHECK(takes == 2 && h.active().draft.empty() && h.active().held.empty());
+    h.type("later");
+    h.enter();                                      // text is held, as ever
+    CHECK(takes == 2 && h.active().held == "later");
+    h.enter();                                      // something held: the empty Enter releases it
+    CHECK(takes == 2 && h.active().held.empty());
+    cursor = CursorState::Idle;
+    h.enter();                                      // idle, queue or not: nothing
+    CHECK(takes == 2);
+}
+
 void logoutRequiresAnExplicitEnterAndNeverBecomesChat() {
     Harness h;
     int commands = 0;
@@ -5938,6 +5969,7 @@ int main(int argc, char** argv) {
     aFailedLinkShowsOnTheDashboard();
     typingFillsTheActiveDraft();
     enterHoldsAndEmptyEnterSendsExactlyTheText();
+    emptyEnterWhileWorkingTakesTheQueue();
     logoutRequiresAnExplicitEnterAndNeverBecomesChat();
     enterInThePromptLeavesSignInToTheAccountMenu();
     commandEnterSendsTheHeldAndTheDraft();

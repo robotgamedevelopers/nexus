@@ -125,6 +125,10 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
     prJsonWriterNumber(w.get(), static_cast<double>(state.queued));
     prJsonWriterKey(w.get(), pr("busy"));
     prJsonWriterBool(w.get(), state.busy);
+    if (client) {
+        prJsonWriterKey(w.get(), pr("held"));
+        prJsonWriterBool(w.get(), state.held);
+    }
     prJsonWriterEndObject(w.get());
     const auto ctx = prJsonWriterText(w.get());
     std::string context(ctx.data, ctx.size);
@@ -203,6 +207,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = name == "quiet" ? Delivery::Quiet : Delivery::Loud;
         } else if (client && !text.data && name == "stop") {
             plan.delivery = Delivery::Stop;
+        } else if (client && !text.data && name == "take_queue" && std::string_view(intent) == "Enter") {
+            plan.delivery = Delivery::TakeQueue;
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
         } else if (client && !text.data && name == "close_session" && std::string_view(intent) == "Enter") {
