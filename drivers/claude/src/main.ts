@@ -150,11 +150,12 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap, start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint) },
+            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap, start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova) },
             toolAliases: {
                 [kSecretToolName]: kSecretMcpToolName,
                 ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}),
                 ...(start.toolkit ? {nexus_tools: 'mcp__nexus__nexus_tools'} : {}),
+                ...(start.nova ? {nexus_fleet: 'mcp__nexus__nexus_fleet', nexus_sandbox: 'mcp__nexus__nexus_sandbox', nexus_go_cache_clean: 'mcp__nexus__nexus_go_cache_clean'} : {}),
                 ...(start.reserve ? {nexus_reserve: 'mcp__nexus__nexus_reserve'} : {}),
                 ...(start.queryBus ? {nexus_bus_status: 'mcp__nexus__nexus_bus_status'} : {}),
                 ...(start.fleetConfig ? {nexus_config: 'mcp__nexus__nexus_config'} : {}),

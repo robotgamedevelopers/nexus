@@ -120,32 +120,39 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers missing host prerequisites | tests/driver/fleet_roles.py |
-| `check` | adapted | nexus_tools check fleet | Checks the packaged controller; no connection to hosts | tests/driver/fleet_package.py |
-| `ci-rules` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile installed hooks and allowed push branches on a disposable runner | tests/driver/fleet_package.py |
-| `commit-guard` | adapted | nexus_config fleet commit-guard | Current project, one commit or explicit range, operator rules | tests/driver/config_package.py |
-| `github-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers missing runner scopes | tests/driver/fleet_roles.py |
-| `health` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers disk cleanup quarantine and live process protection | tests/driver/fleet_roles.py |
-| `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `install` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit profile; checked local release applied to a disposable runner, corrupted asset refused | tests/driver/fleet_package.py |
-| `join` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers existing seat detection | tests/driver/fleet_roles.py |
-| `netwatch` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers recovery, backoff and reboot behavior | tests/driver/fleet_roles.py |
-| `plays` | available | nexus_tools plays | Read-only bundled data | tools/toolkit/check_ports.py |
-| `postgres` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers atomic password-file creation | tests/driver/fleet_roles.py |
-| `prompt` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit fleet.prompt.PROFILE grant; disposable-login apply verified | tests/driver/fleet_package.py |
-| `push-guard` | adapted | nexus_tools plan; nexus_config fleet apply (fixed profile) | Explicit profile; installed Nexus guard checks a real push and chains the repository hook | tests/driver/fleet_package.py |
-| `redis` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers empty password rejection | tests/driver/fleet_roles.py |
-| `rented` | available | nexus_config fleet rented | Read-only shared rental records | tests/driver/config_package.py |
-| `runner-packages` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers VM kernel hook | tests/driver/fleet_roles.py |
-| `sdk-toolchain` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers held SDK path migration | tests/driver/fleet_roles.py |
-| `seat` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers invalid age key rejection | tests/driver/fleet_roles.py |
-| `secrets-refresh` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers store-root symlink handling | tests/driver/fleet_roles.py |
-| `services` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Native records started a real systemd unit in an offline VM; seat-backed units still use the legacy target helper | tests/driver/fleet_guest_services.py |
-| `show` | available | nexus_tools show | Read-only bundled data | tools/toolkit/check_ports.py |
-| `ssh-names` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers host-key mismatch handling | tests/driver/fleet_roles.py |
-| `tailscale` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers SSH access preservation | tests/driver/fleet_roles.py |
-| `up` | adapted | nexus_config fleet apply (Nexus enrollment or explicit play sequence) | Install a pinned, tested Nexus release for the target login; explicit up grant, with per-step grants for custom sequences | tests/driver/fleet_guest_bootstrap.py |
-| `windows-runners` | partial | nexus_tools plan; nexus_config fleet apply (fixed profile) | Fixed profile; isolated upstream fixture covers runner install arguments | tests/driver/fleet_roles.py |
+| `audit` | available | nexus_fleet audit | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `check` | available | nexus_fleet check | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `ci-rules` | available | nexus_fleet ci-rules | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `commit-guard` | available | nexus_fleet commit-guard | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `github-runners` | available | nexus_fleet github-runners | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `health` | available | nexus_fleet health | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `help` | available | nexus_fleet help | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `install` | available | nexus_fleet install | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `join` | available | nexus_fleet join | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `netwatch` | available | nexus_fleet netwatch | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `plays` | available | nexus_fleet plays | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `postgres` | available | nexus_fleet postgres | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `prompt` | available | nexus_fleet prompt | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `push-guard` | available | nexus_fleet push-guard | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `redis` | available | nexus_fleet redis | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `rented` | available | nexus_fleet rented | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `runner-packages` | available | nexus_fleet runner-packages | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `seat` | available | nexus_fleet seat | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `secrets-refresh` | available | nexus_fleet secrets-refresh | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `services` | available | nexus_fleet services | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `show` | available | nexus_fleet show | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `ssh-names` | available | nexus_fleet ssh-names | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `tailscale` | available | nexus_fleet tailscale | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `up` | available | nexus_fleet up | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `windows-runners` | available | nexus_fleet windows-runners | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+
+## nova-go-cache-clean
+
+| Upstream verb | Status | Nexus operation | Scope | Evidence |
+| --- | --- | --- | --- | --- |
+| `clean` | available | nexus_go_cache_clean clean | Every AI; runs the login's installed nova-go-cache-clean (macOS) | tools/nova/main_test.go |
+| `dry-run` | available | nexus_go_cache_clean dry-run | Every AI; runs the login's installed nova-go-cache-clean (macOS) | tools/nova/main_test.go |
 
 ## nova-reserve
 
@@ -170,10 +177,10 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `check` | available | nexus_tools check | Host diagnostics | tools/sandbox |
-| `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `probe` | available | nexus_tools probe | Host diagnostics | tools/sandbox |
-| `run` | adapted | nexus_reserve sandbox | Granted AI, bound project, network denied; isolated scratch and bounded runtime | tests/driver/reserve_run_package.py |
+| `check` | available | nexus_sandbox check | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
+| `help` | available | nexus_sandbox help | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
+| `probe` | available | nexus_sandbox probe | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
+| `run` | available | nexus_sandbox run | Every AI; runs the packaged nexus-sandbox (nova-sandbox's code) | tools/nova/main_test.go |
 
 ## nova-secrets
 
