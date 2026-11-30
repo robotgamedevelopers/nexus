@@ -36,7 +36,9 @@ supervisor-ai-2      nightly  ^tlc_supervisor_ai_temporal_2$                 -  
 # (PR #350), so nightly, in a shard of its own.
 supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    -
 # The AI, limit and steering instances with their witnesses and walks (about 150 s of TLC between them).
-supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|limit|steering)           -    ^tlc_supervisor_ai_temporal_[0-9]+$
+supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -    -
+supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
+supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
 supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
@@ -136,7 +138,8 @@ session-life         pr       ^tlc_session_life_                             -  
 # (about 210 s), each a shard of their own: together with the rest they ran 95 s in one job (PR #350).
 window-install       pr       ^tlc_install_                                  -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_)
+window-specs         pr       ^tlc_(attention_spec|ai_readiness_two|spec_no_board)$ -  -
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
@@ -146,10 +149,17 @@ window               pr       -                                              -  
 # + supervision-rest 5; handover-rest 55 with secrets-rest 5 + secrets-trace 4 + strip-rest 3 + session-life 2 +
 # reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most). Run 46527939179 measured that pack at 104 s of tests (the
 # handover instances added since): handover-agent 57 s now runs alone, handover-agent-swap 46 s with window-install
-# 22, and handover-unread 26 s with models-short (43 measured).
-pack models-store            store-lock accounts-rest journal relay
+# 22, and handover-unread 26 s with models-short (43 measured). Run 46531727230, with every Linux runner busy, put three jobs past 100 s
+# (tests: supervisor-ai-rest 87, models-store 89, models-short 84) and window at 74: supervisor_ai_rest (73 s) and
+# ai_unknown (47 s) each lead a job, store-lock and relay split from accounts and the journal, the steering and other AI
+# checks join supervisor-rest (35), and the window's three large specs (attention_spec 32, ai_readiness_two 31,
+# spec_no_board 21) run in window-specs.
+pack models-store            store-lock relay
+pack models-journal          accounts-rest journal
+pack models-supervisor       supervisor-rest supervisor-ai-rest
+pack models-ai-unknown       supervisor-ai-unknown handover-unread
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
 pack models-apps             watch-app claude-rest link-rest
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest handover-unread
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 pack models-install          window-install handover-agent-swap
