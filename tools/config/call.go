@@ -174,11 +174,9 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			return errors.New("capability revoked")
 		}
 		st := localStore{dir: dir, Rows: map[string]map[string]Row{}}
-		file, err := os.OpenFile(filepath.Join(dir, "state.json"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		raw, err := capabilities.ReadOwned(filepath.Join(dir, "state.json"), 256<<20)
 		if err == nil {
-			d := json.NewDecoder(file)
-			err = d.Decode(&st)
-			file.Close()
+			err = json.NewDecoder(bytes.NewReader(raw)).Decode(&st)
 			if err != nil || st.Rows == nil {
 				return errors.New("invalid config store")
 			}

@@ -34,6 +34,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -394,6 +395,26 @@ func execRun(ctx context.Context, argv, env []string, dir string, stdin []byte) 
 	return result{Output: rest}, nil
 }
 
+// readServices reads the server's services.json, which names the program this helper starts: a regular file, not a
+// link, owned by this login and writable by no one else (as tools/capabilities ReadOwned), so what another login or an
+// AI could write never chooses it.
+func readServices(name string) ([]byte, error) {
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || !ok || st.Uid != uint32(os.Geteuid()) {
+		return nil, errors.New(name + " is not a file of this login's that only it can write")
+	}
+	return io.ReadAll(io.LimitReader(f, 4<<20))
+}
+
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory")
@@ -404,7 +425,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	data, err := os.ReadFile(servicesFile)
+	data, err := readServices(servicesFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "the server's services file cannot be read: %v\n", err)
 		os.Exit(2)

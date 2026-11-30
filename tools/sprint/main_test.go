@@ -79,6 +79,37 @@ func TestLauncherIsTheSprintRunService(t *testing.T) {
 	}
 }
 
+// The services file names the program this helper starts: only a file of this login's that no one else can write is
+// read, never a group- or world-writable one or a link.
+func TestServicesFileIsTheLoginsOwn(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "services.json")
+	if err := os.WriteFile(file, []byte(servicesText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readServices(file); err != nil || string(data) != servicesText {
+		t.Fatalf("an owner-only services file is read: %v", err)
+	}
+	for _, mode := range []os.FileMode{0o620, 0o602, 0o666} {
+		if err := os.Chmod(file, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readServices(file); err == nil || !strings.Contains(err.Error(), "only it can write") {
+			t.Fatalf("a services file with mode %v is refused, got %v", mode, err)
+		}
+	}
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readServices(link); err == nil {
+		t.Fatal("a link to the services file is refused")
+	}
+}
+
 func TestNoSprintServiceIsRefused(t *testing.T) {
 	for _, text := range []string{`{"services": []}`, `{"services": [{"name":"x","enabled":false,"argv":["/a/nova-sprint","run"]}]}`, `not json`} {
 		if _, err := sprintLauncher([]byte(text)); err == nil {
