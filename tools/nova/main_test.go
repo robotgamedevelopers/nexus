@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -358,17 +359,55 @@ func TestSandboxIsNeverGrantedAKeepOut(t *testing.T) {
 	}
 }
 
+// A Go build cache as the go command leaves one: the README it writes into every cache it opens.
+func goCacheDir(t *testing.T) string {
+	dir := filepath.Join(t.TempDir(), "go-build")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readme := "This directory holds cached build artifacts from the Go build system.\n" +
+		"Run \"go clean -cache\" if the directory is getting too large.\n"
+	if err := os.WriteFile(filepath.Join(dir, "README"), []byte(readme), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestGoCacheCleanMapping(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-go-cache-clean"), "SECRET_TOKEN=x"}
+	cache := goCacheDir(t)
 	var got ran
-	code, _ := call(t, "go-cache-clean", nil, `{"action":"dry-run","cache":"/Users/x/Library/Caches/go-build","ageMinutes":60,"pressedMinutes":10,"warnPercent":90}`, env, fake("WOULD-DONE\n", 0, &got))
-	want := []string{"PATH=" + filepath.Dir(got.path), "DISK_CLEAN_CACHE=/Users/x/Library/Caches/go-build", "DISK_CLEAN_DRY=1", "DISK_CLEAN_AGE_MIN=60", "DISK_CLEAN_PRESSED_MIN=10", "DISK_WARN_PCT=90"}
+	code, out := call(t, "go-cache-clean", nil, `{"action":"dry-run","cache":"`+cache+`","ageMinutes":60,"pressedMinutes":10,"warnPercent":90}`, env, fake("WOULD-DONE\n", 0, &got))
+	want := []string{"PATH=" + filepath.Dir(got.path), "DISK_CLEAN_CACHE=" + cache, "DISK_CLEAN_DRY=1", "DISK_CLEAN_AGE_MIN=60", "DISK_CLEAN_PRESSED_MIN=10", "DISK_WARN_PCT=90"}
 	if code != 0 || len(got.args) != 0 || !reflect.DeepEqual(got.env, want) {
-		t.Errorf("ran %v env %v", got.args, got.env)
+		t.Errorf("exit %d %q: ran %v env %v", code, out, got.args, got.env)
 	}
-	code, _ = call(t, "go-cache-clean", nil, `{"action":"clean","cache":"/c/go-build"}`, env, fake("CLEAN-DONE\n", 0, &got))
-	if code != 0 || strings.Contains(strings.Join(got.env, " "), "DISK_CLEAN_DRY") {
-		t.Errorf("clean ran dry: %v", got.env)
+	code, out = call(t, "go-cache-clean", nil, `{"action":"clean","cache":"`+cache+`/"}`, env, fake("CLEAN-DONE\n", 0, &got))
+	if code != 0 || strings.Contains(strings.Join(got.env, " "), "DISK_CLEAN_DRY") || !slices.Contains(got.env, "DISK_CLEAN_CACHE="+cache) {
+		t.Errorf("exit %d %q: clean env %v", code, out, got.env)
+	}
+}
+
+// The cleaner removes old files from the directory it is given, as the server's login: only a Go build cache (the
+// README the go command writes into each) is taken, never another directory that login can write.
+func TestGoCacheCleanTakesOnlyAGoBuildCache(t *testing.T) {
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a refused call")
+		return 0, nil
+	}
+	env := []string{"PATH=" + bin(t, "nova-go-cache-clean")}
+	plain := t.TempDir()
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "README"), []byte("Notes for this project.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, cache := range []string{plain, other, filepath.Join(plain, "missing"), "go-build", "", "/"} {
+		for _, action := range []string{"clean", "dry-run"} {
+			code, out := call(t, "go-cache-clean", nil, `{"action":"`+action+`","cache":"`+cache+`"}`, env, never)
+			if code != 2 || !strings.HasPrefix(out, "nexus-nova: go-cache-clean: cache: ") {
+				t.Errorf("%s %q: exit %d %q", action, cache, code, out)
+			}
+		}
 	}
 }
 
