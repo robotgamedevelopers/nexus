@@ -211,6 +211,11 @@ enum class SecretState : std::uint8_t { Open, Stored, Refused, Dropped, Holding,
 // logged); docs/secrets.md says so.
 class SecretDesk {
 public:
+    SecretDesk() = default;
+    // With room for `keptEnded` ended requests in place of kKeptEnded: for the layout walk alone
+    // (tests/sync/secrets_ended_walk.cpp, models/SecretsEnded.tla), which runs it at a model's size.
+    explicit SecretDesk(std::size_t keptEnded) : keptEnded_(keptEnded) {}
+
     // The open requests, oldest first: what every window that can take one receives.
     const std::vector<SecretRequest>& open() const { return open_; }
     // The requests whose value is held, oldest first: in no window's state (the person's part is done).
@@ -263,7 +268,7 @@ public:
     // When retry() next has something to do.
     std::optional<std::uint64_t> retryAt() const;
     // The state of request `id`: open, holding, or how it ended; none for an id this desk never saw (or long ended: it
-    // keeps the most recent kKeptEnded).
+    // keeps the most recent kKeptEnded, and each expired one whose late answer would still be stored).
     std::optional<SecretState> stateOf(std::uint64_t id) const;
     bool isOpen(std::uint64_t id) const;
 
@@ -273,6 +278,10 @@ public:
     // answer's log line carries the value, a leak in the code's own path, so the walk shows that its binding sees one.
     // nexus-server never calls it.
     void injectEchoFault() { echoFault_ = true; }
+    // A test seam for the layout walk's faulty run alone (tests/sync/secrets_ended_walk --faulty-oldest): from now on
+    // the oldest ended request is forgotten whatever it is, so the walk shows that its binding sees a dropped late
+    // answer. nexus-server never calls it.
+    void injectOldestFault() { oldestFault_ = true; }
 
 private:
     struct Held {
@@ -291,6 +300,7 @@ private:
     void end(std::size_t index, SecretState state, SecretEffects& out);
     void remember(const SecretRequest& r, SecretState state, const SecretAsker& asker);
     bool newest(std::uint64_t id, const std::string& account) const;
+    bool newestEnded(std::uint64_t id, const std::string& account) const;
     void write(const SecretRequest& r, const SecretAsker& asker, const SecretValue& value, bool answered, bool first,
                SecretKeeper& keeper, std::uint64_t now, std::uint64_t backoff, SecretEffects& out);
     std::vector<SecretRequest> open_;               // oldest first
@@ -300,6 +310,8 @@ private:
     std::map<std::uint64_t, Ended> ended_;          // the most recent requests ended, by id
     std::set<std::uint64_t> captured_;              // the held values nexus captured itself (capture())
     bool echoFault_ = false;
+    bool oldestFault_ = false;
+    std::size_t keptEnded_ = kKeptEnded;
 };
 
 // The window's side: the dialog. It shows the oldest open request the window received and has not answered, one at a

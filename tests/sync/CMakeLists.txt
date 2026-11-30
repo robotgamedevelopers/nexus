@@ -101,8 +101,14 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(hello_walk PRIVATE nexus_sync)
     target_compile_options(hello_walk PRIVATE ${warnings})
 
+    # The secret desk's memory of ended requests (src/sync/secrets.h SecretDesk at a model's size), for
+    # SecretsEndedTrace.tla.
+    add_executable(secrets_ended_walk secrets_ended_walk.cpp)
+    target_link_libraries(secrets_ended_walk PRIVATE nexus_sync)
+    target_compile_options(secrets_ended_walk PRIVATE ${warnings})
+
     add_dependencies(model_checks link_walk secrets_walk signin_walk signin_paste_walk reconnect_walk disconnected_walk
-        problem_lines_walk hello_walk queue_frames_walk)
+        problem_lines_walk hello_walk queue_frames_walk secrets_ended_walk)
 endif()
 
 add_test(NAME sync_unit COMMAND sync_test)
@@ -288,6 +294,21 @@ tlc_test(tlc_secrets_trace_faulty_driver-echo_rejected SecretsTrace SecretsTrace
 # A retired login's refusals left out of the askers' sessions: the step's session lines are not the spec's.
 tlc_test(tlc_secrets_trace_faulty_retire-silent_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY TraceMatches
          SECWALK SEED 1 STEPS 2000 FAULTY retire-silent)
+
+# The desk's memory of ended requests (models/SecretsEnded.tla): a late answer is taken exactly when Secrets.tla takes
+# it, however many requests ended since. The spec on two accounts, five requests and room for two; its reversed
+# witnesses (forget the oldest whatever it is; keep every expired one); the code's walks; a walk with the oldest
+# forgotten whatever it is must be rejected.
+tlc_test(tlc_secrets_ended_spec SecretsEnded SecretsEnded.cfg pass)
+tlc_test(tlc_secrets_ended_witness_oldest WSecEndedOldest WSecEndedOldest.cfg invariant PROPERTY KeptAgrees)
+tlc_test(tlc_secrets_ended_witness_keep_expired WSecEndedKeepExpired WSecEndedKeepExpired.cfg invariant
+         PROPERTY KeptAgrees)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_secrets_ended_trace_seed_${seed} SecretsEndedTrace SecretsEndedTrace.cfg pass
+             SIMPLEWALK secrets_ended_walk DATA SecretsEndedTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_secrets_ended_trace_faulty_oldest_rejected SecretsEndedTrace SecretsEndedTrace.cfg deadlock
+         SIMPLEWALK secrets_ended_walk DATA SecretsEndedTraceData SEED 1 STEPS 400 FAULTY oldest)
 
 # Trace binding of in-app sign-in (models/SignInTrace.tla): the code's random walks (signin_walk), each a behaviour of
 # SignIn.tla with every safety property, the windows' views never holding a login and no log line any value. The

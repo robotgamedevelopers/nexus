@@ -381,6 +381,28 @@ void desk() {
         d.ask(id, asker(0, 0), "a1", kToken, "", false, 5000);
     }
     CHECK(!d.stateOf(100) && d.stateOf(100 + sync::SecretDesk::kKeptEnded + 9) == sync::SecretState::Refused);
+    // Past that many, an expired request that is still the newest of its account is remembered: a late answer for it
+    // is stored, however many requests of other accounts ended since. One a later request of its account superseded
+    // (stored) is forgotten first, so its late answer stays late and never overwrites the later value.
+    {
+        sync::SecretDesk m;
+        Keeper km;
+        const std::uint64_t t = 1000 + sync::kSecretDeadlineMs;
+        m.ask(1, asker(1, 1), "a1", kToken, "", true, 1000);
+        m.ask(2, asker(1, 2), "a2", kToken, "", true, 1000);
+        m.expire(t);
+        m.ask(3, asker(1, 3), "a2", kToken, "", true, t);
+        m.answer(3, sync::SecretValue(kOther), km, t);
+        CHECK(m.stateOf(1) == sync::SecretState::Expired && m.stateOf(3) == sync::SecretState::Stored);
+        for (std::uint64_t id = 10; id < 10 + 2 * sync::SecretDesk::kKeptEnded; ++id) {
+            m.ask(id, asker(0, 0), "a3", kToken, "", false, t);
+        }
+        CHECK(m.stateOf(1) == sync::SecretState::Expired && !m.stateOf(2) && !m.stateOf(3));
+        e = m.answer(1, sync::SecretValue(kValue), km, t + 1);
+        CHECK(e.log.size() == 1 && e.log[0].event == "stored" && km.files["a1/oauth-token"] == kValue);
+        e = m.answer(2, sync::SecretValue(kValue), km, t + 1);
+        CHECK(e.log.size() == 1 && e.log[0].event == "late" && km.files["a2/oauth-token"] == kOther);
+    }
 }
 
 // ---- the window's prompt ----
