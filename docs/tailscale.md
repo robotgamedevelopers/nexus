@@ -432,7 +432,8 @@ buffer is touched.
   compared or recorded: the host lower-cased, one trailing dot dropped, `:443` dropped; a host that is not ASCII, that
   IDNA would change or calls invalid, a port outside 1 to 65535 (or empty) and an IPv6 zone are refused, so no spelling
   of the hosted service gets past the check. An http address is refused for the reason found in the headscale trial
-  below. The URL is never put into an error.
+  below. The URL as given is never put into an error (one with a user in it may hold a password); the refusal of a
+  state directory recorded for another control server names both servers in their canonical form, which holds none.
 - **The auth key** is taken only with a control URL: the hosted service signs in interactively, the owner's choice.
   It is never logged or put into an error; a key control refuses is the failed state with reason `auth-key`.
 - **One control server per state directory.** The first start records the control server in
