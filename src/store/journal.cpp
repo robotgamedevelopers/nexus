@@ -197,6 +197,9 @@ Status Journal::append(std::span<const std::uint8_t> payload) {
         return s;
     if (payload.empty())
         return Status::refused("journal " + dir_ + ": a record needs at least one byte");
+    if (payload.size() > max_payload_)
+        return Status::refused("journal " + dir_ + ": a record of " + std::to_string(payload.size()) +
+                               " bytes is past the " + std::to_string(max_payload_) + " its length holds");
     // The record waits in memory for the batch's one write (sync).
     Bytes rec = record_bytes(last_ + 1, payload);
     unwritten_.insert(unwritten_.end(), rec.begin(), rec.end());
@@ -227,6 +230,13 @@ Status Journal::sync() {
 }
 
 Status Journal::compact(std::span<const std::uint8_t> snapshot) {
+    // Before anything changes on disk: a snapshot whose length its header cannot hold is never written.
+    if (Status c = check(); !c.is_ok())
+        return c;
+    if (snapshot.size() > max_payload_)
+        return Status::refused("journal " + dir_ + ": a snapshot of " + std::to_string(snapshot.size()) +
+                               " bytes is past the " + std::to_string(max_payload_) + " its length holds, so the "
+                               "log is not compacted; the snapshot and the log stay as they are, and the log grows");
     Status s = sync();
     if (!s.is_ok())
         return s;

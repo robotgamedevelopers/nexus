@@ -61,6 +61,8 @@ public:
     }
 
 private:
+    void sayNote();
+
     std::unique_ptr<store::Store> store_;
     store::OpenReport report_;
     bool busy_ = false;

@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 // The server's durable state: the sessions (each what it is, a transcript of entries, a queue of prompts and its
@@ -138,6 +139,8 @@ struct StoreOptions {
     // Test-only, for migration_walk --fault refuse-unknown-change: replay_record refuses a framed record on a session
     // whose only changes are unknown Change::Kinds, as the store before layer 5 did.
     bool test_refuse_unknown_change = false;
+    // Test-only: the journal's payload limit (Journal::test_max_payload), 0 for the real one.
+    std::uint64_t test_max_payload = 0;
     // Test-only, so simulated newer-format builds (e.g. 5/5 in takeover_walk and fake_build_server) can open and
     // replay records/snapshots they wrote above kRecordFormat / kSnapshotFormat.
     std::uint8_t max_record_reader = kRecordFormat;
@@ -220,6 +223,9 @@ public:
     std::uint64_t next_session() const { return next_session_; }   // the id the next session made gets
     std::uint64_t applied(const std::string& client) const;  // 0 for a client never seen
     bool failed() const { return failed_; }
+    // What the store has to say that is no failure: a compaction refused (its snapshot past what its format holds), so
+    // the log is kept and grows. Taken once; empty when there is nothing new.
+    std::string take_note() { return std::exchange(note_, std::string()); }
     const Journal& journal() const { return journal_; }
     // The descriptor the store's lock is held on (FileLock::descriptor): -1 where there is none.
     int lock_descriptor() const { return lock_ ? lock_->descriptor() : -1; }
@@ -232,6 +238,7 @@ private:
     Status replay_snapshot(std::span<const std::uint8_t> snap);
     std::uint64_t legacy_session(const std::string& tab, bool make);
     Bytes encode_snapshot() const;
+    void compact_if_due();
 
     std::string dir_;
     StoreOptions options_;
@@ -247,6 +254,8 @@ private:
     Journal journal_;
     bool failed_ = false;
     std::string cause_;     // what failed first: said with every later refusal, as a compaction's failure is said nowhere else
+    std::uint64_t compact_at_ = 0;  // after a compaction refused: the log's size at which the next is tried
+    std::string note_;      // a compaction refused, not yet said (take_note)
     bool batching_ = false;
     std::map<std::uint64_t, Session> sessions_;
     std::uint64_t next_session_ = 1;
