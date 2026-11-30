@@ -68,6 +68,7 @@ CONSTANTS
     MaxHandovers,             \* external `handover <build>` transitions
     MaxStops,                 \* intentional `nexus-server stop` requests
     Swaps,                   \* subset of Builds that take a swap ({} : no handover swaps)
+    Unreadable,              \* subset of Builds this supervisor cannot read or verify once current ({} : none)
     Bug                       \* "none", or one reversed witness break
 
 None == "none"
@@ -84,8 +85,9 @@ ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
 ASSUME Bug \in {"none", "no_sup_lock", "no_handover_lock", "drain_stops", "stop_restarts",
                 "no_post_start_rollback", "ping_pong_rollback", "no_halt_bound",
                 "in_memory_sup_state", "serve_untested", "watch_by_spawned", "drain_kills",
-                "spawn_waits_spawned"}
+                "spawn_waits_spawned", "halt_stops_serving"}
 ASSUME Swaps \subseteq Builds
+ASSUME Unreadable \subseteq Builds
 
 DownChild == [b |-> 0, state |-> "down", code |-> 0]
 EmptyDisk == [build |-> 0, crashes |-> 0, shunned |-> {}, halted |-> FALSE, stopped |-> FALSE]
@@ -221,11 +223,16 @@ SupCheck(s) ==
        THEN /\ halted' = TRUE
             /\ pc' = [pc EXCEPT ![s] = "unlock"]
             /\ UNCHANGED <<SupLocals, explicitPick, disk, stopped>>
-       ELSE IF cur \notin Tested /\ Bug # "serve_untested"
-       THEN /\ halted' = TRUE
-            /\ PersistDisk(cur, scrashes[s], sshunned[s], TRUE, FALSE)
-            /\ pc' = [pc EXCEPT ![s] = "unlock"]
-            /\ UNCHANGED <<SupLocals, explicitPick, stopped>>
+       \* `current` it cannot read or verify (damaged, or a build newer than this supervisor reads): it halts only when
+       \* no child serves, since halting ends its child (SupUnlock). A child serving is watched on from here, and a stop
+       \* still answered. "halt_stops_serving" (the code before 2026-11-30) halts with the child serving.
+       ELSE IF (cur \notin Tested /\ Bug # "serve_untested") \/ cur \in Unreadable
+       THEN IF child.state = "serving" /\ Bug # "halt_stops_serving"
+            THEN UNCHANGED <<pc, SupLocals, explicitPick, disk, stopped, halted>>
+            ELSE /\ halted' = TRUE
+                 /\ PersistDisk(cur, scrashes[s], sshunned[s], TRUE, FALSE)
+                 /\ pc' = [pc EXCEPT ![s] = "unlock"]
+                 /\ UNCHANGED <<SupLocals, explicitPick, stopped>>
        ELSE LET newShun == IF explicitPick = cur THEN sshunned[s] \ {cur} ELSE sshunned[s]
                 newCrashes == IF sbuild[s] = cur /\ explicitPick # cur THEN scrashes[s] ELSE 0
                 eligRb == (Bug # "no_post_start_rollback")
@@ -310,6 +317,12 @@ SupWatch(s) ==
           /\ pc' = [pc EXCEPT ![s] = "reap"]
           /\ cut' = (cut \/ work)
           /\ work' = FALSE
+       \* A look during a swap's exec (the control socket gone for that moment) answers as no server: the supervisor
+       \* goes back to Check, which waits for the handover lock, then looks at `current` and the child again.
+       \/ /\ hlock = HandoverHolder
+          /\ child.state = "serving" /\ child.b \in Swaps
+          /\ pc' = [pc EXCEPT ![s] = "check"]
+          /\ UNCHANGED <<child, cut, work>>
     /\ UNCHANGED <<SupLocals, supLock, hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory,
                    races, supDeaths, handovers, stops, works>>
 
@@ -412,12 +425,18 @@ SupRbUnlock(s) ==
     /\ pc' = [pc EXCEPT ![s] = IF halted THEN "unlock" ELSE "check"]
     /\ UNCHANGED <<SupLocals, supLock, hTarget, explicitPick, cur, prev, disk, child, stopped, halted, rbHistory, Counts>>
 
+\* The supervisor ends: its process exits, and the child it started or adopted ends with it, reaped (~PosixChildPort).
 SupUnlock(s) ==
     /\ pc[s] = "unlock"
     /\ supLock' = IF supLock = s THEN None ELSE supLock
     /\ pc' = [pc EXCEPT ![s] = "idle"]
     /\ ResetSup(s)
-    /\ UNCHANGED <<hlock, hTarget, explicitPick, cur, prev, disk, child, stopped, halted, rbHistory, Counts>>
+    /\ LET ends == supLock = s /\ child.state = "serving" IN
+       /\ child' = IF supLock = s THEN DownChild ELSE child
+       /\ cut' = (cut \/ (ends /\ work))
+       /\ work' = (work /\ ~ends)
+    /\ UNCHANGED <<hlock, hTarget, explicitPick, cur, prev, disk, stopped, halted, rbHistory,
+                   races, supDeaths, handovers, stops, works>>
 
 \* Supervisor process itself dies (e.g. SIGKILL); OS releases locks and its child ends with it; service manager
 \* restarts a fresh supervisor reading `supervise/state` from disk.
@@ -613,10 +632,12 @@ NeverRollsBackToShunned ==
     [][\A s \in SupActors : (pc[s] = "rollback" /\ cur' # cur) => cur' \notin rbHistory]_vars
 
 \* Reaping an intentional `stop` (0) marks the service `stopped`, and while `disk.stopped` holds no child spawns (even
-\* across supervisor restarts!).
+\* across supervisor restarts!). A supervisor that ends (SupUnlock) reaps its child with its exit, as one that dies
+\* does: that is no reap of a stop.
 StopStaysStopped ==
     [][
-        /\ ((child.state = "exited" /\ child.code = ExitStop /\ child'.state = "down" /\ supDeaths' = supDeaths) => stopped')
+        /\ ((child.state = "exited" /\ child.code = ExitStop /\ child'.state = "down" /\ supDeaths' = supDeaths
+             /\ \A s \in SupActors : ~(pc[s] = "unlock" /\ pc'[s] = "idle")) => stopped')
         /\ ((disk.stopped /\ disk'.stopped /\ child.state = "down") => child'.state = "down")
     ]_vars
 

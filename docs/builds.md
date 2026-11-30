@@ -509,7 +509,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   A drain it asks of a stale child ends the child only at a quiet point; past the drain's deadline a child that still
   answers SERVING withdrew it, and the supervisor watches on and kills nothing (`SupNeverCutsWork`, witness
   `SDrainKills`). Only a child that no longer answers is ended. A build whose supervisor does this states
-  `format supervise-swap 1 1`; install swaps only under such a supervisor (Install, step 4).
+  `format supervise-swap 1 1`; install swaps only under such a supervisor (Install, step 4). A supervisor that cannot
+  read or verify `current` (a build newer than it reads, or one damaged on disk) while its child answers SERVING keeps
+  the child, says why once, and looks again at each poll; it halts only when no child serves, since its exit ends its
+  child (witness `SHaltStopsServing`).
   A supervisor from before (the studio's on 2026-11-30, build 89af07c1) drained a swapped server as stale and killed
   it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
   swap back that never came, and ten minutes later the kill cut three AIs' turns.
