@@ -1971,7 +1971,7 @@ bool FrameHost::event(const PrAppEvent& e) {
         }
         return true;
     }
-    // A transcript control (a Copy button, a bus message's first line) takes its press ahead of the selection, and acts
+    // A transcript control (a bus message's first line) takes its press ahead of the selection, and acts
     // when the press ends over it.
     if (ui && e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0) {
         pressedControl_ = kPrLayoutNodeNone;

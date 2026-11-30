@@ -156,7 +156,7 @@ def _help(config):
         ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker.", prompt),
         ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown.", prompt),
         ("output_selection_keys", _OUTPUT_SELECTION_KEYS, "With an AI paragraph double-clicked: extend up / down, dismiss, quote it into the prompt (Enter).", prompt),
-        ("copy_message_keys", _COPY_MESSAGE_KEYS, "Copy the selected message, or the newest reply, as Markdown. Hovering a message or a code block shows a Copy button.", prompt),
+        ("copy_message_keys", _COPY_MESSAGE_KEYS, "Copy the selected message, or the newest reply, as Markdown.", prompt),
         ("bus_fold_keys", _BUS_FOLD_KEYS, "Collapse or expand the bus message nearest the bottom of the view. Clicking its first line does the same.", prompt),
         ("find_keys", _FIND_KEYS, "Find in this conversation: open the find bar, next / previous match.", prompt),
         ("find_bar_keys", _FIND_BAR_KEYS, "In the find bar: next / previous match, close.", prompt),
