@@ -891,4 +891,4 @@ An AI with `"admin": true` in ais.json (above, "admin") runs commands with the o
 Nexus checks the AI registry in the background (normally every 30 seconds).
 
 Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately.
-Nexus refreshes signed-in verified Claude and standard Codex RPC slots in the background every five minutes, including before the first turn. A missing provider reading is displayed as unreported. API-billed accounts are excluded. The command uses no model turn.
+The readings are the last ones the account's own harness reported during its turns (Claude at its start and with each rate-limit event, Codex at a turn's start and as it runs); Nexus sends no usage request of its own to a provider, on a timer or otherwise. A window no harness has reported yet is displayed as unavailable. API-billed accounts are excluded. The command uses no model turn.

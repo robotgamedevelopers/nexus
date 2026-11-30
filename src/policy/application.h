@@ -33,7 +33,6 @@ struct MessageState {
     bool signedOut = false;
     std::string accountEmail{}, loginState{}, aiInfo{};
     std::vector<UsageRow> usage{};
-    bool creditsAvailable = false;
     bool held = false;    // the window holds something to release (held messages, attachments ready)
 };
 } // namespace nexus::policy

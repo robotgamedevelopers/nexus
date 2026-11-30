@@ -96,9 +96,6 @@ void testDecisions() {
     p.signInRunning = true;
     CHECK(contains(swapPointRefusal(p), "sign-in"));
     p = at;
-    p.usageRunning = true;
-    CHECK(contains(swapPointRefusal(p), "usage"));
-    p = at;
     p.stopsQueued = true;
     CHECK(contains(swapPointRefusal(p), "stop-turn"));
     p = at;
