@@ -474,6 +474,10 @@ int main(int argc, char** argv) {
         CHECK(!lost.committed(&got, &said, false) && has(said, "looking for accounts.json at HEAD failed"));
     }
 
+    // Durable: every object, ref and index git writes for the repository is synced before git returns.
+    CHECK(runGit(dir, {"config", "core.fsync"}).out == "all\n");
+    CHECK(runGit(dir, {"config", "core.fsyncMethod"}).out == "fsync\n");
+
     // What a driver tells its AI.
     const std::string brief = server::configBrief("/srv/.nexus/server");
     CHECK(brief.find("/srv/.nexus/server/nexus-config/accounts.json") != std::string::npos);
