@@ -44,6 +44,9 @@ public:
     PrLayoutNode visible(Block id) const;
     void paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id = {});
     void link(PrLayoutNode leaf, const std::string& url);
+    // What a double-click on a paragraph asked to quote, given once: an AI's block (read by its place) or the text shown.
+    struct Quote { std::optional<Block> block; std::string text; };
+    std::optional<Quote> takeQuote();
     bool event(const PrAppEvent& event, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
                const std::function<void(const std::string&)>& open = {});
 private:
@@ -63,6 +66,7 @@ private:
     PrLayoutTextPosition anchor_{};
     bool dragging_ = false;
     std::string text_;
+    std::optional<Quote> quote_;
     void select(PrLayoutTextPosition end);
 };
 

@@ -1673,12 +1673,21 @@ void checkMarkdownQuote(Harness& h, bool marks) {
     CHECK(nextLine != lines + count && near(prLayoutUnitToPx(lines[0].left), prLayoutUnitToPx(nextLine->left)));
 }
 
-// Enter on a double-clicked AI paragraph puts it into the prompt as a quote followed by two line feeds, at the caret,
-// keeps the draft, gives the prompt the focus with the caret after the quote, and sends nothing; the sent message shows
-// the quote in its own box (quoteBubble), apart from the reply under it.
+std::vector<std::string> allTexts(const Harness& h);
+
+// A double-click on text in the transcript quotes it (Glenn, 2026-11-29: "Double click on text in the output window is
+// supposed to add it to the prompt window as a quote, and then move my input cursor below it \n\n, so I can quickly
+// quote and type a response"): the whole paragraph double-clicked, not the word, goes to the end of the draft as
+// Markdown "> " lines followed by two line feeds, the caret at the very end, the prompt focused, nothing sent, nothing
+// left selected; a draft already typed stays, the quote a blank line after it; a second double-click appends another
+// quote; a code block's lines are quoted as they are; a notice, a bus message and a tool line quote as they show. The
+// transcript does not move, and the window is still from one frame to the next after it. The sent message shows the
+// quote in its own box (quoteBubble), apart from the reply under it.
 void quoteSelectionIntoPrompt() {
     Harness h;
-    h.model.append(0, {EntryKind::AI, "First paragraph.\n\nSecond reply line."});
+    h.model.append(0, {EntryKind::AI, "First paragraph of words.\n\nSecond reply line.\n\n```\nint a = 1;\nint b = 2;\n```"});
+    h.model.append(0, {EntryKind::Notice, "A notice line."});
+    h.model.append(0, {EntryKind::Bus, "sage\nBuild passed on main."});
     h.frame(); h.frame();
     FrameHost host;
     host.ui = h.ui; host.view = &h.view; host.model = &h.model;
@@ -1687,30 +1696,62 @@ void quoteSelectionIntoPrompt() {
         CHECK(leaf);
         if (!leaf) return;
         auto rect = h.bounds(leaf);
-        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 2, (rect.top + rect.bottom) / 2});
+        // Inside the paragraph's last word: a word double-click would take "words." alone.
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.right - 4, (rect.top + rect.bottom) / 2});
         e.pointer.clicks = 2;
         CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
     };
+    const auto offset = [&] {
+        PrLayoutScrollInfo info{};
+        CHECK(prLayoutNodeScrollInfo(h.tree, h.view.transcript, &info));
+        return info.offset.y.raw;
+    };
+    const auto settled = [&] {
+        CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
+        CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == h.model.tab(0).draft.size());
+    };
     const auto sentBefore = h.model.tab(0).transcript.size();
-    doubleClick("Second reply line.");
-    CHECK(h.view.selection.hasAI());
-    h.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-    h.frame();
-    CHECK(h.model.tab(0).draft == "> Second reply line.\n\n");
-    CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
-    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == h.model.tab(0).draft.size());
+    const auto top = offset();
+    doubleClick("First paragraph of words.");
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
+    settled();
     CHECK(h.model.tab(0).transcript.size() == sentBefore && h.model.tab(0).held.empty());
+    CHECK(offset() == top);
+    {
+        // Still: the transcript and the prompt draw the same frame after frame.
+        h.frame();
+        const auto texts = allTexts(h);
+        const auto at = offset();
+        int moved = 0;
+        for (int i = 0; i < 30; ++i) {
+            h.frame();
+            moved += allTexts(h) != texts || offset() != at;
+        }
+        CHECK(moved == 0);
+    }
 
-    // A draft already typed stays; the quote goes in at the caret, a blank line apart, two paragraphs selected.
+    // A second double-click appends another quote under the first.
+    doubleClick("Second reply line.");
+    CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n> Second reply line.\n\n");
+    settled();
+
+    // A draft already typed stays; the quote goes after it, a blank line apart. A code block's lines quote as they are.
     h.model.set_draft(0, "Thanks.");
     h.view.prompted = ~std::size_t(0);
     h.frame();
-    doubleClick("First paragraph.");
-    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
-    h.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    doubleClick("int a = 1;\nint b = 2;\n");
+    CHECK(h.model.tab(0).draft == "Thanks.\n\n> int a = 1;\n> int b = 2;\n\n");
+    settled();
+
+    // Text that is not the AI's quotes as it shows: a notice, a bus message's body.
+    h.model.set_draft(0, "");
+    h.view.prompted = ~std::size_t(0);
     h.frame();
-    CHECK(h.model.tab(0).draft == "Thanks.\n\n> First paragraph.\n>\n> Second reply line.\n\n");
-    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == h.model.tab(0).draft.size());
+    doubleClick("A notice line.");
+    doubleClick("Build passed on main.");
+    CHECK(h.model.tab(0).draft == "> A notice line.\n\n> Build passed on main.\n\n");
+    settled();
+    CHECK(h.model.tab(0).transcript.size() == sentBefore && h.model.tab(0).held.empty());
 
     // The person's sent message draws the quote in its quote box, and the reply under it outside that box.
     h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
@@ -1789,12 +1830,12 @@ void copyButtons() {
     }
     h.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand | PrAppModifierFlag_Shift);
     CHECK(copied == source);
-    // A selected code block copies as its lines.
+    // A double-clicked code block quotes as its lines, and copies nothing.
+    copied.clear();
     auto e = pointerEvent(PrAppEventKind_PointerDown, {codeBox.left + 2, (codeBox.top + codeBox.bottom) / 2});
     e.pointer.clicks = 2;
     CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
-    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
-    CHECK(copied == "int a = 1;\nint b = 2;");
+    CHECK(h.model.tab(0).draft == "> int a = 1;\n> int b = 2;\n\n" && copied.empty());
 }
 
 // Command-F opens the find bar over the tab's transcript with its field focused; typing counts the matches, lights
@@ -1858,22 +1899,25 @@ void outputParagraphSelection() {
         e.pointer.clicks = 2;
         CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
     };
-    auto selected = [&] { return h.view.selection.aiText([&](size_t i){ return selectedReplyParts(h.view,i); }); };
+    // A double-click quotes the paragraph (quoteSelectionIntoPrompt): an AI's as its Markdown source, the person's
+    // text and a tool line as they show; no output selection is left, and the prompt has the focus.
     select("Second reply.");
-    CHECK(selected() == "Second reply." && prUiFocus(h.ui) != h.view.prompt);
-    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
-    CHECK(selected() == "Second reply.\n\nLast reply.");
-    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
-    CHECK(selected() == "Second reply.");
-    h.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, PrAppModifierFlag_Shift);
-    CHECK(selected() == "First paragraph.\n\nSecond reply.");
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(h.model.tab(0).draft == "> Second reply.\n\n");
+    CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt);
+    select("Human text");
+    select("Work in progress");
+    CHECK(h.model.tab(0).draft == "> Second reply.\n\n> Human text\n\n> Work in progress\n\n");
+    h.model.set_draft(0, "");
+    h.view.prompted = ~std::size_t(0);
+    h.frame();
+    select("paragraph");
+    CHECK(h.model.tab(0).draft == "> First paragraph.\n\n");
     CHECK(!h.view.selection.hasAI() && prUiFocus(h.ui) == h.view.prompt && h.hides == 0);
 }
 
-// A double-click in a list item selects the item's own text: never its marker (•, "1." or "10.") nor the space after
-// it, in the highlight or in the copy. A nested item selects only itself; a plain paragraph is the control. A drag
-// across items, and a selection extended over items with the keyboard, leave the markers out the same way.
+// A double-click in a list item quotes the item's own text: never its marker (•, "1." or "10.") nor the space after
+// it. A nested item quotes only itself; a plain paragraph is the control. A drag across items leaves the markers out
+// of the highlight and the copy the same way.
 void listItemSelectionLeavesOutTheMarker() {
     struct Case { std::string source, item, marker; };
     const std::vector<Case> cases = {
@@ -1900,20 +1944,15 @@ void listItemSelectionLeavesOutTheMarker() {
         auto e = pointerEvent(PrAppEventKind_PointerDown, {(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2});
         e.pointer.clicks = 2;
         CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
-        CHECK(h.view.selection.hasAI());
-        CHECK(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0) == 1);
-        if (!c.marker.empty()) {
-            // The marker is drawn, and outside the selection.
-            const auto marker = h.findText(h.window(), c.marker);
-            CHECK(marker);
-            if (marker) CHECK(prLayoutNodeHighlights(h.tree, marker, nullptr, 0) == 0);
-        }
-        CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
-        if (copied != c.item) std::fprintf(stderr, "double-click in \"%s\" copied \"%s\"\n", c.item.c_str(), copied.c_str());
-        CHECK(copied == c.item);
+        if (!c.marker.empty()) CHECK(h.findText(h.window(), c.marker));   // the marker is drawn, and not quoted
+        const auto& draft = h.model.tab(0).draft;
+        if (draft != "> " + c.item + "\n\n")
+            std::fprintf(stderr, "double-click in \"%s\" quoted \"%s\"\n", c.item.c_str(), draft.c_str());
+        CHECK(draft == "> " + c.item + "\n\n");
+        CHECK(copied.empty());
     }
 
-    // Over several items: the keyboard extends the double-clicked item, and a drag runs from one item into the next.
+    // Over several items: a drag runs from one item into the next.
     Harness h;
     h.model.append(0, {EntryKind::AI, "1. first numbered words\n2. second numbered words"});
     h.frame(); h.frame();
@@ -1925,17 +1964,6 @@ void listItemSelectionLeavesOutTheMarker() {
     CHECK(first && second);
     if (!first || !second) return;
     const auto a = h.bounds(first), b = h.bounds(second);
-    auto e = pointerEvent(PrAppEventKind_PointerDown, {a.left + 2, (a.top + a.bottom) / 2});
-    e.pointer.clicks = 2;
-    CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
-    h.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, PrAppModifierFlag_Shift);
-    h.frame();
-    CHECK(prLayoutNodeHighlights(h.tree, h.findText(h.window(), "2. "), nullptr, 0) == 0);
-    CHECK(host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand)));
-    CHECK(copied == "first numbered words\n\nsecond numbered words");
-    h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    h.frame();
-    copied.clear();
     CHECK(host.event(pointerEvent(PrAppEventKind_PointerDown, {a.left + 0.1f, (a.top + a.bottom) / 2})));
     CHECK(host.event(pointerEvent(PrAppEventKind_PointerMove, {b.right - 0.1f, (b.top + b.bottom) / 2})));
     CHECK(host.event(pointerEvent(PrAppEventKind_PointerUp, {b.right - 0.1f, (b.top + b.bottom) / 2})));
@@ -4508,7 +4536,8 @@ void helpReadsAsSections() {
     CHECK(help.find("| `/restart` | ") != std::string::npos);
     CHECK(help.find("never the server or any AI's session") != std::string::npos);
     for (const char* word : {"/goal <text>", "/login", "Command+Escape", "Shift+Enter", "PageUp",
-                             "Command+Shift+ArrowLeft", "Scroll the transcript", "⌘+ / ⌘−", "Focus protection"})
+                             "Command+Shift+ArrowLeft", "Scroll the transcript", "⌘+ / ⌘−", "Focus protection",
+                             "| Double-click | Quote the double-clicked paragraph"})
         CHECK(help.find(word) != std::string::npos);
     // It renders as headings over tables: the heading text, and the command in a cell of its own.
     CHECK(h.view.helpTab == h.active().id);

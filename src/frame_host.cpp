@@ -1978,6 +1978,20 @@ bool FrameHost::event(const PrAppEvent& e) {
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
         const bool output = view->selection.event(e, view->transcript, view->copy, view->openLink);
+        // A double-clicked paragraph goes to the end of the draft as a quote, the caret on the line under it and the
+        // prompt focused, ready for the reply; nothing is sent, and the transcript stays where it is (Glenn,
+        // 2026-11-29; AGENTS.md, AI tabs).
+        if (auto quote = view->selection.takeQuote()) {
+            std::string text = std::move(quote->text);
+            if (quote->block) {
+                const auto parts = selectedReplyParts(*view, quote->block->entry);
+                text = quote->block->part < parts.size() ? parts[quote->block->part] : std::string();
+            }
+            quoteIntoPrompt(*view, ui, text, false);
+            tapping_ = false;     // the lift of this press is not a tap that ends editing
+            if (ui) prUiRequestFrame(ui);
+            return true;
+        }
         if (output && view->selection.hasAI() && ui) {
             view->promptDismissed = true;
             tapTab_ = model->tab(model->active()).id;

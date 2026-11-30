@@ -137,6 +137,7 @@ def _help(config):
         ("`Command+Escape`", "Stop the current AI turn. Use `/goal off` to stop future goal reminders."),
         ("`Tab`", "Complete `/model` and `/effort` choices in the prompt."),
         (_key("ArrowUp / ArrowDown") + ", `Enter`", "Move through model and effort choices, then confirm. Escape cancels."),
+        ("Double-click", "Quote the double-clicked paragraph of the transcript at the end of the prompt, with the cursor on the line below it, ready to reply. Nothing is sent."),
     ]
     editing = [
         ("`⌘/Control+A` / `C` / `X` / `V`", "Select all / copy / cut / paste in the prompt. Nexus also accepts its Command+V paste shortcut."),
@@ -155,7 +156,6 @@ def _help(config):
         ("account_picker_shortcuts", {}, "Open the account picker.", prompt),
         ("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"}, "Navigate / confirm / close the open account picker.", prompt),
         ("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"}, "Choose another account / model when a usage-limit choice is shown.", prompt),
-        ("output_selection_keys", _OUTPUT_SELECTION_KEYS, "With an AI paragraph double-clicked: extend up / down, dismiss, quote it into the prompt (Enter).", prompt),
         ("copy_message_keys", _COPY_MESSAGE_KEYS, "Copy the selected message, or the newest reply, as Markdown.", prompt),
         ("find_keys", _FIND_KEYS, "Find in this conversation: open the find bar, next / previous match.", prompt),
         ("find_bar_keys", _FIND_BAR_KEYS, "In the find bar: next / previous match, close.", prompt),
@@ -183,7 +183,8 @@ def _help(config):
     out += _section("Editing the prompt", ["Key", "Action"], editing)
     return out
 
-# Keys of a focused AI-output selection (a double-clicked paragraph). Enter quotes it into the prompt.
+# Keys of a focused AI-output selection. Enter quotes it into the prompt. (A double-click quotes a paragraph straight
+# into the prompt and makes no selection: AGENTS.md, AI tabs.)
 _OUTPUT_SELECTION_KEYS = {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"}
 # Copy the message holding the output selection, or the newest reply, as its Markdown source.
 _COPY_MESSAGE_KEYS = ["Command+Shift+C"]

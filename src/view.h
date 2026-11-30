@@ -553,6 +553,10 @@ bool windowWantsFrame(const View& view);
 // there is none) with no prompt. A terminal tab shows its terminal in place of the transcript and the prompt; terminals
 // that do not show are serviced, and one whose shell ended closes.
 std::vector<std::string> selectedReplyParts(View& view, size_t entry);
+// `text` into the active AI tab's draft as a Markdown quote (quoteForPrompt: "> " lines, then two line feeds), at the
+// prompt's caret when `atCaret` (Enter on an output selection), else at the draft's end (a double-click on a
+// transcript paragraph); the caret goes after the quote, the prompt takes the focus, and nothing is sent.
+void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
 // The account menu's gesture (account_menu.h), ahead of the tree: true when the event is the menu's. A double tap held on the
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
