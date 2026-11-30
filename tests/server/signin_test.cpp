@@ -1025,12 +1025,17 @@ void cancelEnrollment() {
     CHECK(s.act(sync::ActionKind::SignInCancel, 1, "w1"));
     CHECK(s.runner.stopped == std::vector<std::string>{"a1"});
     CHECK(s.hub->signIns().stateOf(1) == sync::SignInState::Cancelling);
+    // Its process still runs while the cancel drains: no deadline is kept for it, but it is running, and a swap
+    // waits for it (server.cpp swapPoint; models/SwapPoint.tla ExecDropsNothing).
+    CHECK(!s.hub->signInDeadline().has_value());
+    CHECK(s.hub->signInProcessRuns());
     CHECK(s.hub->stateFor("w1").offers().front().opener == "w1");
     CHECK(s.hub->state().offers().front().url.empty());
     CHECK(s.act(sync::ActionKind::SignInCancel, 1, "w1"));
     CHECK(s.runner.stopped.size() == 1);
     s.hub->signInExited("a1", 1, "stopped");
     CHECK(s.hub->signIns().stateOf(1) == sync::SignInState::Cancelled);
+    CHECK(!s.hub->signInProcessRuns());
     const auto id = s.hub->state().offers().front().id;
     CHECK(id != 1);
     CHECK(s.act(sync::ActionKind::SignInClaim, id, "w1"));

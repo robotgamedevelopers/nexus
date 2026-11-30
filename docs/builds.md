@@ -463,8 +463,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   finishes a usage refresh, so its swap point would never come (`SwapNotDraining`, witness `HSwapKeepsDrain`; the
   studio, 2026-11-30, where a rollback's swap back waited until the supervisor killed the server).
 - **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
-  for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no sign-in or usage refresh
-  running and no `stop-turn` waiting (its swap point; it waits for one up to the drain's deadline), it closes and removes its control socket, ends
+  for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no pasted value held
+  until its file is written, no sign-in running (one being cancelled included), no usage refresh or config push
+  running, no `stop-turn` waiting and no stop taken (its swap point; it waits for one up to the drain's deadline), it
+  closes and removes its control socket, ends
   its bus listeners (delivery retries through nova-bus, as at any stop), writes the swap record to an unlinked file,
   clears close-on-exec on what it carries, and execs `<server dir>/builds/<hash>/bin/nexus-server serve --dir <dir>
   --swap <fd>` (the link that is the one program in server mode by its name, or an older build's own server: "Staging
@@ -487,6 +489,13 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that
   refuses the record execs the old binary back with it (`--swap-back`), which adopts it all again and drains. In every
   one of these nothing it runs ends.
+- **What the swap point keeps.** The record carries the drivers, the services, the store's lock and the directory, and
+  nothing else, so the swap point waits for whatever else the server holds: a pasted value held for its file (it has
+  one chance), a sign-in's process being cancelled, a config push's child (`ExecDropsNothing` in
+  `models/SwapPoint.tla`, witness `WSwapPointHeld`). A stop taken in a round (`stop`, a handover's stop, a signal)
+  wins: that round never execs and the server ends (`StopWins`, witness `WSwapPointStop`). Until 2026-11-30 the exec
+  dropped these and could override a stop. `swap_point_walk` drives the server's own decision through random rounds,
+  and TLC checks each trace against `SwapPointTrace.tla` and rejects the walks of both faulty fillings.
 - **A crash once exec'd.** A target that crashes after the exec ends the process as any crash does: the drivers' pipes
   close, they end, and their open turns are cut and shown as cut (sequence rule 9 of `docs/driver-protocol.md`). The
   handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is

@@ -1187,6 +1187,30 @@ foreach(group decisions target descriptors file)
     set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
+# The swap point (models/SwapPoint.tla): an exec never drops what the server holds and the record does not carry (a
+# pasted value held for its file, a sign-in being cancelled, a config push), and never overrides a stop taken in its
+# round. Two reversed witnesses, and swap_point_walk's traces of the server's own decision checked against
+# SwapPointTrace.tla, with the two faulty fillings of the swap point rejected (a deadlock).
+add_executable(swap_point_walk swap_point_walk.cpp)
+target_link_libraries(swap_point_walk PRIVATE nexus_handover)
+target_compile_options(swap_point_walk PRIVATE ${warnings})
+add_dependencies(model_checks swap_point_walk)
+tlc_test(tlc_swap_point SwapPoint SwapPoint.cfg pass)
+tlc_test(tlc_swap_point_witness_held SwapPoint witnesses/WSwapPointHeld.cfg invariant PROPERTY ExecDropsNothing)
+tlc_test(tlc_swap_point_witness_stop SwapPoint witnesses/WSwapPointStop.cfg invariant PROPERTY StopWins)
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_swap_point_trace_seed_${seed} SwapPointTrace SwapPointTrace.cfg pass
+             SIMPLEWALK swap_point_walk DATA SwapPointTraceData SEED ${seed} STEPS 400)
+endforeach()
+# Seed 2 is the first whose walk execs over something held; seed 5 the first that execs in a round a stop was taken.
+foreach(faulty held:2 stop:5)
+    string(REPLACE ":" ";" parts "${faulty}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    tlc_test(tlc_swap_point_trace_faulty_${fault}_rejected SwapPointTrace SwapPointTrace.cfg deadlock
+             SIMPLEWALK swap_point_walk DATA SwapPointTraceData SEED ${seed} STEPS 400 FAULTY ${fault})
+endforeach()
+
 # The drivers' side of the swap (src/server/drivers.h swappable, swapSessions, adopt): a turn cut mid-line and adopted
 # by a new Drivers over the same store and driver, in memory, then held equal to a run with no swap.
 add_executable(drivers_swap_test drivers_swap_test.cpp)
