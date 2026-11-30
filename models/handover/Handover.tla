@@ -892,6 +892,12 @@ NeverCutsWork ==
 SwapKeepsWork ==
     [][(srv.b # 0 /\ srv'.b # 0 /\ srv'.b # srv.b) => (srv'.turn = srv.turn /\ srv'.agents = srv.agents)]_vars
 
+\* Reachability, never a property of the design: the target adopts an open turn (SrvSwap's adopt branch). Checked only
+\* where it must be violated (witnesses/HSwapAdoptsWork.cfg), so a passing swap config is known to reach a swap that
+\* works and SwapKeepsWork is not vacuous.
+SwapNeverAdoptsWork ==
+    [][~(srv.b # 0 /\ srv.to # 0 /\ srv.turn /\ srv'.b = srv.to /\ srv'.to = 0 /\ srv'.turn)]_vars
+
 \* A swap is never asked of a draining server: asking it sets the drain aside (server.cpp `swap <hash>`, Drain::setAside).
 \* A draining server skips the work a swap point waits on (a usage refresh it never finishes), so a swap asked while it
 \* drains never comes: on the studio, 2026-11-30, a rollback's swap back waited until the supervisor killed the server.

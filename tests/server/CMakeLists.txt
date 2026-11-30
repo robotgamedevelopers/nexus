@@ -733,6 +733,10 @@ if(NOT WIN32)
     # The swap (docs/builds.md "The swap"): the running server execs the target in place with its drivers.
     handover_tlc_test(tlc_handover_swap HandoverSwap.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_swap_cut_resume HandoverSwapCutResume.cfg Handover pass WORKERS 4 CAP 80)
+    # Both swap builds work: the adopt is reached (witness swap_adopts_work) and every property holds over it.
+    handover_tlc_test(tlc_handover_swap_works HandoverSwapWorks.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_witness_swap_adopts_work witnesses/HSwapAdoptsWork.cfg Handover action
+                      PROPERTY SwapNeverAdoptsWork)
     handover_tlc_test(tlc_handover_agent_swap HandoverAgentSwap.cfg Handover pass WORKERS 4 CAP 180)
     handover_tlc_test(tlc_handover_agent_swap_wide HandoverAgentSwapWide.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
 
