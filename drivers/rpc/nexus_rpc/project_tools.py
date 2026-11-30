@@ -13,7 +13,7 @@ import tempfile
 
 from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
 from .account_runtime import nova_stand_ins
-from .antigravity_account import _AGENT
+from .antigravity_account import write_project_agents
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -551,10 +551,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         async with server:
             config = room / ".agents"
             config.mkdir(mode=0o700)
-            agent = config / "agents/nexus-project"
-            agent.mkdir(parents=True)
-            (agent / "agent.md").write_text(_AGENT.replace("nexus-dialogue", "nexus-project")
-                                           .replace("inheritMcp: false", "inheritMcp: true"))
+            write_project_agents(config)
             spec = {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
             (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"nexus_project": spec}}))
             try:

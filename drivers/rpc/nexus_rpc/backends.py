@@ -366,6 +366,32 @@ class GrokAgents:
         return len(self.running)
 
 
+class AntigravityAgents:
+    """The sub-agents an Antigravity turn started (models/RpcChildAgents.tla).
+
+    Antigravity reports its invoke_subagent tool on the parent's session like any tool, with session/update
+    tool_call and tool_call_update; a call whose update is completed made a sub-agent, a failed one (a refused type)
+    made none (fixtures/antigravity-1.5.16-subagent-*.json). agy reports no end of a sub-agent on the parent's
+    session, and keeps the prompt open while one runs, so an agent counts until the prompt ends, when the driver reaps
+    the harness and every agent with it (Turn.run then reports zero), or until a completed manage_subagents kill_all."""
+
+    def __init__(self, root):
+        self.root = root
+        self.running = set()
+
+    def update(self, method, params):
+        """Takes one notification from the harness; returns the number of agents running."""
+        update = params.get("update") if method == "session/update" and params.get("sessionId") == self.root else None
+        if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
+                and update.get("status") == "completed"):
+            key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
+            if name == "invoke_subagent" and isinstance(key, str):
+                self.running.add(key)
+            elif name == "manage_subagents" and isinstance(raw, dict) and raw.get("Action") == "kill_all":
+                self.running.clear()
+        return len(self.running)
+
+
 async def codex(rpc, turn):
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
@@ -604,7 +630,7 @@ async def acp(rpc, turn):
             },
         )
 
-    agents = GrokAgents(sid) if turn.harness == "grok" else None
+    agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
 
     def update(method, params):
         if agents:

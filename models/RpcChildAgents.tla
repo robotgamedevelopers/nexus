@@ -16,6 +16,8 @@
 \* parent's session; backends.GrokAgents), so this spec covers it too.
 \* Muse too: a subagent item on the root session whose controlStatus goes accepted or running (a start, or new work
 \* given by subagent_send_message), then resultReady or closed, which may never come (backends.MuseAgents).
+\* Antigravity too, with the end never reported: a completed invoke_subagent call on the parent's session starts
+\* one, and only the turn's end (or a kill_all) ends it (backends.AntigravityAgents).
 \*
 \* backends.CodexAgents is the driver's set (known), Turn.child_agents its report (written when the number changes),
 \* and Turn.run's finally its zero after the harness is reaped, written before the turn's done.

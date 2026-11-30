@@ -391,6 +391,8 @@ class Turn:
                                           " nexus_project__project_shell.")
                 if self.harness == "antigravity":
                     self.cwd = str(room)
+                    self.instructions += ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
+                                          " your Nexus tools and no others.")
                 if native:
                     self.instructions += "\nUse nexus_bus_send to contact another configured Nexus AI. Include reply_to to reply to its original conversation."
             try:
