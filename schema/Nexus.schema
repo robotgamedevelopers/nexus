@@ -136,6 +136,12 @@ table SessionChange
     // activity. `credits_reset_at`: when the harness says the credits come back, Unix seconds; 0, it did not say.
     out_of_credits   bool
     credits_reset_at uint64
+    // Format 7 on (sync/formats.h): when `queue_changed`, the queue is the `queue_keep` prompts the state diffed
+    // from holds from its index `queue_skip` (from 0), then `queue`, the prompts after them; so a prompt taken or
+    // added sends only what changed, and a queue longer than one frame arrives over several (sync/pacer.h,
+    // models/QueueFrames.tla). Both 0, as a writer of 6 or before leaves them: `queue` is the whole queue.
+    queue_skip       uint64
+    queue_keep       uint64
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file

@@ -37,7 +37,9 @@ struct EntryChange {
 
 // One session of a diff. Unchanged: the state diffed from holds it as it is, and only its id is set. Changed: what it
 // is, its activity, its first transcript index, the index of the first entry the state diffed from does not hold as it
-// is (keepFrom), the entries from there to the end, and its queue when queueChanged.
+// is (keepFrom), the entries from there to the end, and its queue when queueChanged: from format 7 (kQueueRunFormat),
+// the queueKeep prompts the state diffed from holds from its index queueSkip, then `queue`; before it, and with both 0,
+// `queue` is the whole queue.
 struct SessionChange {
     SessionId id = 0;
     bool changed = false;
@@ -47,6 +49,8 @@ struct SessionChange {
     std::uint64_t keepFrom = 0;
     std::vector<EntryChange> entries;
     bool queueChanged = false;
+    std::uint64_t queueSkip = 0;
+    std::uint64_t queueKeep = 0;
     std::vector<std::string> queue;
     std::uint32_t activeAgents = 0;
     std::optional<std::vector<std::string>> busSenders{};

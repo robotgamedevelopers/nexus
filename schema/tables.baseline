@@ -101,6 +101,8 @@ table SessionChange
     field attention id=0xbe5506cb0bb8f779 kind=13 type=AttentionMark
     field out_of_credits id=0x47d81b767162748c kind=1
     field credits_reset_at id=0x76151a6e4e0cb7df kind=9
+    field queue_skip id=0x770fa5842cb2a642 kind=9
+    field queue_keep id=0x9053e742ab406888 kind=9
 
 table SessionInfo
     field ai_name id=0x2bcee2fac7bb6eb5 kind=17 type=string was=friend_name
@@ -295,4 +297,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-11-30 (UTC) — Hello.schema: each end names schema build version of the tables it speaks (t-wire-version)
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-11-30 (UTC) — SessionChange: queue_skip and queue_keep (a queue sent by what changed, over several frames)
 - no compatibility-affecting edits; the wire absorbs the rest

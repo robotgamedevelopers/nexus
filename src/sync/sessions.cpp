@@ -49,8 +49,9 @@ codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had, bool 
 }
 
 // One changed session: what it is, its activity, its first index, the index k of the first entry `a` does not hold as
-// it is, the entries from k to the end, and its queue if that changed.
-codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, bool tables) {
+// it is, the entries from k to the end, and its queue if that changed: on a link of format 7 or later (`runs`) the run of
+// `a`'s queue it keeps and the prompts after it (queueRun), so a queue sends what changed; before 7, whole.
+codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, bool tables, bool runs) {
     codec::SessionChange c;
     c.id = b.id;
     c.changed = true;
@@ -78,7 +79,10 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     }
     c.queueChanged = a == nullptr || a->queue != b.queue;
     if (c.queueChanged) {
-        c.queue = b.queue;
+        const QueueRun run = runs && a != nullptr ? queueRun(a->queue, b.queue) : QueueRun{};
+        c.queueSkip = run.skip;
+        c.queueKeep = run.keep;
+        c.queue.assign(b.queue.begin() + static_cast<std::ptrdiff_t>(run.keep), b.queue.end());
     }
     return c;
 }
@@ -136,9 +140,25 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
         if (a == nullptr) {
             throw BadDiff(name + ": diff keeps the queue of a session this state lacks");
         }
+        if (c.queueSkip != 0 || c.queueKeep != 0) {
+            throw BadDiff(name + ": diff keeps a run of a queue it says did not change");
+        }
         t->queue = a->queue;
-    } else {
+    } else if (c.queueSkip == 0 && c.queueKeep == 0) {
         t->queue = std::move(c.queue);
+    } else {
+        // The run of the queue this state holds, then the prompts after it (format 7 on).
+        const std::uint64_t held = a == nullptr ? 0 : a->queue.size();
+        if (c.queueSkip > held || c.queueKeep > held - c.queueSkip) {
+            throw BadDiff(name + ": diff keeps " + std::to_string(c.queueKeep) + " queued prompts from prompt " +
+                std::to_string(c.queueSkip) + " of a queue of " + std::to_string(held) + " this state holds");
+        }
+        const auto from = a->queue.begin() + static_cast<std::ptrdiff_t>(c.queueSkip);
+        t->queue.reserve(static_cast<std::size_t>(c.queueKeep) + c.queue.size());
+        t->queue.assign(from, from + static_cast<std::ptrdiff_t>(c.queueKeep));
+        for (std::string& q : c.queue) {
+            t->queue.push_back(std::move(q));
+        }
     }
     return t;
 }
@@ -159,6 +179,32 @@ const std::shared_ptr<const std::vector<SignInOffer>>& noOffers() {
 }
 
 } // namespace
+
+// At most four starts are tried, so a queue of many equal prompts costs a few passes rather than its square.
+QueueRun queueRun(const std::vector<std::string>& had, const std::vector<std::string>& now) {
+    QueueRun best;
+    if (now.empty()) {
+        return best;
+    }
+    int tries = 0;
+    for (std::size_t s = 0; s < had.size() && tries < 4; ++s) {
+        if (had[s] != now[0]) {
+            continue;
+        }
+        ++tries;
+        std::size_t n = 1;
+        while (s + n < had.size() && n < now.size() && had[s + n] == now[n]) {
+            ++n;
+        }
+        if (n > best.keep) {
+            best = QueueRun{s, n};
+        }
+        if (s + n == had.size() || n == now.size()) {
+            break;
+        }
+    }
+    return best;
+}
 
 void Sessions::setRequests(std::vector<SecretRequest> requests) {
     requests_ = requests.empty() ? noRequests() :
@@ -297,7 +343,7 @@ std::string Sessions::diff_from(const Sessions& existing) const {
             change.sessions.push_back(std::move(kept));
             continue;
         }
-        change.sessions.push_back(sessionChange(*b, a, tables));
+        change.sessions.push_back(sessionChange(*b, a, tables, format_ >= kQueueRunFormat));
     }
     change.requests = *requests_;
     // The AIs only when they changed: the reader keeps the list it holds otherwise, so an unchanged list costs no

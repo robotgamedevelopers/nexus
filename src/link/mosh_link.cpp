@@ -10,6 +10,7 @@
 #include "networktransport-impl.h"
 #include "timestamp.h"
 
+#include "sync/pacer.h"
 #include "sync/wire.h"
 
 namespace nexus::link {
@@ -67,16 +68,37 @@ static sync::Actions actionsIn(std::uint64_t next, std::uint32_t format, bool tr
     return actions;
 }
 
+// The server's end hands mosh the pacer's step, never the hub's state itself (sync/pacer.h): every diff mosh makes is
+// from a state it sent, each of which the pacer was told of after the tick that sent it, so each fits one frame.
 struct ServerSession::Impl {
     std::uint32_t format;
     sync::Sessions initialMine;
     sync::Actions initialRemote;
     ServerTransport transport;
     sync::Applier applier;
+    sync::Pacer pacer;
+    bool stopping = false;
     Impl(const sync::Sessions& state, std::uint64_t applied, std::uint64_t next, std::uint32_t f)
         : format(f), initialMine(inFormat(sync::Sessions(), f)), initialRemote(actionsIn(next, f, true)),
-          transport(initialMine, initialRemote, nullptr, nullptr), applier(applied) {
-        transport.set_current_state(inFormat(state, format));
+          transport(initialMine, initialRemote, nullptr, nullptr), applier(applied), pacer(initialMine) {
+        pacer.target(inFormat(state, format));
+        transport.set_current_state(pacer.step());
+    }
+    // Before each tick: what mosh's receiver acknowledged, and the step from there.
+    void pace() {
+        if (stopping) {
+            return;
+        }
+        pacer.acknowledged(transport.get_sent_state_acked());
+        transport.set_current_state(pacer.step());
+    }
+    // After each tick: the state mosh sent, if it sent a new one (its current state, which pace() set). mosh numbers
+    // its shutdown ~0, which is no state.
+    void record(std::uint64_t before) {
+        const std::uint64_t last = transport.get_sent_state_last();
+        if (!stopping && last != before && last != ~std::uint64_t(0)) {
+            pacer.sent(last, pacer.step());
+        }
     }
 };
 
@@ -129,11 +151,26 @@ std::uint32_t ServerSession::format() const {
 }
 
 void ServerSession::setState(const sync::Sessions& state) {
-    impl_->transport.set_current_state(inFormat(state, impl_->format));
+    impl_->pacer.target(inFormat(state, impl_->format));
+    impl_->pace();
 }
 
 bool ServerSession::tick(std::string* why) {
-    return guarded([&] { impl_->transport.tick(); }, why);
+    impl_->pace();
+    const std::uint64_t before = impl_->transport.get_sent_state_last();
+    const bool ok = guarded([&] { impl_->transport.tick(); }, why);
+    impl_->record(before);
+    if (!ok) {
+        return false;
+    }
+    const std::string problem = impl_->stopping ? std::string() : impl_->pacer.problem();
+    if (!problem.empty()) {
+        if (why != nullptr) {
+            *why = problem;
+        }
+        return false;
+    }
+    return true;
 }
 
 int ServerSession::waitMs() {
@@ -145,6 +182,7 @@ bool ServerSession::ended() const {
 }
 
 void ServerSession::shutdown() {
+    impl_->stopping = true;
     impl_->initialRemote.close();
     impl_->transport.start_shutdown();
 }

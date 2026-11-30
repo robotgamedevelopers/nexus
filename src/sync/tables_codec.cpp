@@ -164,6 +164,8 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
             putText(b.main, y->tail, e.tail, scratch);
         }
         x->queue_changed = s.queueChanged;
+        x->queue_skip = s.queueSkip;
+        x->queue_keep = s.queueKeep;
         for (const std::string& q : s.queue) {
             const std::string_view t = asText(q, scratch);
             const std::string owned(t);     // the generated append takes a zero-terminated string
@@ -310,6 +312,8 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
                                                 y.detail_start});
             }
             s.queueChanged = x.queue_changed;
+            s.queueSkip = x.queue_skip;
+            s.queueKeep = x.queue_keep;
             for (const wire::SessionChangeQueueText& q : x.queue) {
                 s.queue.push_back(textOf(q.value));
             }
