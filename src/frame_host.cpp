@@ -523,7 +523,10 @@ void FrameHost::finishUpload() {
         return;
     }
     // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again.
-    if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+    if (bubble != view->outgoing.end()) {
+        view->forgetSending(bubble->tab, bubble->text);
+        view->outgoing.erase(bubble);
+    }
     attachments_.restore(std::move(result.attachments));
     if (!result.typed.empty())
         for (size_t i = 0; i < model->tab_count(); ++i)
@@ -539,6 +542,7 @@ void FrameHost::showCut(const std::vector<std::uint64_t>& cut) {
         if (bubble == view->outgoing.end()) continue;
         for (std::size_t i = 0; i < model->tab_count(); ++i)
             if (model->tab(i).id == bubble->tab) model->restore_held(i, bubble->text);
+        view->forgetSending(bubble->tab, bubble->text);
         view->outgoing.erase(bubble);
         ++restored;
     }
@@ -599,7 +603,9 @@ void FrameHost::pollLink() {
             }
         }
         std::erase_if(view->outgoing, [&](const auto& b) {
-            return b.action && (!s.sessions.nextAction() || b.action < s.sessions.nextAction());
+            const bool done = b.action && (!s.sessions.nextAction() || b.action < s.sessions.nextAction());
+            if (done) view->forgetSending(b.tab, b.text);
+            return done;
         });
         accountState_ = s.sessions;
         std::erase_if(accountSelections_, [&](const auto& pending) {
@@ -1452,6 +1458,9 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             const auto aiName = model->tab(i).name;
             const auto instance = current ? current->info.instance : "";
             view->outgoing.push_back({tabId, 0, action.text});
+            // The sending bubble shows each image at its top from the first frame, by its marker, so the message
+            // does not change shape when the upload ends and the server's own entry replaces it.
+            for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
             auto ready = std::make_shared<std::promise<UploadResult>>();
             upload_ = ready->get_future();
             auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,

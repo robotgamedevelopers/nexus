@@ -1993,22 +1993,37 @@ struct Builder {
         return true;
     }
 
-    // The images a person's message sent as attachments (View::sentPictures): drawn under its text, each named by its
-    // own line, in the order the lines name them.
-    void sentPictures(PrLayoutNode bubble, const Tab& tab, const std::string& text) {
-        if (view.sentPictures.empty()) return;
-        std::size_t start = 0;
-        while (start < text.size()) {
-            auto end = text.find('\n', start);
-            if (end == std::string::npos) end = text.size();
-            const std::string line = text.substr(start, end - start);
-            start = end + 1;
-            if (!line.starts_with("incoming/")) continue;
-            auto it = view.sentPictures.find({tab.id, line});
-            if (it == view.sentPictures.end()) continue;
-            picture(bubble, it->second.picture, *it->second.bytes, it->second.facts,
-                prHashMixKeys(std::hash<std::string>{}(line), tab.id), PrKitAlign_End);
+    // The images a person's message sent as attachments (View::sentPictures), drawn at the top of its bubble, in the
+    // order their lines come, ahead of its text. `keys` is the message as the window sent it (a line per attachment,
+    // by its marker while it uploads, by its path in incoming/ once sent); `label` is what the bubble would show
+    // (the markers the person's own message was composed with). An image drawn takes its line out of the text, so the
+    // bubble never names it; a line whose picture is not held, or did not decode, stays. Returns the text left.
+    std::string sentPictures(PrLayoutNode bubble, const Tab& tab, const std::string& keys, const std::string& label) {
+        if (view.sentPictures.empty()) return label;
+        auto split = [](const std::string& text) {
+            std::vector<std::string> lines;
+            std::size_t start = 0;
+            for (;;) {
+                const auto end = text.find('\n', start);
+                lines.push_back(text.substr(start, end == std::string::npos ? end : end - start));
+                if (end == std::string::npos) return lines;
+                start = end + 1;
+            }
+        };
+        const auto key = split(keys);
+        const auto shown = split(label);
+        if (key.size() != shown.size()) return label;
+        std::string rest;
+        bool first = true;
+        for (std::size_t i = 0; i < key.size(); ++i) {
+            const auto it = view.sentPictures.find({tab.id, key[i]});
+            if (it != view.sentPictures.end() && picture(bubble, it->second.picture, *it->second.bytes, it->second.facts,
+                    prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_End)) continue;
+            if (!first) rest += '\n';
+            rest += shown[i];
+            first = false;
         }
+        return rest;
     }
 
     struct QuoteStyle { bool marks = false; float width = 3; };
@@ -2670,8 +2685,10 @@ struct Builder {
                     const bool justClosed = e.kind == EntryKind::AI && reply.tab == tab.id &&
                         reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
-                    message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
-                    if (e.kind == EntryKind::Person) sentPictures(bubble, tab, e.text);
+                    const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
+                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) : label;
+                    if (e.kind != EntryKind::Person || !text.empty())
+                        message(bubble, text, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
                 }
                 return entry;
             }
@@ -3040,11 +3057,16 @@ struct Builder {
         };
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
-            message(personBubble(element(column, Part::Entry), Part::PersonBubble),
-                compact == view.attachmentLabels.end() ? text : compact->second, EntryKind::Person);
+            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto left = sentPictures(bubble, tab, text, compact == view.attachmentLabels.end() ? text : compact->second);
+            if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
-        for (const auto& sendingBubble : view.outgoing)
-            if (sendingBubble.tab == tab.id) message(personBubble(element(column, Part::Entry), Part::PersonBubble), sendingBubble.text, EntryKind::Person);
+        for (const auto& sendingBubble : view.outgoing) {
+            if (sendingBubble.tab != tab.id) continue;
+            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
+            if (!left.empty()) message(bubble, left, EntryKind::Person);
+        }
         if (!tab.held.empty()) pendingBubble(tab.held);
     }
 
@@ -5104,6 +5126,19 @@ void View::keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<co
             [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
         prTextureSourceRelease(oldest->second.picture.source);
         sentPictures.erase(oldest);
+    }
+}
+
+void View::forgetSending(std::size_t tab, const std::string& text) {
+    for (std::size_t start = 0; start <= text.size();) {
+        auto end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        const auto it = sentPictures.find({tab, text.substr(start, end - start)});
+        if (it != sentPictures.end()) {
+            prTextureSourceRelease(it->second.picture.source);
+            sentPictures.erase(it);
+        }
+        start = end + 1;
     }
 }
 
