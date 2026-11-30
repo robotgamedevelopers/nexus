@@ -1,6 +1,6 @@
 # ![nexus](docs/nexus-banner.png)
 
-**Talk to all your AIs in one keyboard-driven window.** On macOS, press ⌘-tilde and your AIs are right there. Type `/help` in any AI’s prompt for keyboard shortcuts and slash commands.
+**Talk to all your AIs in one keyboard-driven window.** On macOS, press ⌘-tilde and your AIs are right there. Open a new terminal with ⌘-t. Switch tabs with ⌘-1/2/3. Hide the overlay with ESC. Type `/help` in any AI’s prompt for keyboard shortcuts and slash commands.
 
 **Point your AI at this repo and ask them to “Set up nexus on this machine so I can talk with you there.”**
 
