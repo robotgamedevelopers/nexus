@@ -61,6 +61,9 @@ Do(r) ==
       [] r.op = "TsRateLimited"      -> TsRateLimited(r.n)
       [] r.op = "TsLogDown"          -> TsLogDown(r.n)
       [] r.op = "TsCertFail"         -> TsCertFail(r.n)
+      [] r.op = "TsMachineAuth"      -> TsMachineAuth(r.n)
+      [] r.op = "TsControlStopped"   -> TsControlStopped(r.n)
+      [] r.op = "TsCertBlip"         -> TsCertBlip(r.n)
       [] r.op = "CtlDown"            -> CtlDown
       [] r.op = "CtlUp"              -> CtlUp
       [] OTHER                       -> FALSE

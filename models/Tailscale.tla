@@ -28,7 +28,12 @@
 (*                shows that is not trusted, at any moment, for good);     *)
 (*   control      goes down and comes back (MaxOutages times), expires a   *)
 (*                node's key (MaxExpiries times), refuses a login          *)
-(*                (MaxRefusals times), or asks a node to wait;             *)
+(*                (MaxRefusals times), asks a node to wait, asks for its   *)
+(*                admin's approval of a machine, or stops a node (each     *)
+(*                counted with the refusals); while it is down, a node     *)
+(*                whose control certificate is trusted may still meet one  *)
+(*                that is not (a captive portal, a middlebox), until the   *)
+(*                next answer from control;                                *)
 (*   the person   approves a sign-in URL the host shows;                   *)
 (*   the shim     reads tsnet's notifications and status on goroutines of  *)
 (*                its own, so an observation made before the host's new   *)
@@ -56,7 +61,7 @@ CONSTANTS
     Broken         \* the witnesses' faults, a subset of Faults
 
 Faults == {"ready-without-peers", "url-kept", "closed-runs", "table-ignores", "no-relogin", "poll-ignored",
-           "cert-ignored", "stale-applied"}
+           "cert-ignored", "stale-applied", "cert-sticky"}
 ASSUME Broken \subseteq Faults /\ StartKeys \subseteq BOOLEAN /\ StartCerts \subseteq BOOLEAN
 
 Nodes == 1..N
@@ -89,6 +94,10 @@ Kinds == {"start", "close", "login", "backend", "url", "finished", "err", "logge
 \* The host's calls; every other kind is an observation of tsnet's.
 HostKinds == {"start", "close", "login"}
 
+\* An answer from control (a sign-in URL, a network map) came over its TLS: a certificate refusal from an earlier try
+\* is over (lifecycle.answered).
+Answered(refusal) == IF refusal = "certificate" /\ "cert-sticky" \notin Broken THEN "none" ELSE refusal
+
 \* lifecycle.Step.
 Step(r, e) ==
     IF r.closed THEN r
@@ -100,7 +109,8 @@ Step(r, e) ==
                                     !.peers = IF e.s \in {"NeedsLogin", "NeedsMachineAuth"} THEN FALSE ELSE @,
                                     !.refusal = IF e.s = "Running" THEN "none" ELSE @,
                                     !.pend = IF e.s = "Running" /\ "url-kept" \notin Broken THEN FALSE ELSE @]
-           [] e.k = "url"      -> [r EXCEPT !.pend = e.has, !.down = IF e.has THEN FALSE ELSE @]
+           [] e.k = "url"      -> [r EXCEPT !.pend = e.has, !.down = IF e.has THEN FALSE ELSE @,
+                                    !.refusal = IF e.has THEN Answered(@) ELSE @]
            [] e.k = "finished" -> [r EXCEPT !.pend = IF "url-kept" \in Broken THEN @ ELSE FALSE, !.refusal = "none",
                                     !.kexp = FALSE, !.down = FALSE]
            [] e.k = "err"      -> IF e.cls = "ratelimit" THEN [r EXCEPT !.down = TRUE]
@@ -108,8 +118,9 @@ Step(r, e) ==
            [] e.k = "logged"   -> IF e.cls = "certificate" THEN [r EXCEPT !.refusal = "certificate"]
                                   ELSE [r EXCEPT !.down = TRUE]
            [] e.k = "poll"     -> IF ~e.flag THEN [r EXCEPT !.down = TRUE]
-                                  ELSE IF r.kexp \/ "poll-ignored" \in Broken THEN r
-                                  ELSE [r EXCEPT !.peers = TRUE, !.down = FALSE]
+                                  ELSE IF "poll-ignored" \in Broken THEN r
+                                  ELSE IF r.kexp THEN [r EXCEPT !.refusal = Answered(@)]
+                                  ELSE [r EXCEPT !.peers = TRUE, !.down = FALSE, !.refusal = Answered(@)]
            [] e.k = "self"     -> [r EXCEPT !.kexp = e.flag, !.peers = IF e.flag THEN FALSE ELSE @]
            [] OTHER            -> r
 
@@ -296,7 +307,7 @@ TsStarting(n) ==
     /\ Keep
 
 TsRunning(n) ==
-    /\ Live(n) /\ Enrolled(n) /\ node[n].backend \in {"NoState", "Starting"}
+    /\ Live(n) /\ Enrolled(n) /\ node[n].backend \in {"NoState", "Starting", "NeedsMachineAuth"}
     /\ Apply(n, Ev("backend", "Running", FALSE, "", FALSE))
     /\ Keep
 
@@ -358,6 +369,30 @@ TsRateLimited(n) ==
     /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries>>
     /\ KeepShim
 
+\* Control's admin must approve the machine before its tunnel comes up (approving it is TsRunning's step from
+\* NeedsMachineAuth). Counted with the refusals.
+TsMachineAuth(n) ==
+    /\ Live(n) /\ Reach(n) /\ refusals < MaxRefusals /\ Enrolled(n) /\ node[n].backend \in {"NoState", "Starting"}
+    /\ refusals' = refusals + 1
+    /\ Apply(n, Ev("backend", "NeedsMachineAuth", FALSE, "", FALSE))
+    /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries>>
+    /\ KeepShim
+
+\* Control stops a running node: it stays stopped until the host closes it. Counted with the refusals.
+TsControlStopped(n) ==
+    /\ Live(n) /\ Reach(n) /\ refusals < MaxRefusals /\ node[n].backend = "Running"
+    /\ refusals' = refusals + 1
+    /\ Apply(n, Ev("backend", "Stopped", FALSE, "", FALSE))
+    /\ UNCHANGED <<dirOf, holder, enrolled, keyDead, keyed, badCert, wantURL, approved, ctl, outages, expiries>>
+    /\ KeepShim
+
+\* While control is down, a node whose control certificate is trusted meets one that is not (something between the
+\* node and control answers in its place): tsnet logs it, and the node shows failed until control answers again.
+TsCertBlip(n) ==
+    /\ Live(n) /\ ctl = "down" /\ ~badCert[n] /\ node[n].down /\ node[n].refusal = "none"
+    /\ Apply(n, Ev("logged", "", FALSE, "certificate", FALSE))
+    /\ Keep
+
 \* While control is down, tsnet logs the error it gets.
 TsLogDown(n) ==
     /\ Live(n) /\ ctl = "down" /\ ~node[n].down
@@ -388,7 +423,7 @@ Env(n) ==
     \/ TsStarting(n) \/ TsRunning(n) \/ TsNetMap(n) \/ TsStaleMap(n) \/ TsPollClosed(n) \/ TsExpire(n)
     \/ TsExpiredState(n)
     \/ \E cls \in RefusalClasses : TsRefuse(n, cls)
-    \/ TsRateLimited(n) \/ TsLogDown(n) \/ TsCertFail(n)
+    \/ TsRateLimited(n) \/ TsLogDown(n) \/ TsCertFail(n) \/ TsMachineAuth(n) \/ TsControlStopped(n) \/ TsCertBlip(n)
 
 Next ==
     \/ \E n \in Nodes, d \in Dirs, k \in StartKeys, c \in StartCerts : HostStart(n, d, k, c)
@@ -432,13 +467,20 @@ OneNodePerDir ==
 \* Every state the host sees is one of nts.h's, with one of its reasons.
 StatesNamed == \A n \in Nodes : Phase(node[n]) \in Phases /\ Reason(node[n]) \in Reasons
 
+\* A certificate failure on a node whose control server's certificate is trusted lasts only while control cannot be
+\* reached: the next answer from control (a map, a sign-in URL) ends it.
+CertFailWhileDown == \A n \in Nodes :
+    Live(n) /\ ~badCert[n] /\ Phase(node[n]) = "failed" /\ Reason(node[n]) = "certificate" => node[n].down
+
 \* A node whose control server's certificate is not trusted is never ready: it gets no map.
 CertNeverReady == \A n \in Nodes : Live(n) /\ badCert[n] => Phase(node[n]) # "ready"
 
 \* A started node that is never closed, whose control server's certificate is trusted, is ready in the end, and again
 \* after every expiry, outage or refusal (each bounded by its Max), under Fairness: that is, only if the person
-\* approves, the host calls nts_login, and control comes back up.
-GetsReady == \A n \in Nodes : (Live(n) /\ ~badCert[n]) ~> (Phase(node[n]) = "ready" \/ node[n].closed)
+\* approves, the host calls nts_login, and control comes back up. A node control stopped stays stopped: control's
+\* decision, which only the host's close ends.
+GetsReady == \A n \in Nodes :
+    (Live(n) /\ ~badCert[n]) ~> (Phase(node[n]) = "ready" \/ node[n].closed \/ Reason(node[n]) = "control-stopped")
 
 \* A node whose certificate is not trusted ends failed with the reason certificate, for as long as it runs.
 CertFails == \A n \in Nodes :

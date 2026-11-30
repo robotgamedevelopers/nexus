@@ -256,6 +256,21 @@ func TestAnObservationFromTheLoginBeforeIsDropped(t *testing.T) {
 	}
 }
 
+// A certificate error on a node whose control server is trusted (something answered in control's place while it was
+// unreachable) lasts until control answers again: the next map or sign-in URL ends it, with no new login.
+func TestACertificateErrorEndsWhenControlAnswers(t *testing.T) {
+	const bad = "tls: failed to verify certificate: x509: certificate signed by unknown authority"
+	n := run(start, backend("Running"), poll(true), poll(false), logged(bad))
+	expect(t, "a certificate error while control is unreachable", n, Failed, ReasonCertificate)
+	expect(t, "the next map", run(start, backend("Running"), poll(true), poll(false), logged(bad), poll(true)),
+		Ready, ReasonNone)
+	expect(t, "a sign-in URL", run(start, backend("NeedsLogin"), logged(bad), urlEvent(signIn)), NeedsLogin,
+		ReasonNone)
+	// Any other refusal stands until a login or running.
+	expect(t, "a refusal", run(start, backend("NeedsLogin"), errMsg("invalid authkey"), urlEvent(signIn)), Failed,
+		ReasonAuthKey)
+}
+
 func TestCloseIsFinal(t *testing.T) {
 	n := run(start, backend("Running"), poll(true), closeIt)
 	expect(t, "closed", n, Stopped, ReasonClosed)
