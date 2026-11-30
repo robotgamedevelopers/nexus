@@ -438,6 +438,18 @@ struct View {
     std::string helpText;
     std::string problem;                        // why the last prompt was not sent, until one is: a dim line at the
                                                 // end of the transcript, never beside the prompt
+    // The problem line belongs to the tab (Tab::id) it was written for, as its session's errors do: `problem` is the
+    // one of the tab problemTab, the tab showing as of the last followProblem; another tab's waits in problemsAway
+    // until its tab shows again, and is never drawn in another tab's transcript.
+    std::size_t problemTab = SIZE_MAX;
+    std::map<std::size_t, std::string> problemsAway;
+    // The tab `showing` shows now (each round, before the transcript is drawn): the problem of the tab that showed
+    // before is put away under its tab, and the one put away for `showing`, if any, is taken back. The first call
+    // adopts the problem written before any tab showed for `showing`.
+    void followProblem(std::size_t showing);
+    // A problem written for tab `tab` from outside the round (an upload that ended, say): the problem line when that
+    // tab is the one showing, otherwise put away for it. Empty `text` clears it.
+    void problemFor(std::size_t tab, std::string text);
     // With a server (main.cpp --server): Enter and Command-Enter on an AI's tab call this with the tab's position
     // and whether it queues, in place of the model's send and queue; the server's state comes back into the model.
     std::function<void(std::size_t tab, bool queue)> submit;

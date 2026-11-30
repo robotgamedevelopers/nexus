@@ -4482,6 +4482,15 @@ struct Builder {
                 view.find.open = false;
                 view.find.field = kPrLayoutNodeNone;
             }
+            // A tab's problem line shows on that tab alone; a closed tab's goes with it.
+            if (active) view.followProblem(active->id);
+            if (!view.problemsAway.empty()) {
+                std::erase_if(view.problemsAway, [&](const auto& away) {
+                    for (std::size_t i = 0; i < model.tab_count(); ++i)
+                        if (model.tab(i).id == away.first) return false;
+                    return true;
+                });
+            }
             if (view.accountPicker && (!active || active->id != view.accountPicker->tab ||
                     (view.secrets && view.secrets->showing())))
                 view.accountPicker.reset();
@@ -5436,6 +5445,23 @@ void View::forgetSending(std::size_t tab, const std::string& text) {
         }
         start = end + 1;
     }
+}
+
+void View::followProblem(std::size_t showing) {
+    if (showing == problemTab) return;
+    if (problemTab != SIZE_MAX && !problem.empty()) problemsAway[problemTab] = std::move(problem);
+    if (problemTab != SIZE_MAX) problem.clear();
+    if (const auto it = problemsAway.find(showing); it != problemsAway.end()) {
+        problem = std::move(it->second);
+        problemsAway.erase(it);
+    }
+    problemTab = showing;
+}
+
+void View::problemFor(std::size_t tab, std::string text) {
+    if (tab == problemTab) problem = std::move(text);
+    else if (text.empty()) problemsAway.erase(tab);
+    else problemsAway[tab] = std::move(text);
 }
 
 View::~View() {
