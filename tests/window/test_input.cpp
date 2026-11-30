@@ -1550,17 +1550,6 @@ void quoteSelectionIntoPrompt() {
     CHECK(box != kPrLayoutNodeNone && h.findText(box, "Why that one?") == kPrLayoutNodeNone);
 }
 
-// A press and release over a node, through the host as the window gives them.
-void clickNode(Harness& h, FrameHost& host, PrLayoutNode node) {
-    const auto r = h.bounds(node);
-    const PrVec2 at{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
-    auto down = pointerEvent(PrAppEventKind_PointerDown, at);
-    if (!host.event(down)) h.push(down);
-    auto up = pointerEvent(PrAppEventKind_PointerUp, at);
-    if (!host.event(up)) h.push(up);
-    h.frame(); h.frame();
-}
-
 // The pointer over a node, which Prax's hover sees.
 void hoverNode(Harness& h, FrameHost& host, PrLayoutNode node) {
     const auto r = h.bounds(node);
