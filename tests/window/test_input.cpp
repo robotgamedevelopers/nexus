@@ -5040,7 +5040,6 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 1) { pasteReturnsBeforeItsLoad(); severalPastesInFlight(); trayStampsAreStillAndShowNoNames(); sendCarriesTheLoadingOnesOver(); return failures ? 1 : 0; }  // TEMP
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
