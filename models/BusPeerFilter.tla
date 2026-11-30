@@ -2,6 +2,8 @@
 \* One inbox, one candidate sender, two delivery IDs. A completed registry read
 \* supplies evidence for a delivery only if it started after that delivery
 \* was observed. BusDelivery models the flush of the resulting receipt.
+\* A filtered ("other") delivery's receipt is its retained envelope (server/bus_attachment.h), never a store
+\* record; an AI's is its store record. tests/model/bus_peer_trace.cpp reads both where they are.
 EXTENDS Naturals
 
 CONSTANT Fault

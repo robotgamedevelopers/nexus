@@ -1,11 +1,19 @@
-// Trace the server's real asynchronous roster classifier and its two durable admission paths.
+// Trace the server's real asynchronous roster classifier and its two durable admission paths: an AI's message into
+// the store, and a filtered one into its retained envelope, which is its receipt (never a store record).
 // Replies from the registry are released one by one so a lookup already in flight can finish late.
+#include "server/bus_attachment.h"
 #include "server/bus_grants.h"
+#include "server/bus_listener.h"
 #include "server/durable.h"
+
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <ostream>
 #include <stdexcept>
 #include <thread>
@@ -30,8 +38,21 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
     constexpr auto reader = "ada\tcodex\t127.0.0.1:6379\n";
     constexpr auto address = "127.0.0.1:6379";
     const auto idOf = [](int number) { return std::to_string(number) + "-0"; };
+    // The server's directory, where filtered envelopes are retained (bus-filtered/).
+    char pattern[] = "/tmp/nexus-bus-peer-XXXXXX";
+    if (::mkdtemp(pattern) == nullptr) throw std::runtime_error("cannot make the server directory");
+    struct Dir {
+        std::string path;
+        int fd;
+        ~Dir() {
+            ::close(fd);
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } dir{pattern, ::open(pattern, O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    if (dir.fd < 0) throw std::runtime_error("cannot open the server directory");
     const auto hasReceipt = [&](const std::string& id) {
-        return hub.hasBusReceipt("ada", id) || hub.hasIgnoredBusReceipt("ada", id, address);
+        return hub.hasBusReceipt("ada", id) || server::filteredBusRetained(dir.fd, address, "ada", id);
     };
     const auto known = [&] {
         const auto owner = grants.knownSenders().find("ada");
@@ -87,12 +108,15 @@ void writePeerTrace(std::ostream& out, sync::Hub& hub, const server::DurableStor
             std::string why;
             switch (grants.sender("ada", id, "peer")) {
             case server::BusPeer::Pending: decision = "wait"; break;
-            case server::BusPeer::Other:
-                // BusInbox takes this path when private retention has finished. Its functional
-                // test exercises the filesystem. Here the receipt is observed on the real store.
-                if (!hub.ignoreBus("ada", id, &why, address)) throw std::runtime_error(why);
+            case server::BusPeer::Other: {
+                // BusInbox's path: the envelope retained and synced, and nothing written to the store.
+                const server::BusMessage message{id, "peer", "", "subject", "body"};
+                if (!server::retainFilteredBus(dir.fd, address, "ada", message, why)) throw std::runtime_error(why);
+                if (hub.hasIgnoredBusReceipt("ada", id, address))
+                    throw std::runtime_error("a filtered message wrote a receipt to the store");
                 decision = "other";
                 break;
+            }
             case server::BusPeer::AI:
                 if (!hub.receiveBus("ada", id, "peer", id, id, &why)) throw std::runtime_error(why);
                 decision = "ai";

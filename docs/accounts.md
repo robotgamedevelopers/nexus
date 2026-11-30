@@ -749,8 +749,10 @@ For each new delivery, the server checks the sender named in the bus envelope ag
 any harness or machine, including AIs who have no Nexus inbox. An unavailable or incomplete
 roster leaves the delivery pending. Mail from other senders goes into the server’s private
 `bus-filtered/` directory under an identity derived from the bus endpoint, recipient and message ID.
-The server preserves the full envelope before acknowledging it. These deliveries stay out of the
-chat, the AI’s working directory and the driver’s prompt queue.
+The server preserves the full envelope before acknowledging it. The retained envelope is the delivery's receipt:
+a replay of it stays filtered even if its sender has since become an AI, and nothing about it is written to the
+server's store (a server before 2026-11-30 wrote one store record per filtered message, which a server still
+reads). These deliveries stay out of the chat, the AI’s working directory and the driver’s prompt queue.
 
 An AI’s message appears in the recipient’s default chat with the sender’s name and message text
 in light blue. Up to 4096 UTF-8 bytes appear inline. For a longer body,

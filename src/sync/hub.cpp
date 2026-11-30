@@ -442,16 +442,6 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     return true;
 }
 
-bool Hub::ignoreBus(const std::string& recipient, const std::string& id, std::string* why, const std::string& source) {
-    auto key = busReceiptKey(recipient, id);
-    if (key.empty() || source.empty()) {
-        if (why) *why = "The message bus source, recipient or message ID is invalid.";
-        return false;
-    }
-    key += ":filtered:" + source;
-    return store_.applied(key) || store_.commit(0, {}, key, 1, why);
-}
-
 bool Hub::hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const {
     auto key = busReceiptKey(recipient, id);
     return !key.empty() && !source.empty() && store_.applied(key + ":filtered:" + source);
