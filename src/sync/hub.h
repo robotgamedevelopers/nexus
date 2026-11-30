@@ -60,6 +60,10 @@ struct DriverState {
     std::string continuationPrompt{};
     std::vector<std::string> exhaustedAccounts{};
     bool modelLimitPending = false;
+    // The AI was working (a turn open, or background agents its driver reports) as last committed. Kept as it was
+    // while the server stops, so the next server knows which AIs a stop or a crash interrupted
+    // (server/supervisor.h, "The session was interrupted"; models/ResumeInterrupted.tla).
+    bool working = false;
     bool operator==(const DriverState&) const = default;
 };
 

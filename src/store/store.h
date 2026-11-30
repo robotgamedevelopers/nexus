@@ -93,6 +93,7 @@ struct Driver {
     std::string continuation_prompt{};
     std::vector<std::string> exhausted_accounts{};
     bool model_limit_pending = false;
+    bool working = false;     // the AI was working when this was committed (tag 0xA6)
     bool operator==(const Driver&) const = default;
 };
 

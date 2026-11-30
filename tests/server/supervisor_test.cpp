@@ -1735,8 +1735,12 @@ void testQueue() {
         open.openTurn = 3;
         Output first;
         Supervisor r(none, open, kStart, &first, {"q1"});
-        CHECK(whats(first) == std::vector<What>{What::Cut} && first.taken == 0 && first.commands.empty());
-        CHECK(r.queue() == std::vector<std::string>{"q1"} && r.state().waiting.empty());
+        // It was working: told to go on, which waits for a driver as the queue does (a start with no command, as a
+        // prompt to an AI with no driver gives).
+        CHECK((whats(first) == std::vector<What>{What::Cut, What::Prompt}) && first.taken == 0);
+        CHECK(kinds(first) == std::vector<Kind>{Kind::Start} && first.commands[0].argv.empty());
+        CHECK(r.queue() == std::vector<std::string>{"q1"} &&
+              r.state().waiting == std::vector<std::string>{kInterruptedPrompt});
         Output started;
         Supervisor w(none, sync::DriverState{}, kStart, &started);
         CHECK(w.activity() == sync::Activity::Down);     // no driver configured: down, not waiting for the person
@@ -1751,14 +1755,19 @@ void testQueue() {
         CHECK(o.taken == 0 && o.effects.empty() && o.commands.empty() && s.queue() == std::vector<std::string>{"q1"});
     }
     {
-        // A restart cuts the open turn, and that end takes the oldest queued prompt.
+        // A restart cuts the open turn, and the AI, working, is told to go on first: the queue waits behind it, and
+        // its oldest prompt is taken at that turn's end.
         sync::DriverState open;
         open.nextTurn = 4;
         open.openTurn = 3;
         Output first;
         Supervisor s(config(), open, kStart, &first, {"q1", "q2"});
-        CHECK((whats(first) == std::vector<What>{What::Cut, What::Prompt}) && first.taken == 1 && first.durable);
-        CHECK(s.queue() == std::vector<std::string>{"q2"} && kinds(first) == std::vector<Kind>{Kind::Start});
+        CHECK((whats(first) == std::vector<What>{What::Cut, What::Prompt}) && first.taken == 0 && first.durable);
+        CHECK((s.queue() == std::vector<std::string>{"q1", "q2"}) && kinds(first) == std::vector<Kind>{Kind::Start});
+        Output o = s.message(Hello{1, "h"}, kStart + 1);
+        CHECK(sends(o, 4, kInterruptedPrompt));
+        o = s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(o.taken == 1 && sends(o, 5, "q1") && s.queue() == std::vector<std::string>{"q2"});
     }
     {
         // A queued prompt that cannot be written as a protocol line (not UTF-8) leaves the queue with a notice, and the
@@ -1824,11 +1833,15 @@ void testRestart() {
     open.nextTurn = 5;
     open.openTurn = 4;
     open.session = "s";
+    open.sessionAccount = std::string();    // the harness session is this account's: the start resumes it
     Output first;
     Supervisor s = make(open, &first);
-    CHECK(whats(first) == std::vector<What>{What::Cut} && first.effects[0].turn == 4 && first.durable);
+    // A turn left open by a server from before the working mark: it was working, so it is told to go on.
+    CHECK((whats(first) == std::vector<What>{What::Cut, What::Prompt}) && first.effects[0].turn == 4 && first.durable);
     CHECK(contains(first.effects[0].text, "nexus-server restarted"));
-    CHECK(s.state().openTurn == 0 && s.state().nextTurn == 5 && s.state().session == "s" && first.commands.empty());
+    CHECK(s.state().openTurn == 0 && s.state().nextTurn == 5 && s.state().session == "s");
+    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !s.state().working);
+    CHECK(kinds(first) == std::vector<Kind>{Kind::Start});
 
     sync::DriverState waiting;
     waiting.nextTurn = 3;
@@ -1837,6 +1850,95 @@ void testRestart() {
     CHECK(first.effects.empty() && kinds(first) == std::vector<Kind>{Kind::Start});
     Output o = w.message(Hello{1, "h"}, kStart + 1);
     CHECK(sends(o, 3, "w1"));
+}
+
+// ---- interrupted: an AI working when the server stopped is told to go on, once ----
+
+// The durable state a step left, as the store holds it for the next server.
+sync::DriverState committed(const Supervisor& s) { return s.state(); }
+
+void testInterrupted() {
+    const std::string resume = kInterruptedPrompt;
+    CHECK(resume == "The session was interrupted. Please continue");
+
+    // The mark follows the work: a turn open marks it, its done clears it, each in the step that changes it.
+    Supervisor s = working("build it");
+    CHECK(s.state().working);
+    Output o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(o.durable && !s.state().working);
+
+    // A clean stop with a turn open: the stop cuts the turn, and keeps the mark for the next server.
+    Supervisor w = working("build it");
+    o = w.shutdown(kStart + 2);
+    CHECK(o.durable && w.state().openTurn == 0 && w.state().working);
+    o = w.exited("exited with status 0", kStart + 3);
+    CHECK(w.state().working);
+    Output first;
+    Supervisor next = make(committed(w), &first);
+    CHECK(whats(first) == std::vector<What>{What::Prompt} && first.effects[0].text == resume);
+    CHECK(entryKind(first.effects[0].what) == EntryKind::Person && first.durable);
+    CHECK(next.state().waiting == std::vector<std::string>{resume} && !next.state().working);
+    // Busy from the server's start: its driver starts for the prompt, and the prompt goes once it says hello.
+    CHECK(next.activity() == sync::Activity::Busy && kinds(first) == std::vector<Kind>{Kind::Start});
+    o = next.message(Hello{1, "h"}, kStart + 4);
+    CHECK(sends(o, 2, resume) && next.state().waiting.empty() && next.state().working);
+    // Once only: a server that starts again from the step that wrote the prompt, before it was sent, finds it
+    // waiting, not owed again.
+    sync::DriverState written = committed(w);
+    written.working = false;
+    written.waiting = {resume};
+    Output second;
+    Supervisor beforeSend = make(written, &second);
+    CHECK(second.effects.empty() && beforeSend.state().waiting == std::vector<std::string>{resume});
+
+    // A crash with a turn open: the store holds the open turn and the mark; the turn is cut and the AI told.
+    Supervisor crashed = working("build it");
+    Supervisor restarted = make(committed(crashed), &first);
+    CHECK((whats(first) == std::vector<What>{What::Cut, What::Prompt}) && first.effects[1].text == resume);
+    CHECK(restarted.state().waiting == std::vector<std::string>{resume});
+
+    // Background agents with no turn open are work too: the mark stays while they run, and a stop then is told.
+    Supervisor agents = working("spawn them");
+    agents.message(ChildAgents{2}, kStart + 2);
+    agents.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+    CHECK(agents.state().openTurn == 0 && agents.state().working);
+    Supervisor fromAgents = make(committed(agents), &first);
+    CHECK(whats(first) == std::vector<What>{What::Prompt} && fromAgents.state().waiting.front() == resume);
+    agents.message(ChildAgents{0}, kStart + 4);
+    CHECK(!agents.state().working);
+    // So is the harness's own work with no turn open (busy): the mark follows it.
+    Supervisor busy = working("work on");
+    busy.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(!busy.state().working);
+    busy.message(Busy{true}, kStart + 3);
+    CHECK(busy.state().working);
+    Supervisor fromBusy = make(committed(busy), &first);
+    CHECK(whats(first) == std::vector<What>{What::Prompt} && fromBusy.state().waiting.front() == resume);
+    busy.message(Busy{false}, kStart + 4);
+    CHECK(!busy.state().working);
+
+    // An idle AI gets nothing, after a clean stop or a crash.
+    Supervisor idle = working("hi");
+    idle.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    idle.shutdown(kStart + 3);
+    make(committed(idle), &first);
+    CHECK(first.effects.empty() && !first.durable && first.commands.empty());
+
+    // A driver that exits while the server runs (its own restart) cuts the turn and clears the mark: nothing is
+    // written in, then or at the next server's start.
+    Supervisor lone = working("hi");
+    o = lone.exited("exited with status 1", kStart + 2);
+    CHECK(!lone.state().working && lone.state().waiting.empty());
+    make(committed(lone), &first);
+    CHECK(std::none_of(first.effects.begin(), first.effects.end(),
+        [&](const Effect& e) { return e.text == resume; }));
+
+    // Prompts that waited behind the interrupted turn go after the prompt that tells the AI to go on.
+    Supervisor behind = working("first");
+    behind.prompt("second", kStart + 2);
+    behind.shutdown(kStart + 3);
+    Supervisor resumed = make(committed(behind), &first);
+    CHECK((resumed.state().waiting == std::vector<std::string>{resume, "second"}));
 }
 
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
@@ -1925,7 +2027,8 @@ void testContinuation() {
     // If a sent continuation crashes at an ambiguous point, it is cut, never replayed.
     c.account = "second";
     Supervisor ambiguous(c, recovered.state(), kStart, &o);
-    CHECK(whats(o) == std::vector<What>{What::Cut} && ambiguous.state().continuationPrompt.empty());
+    CHECK((whats(o) == std::vector<What>{What::Cut, What::Prompt}) && ambiguous.state().continuationPrompt.empty());
+    CHECK(ambiguous.state().waiting.front() == kInterruptedPrompt);
     limit.turn = 2;
     recovered.message(limit, kStart);
     CHECK(recovered.state().exhaustedAccounts == std::vector<std::string>({"first", "second"}));
@@ -2196,6 +2299,7 @@ const Group kGroups[] = {
     {"take_queue", testTakeQueue},
     {"shutdown", testShutdown},
     {"restart", testRestart},
+    {"interrupted", testInterrupted},
     {"continuation", testContinuation},
     {"settings", testSettings},
     {"account", testAccount},

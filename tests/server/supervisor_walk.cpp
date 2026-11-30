@@ -5,7 +5,8 @@
 //
 //   supervisor_walk <seed> <steps> [--ais-churn] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
-//                                   --faulty-limit | --faulty-remove | --faulty-unknown] <out.tla>
+//                                   --faulty-limit | --faulty-interrupt | --faulty-remove |
+//                                   --faulty-unknown] <out.tla>
 //
 // The steps it records, each with the supervisor's whole state after it, the sends it wrote so far, and the entries
 // the step appended to the tab:
@@ -43,6 +44,8 @@
 //   --faulty-activity the activity it records reads a crashed driver as idle, as a cursor that forgot the crash would
 //   --faulty-dir     a restart finds no directory for the harness session, as if the store had not kept it
 //   --faulty-limit   a restart starts the session unlimited, as if the limit were not decided at the start
+//   --faulty-interrupt a restart finds no working mark, as if the store had not kept it: an AI the server stopped
+//                    while it worked is not told to go on
 //   --faulty-remove  (with --ais-churn) the supervisor is never told the AI was taken out, so a turn open
 //                    runs on, as a server that only moved the session to no account would leave it
 //   --faulty-unknown (with --ais-churn) a restart holding no list starts the supervisor with its AI in it, as
@@ -75,7 +78,7 @@ constexpr std::size_t kMaxRestarts = 3;
 constexpr std::size_t kMaxSwitches = 12;
 constexpr std::size_t kMaxRemovals = 12;
 
-enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown };
+enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown, Interrupt };
 
 // The walk's directories: /work (where the session starts, the model's "") and /work/d (its "d").
 const char* const kWork = "/work";
@@ -143,9 +146,16 @@ const char* effectKind(Effect::What w) {
     return "?";
 }
 
-// "p7" is prompt 7; anything else 0.
-std::size_t promptId(const std::string& text) {
-    return text.size() > 1 && text[0] == 'p' ? std::strtoull(text.c_str() + 1, nullptr, 10) : 0;
+// The id of the server's prompt that waits or runs (Supervisor.tla Resumes): the restart that wrote it, negated. At
+// most one is ever waiting or open (OneResumeAtATime), so the text names it.
+long long resumeId = 0;
+
+// "p7" is prompt 7; the server's own prompt (kInterruptedPrompt) the restart's that wrote it; anything else 0.
+long long promptId(const std::string& text) {
+    if (text == kInterruptedPrompt) {
+        return resumeId;
+    }
+    return text.size() > 1 && text[0] == 'p' ? static_cast<long long>(std::strtoull(text.c_str() + 1, nullptr, 10)) : 0;
 }
 
 [[noreturn]] void fail(const std::string& why) {
@@ -249,6 +259,8 @@ public:
     std::size_t count(Effect::What w) const { return counts_[static_cast<int>(w)]; }
     std::size_t removals() const { return removals_; }
     std::size_t unknowns() const { return unknowns_; }
+    std::size_t resumes() const { return resumes_; }
+    std::size_t marked() const { return marked_; }
 
 private:
     // The session's model and effort, and its account, as the store keeps them: a restart starts from them.
@@ -414,8 +426,19 @@ private:
         if (fault_ == Fault::Unknown && unread) {
             c.present = true;   // no list held read as "every AI is in it"
         }
+        if (state.working && state.openTurn == 0) {
+            ++marked_;
+        }
+        if (fault_ == Fault::Interrupt) {
+            state.working = false;   // the mark lost: an interrupted AI not told to go on
+        }
         Output out;
         sup_.emplace(std::move(c), state, now_, &out, std::move(queue));
+        if (std::any_of(out.effects.begin(), out.effects.end(),
+                [](const Effect& e) { return e.what == Effect::What::Prompt && e.text == kInterruptedPrompt; })) {
+            resumeId = -static_cast<long long>(restarts_);
+            ++resumes_;
+        }
         return take(unread ? "restart-unknown" : "restart", "", 0, "", std::move(out));
     }
 
@@ -660,6 +683,8 @@ private:
     bool known_ = true;         // the server holds a AIs list (false after a restart that could not read it)
     std::size_t removals_ = 0;
     std::size_t unknowns_ = 0;  // restarts that held no list
+    std::size_t resumes_ = 0;   // restarts that told an interrupted AI to go on
+    std::size_t marked_ = 0;    // restarts that found only the working mark (the stop had cut the turn)
     Millis now_ = 1000;
     sync::DriverState committed_;
     std::optional<Supervisor> sup_;
@@ -668,7 +693,7 @@ private:
     std::size_t restarts_ = 0;
     std::vector<std::string> committedQueue_;   // the tab's queue as the store holds it
     struct Written {
-        std::size_t p;
+        long long p;
         std::uint64_t t;
         std::string v;
         bool sum;
@@ -710,8 +735,8 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     }
     const char* faults[] = {"", ", faulty turn", ", faulty resume", ", faulty queue", ", faulty setting",
                             ", faulty account", ", faulty activity", ", faulty dir", ", faulty limit",
-                            ", faulty remove", ", faulty unknown"};
-    out << "---- MODULE SupervisorTraceData ----\n";
+                            ", faulty remove", ", faulty unknown", ", faulty interrupt"};
+    out << "---- MODULE SupervisorTraceData ----\nEXTENDS Integers   \\* the resume prompts are negative ids (Supervisor.tla Resumes)\n";
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
         << (churn ? ", AIs churn" : "") << faults[static_cast<int>(fault)] << ".\n";
     out << "TracePrompts == " << w.sent() << "\n";
@@ -738,14 +763,19 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, const
     }
     std::printf("supervisor_walk: seed %llu, %llu steps%s: %zu records, %zu prompts (%zu queued, %zu taken), "
                 "%zu written, %zu stops, %zu replies, "
-                "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts, %zu removals -> %s\n",
+                "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals -> %s\n",
                 static_cast<unsigned long long>(seed), static_cast<unsigned long long>(steps),
                 faults[static_cast<int>(fault)], records.size(), w.sent(), w.queued(), w.taken(), w.written(), w.stops(),
                 w.count(Effect::What::Reply),
                 w.count(Effect::What::Tool), w.count(Effect::What::Stopped), w.count(Effect::What::Cut),
-                w.count(Effect::What::Notice), w.restarts(), w.removals(), path);
+                w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), path);
     if (fault == Fault::Remove && w.removals() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never took the AI out; try more steps\n");
+        return 1;
+    }
+    if (fault == Fault::Interrupt && w.marked() == 0) {
+        std::fprintf(stderr, "supervisor_walk: the faulty walk never restarted after a stop that cut a turn; try another "
+                             "seed\n");
         return 1;
     }
     if (fault == Fault::Unknown && w.unknowns() == 0) {
@@ -796,6 +826,9 @@ int main(int argc, char** argv) {
         } else if (a == "--faulty-queue") {
             fault = Fault::Queue;
             ++faults;
+        } else if (a == "--faulty-interrupt") {
+            fault = Fault::Interrupt;
+            ++faults;
         } else {
             rest.push_back(a);
         }
@@ -805,7 +838,8 @@ int main(int argc, char** argv) {
         ((fault == Fault::Remove || fault == Fault::Unknown) && !churn)) {
         std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
-                     "--faulty-dir | --faulty-limit | --faulty-remove | --faulty-unknown (both with --ais-churn)] "
+                     "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-remove | --faulty-unknown (both "
+                     "with --ais-churn)] "
                      "<out.tla>\n");
         return 2;
     }
