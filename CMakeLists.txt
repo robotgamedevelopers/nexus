@@ -306,7 +306,7 @@ if(NEXUS_SERVER_PARTS)
     # state machine; the drivers file (src/server/driver_table.h); and the server's home and config
     # (src/server/home.h). No OS, no time, no processes.
     add_library(nexus_supervisor STATIC src/server/supervisor.cpp src/server/driver_table.cpp src/server/home.cpp
-        src/server/driver_messages.cpp)
+        src/server/driver_messages.cpp src/server/swap_record.cpp)
     target_include_directories(nexus_supervisor PUBLIC src)
     target_compile_options(nexus_supervisor PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervisor PUBLIC nexus_sync nexus_driver nexus_config)
@@ -322,7 +322,7 @@ if(NEXUS_SERVER_PARTS)
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_services PRIVATE nexus_accounts prax::json)
+    target_link_libraries(nexus_services PUBLIC nexus_supervisor PRIVATE nexus_accounts prax::json)
 
     # In-app sign-in's processes (src/server/signin_runner.h): `claude setup-token` under a pty, the helper's socket,
     # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser.

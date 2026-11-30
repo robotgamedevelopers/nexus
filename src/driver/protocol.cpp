@@ -839,6 +839,16 @@ void LineReader::finish(std::vector<Line>& out) {
     dropping_ = false;
 }
 
+bool LineReader::restore(const State& state) {
+    if (state.lineNumber == 0 || state.partial.size() > kMaxLineBytes || (state.dropping && !state.partial.empty()) ||
+        state.partial.find('\n') != std::string::npos)
+        return false;
+    partial_ = state.partial;
+    dropping_ = state.dropping;
+    lineNumber_ = state.lineNumber;
+    return true;
+}
+
 template <class Message>
 void MessageReader<Message>::decode(std::vector<Item>& out) {
     for (LineReader::Line& line : lines_) {

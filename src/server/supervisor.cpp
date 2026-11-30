@@ -163,6 +163,67 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     *out = finish();
 }
 
+Supervisor::Snapshot Supervisor::snapshot() const {
+    return Snapshot{state_, queue_, phase_, stage_, deadline_, openPrompt_, gathered_, childAgents_, harnessBusy_,
+        wakeNext_, joinNext_, finished_, failed_, held_, noCredential_, turnErrored_, crashed_, down_, lastFailure_,
+        lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
+        driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
+        nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), turnErrorRecovers_, recoveries_, forgetAt_,
+        owed_, owedWork_, recoverAt_};
+}
+
+Supervisor Supervisor::adopt(Config config, Snapshot s) {
+    Supervisor sup;
+    sup.config_ = std::move(config);
+    sup.state_ = std::move(s.state);
+    sup.queue_ = std::move(s.queue);
+    sup.phase_ = s.phase;
+    sup.stage_ = s.stage;
+    sup.deadline_ = s.deadline;
+    sup.openPrompt_ = std::move(s.openPrompt);
+    sup.gathered_ = std::move(s.gathered);
+    sup.childAgents_ = s.childAgents;
+    sup.harnessBusy_ = s.harnessBusy;
+    sup.wakeNext_ = s.wakeNext;
+    sup.joinNext_ = std::move(s.joinNext);
+    sup.finished_ = s.finished;
+    sup.failed_ = s.failed;
+    sup.held_ = s.held;
+    sup.noCredential_ = s.noCredential;
+    sup.turnErrored_ = s.turnErrored;
+    sup.crashed_ = s.crashed;
+    sup.down_ = s.down;
+    sup.lastFailure_ = std::move(s.lastFailure);
+    sup.lastCause_ = std::move(s.lastCause);
+    sup.lastFix_ = std::move(s.lastFix);
+    sup.limitRefusal_ = std::move(s.limitRefusal);
+    sup.driverEmail_ = std::move(s.driverEmail);
+    sup.driverAccount_ = std::move(s.driverAccount);
+    sup.driverCwd_ = std::move(s.driverCwd);
+    sup.driverLimited_ = s.driverLimited;
+    sup.driverKeepsOut_ = std::move(s.driverKeepsOut);
+    sup.driverModel_ = std::move(s.driverModel);
+    sup.driverEffort_ = std::move(s.driverEffort);
+    sup.driverAdmin_ = s.driverAdmin;
+    sup.retiring_ = s.retiring;
+    sup.driverSteers_ = s.driverSteers;
+    sup.driverFollowsUp_ = s.driverFollowsUp;
+    sup.driverSettles_ = s.driverSettles;
+    sup.nextWritten_ = s.nextWritten;
+    sup.written_ = std::move(s.written);
+    sup.reported_ = std::move(s.reported);
+    sup.everReported_ = std::move(s.everReported);
+    sup.settled_ = s.settled;
+    sup.credits_.restore(s.creditsShown, s.creditsReported);
+    sup.turnErrorRecovers_ = s.turnErrorRecovers;
+    sup.recoveries_ = s.recoveries;
+    sup.forgetAt_ = s.forgetAt;
+    sup.owed_ = s.owed;
+    sup.owedWork_ = s.owedWork;
+    sup.recoverAt_ = s.recoverAt;
+    return sup;
+}
+
 Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now) {
     config_.command = std::move(command);
     config_.cwd = std::move(cwd);

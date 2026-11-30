@@ -332,6 +332,19 @@ public:
     // The stream ended. A line left without its newline is refused: a writer ends every line.
     void finish(std::vector<Line>& out);
 
+    // Where the reader is in its stream: the line read so far and its place. A server that swaps its build in place
+    // (docs/builds.md, "The swap") carries it in the swap record, and its new image reads on from the same byte.
+    struct State {
+        std::string partial;
+        bool dropping = false;
+        std::uint64_t lineNumber = 1;
+        bool operator==(const State&) const = default;
+    };
+    State state() const { return State{partial_, dropping_, lineNumber_}; }
+    // False, leaving the reader as it was, for a state no reader could be in: a partial line past the limit, a
+    // partial line while dropping, a newline inside it, or line 0.
+    bool restore(const State& state);
+
 private:
     std::string partial_;       // the current line so far, at most kMaxLineBytes
     bool dropping_ = false;     // the current line passed the limit; drop up to its newline
@@ -356,6 +369,9 @@ public:
         reader_.finish(lines_);
         decode(out);
     }
+
+    LineReader::State state() const { return reader_.state(); }
+    bool restore(const LineReader::State& state) { return reader_.restore(state); }
 
 private:
     void decode(std::vector<Item>& out);
