@@ -112,6 +112,19 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(served_methods(turn), {"nexus_fleet", "nexus_go_cache_clean"})
         self.assertEqual(served_methods(SimpleNamespace()), set())
 
+    def test_a_project_turn_may_run_every_tool_it_is_listed(self):
+        # Johnny's (Grok) turn ended on Studio, 2026-11-29, when his nexus_github call was refused: the approval set
+        # lacked the GitHub, ssh and sprint tools the server listed him.
+        from nexus_rpc.project_tools import listed_tools
+        turn = SimpleNamespace(harness="grok", project_enabled=True, sprint=("/s", "johnny", "/srv/services.json"),
+                               vault=("/v",), reserve=("/r",), nova=HELPER, sandbox=WALL, native_bus=True, bus_status=True)
+        served = served_methods(turn)
+        for name in ("project_shell", "nexus_github", "nexus_ssh", "nexus_sprint", "nexus_registry", "nexus_reserve"):
+            self.assertIn(name, served)
+        listed = listed_tools(shell=True, broker={"ai": "johnny"}, sprint=turn.sprint, vault=turn.vault,
+                              reserve=turn.reserve, nova=HELPER, sandbox=WALL, query_bus=True, native_send=True)
+        self.assertEqual(served, {tool["name"] for tool in listed})
+
 
 if __name__ == "__main__":
     unittest.main()

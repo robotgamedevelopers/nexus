@@ -442,20 +442,16 @@ async def acp_efforts(rpc, sid, configs):
 
 def served_methods(turn):
     """The tools the driver serves this turn (project_tools): the only ones a harness's approval request may run."""
-    from . import bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
-    methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
-    if getattr(turn, "bus_status", False):
-        methods.add(bus_tool.STATUS)
-    if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
-        methods.add(bus_tool.TOOL)
-    for attribute, name in (("toolkit", toolkit.NAME), ("reserve", reserve_tool.NAME), ("fleet_config", config_tool.NAME),
-                            ("vault", vault_tool.NAME), ("vault", registry_tool.NAME), ("cairn", cairn_tool.NAME), ("roadmap", roadmap_tool.NAME)):
-        if getattr(turn, attribute, None):
-            methods.add(name)
-    if getattr(turn, "nova", None):
-        from . import nova_tool
-        methods.update(spec["name"] for spec in nova_tool.listed(getattr(turn, "sandbox", None)))
-    return methods
+    # The same list project_tools serves (listed_tools), so a tool it lists is never refused here: Grok ends the
+    # whole turn over one refused call (nexus_github, nexus_ssh and nexus_sprint were, on Studio 2026-11-29).
+    from . import project_tools
+    project = getattr(turn, "project_enabled", False)
+    get = lambda name: getattr(turn, name, None)
+    return {tool["name"] for tool in project_tools.listed_tools(
+        shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
+        fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
+        roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
+        native_send=get("native_bus"), sender=get("bus_sender"))}
 
 
 def serve_project_methods(rpc, turn, sid):
