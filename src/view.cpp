@@ -3063,6 +3063,15 @@ struct Builder {
             if (outline) {
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto cell = prUiElement(ui, row, 0, pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps}), 0);
+                {
+                    // The ring below is placed over the cell: the cell is its containing block.
+                    auto own = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, cell));
+                    auto& group = own.groups[PrLayoutGroup_Box];
+                    auto cellBox = prLayoutBoxStyleRecord(tree, group);
+                    cellBox.position = PrLayoutPosition_Relative;
+                    group = prLayoutBoxStyleIntern(tree, &cellBox);
+                    prLayoutTreeFrameSetStyle(tree, cell, prLayoutStyleIntern(tree, &own));
+                }
                 auto box = prLayoutBoxStyleDefault();
                 box.position = PrLayoutPosition_Absolute;
                 box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);

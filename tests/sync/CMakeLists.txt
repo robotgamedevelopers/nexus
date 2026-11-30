@@ -250,3 +250,10 @@ foreach(seed 1 2 4)
 endforeach()
 tlc_test(tlc_signin_paste_trace_faulty_code_rejected SignInPasteTrace SignInPasteTrace.cfg invariant
          PROPERTY CodeCodeOnlyFromHolder PASTEWALK SEED 1 STEPS 600 FAULTY code)
+
+# GreyCursor.tla (models/GreyCursor.tla): grey means stopped. One session's state cursor, the server's activity to the
+# window's look, every property, and its reversed witnesses: work held behind a model limit shown idle after a restart
+# (IdleMeansStopped), and a lost link drawn as the idle square (GreyMeansStopped).
+tlc_test(tlc_grey_cursor_spec GreyCursor GreyCursor.cfg pass)
+tlc_test(tlc_grey_cursor_witness_limit_idle WGreyLimitIdle witnesses/WGreyLimitIdle.cfg invariant PROPERTY BrokenIdle)
+tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSolid.cfg invariant PROPERTY BrokenGrey)

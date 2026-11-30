@@ -3190,6 +3190,12 @@ void stateCursorUnderTheLastText() {
     CHECK(h.entries().size() == 2 && !h.view.breathing);
 }
 
+// The kind of content a replaced node draws (a painter, the Lost outline), or -1 for any other node or none.
+int painted(const Harness& h, PrLayoutNode n) {
+    if (n == kPrLayoutNodeNone || prLayoutNodeKind(h.tree, n) != PrLayoutNodeKind_Replaced) return -1;
+    return int(prLayoutNodeContent(h.tree, n).kind);
+}
+
 // The state cursor as numbers a still-frames check can compare: the cursor's node (the last of the column) and each
 // cell in it, by place, fill and whether a painter draws it (the Lost outline).
 std::vector<float> cursorShot(const Harness& h) {
@@ -3201,7 +3207,7 @@ std::vector<float> cursorShot(const Harness& h) {
         const auto f = fillOf(h, n);
         out.insert(out.end(), {b.left, b.top, b.right, b.bottom, f.r, f.g, f.b, f.a});
         const auto ring = prLayoutNodeFirstChild(h.tree, n);
-        out.push_back(ring == kPrLayoutNodeNone ? -1.f : float(prLayoutNodeContent(h.tree, ring).kind));
+        out.push_back(float(painted(h, ring)));
     };
     add(entries.back());
     for (auto n = prLayoutNodeFirstChild(h.tree, entries.back()); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
@@ -3235,7 +3241,7 @@ void lostDrawsTheOutlineNotTheIdleSquare() {
               near(lost.bottom, idle.bottom));
         CHECK(fillOf(h, cell()).a == 0 && !colorMatches(fillOf(h, cell()), h.look.prompt.fill));
         const auto ring = prLayoutNodeFirstChild(h.tree, cell());
-        CHECK(ring != kPrLayoutNodeNone && prLayoutNodeContent(h.tree, ring).kind == PrLayoutContentKind_Painter);
+        CHECK(painted(h, ring) == PrLayoutContentKind_Painter);
         if (ring != kPrLayoutNodeNone) {
             const auto r = h.bounds(ring);
             CHECK(near(r.left, lost.left) && near(r.right, lost.right) && near(r.top, lost.top) && near(r.bottom, lost.bottom));
@@ -3427,7 +3433,7 @@ int alignShot(const char* dir) {
 // (offscreen.h) under one reply, side by side, left to right: idle (solid grey: stopped, waiting for input), working
 // (the pulse), lost (the hollow outline: nexus does not know right now) and broken (red). Writes
 // DIR/cursor-<state>.png for each, DIR/cursor-states.png with the four together, and DIR/cursor-states-zoom.png, each
-// cursor's neighbourhood enlarged eight times, nearest pixel. Reads each cursor back from the drawing and exits 1
+// cursor's neighbourhood enlarged four times, nearest pixel. Reads each cursor back from the drawing and exits 1
 // unless idle is filled, lost is hollow (its middle the background, its edge ink) in idle's place, and the four
 // differ.
 int cursorStatesShot(const char* dir) {
@@ -3442,10 +3448,10 @@ int cursorStatesShot(const char* dir) {
         {"lost", CursorState::Lost, "Lost: nexus does not know right now."},
         {"broken", CursorState::Down, "Broken: the session needs fixing."},
     };
-    const PrVec2 extent{420, 300};
+    const PrVec2 extent{420, 420};
     const float ratio = 2;
     const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
-    constexpr uint32_t kZoom = 8, kCrop = 24;    // the crop around each cursor, in px of the 2x drawing
+    constexpr uint32_t kZoom = 4, kCrop = 80;    // the crop around each cursor, in px of the 2x drawing
     std::vector<uint8_t> all(size_t(w) * 4 * hgt * 4), zoom(size_t(kCrop * kZoom) * 4 * kCrop * kZoom * 4);
     int status = 0;
     std::vector<uint32_t> middles;
