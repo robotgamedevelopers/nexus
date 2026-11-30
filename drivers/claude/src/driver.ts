@@ -307,10 +307,12 @@ class Prompts implements AsyncIterable<SDKUserMessage> {
         this.onTake = onTake;
     }
 
-    /** Queues a prompt for the query; the message returned is the handle withdraw() takes. */
-    push(text: string, images: readonly ImageBlock[] = []): SDKUserMessage {
+    /** Queues a prompt for the query; the message returned is the handle withdraw() takes. A message written into a
+     * turn that runs carries a `uuid`, by which Claude reports when it takes it in (command_lifecycle). */
+    push(text: string, images: readonly ImageBlock[] = [], uuid?: string): SDKUserMessage {
         const content = images.length === 0 ? text : [{ type: 'text' as const, text }, ...images];
-        const m: SDKUserMessage = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null };
+        const m: SDKUserMessage = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null,
+            ...(uuid === undefined ? {} : { uuid: uuid as `${string}-${string}-${string}-${string}-${string}` }) };
         this.pending.push(m);
         this.wake?.();
         return m;
@@ -366,6 +368,24 @@ interface Turn {
     // It runs a turn Claude began itself with background agents' results (Driver.held): for the wake it opened for,
     // that turn is all of it; a send that crossed the wake has its own prompt pushed once that turn ends.
     own?: 'wake' | 'first';
+    // The messages the server wrote into this turn (steer), oldest first, each until the turn's done.
+    steers: Steering[];
+}
+
+/**
+ * A message written into the open turn (docs/driver-protocol.md, "Steering a turn"). It is pushed into the query as a
+ * user message with a uuid once the turn's own prompt is in; Claude takes it in at its next tool boundary, folded into
+ * the running turn, or, with none left, runs it right after the turn's result as a run of the same Nexus turn, and
+ * says so with a command_lifecycle `started` for that uuid (recorded: test/fixtures/claude-2.1.322-steer-fold.jsonl,
+ * -steer-boundary.jsonl). Nothing is stopped for it: the background agents and shells run on.
+ */
+interface Steering {
+    id: number;
+    text: string;
+    uuid: string;
+    message?: SDKUserMessage;   // as pushed, until the query reads it (withdraw() takes it back before then)
+    pushed: boolean;
+    taken: boolean;             // Claude took it in (command_lifecycle started, or a user_message_uuids naming it)
 }
 
 interface Failure {
@@ -523,7 +543,7 @@ export class Driver {
 
     /** Writes the hello and starts the harness; nothing reaches it before the credential check passes. */
     start(): void {
-        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'native-bus'] });
+        this.write({ kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled'] });
         if (this.args.verified) {
             this.starting = this.refreshCredential().then(() => {
                 if (!this.ended) this.launch(this.args.resume);
@@ -663,6 +683,10 @@ export class Driver {
 
     private write(m: DriverMessage): void {
         if (!this.ended) {
+            if (m.kind === 'done') {
+                // The driver names "settled": it says the turn's queue is final before every done, steered or not.
+                this.host.write(encode({ kind: 'settled', turn: m.turn, aborted: m.outcome === 'stopped' }));
+            }
             this.host.write(encode(m));
         }
     }
@@ -894,6 +918,13 @@ export class Driver {
             return;
         }
         delete t.own;           // the new session has no turn of its own: this turn's prompt goes in as any other's
+        for (const st of t.steers) {
+            // Pushed into the old query and not taken in: it goes again, after the prompt, into the new one.
+            if (!st.taken) {
+                st.pushed = false;
+                delete st.message;
+            }
+        }
         const begun = t.pushed;
         t.applying = false;
         t.pushed = false;
@@ -1005,6 +1036,9 @@ export class Driver {
                 this.stop(m.turn);
                 this.record('stop', { turn: m.turn });
                 break;
+            case 'steer':
+                this.steer(m.turn, m.id, m.text);
+                break;
             case 'settings':
                 this.settings(m);
                 break;
@@ -1057,7 +1091,7 @@ export class Driver {
         this.lastTurn = turn;
         const t: Turn = {
             turn, prompt, changes: this.pending, applying: false, pushed: false, taken: false, stopping: false,
-            textOpen: false, held: '', streamed: new Set(),
+            textOpen: false, held: '', streamed: new Set(), steers: [],
         };
         this.open = t;
         this.pending = {};
@@ -1179,6 +1213,7 @@ export class Driver {
             t.message = this.prompts.push(promptText(t.prompt, images), images.blocks);
             t.pushed = true;
             this.record('push');
+            this.pushSteers(t);
             return;
         }
     }
@@ -1258,6 +1293,89 @@ export class Driver {
                 this.record('answered');
             }
         });
+    }
+
+    private lastSteer = 0;
+    private reported = '';                       // the open turn's queue as last written, to write only a change
+
+    /**
+     * A message the server wrote into turn `turn` (docs/driver-protocol.md, "Steering a turn"). One for a turn already
+     * ended or being stopped crossed its end on the way, and is ignored. One for a turn never sent, or whose id is not
+     * above the last, is the server's bug: refused (sequence rule 4).
+     */
+    private steer(turn: number, id: number, text: string): void {
+        if (turn > this.lastTurn || id <= this.lastSteer) {
+            this.refuse(turn > this.lastTurn ? `steer ${id} for turn ${turn}, which was never sent`
+                : `steer ${id} does not follow steer ${this.lastSteer}`, turn);
+            return;
+        }
+        this.lastSteer = id;
+        const t = this.open;
+        if (t?.turn !== turn || t.stopping || this.ended) {
+            return;
+        }
+        t.steers.push({ id, text, uuid: randomUUID(), pushed: false, taken: false });
+        this.queueReport(t);
+        this.pushSteers(t);
+    }
+
+    /** The turn's steers not yet pushed go into the query, once its own prompt is in (none for a wake's turn). */
+    private pushSteers(t: Turn): void {
+        if (!t.pushed || t.own === 'first' || t.stopping || this.open !== t || this.ended) {
+            return;
+        }
+        for (const st of t.steers) {
+            if (!st.pushed && !st.taken) {
+                st.message = this.prompts.push(st.text, [], st.uuid);
+                st.pushed = true;
+            }
+        }
+    }
+
+    /** Claude took in a steer: its command_lifecycle `started` (or `completed`), or a message whose user_message_uuids
+     * names it (recorded: test/fixtures/claude-2.1.322-steer-fold.jsonl). */
+    private steersTaken(m: SDKMessage): void {
+        const t = this.open;
+        if (t === undefined || t.steers.length === 0) {
+            return;
+        }
+        const o = m as { type?: unknown; state?: unknown; command_uuid?: unknown; user_message_uuids?: unknown };
+        const uuids = o.type === 'command_lifecycle' && (o.state === 'started' || o.state === 'completed')
+            && typeof o.command_uuid === 'string' ? [o.command_uuid]
+            : Array.isArray(o.user_message_uuids) ? o.user_message_uuids.filter((u): u is string => typeof u === 'string') : [];
+        let changed = false;
+        for (const st of t.steers) {
+            if (st.pushed && !st.taken && uuids.includes(st.uuid)) {
+                st.taken = true;
+                delete st.message;
+                changed = true;
+            }
+        }
+        if (changed) {
+            this.queueReport(t);
+        }
+    }
+
+    /** Writes the turn's queue when it changed: the steers Claude has not taken in, oldest first. */
+    private queueReport(t: Turn): void {
+        const ids = t.steers.filter((st) => !st.taken).map((st) => st.id);
+        const key = `${String(t.turn)}:${ids.join(',')}`;
+        if (key !== this.reported) {
+            this.reported = key;
+            this.write({ kind: 'queue', turn: t.turn, steer: ids, follow_up: [] });
+        }
+    }
+
+    /** Steers the query has not read yet are taken back: they wait again on the server, as never given to Claude.
+     * Whether any it read is still to be taken in. */
+    private withdrawSteers(t: Turn): boolean {
+        for (const st of t.steers) {
+            if (st.pushed && !st.taken && st.message !== undefined && this.prompts.withdraw(st.message)) {
+                st.pushed = false;
+                delete st.message;
+            }
+        }
+        return t.steers.some((st) => st.pushed && !st.taken);
     }
 
     /**
@@ -1340,6 +1458,7 @@ export class Driver {
         }
         const requested = this.claudeTurn;     // a request of this turn was seen before this message
         if (!replay) {
+            this.steersTaken(m);
             // Claude's own state, as it comes: a request of the main thread begins (it takes what is queued), or its
             // turn ends. A result with results still queued means Claude begins a turn of its own next: busy now,
             // before the done of a Nexus turn it may close (recorded: the shell ends while the last request runs).
@@ -1574,6 +1693,13 @@ export class Driver {
             return;
         }
         const ok = r.subtype === 'success' && !r.is_error;
+        if (ok && !t.stopping && t.failure === undefined && this.withdrawSteers(t)) {
+            // A steer Claude read but has not taken in: Claude runs it right after this result, as a run of this
+            // same turn (recorded: test/fixtures/claude-2.1.322-steer-boundary.jsonl), so the turn stays open for it.
+            this.closeText(t);
+            t.streamed = new Set();
+            return;
+        }
         const said = (r.subtype === 'success' ? [r.result] : r.errors).join('; ');
         this.resultOf(t, r, ok, said);
         this.record('result', { kind: ok ? 'ok' : isSessionNotFound(said) ? 'lost' : 'error',
@@ -1666,6 +1792,15 @@ export class Driver {
     private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage): void {
         this.cancelAsk();
         this.closeText(t);
+        if (t.steers.length > 0) {
+            // The queue is final: what the query never read waits again on the server; what Claude read reaches the AI
+            // all the same (it survives an interrupt, and Claude runs it next as a turn of its own), so it is taken.
+            this.withdrawSteers(t);
+            for (const st of t.steers) {
+                if (st.pushed) st.taken = true;
+            }
+            this.queueReport(t);
+        }
         this.restore(t.changes);
         t.changes = {};
         this.open = undefined;

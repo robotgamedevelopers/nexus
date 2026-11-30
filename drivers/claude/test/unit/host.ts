@@ -35,6 +35,9 @@ export class TestHost implements Host {
      * refuses, a setting Claude refuses, a model Claude cannot run). */
     untraced: string | undefined;
     private ids = 0;
+    private settled: Extract<DriverMessage, { kind: 'settled' }> | undefined;
+    /** How many settled lines the driver wrote (each checked against the done that follows it). */
+    settledLines = 0;
 
     constructor() {
         hosts.push(this);
@@ -47,6 +50,23 @@ export class TestHost implements Host {
             throw new Error(`not one line: ${JSON.stringify(line)}`);
         }
         const m = JSON.parse(line) as DriverMessage;
+        // The driver names "settled": one comes just before every done, for its turn, aborted exactly when stopped
+        // (docs/driver-protocol.md, "Steering a turn"). Checked here for every test, and kept out of `out`.
+        if (m.kind === 'settled') {
+            if (this.settled !== undefined) throw new Error(`a second settled before a done: ${line}`);
+            this.settled = m;
+            this.settledLines++;
+            return;
+        }
+        if (m.kind === 'done') {
+            const s = this.settled;
+            if (s?.turn !== m.turn || s.aborted !== (m.outcome === 'stopped')) {
+                throw new Error(`done without its settled just before it: ${line} after ${JSON.stringify(s)}`);
+            }
+        } else if (this.settled !== undefined) {
+            throw new Error(`a line between settled and its done: ${line}`);
+        }
+        this.settled = undefined;
         this.out.push(m);
         this.trace.wrote(m);
     }
