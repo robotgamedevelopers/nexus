@@ -883,7 +883,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     }
     std::vector<SessionChange> changes;
     if (kind == ActionKind::Send && responder_ != nullptr) {
-        changes = responder_->send(action.session, *text);
+        changes = goalReminder ? responder_->remind(action.session, *text) : responder_->send(action.session, *text);
     } else if (kind == ActionKind::Send) {
         changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
         changes.push_back(SessionChange{entry(EntryKind::AI, kReceived), {}});

@@ -183,6 +183,9 @@ public:
     // The changes a send of `prompt` makes to session `id` (the person's entry and anything after it, or a notice that
     // refuses it), which the hub commits in one step with the client's counter.
     virtual std::vector<SessionChange> send(SessionId id, const std::string& prompt) = 0;
+    // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while
+    // nothing but the person's own prompt may go to the session's account (out of credits until a reset time).
+    virtual std::vector<SessionChange> remind(SessionId id, const std::string& prompt) { return send(id, prompt); }
     // Prepare a literal prompt from the bus. On acceptance, return the driver's state changes without a person's
     // transcript entry. On refusal, set why. The hub finishes either outcome through sent().
     virtual std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) {

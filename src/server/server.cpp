@@ -587,6 +587,8 @@ bool Server::restoreAll(std::string* why) {
     // The nova-tools commands as MCP tools (tools/nova, docs/nova-tools.md).
     if (!paths_.bin.empty()) driverOptions.nova = paths_.bin + "/nexus-nova";
     driverOptions.buildHold = paths_.buildHold;
+    // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
+    driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
     driverOptions.busRun = runCommandWithInput;
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));

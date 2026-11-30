@@ -647,6 +647,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
         c.limited = true;   // a session the store does not hold: limited, the safe direction
     }
     c.present = listed(id);
+    c.wallMs = options_.wall;
     c.summarize = [this, id, name = c.name](const std::string& prompt) {
         const sync::StoredSession* s = store_.find(id);
         return s == nullptr ? std::string() : summaryOf(name, *s, prompt);
@@ -720,16 +721,20 @@ Supervisor& Drivers::pending(sync::SessionId id, const ResolvedDriver& driver, M
 }
 
 std::vector<sync::SessionChange> Drivers::send(sync::SessionId id, const std::string& prompt) {
-    return preparePrompt(id, prompt, nullptr);
+    return preparePrompt(id, prompt, nullptr, true);
+}
+
+std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::string& prompt) {
+    return preparePrompt(id, prompt, nullptr, false);
 }
 
 std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) {
     why.clear();
-    return preparePrompt(id, prompt, &why);
+    return preparePrompt(id, prompt, &why, false);
 }
 
 std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, const std::string& prompt,
-                                                       std::string* busRefusal) {
+                                                       std::string* busRefusal, bool person) {
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
@@ -760,11 +765,21 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
             "`nexus-server config reload` (docs/accounts.md); this session and its queued prompts are kept."), {}}};
     }
     Supervisor& sup = pending(id, r, now);
+    if (!person && sup.creditsHeld()) {
+        // Out of credits until the reset time the harness gave: nothing but the person's own prompt goes to the account
+        // before then (Supervisor::creditsHeld; OutOfCredits.tla Held). A bus message stays in its inbox and is
+        // delivered again later; a goal reminder is skipped, and the next comes at its time.
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        if (busRefusal) *busRefusal = "The recipient's account is out of credits until its reset time. Delivery "
+            "will retry.";
+        return {};
+    }
     // Into the turn that runs when its driver takes a message there (its hello named steer): the person, or another
     // AI over the bus, reaches the AI at its next tool boundary instead of after the whole turn (models/Steering.tla
     // Steer; models/TurnStop.tla Steer, Accept). Otherwise, or when the turn cannot take it, it waits as the next prompt.
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
-    auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now);
+    auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now, person);
     if (busRefusal) {
         // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
         // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted

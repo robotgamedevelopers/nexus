@@ -2301,6 +2301,74 @@ void testOutOfCredits() {
     CHECK(!fable.credits().out);
 }
 
+// Held (the owner, 2026-11-30; Supervisor::creditsHeld, models/OutOfCredits.tla NothingSentWhileHeld): out of credits
+// with a reset time the harness gave still ahead, no turn opens on the account but the person's own prompt. A wake is
+// dropped, a prompt of the server's (a bus message, a goal reminder) is not taken, a queued prompt stays queued and
+// lifts no hold, and a recovery owed waits; once the reset time comes they go on. With no reset time nothing is held:
+// a prompt or a wake is the check, as before.
+void testCreditsHeld() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    c.maxRecoveries = 3;
+    std::uint64_t wall = 1796090000ull * 1000;
+    c.wallMs = [&wall] { return wall; };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+    s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    s.rotationExhausted();
+    CHECK(s.credits().out && s.creditsHeld());
+    // The person's own prompt is the check, held or not; here it ends in an error that is no limit, so the credits
+    // stay out and held, starting is not held back, and a recovery is owed.
+    o = s.prompt("check", kStart + 1);
+    CHECK(s.phase() == Phase::Idle ? sends(o, 2, "check") : true);
+    if (s.phase() == Phase::Starting) s.message(Hello{1, "h"}, kStart + 1);
+    CHECK(s.state().openTurn == 2);
+    s.message(Error{"it broke", "again", 2, ErrorCode::Harness}, kStart + 2);
+    s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(s.credits().out && s.creditsHeld() && !s.held() && s.owed());
+    CHECK(s.shownActivity() == sync::Activity::Down);
+    // A wake: dropped.
+    o = s.message(Wake{"Sub-agents finished."}, kStart + 3);
+    CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty());
+    // A prompt of the server's: not taken, nothing changes.
+    o = s.prompt("from the bus", kStart + 4, false);
+    CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());
+    // A queued prompt: stays queued.
+    o = s.queued("later", kStart + 5);
+    CHECK(o.commands.empty() && o.taken == 0 && s.queue().size() == 1);
+    // The recovery owed waits, long past its backoff.
+    CHECK(!s.recoveryDue());
+    o = s.tick(kStart + 100'000);
+    CHECK(o.commands.empty() && s.owed() && s.state().openTurn == 0);
+    // The reset time comes: the recovery runs, and what waits goes on.
+    wall = 1796090400ull * 1000;
+    CHECK(!s.creditsHeld() && s.credits().out);
+    o = s.tick(kStart + 100'001);
+    CHECK(!o.commands.empty() && !s.owed());
+    // No reset time: nothing is held, and a prompt of the server's is the check.
+    Supervisor none(c, {}, kStart, &o);
+    none.prompt("go", kStart);
+    none.message(Hello{1, "h"}, kStart);
+    none.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit}, kStart);
+    none.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    none.rotationExhausted();
+    CHECK(none.credits().out && !none.creditsHeld());
+    o = none.prompt("from the bus", kStart + 1, false);
+    CHECK(sends(o, 2, "from the bus") && none.state().openTurn == 2);
+    // A reset time already passed holds nothing either.
+    Supervisor passed(c, {}, kStart, &o);
+    passed.prompt("go", kStart);
+    passed.message(Hello{1, "h"}, kStart);
+    passed.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090000}, kStart);
+    passed.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    passed.rotationExhausted();
+    CHECK(passed.credits().out && !passed.creditsHeld());
+}
+
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
 void testContinuation() {
     Config c = config();
@@ -2839,6 +2907,7 @@ const Group kGroups[] = {
     {"recover_restart", testRecoverAcrossRestart},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
+    {"credits_held", testCreditsHeld},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},
