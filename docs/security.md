@@ -22,7 +22,9 @@ Removing the client unlock does not sign an account out or delete its saved logi
 
 The desktop window reaches `nexus-server` through SSH, using the person’s SSH keys and `known_hosts`. The bootstrap
 hands back a UDP port and session key; mosh then carries the link encrypted and authenticated with that key
-(AES-128-OCB). The server authenticates the machine and account that can connect over SSH. It does not depend on a
+(AES-128-OCB). The session's UDP port is bound on the one address the window sends to (the server's address ssh
+resolves for it, which the bootstrap states as `NEXUS_UDP_ADDRESS`), not on every interface; an address that is not
+the server's own, behind a NAT, falls back to every interface. The server authenticates the machine and account that can connect over SSH. It does not depend on a
 client-side unlock claim. Provider credentials and SSH authentication are unchanged by the client access decision.
 
 ## Links the window opens

@@ -1295,7 +1295,8 @@ void Server::control(int fd) {
         // window that stated one.
         const std::uint32_t format = sync::linkFormat(helloOf(client).proto, sync::kStateFormat);
         Link s{nextId_++, client.id,
-            std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format), std::string()};
+            std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),
+            std::string()};
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
             client.format == 0 && !client.hasHello ? 0 : format,
             client.hasHello ? sync::helloText(sync::kHello) : std::string());
@@ -1305,8 +1306,9 @@ void Server::control(int fd) {
                 static_cast<unsigned long long>(s.id));
             return;
         }
-        std::fprintf(stderr, "nexus-server: link %llu on UDP port %s%s%s, from action %llu (applied %llu)\n",
-            static_cast<unsigned long long>(s.id), s.link->port().c_str(), s.client.empty() ? "" : ", client ",
+        std::fprintf(stderr, "nexus-server: link %llu on UDP port %s at %s%s%s, from action %llu (applied %llu)\n",
+            static_cast<unsigned long long>(s.id), s.link->port().c_str(), s.link->address().c_str(),
+            s.client.empty() ? "" : ", client ",
             s.client.c_str(), static_cast<unsigned long long>(client.next), static_cast<unsigned long long>(applied));
         links_.push_back(std::move(s));
         // A window from before sign-ins, and none newer: the accounts waiting on a sign-in are asked for by a paste.
@@ -2708,6 +2710,9 @@ std::string newRequest(const Client& client) {
     if (client.hasHello) {
         request += " hello " + sync::helloText(client.hello);
     }
+    if (!client.udp.empty()) {
+        request += " udp " + client.udp;
+    }
     return request;
 }
 
@@ -2722,6 +2727,13 @@ bool parseNewRequest(const std::string& request, Client* out) {
     }
     Client c;
     std::uint64_t number = 0;
+    if (words.size() >= 2 && words[words.size() - 2] == "udp") {
+        if (!link::udpAddressUsable(words.back())) {
+            return false;
+        }
+        c.udp = words.back();
+        words.resize(words.size() - 2);
+    }
     if (words.size() >= 2 && words[words.size() - 2] == "hello") {
         std::string why;
         if (!sync::readHello(words.back(), &c.hello, &why)) {
@@ -2765,12 +2777,15 @@ int newSession(const Paths& p, const std::string& self, const Client& client) {
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return 1;
     }
-    // A running server from before Hello refuses a request that states one, and one from before formats a request
-    // that states a format: ask it again without the Hello, then without the format. Its line states what it speaks
+    // A running server from before the address, or Hello, refuses a request that states one, and one from before
+    // formats a request that states a format: ask it again without the address, then the Hello, then the format. Its line states what it speaks
     // (no format: format 1).
     Client unstated = client;
-    while (reply.compare(0, 22, "ERROR unknown request;") == 0 && (unstated.hasHello || unstated.format != 0)) {
-        if (unstated.hasHello) {
+    while (reply.compare(0, 22, "ERROR unknown request;") == 0 &&
+           (!unstated.udp.empty() || unstated.hasHello || unstated.format != 0)) {
+        if (!unstated.udp.empty()) {
+            unstated.udp.clear();
+        } else if (unstated.hasHello) {
             unstated.hasHello = false;
         } else {
             unstated.format = 0;

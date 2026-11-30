@@ -62,6 +62,11 @@ struct Bootstrap {
     // server from before it ignores (it starts one when none runs, as before). The window's link sets it once it has
     // heard a server (sync/redial.h).
     bool askRunning = false;
+    // The server's numeric address the window sends its UDP to (the address resolveHost found):
+    // kUdpAddressVariable=<it> in nexus-server new's environment, so that the session's UDP port is bound on that
+    // address alone, not on every interface. Empty: states none, and the server binds every interface, as before; a
+    // server from before it ignores it.
+    std::string udpAddress;
     // Run the command on this machine, in the login shell, with no ssh (`/bin/sh -c` and the line ssh would run):
     // nexus-link-relay's --local, for the window on Windows whose server is the one in WSL2, beside the relay. The host
     // is then only a name for messages.
@@ -70,6 +75,12 @@ struct Bootstrap {
 
 // The variable that tells nexus-server new to ask only a running server.
 inline const char* const kAskRunningVariable = "NEXUS_ASK_RUNNING";
+
+// The variable that names the address the session's UDP port is bound on.
+inline const char* const kUdpAddressVariable = "NEXUS_UDP_ADDRESS";
+
+// True for a numeric IPv4 or IPv6 address (no name, no scope), the only kind a session binds on.
+bool udpAddressUsable(std::string_view address);
 
 // The Hello the bootstrap states, if it states one.
 bool statesHello(const Bootstrap& b, sync::Hello* out);

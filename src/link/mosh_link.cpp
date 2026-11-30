@@ -1,5 +1,8 @@
 #include "link/mosh_link.h"
 
+#include <arpa/inet.h>
+#include <sys/socket.h>
+
 #include <exception>
 #include <stdexcept>
 
@@ -78,9 +81,11 @@ struct ServerSession::Impl {
     sync::Applier applier;
     sync::Pacer pacer;
     bool stopping = false;
-    Impl(const sync::Sessions& state, std::uint64_t applied, std::uint64_t next, std::uint32_t f)
+    Impl(const sync::Sessions& state, std::uint64_t applied, std::uint64_t next, std::uint32_t f,
+         const std::string& address)
         : format(f), initialMine(inFormat(sync::Sessions(), f)), initialRemote(actionsIn(next, f, true)),
-          transport(initialMine, initialRemote, nullptr, nullptr), applier(applied), pacer(initialMine) {
+          transport(initialMine, initialRemote, address.empty() ? nullptr : address.c_str(), nullptr),
+          applier(applied), pacer(initialMine) {
         pacer.target(inFormat(state, format));
         transport.set_current_state(pacer.step());
     }
@@ -103,9 +108,9 @@ struct ServerSession::Impl {
 };
 
 ServerSession::ServerSession(const sync::Sessions& state, std::uint64_t applied, std::uint64_t next,
-                             std::uint32_t format) {
+                             std::uint32_t format, const std::string& address) {
     std::string why;
-    if (!guarded([&] { impl_ = std::make_unique<Impl>(state, applied, next, format); }, &why))
+    if (!guarded([&] { impl_ = std::make_unique<Impl>(state, applied, next, format, address); }, &why))
         throw std::runtime_error("no UDP port for the session (mosh binds one of 60001 to 60999): " + why);
 }
 
@@ -113,6 +118,21 @@ ServerSession::~ServerSession() = default;
 
 std::string ServerSession::port() const {
     return impl_->transport.port();
+}
+
+std::string ServerSession::address() const {
+    const std::vector<int> fds = impl_->transport.fds();
+    if (fds.empty())
+        return std::string();
+    sockaddr_storage local{};
+    socklen_t length = sizeof local;
+    if (getsockname(fds.front(), reinterpret_cast<sockaddr*>(&local), &length) != 0)
+        return std::string();
+    char text[INET6_ADDRSTRLEN] = {};
+    const void* at = local.ss_family == AF_INET6 ?
+        static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(&local)->sin6_addr) :
+        static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(&local)->sin_addr);
+    return inet_ntop(local.ss_family, at, text, sizeof text) != nullptr ? std::string(text) : std::string();
 }
 
 std::string ServerSession::key() const {

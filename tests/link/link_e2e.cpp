@@ -350,6 +350,19 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         CHECK(until([&] { return s.acknowledged && s.sent == (older ? 4u : 5u); }));
         CHECK(sessionsAsMinted(s.sessions));
     }   // each link shuts down at the end of its pass
+    // Each session's UDP was bound on the address the window sent to, never on every interface: loopback for
+    // localhost.
+    std::ifstream logFile(dir + "/server.log");
+    const std::string log((std::istreambuf_iterator<char>(logFile)), std::istreambuf_iterator<char>());
+    auto count = [&](const std::string& part) {
+        std::size_t n = 0;
+        for (std::size_t at = log.find(part); at != std::string::npos; at = log.find(part, at + 1)) ++n;
+        return n;
+    };
+    CHECK(count(" on UDP port ") == 2);
+    CHECK(log.find(" at ::,") == std::string::npos && log.find(" at 0.0.0.0,") == std::string::npos);
+    if (host == "localhost")
+        CHECK(count(" at 127.0.0.1, ") == 2);
     std::printf("roundtrip through %s: %s\n", host.c_str(), failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
