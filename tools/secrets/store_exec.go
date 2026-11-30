@@ -51,23 +51,28 @@ type storeExecHost struct {
 	sopsPath string
 }
 
-// limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams.
+// limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams. Write is its
+// only way in: an embedded bytes.Buffer would hand io.Copy and io.WriteString its own ReadFrom and WriteString, which
+// know no cap.
 type limitedBuffer struct {
-	bytes.Buffer
+	kept    bytes.Buffer
 	dropped int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	room := storeExecOutput - b.Len()
+	room := storeExecOutput - b.kept.Len()
 	if room < len(p) {
 		if room > 0 {
-			b.Buffer.Write(p[:room])
+			b.kept.Write(p[:room])
 		}
 		b.dropped += len(p) - max(room, 0)
 		return len(p), nil
 	}
-	return b.Buffer.Write(p)
+	return b.kept.Write(p)
 }
+
+func (b *limitedBuffer) Len() int       { return b.kept.Len() }
+func (b *limitedBuffer) String() string { return b.kept.String() }
 
 // redact replaces each handed value in text with <NAME>, the longest value first (one value can hold another).
 func redact(text string, values map[string]string) string {
@@ -82,6 +87,21 @@ func redact(text string, values map[string]string) string {
 		}
 	}
 	return text
+}
+
+// partialValueAtEnd is how many bytes at the end of text are the start, but not the whole, of a handed value: the
+// longest such, or 0.
+func partialValueAtEnd(text string, values map[string]string) int {
+	cut := 0
+	for _, v := range values {
+		for n := min(len(v)-1, len(text)); n > cut; n-- {
+			if strings.HasSuffix(text, v[:n]) {
+				cut = n
+				break
+			}
+		}
+	}
+	return cut
 }
 
 // storeExec runs nova-secrets exec's own code (tool.exec) with its last step, becoming the command, replaced by
@@ -138,14 +158,22 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	if code := t.main(append(append(flags, "--"), q.Command...)); code != 0 && status == 0 {
 		status = code
 	}
-	text := diag.String() + out.String()
+	kept := out.String()
+	if out.dropped > 0 {
+		// A value the cap cut in two would be no whole value to redact: its first part goes with the rest.
+		cut := partialValueAtEnd(kept, handed)
+		kept = kept[:len(kept)-cut]
+		out.dropped += cut
+	}
+	text := diag.String() + kept
 	if out.dropped > 0 {
 		text += fmt.Sprintf("\n[%d bytes of output not shown]\n", out.dropped)
 	}
 	return redact(text, handed) + fmt.Sprintf("SECRETS EXEC EXIT %d\n", status), status
 }
 
-// runCommand runs argv in its own process group, which a timeout stops whole.
+// runCommand runs argv in its own process group, which a timeout stops whole, and which ends with the command: what it
+// left running in its group when it exited is stopped then, so nothing keeps its secrets after it.
 func runCommand(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = env, dir, out, out
@@ -163,6 +191,7 @@ func runCommand(ctx context.Context, argv, env []string, dir string, out io.Writ
 	}()
 	err := cmd.Wait()
 	close(done)
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ignored: ESRCH when nothing was left in the group
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
