@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,6 +100,13 @@ func TestStoreExecCapsTheOutputAndRedactsTheLongestValueFirst(t *testing.T) {
 	_, _ = b.Write([]byte("yz"))
 	assert.Equal(t, storeExecOutput, b.Len())
 	assert.Equal(t, 1, b.dropped)
+	var c limitedBuffer // as exec.Cmd fills it: io.Copy from the command's pipe
+	_, _ = io.Copy(&c, struct{ io.Reader }{strings.NewReader(strings.Repeat("x", storeExecOutput+7))})
+	assert.Equal(t, storeExecOutput, c.Len())
+	assert.Equal(t, 7, c.dropped)
+	_, _ = io.WriteString(&c, "more")
+	assert.Equal(t, storeExecOutput, c.Len())
+	assert.Equal(t, 11, c.dropped)
 	assert.Equal(t, "<B> <A>", redact("abc ab", map[string]string{"A": "ab", "B": "abc", "E": ""}))
 }
 
@@ -171,4 +179,44 @@ func TestStoreExecDecryptsWithTheServerBuildsOwnSops(t *testing.T) {
 	for _, name := range used {
 		assert.Equal(t, "/srv/nexus/bin/nexus-sops", name, "no sops from the host's PATH")
 	}
+}
+
+func TestStoreExecNeverReturnsTheStartOfAValueTheOutputCapCut(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"API_KEY": "sk-sealed-two"})
+	var runs []ran
+	fill := strings.Repeat("x", storeExecOutput-5)
+	text, status := storeExec(execHost(h, fill+"sk-sealed-two\n", 0, &runs), storeExecRequest{Only: []string{"API_KEY"}, Command: []string{"deploy"}}, t.TempDir())
+	require.Equal(t, 0, status)
+	head, rest, _ := strings.Cut(text, fill)
+	assert.Equal(t, "SECRETS EXEC STARTING as=ada keys=1 cmd=deploy\n", head)
+	assert.Equal(t, "\n[14 bytes of output not shown]\nSECRETS EXEC EXIT 0\n", rest, "the cap fell after sk-se: those 5 bytes go with the 9 it dropped")
+	assert.Equal(t, 0, partialValueAtEnd("ab sk", map[string]string{"A": "sk"}), "a whole value is redacted, not cut")
+	assert.Equal(t, 2, partialValueAtEnd("ab sk", map[string]string{"A": "skx", "B": "kz"}), "the longest start of any value")
+}
+
+func TestRunCommandStopsWhatTheCommandLeftRunningWhenItExits(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	held, ctl := filepath.Join(dir, "held"), filepath.Join(dir, "ctl")
+	require.NoError(t, syscall.Mkfifo(held, 0o600))
+	require.NoError(t, syscall.Mkfifo(ctl, 0o600))
+	// The command holds held open for writing, leaves a child in its group that keeps it (waiting on ctl, which
+	// nothing ever writes), and exits 0. held reads to its end only once every holder is gone: the child too.
+	ended := make(chan error, 1)
+	go func() {
+		f, err := os.Open(held)
+		if err == nil {
+			_, err = io.ReadAll(f)
+			f.Close()
+		}
+		ended <- err
+	}()
+	var out strings.Builder
+	code, err := runCommand(context.Background(), []string{"/bin/sh", "-c", `exec >/dev/null 2>&1 3>"$1"; (read x <"$2") &`, "sh", held, ctl},
+		os.Environ(), dir, &out)
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.NoError(t, <-ended, "the child left behind was stopped with its command")
 }
