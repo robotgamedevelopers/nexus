@@ -280,6 +280,10 @@ struct View {
     std::map<std::pair<std::size_t, std::string>, SentPicture> sentPictures;
     std::uint64_t sentPictureCount = 0;
     void keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes);
+    // The pending attachments' stamps (attachmentStrip): each ready one decided once to be an image or not, and an
+    // image's texture, by the attachment's id; let go when the attachment is.
+    struct TrayStamp { bool decided = false, image = false; ImageFacts facts; Picture picture; };
+    std::map<std::uint64_t, TrayStamp> trayStamps;
     // A sending bubble ended: its pictures held by marker (one per line of its text) are let go; those held by the
     // sent path stay.
     void forgetSending(std::size_t tab, const std::string& text);
