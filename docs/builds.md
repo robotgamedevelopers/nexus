@@ -457,6 +457,9 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   before the swap answers the request as unknown, and is drained as before. A target without `server-swap` is never
   swapped to: its image would leave the drivers it was handed running with nothing holding them and start new ones
   beside them (`NoOrphanDriver`, witness `HSwapToOlder`).
+  A swap asked of a server already draining (a supervisor's drain) sets the drain aside: a draining server never
+  finishes a usage refresh, so its swap point would never come (`SwapNotDraining`, witness `HSwapKeepsDrain`; the
+  studio, 2026-11-30, where a rollback's swap back waited until the supervisor killed the server).
 - **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
   for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no sign-in or usage refresh
   running and no `stop-turn` waiting (its swap point; it waits for one up to the drain's deadline), it closes and removes its control socket, ends

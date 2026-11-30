@@ -1190,8 +1190,9 @@ foreach(seed RANGE 1 56)
              SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
 endforeach()
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
-# fails the confirm.
-foreach(faulty swap-outside:5 early-stop:5 no-confirm:2)
+# fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
+# with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42).
+foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
