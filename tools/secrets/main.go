@@ -23,6 +23,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -580,6 +581,12 @@ func (t tool) bootstrap(o opts, check bool) error {
 			made = true
 			if err := os.Chmod(k, 0o600); err != nil {
 				return refuse("chmod 600 %s: %v", k, err)
+			}
+			if err := syncPath(k); err != nil {
+				return refuse("syncing %s: %v", k, err)
+			}
+			if err := syncDir(filepath.Dir(k)); err != nil {
+				return refuse("syncing %s: %v", filepath.Dir(k), err)
 			}
 		}
 		p, err := t.publicOf(opts{store: filepath.Dir(k), key: k})
@@ -1214,19 +1221,61 @@ func existingDir(p string) string {
 	}
 }
 
-// writeFile replaces path through a temporary file beside it and a rename.
+// writeFile replaces path through a temporary file of its own beside it, synced, then a rename and a sync of the
+// directory: a crash leaves the old file or the new one, never an empty one.
 func writeFile(path string, data []byte, mode os.FileMode) error {
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
-	_ = os.Remove(tmp) // ignored: a leftover from a failed run, or nothing
-	err := os.WriteFile(tmp, data, mode)
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return refuse("writing %s: %v; run: ls -ld %s", path, err, dir)
+	}
+	tmp := f.Name()
+	err = f.Chmod(mode)
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = syncFile(f)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	if err == nil {
 		err = os.Rename(tmp, path)
 	}
+	if err == nil {
+		err = syncDir(dir)
+	}
 	if err != nil {
-		_ = os.Remove(tmp) // ignored: the write already failed, and that is the error reported
-		return refuse("writing %s: %v; run: ls -ld %s", path, err, filepath.Dir(path))
+		_ = os.Remove(tmp) // ignored: the write already failed, and that is the error reported (gone after a rename)
+		return refuse("writing %s: %v; run: ls -ld %s", path, err, dir)
 	}
 	return nil
+}
+
+// syncFile makes what was written to f durable; a test counts its calls.
+var syncFile = func(f *os.File) error { return f.Sync() }
+
+// syncDir makes a rename in dir durable. A filesystem that cannot sync a directory (EINVAL, ENOTSUP) has nothing more to
+// give, and the file is in place.
+func syncDir(dir string) error {
+	if err := syncPath(dir); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return err
+	}
+	return nil
+}
+
+// syncPath syncs the file or directory at p: a file another program wrote, or the directory a rename changed.
+func syncPath(p string) error {
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	err = syncFile(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // sopsWhy names a sops exit code whose reason carries no value: 51 is a file changed since it was sealed (a MAC
