@@ -750,7 +750,8 @@ func TestAnOuterWallReachesNoUnixSocket(t *testing.T) {
 	require.NoError(t, err)
 	run := func(extra ...string) (int, string) {
 		cmd := exec.Command(self, "--read", selfDir, "--write", job, "--", self, clientVerb, "dial", sock)
-		cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + job, "TMPDIR=" + job}, extra...)
+		// HOME is not under the wall: a wall root at or above HOME holds nothing.
+		cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=/nonexistent-home", "TMPDIR=" + job}, extra...)
 		cmd.Dir = job
 		var errb bytes.Buffer
 		cmd.Stderr = &errb
