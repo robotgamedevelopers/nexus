@@ -114,6 +114,14 @@ class Grant(unittest.TestCase):
 class Broker(unittest.TestCase):
     """nexus_github and nexus_ssh: what they run, and what they refuse, with no process started."""
 
+    def test_a_native_bus_ai_is_named_in_the_log(self):
+        # Johnny (Grok) and Aurora (Muse) have no --bus-sender; their calls were logged ai=- on Studio, 2026-11-29.
+        from types import SimpleNamespace
+        from nexus_rpc.driver import ai_name
+        self.assertEqual(ai_name(SimpleNamespace(bus_sender="stella@studio", tool_principal="x")), "stella")
+        self.assertEqual(ai_name(SimpleNamespace(bus_sender=None, tool_principal="johnny")), "johnny")
+        self.assertEqual(ai_name(SimpleNamespace()), "")
+
     def test_gh_runs_on_the_persons_login_but_never_reaches_a_credential(self):
         self.assertEqual(broker_tools.gh_argv(["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"],
                                               gh="/gh")[1:], ["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"])
