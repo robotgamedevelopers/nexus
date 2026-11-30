@@ -70,6 +70,7 @@ Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on rel
 
 - `ci.yml`'s `windows` and `watch` jobs, and `ios.yml` (`ios-device`, `ios-simulator`), run by hand only (`gh workflow run ci.yml --ref <branch>`, `gh workflow run ios.yml --ref <branch>`), never per pull request or on a push to main.
 - `cache-warm.yml`'s `windows`, `ios` and `watch` jobs run by hand only too, so a push to main warms only the macOS and Linux directories.
-- The workflows, the code and the nightly's jobs for them stay as they are; nothing is deleted.
+- `nightly.yml`'s Windows, WSL2, iOS and watch jobs run by hand only too (Glenn, 2026-11-30: "Do not wait on visual studio. ... MacOS only for now."): `watch-speech`, `wsl2-functional`, `claude-driver-wall-wsl2`, `windows-wsl2-test`, `wsl2-terminal`, `wsl2-link`, `tailscale-windows`, `ios-nightly`, `windows-nightly`. The macOS client, the macOS and Linux server and the Linux jobs stay in the nightly.
+- The workflows, the code and the jobs for them stay as they are; nothing is deleted.
 
-They come back once Nexus is feature complete on macOS (Glenn, 2026-11-30), not right after the first release: restore `ios.yml`'s push and pull_request triggers, drop the `if: github.event_name == 'workflow_dispatch'` lines in `ci.yml` and `cache-warm.yml`, warm the runners by hand (`gh workflow run cache-warm.yml --ref main`), and bring each job back inside the 2 minutes before it gates. The roadmap row `platforms-back` (docs/roadmap.sexp) tracks it.
+They come back once Nexus is feature complete on macOS (Glenn, 2026-11-30), not right after the first release: restore `ios.yml`'s push and pull_request triggers, drop the `if: github.event_name == 'workflow_dispatch'` lines in `ci.yml`, `cache-warm.yml` and `nightly.yml`, warm the runners by hand (`gh workflow run cache-warm.yml --ref main`), and bring each job back inside the 2 minutes before it gates. The roadmap row `platforms-back` (docs/roadmap.sexp) tracks it.
