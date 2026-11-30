@@ -301,7 +301,42 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     if (isSet(action.kind)) {
         return set(action, why, client);
     }
+    if (action.kind == ActionKind::TakeQueue)
+        return takeQueueAction(action, *session, why, client);
     return applyMessage(action, *session, why, client);
+}
+
+// An empty Enter while the AI works with prompts queued. The server policy decides against the session as the server
+// holds it now (a turn open, how many prompts queued); taken, the responder stops the open turn as a stop does and
+// makes the queued prompts, joined, the next turn's one prompt. Otherwise nothing changes, and the action is counted.
+bool Hub::takeQueueAction(const Action& action, const StoredSession& session, std::string* why,
+                          const std::string& client) {
+    if (!action.text.empty())
+        return counted(action, "a take-queue that carried text was not applied: it carries none", why, client);
+    std::string join;
+    std::string failed;
+    if (!policy::takeQueue(application_, bundlePath_(), session.driver.openTurn != 0, session.queue.size(), join,
+                           failed)) {
+        if (!failed.empty())
+            return counted(action, "session " + std::to_string(action.session) + ": take_queue policy: " + failed, why,
+                           client);
+        return count(action, why, client);     // idle, or working with nothing queued: nothing to take
+    }
+    std::vector<SessionChange> changes;
+    if (responder_ != nullptr)
+        changes = responder_->takeQueue(action.session, join);
+    std::string problem;
+    const bool committed = (changes.empty() && client.empty()) ||
+        store_.commit(changes.empty() ? 0 : action.session, changes, client, action.num, &problem);
+    if (responder_ != nullptr)
+        responder_->sent(action.session, committed);
+    if (!committed) {
+        if (why != nullptr)
+            *why = "session " + std::to_string(action.session) + ": the take-queue was not applied: " + problem;
+        return false;
+    }
+    refresh(action.session);
+    return true;
 }
 
 bool Hub::createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault) {

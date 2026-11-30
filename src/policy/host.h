@@ -45,6 +45,13 @@ std::string noticeText(Host& host, const std::string& path, const std::string& k
 constexpr int kDefaultLongTurnSeconds = 120;
 int longTurnSeconds(Host& host, const std::string& path);
 
+// An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
+// decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text
+// that joins the queued prompts (config.json take_queue_join, a blank line by default). True with `join` set: take the
+// queue. False with `why` empty: the policy leaves the AI as it is. False with `why` set: the policy failed, and why.
+bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
+    std::string& why);
+
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high);
 // Returns an empty string when the bundle disables the fallback or returns an invalid model.
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,

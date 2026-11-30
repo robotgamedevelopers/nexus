@@ -1402,6 +1402,11 @@ public:
         last = sup.stop(*now_);
         return {};
     }
+    std::vector<sync::SessionChange> takeQueue(sync::SessionId, const std::string& join) override {
+        joins.push_back(join);
+        last = sup.takeQueue(join, *now_);
+        return {};
+    }
     void sent(sync::SessionId, bool) override {}
     void configured(sync::SessionId, const sync::SessionInfo&) override {}
     void present(sync::SessionId, bool present) override {
@@ -1416,6 +1421,7 @@ public:
     Output last;    // declared before sup, which writes its first output here
     Supervisor sup;
     std::vector<bool> presents;
+    std::vector<std::string> joins;     // each take-queue the hub passed on, by its join text
 };
 
 std::string lastNotice(const sync::SessionStore& store, sync::SessionId id) {
@@ -1473,6 +1479,138 @@ void testHubAIRemoved() {
     CHECK((responder.presents == std::vector<bool>{false, true}));
     CHECK(responder.last.taken == 1 && kinds(responder.last) == std::vector<Kind>{Kind::Start});
     CHECK(responder.sup.state().waiting == std::vector<std::string>{"q1"});
+}
+
+// ---- an empty Enter with prompts queued: the turn stopped, the queue the next turn's one prompt ----
+
+void testTakeQueue() {
+    const Done stopped{1, Outcome::Stopped, std::nullopt, std::nullopt};
+    {
+        // A turn open and three prompts queued: the turn is stopped as Command-Escape stops it, and at its done every
+        // queued prompt, oldest first, goes as turn 2's one prompt, joined by the join text: one person's entry, one
+        // send, each prompt once. Pressed again while the stop is out, nothing more is written.
+        Supervisor s = working("go");
+        for (const char* q : {"q1", "q2", "q3"}) {
+            s.queued(q, kStart + 2);
+        }
+        Output o = s.takeQueue("\n\n", kStart + 3);
+        CHECK(written(o) == std::vector<ServerMessage>{Stop{1}} && s.phase() == Phase::Stopping && s.joining());
+        CHECK(o.taken == 0 && o.effects.empty() && s.queue().size() == 3);
+        o = s.takeQueue("\n\n", kStart + 4);
+        CHECK(o.commands.empty() && o.effects.empty() && s.phase() == Phase::Stopping);
+        o = s.message(stopped, kStart + 5);
+        CHECK((whats(o) == std::vector<What>{What::Stopped, What::Prompt}));
+        CHECK(o.taken == 3 && o.effects.size() == 2 && o.effects[1].text == "q1\n\nq2\n\nq3");
+        CHECK(sends(o, 2, "q1\n\nq2\n\nq3") && s.queue().empty() && !s.joining());
+        CHECK(s.state().openTurn == 2 && s.state().waiting.empty());
+        // The turn after it takes the queue one prompt per turn again.
+        s.queued("q4", kStart + 6);
+        s.queued("q5", kStart + 6);
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 7);
+        CHECK(o.taken == 1 && sends(o, 3, "q4") && s.queue() == std::vector<std::string>{"q5"});
+    }
+    {
+        // A prompt queued after the Enter, before the stopped turn's done, goes with the rest.
+        Supervisor s = working("go");
+        s.queued("a", kStart + 2);
+        s.takeQueue("+", kStart + 3);
+        s.queued("b", kStart + 4);
+        const Output o = s.message(stopped, kStart + 5);
+        CHECK(o.taken == 2 && sends(o, 2, "a+b"));
+    }
+    {
+        // The stop already out (Command-Escape first): no second stop, and the queue still goes as one prompt.
+        Supervisor s = working("go");
+        s.queued("a", kStart + 2);
+        s.queued("b", kStart + 2);
+        CHECK(written(s.stop(kStart + 3)) == std::vector<ServerMessage>{Stop{1}});
+        Output o = s.takeQueue("\n\n", kStart + 4);
+        CHECK(o.commands.empty() && s.joining());
+        o = s.message(stopped, kStart + 5);
+        CHECK(o.taken == 2 && sends(o, 2, "a\n\nb"));
+    }
+    {
+        // Past the hub's text limit (this config's maxEntryBytes, 10) the rest waits, joined the same way next turn:
+        // each prompt once, in order.
+        Supervisor s = working("go");
+        for (const char* q : {"1234", "5678", "9a"}) {
+            s.queued(q, kStart + 2);
+        }
+        s.takeQueue("\n\n", kStart + 3);
+        Output o = s.message(stopped, kStart + 4);
+        CHECK(o.taken == 2 && sends(o, 2, "1234\n\n5678") && s.queue() == std::vector<std::string>{"9a"});
+        CHECK(s.joining());
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(o.taken == 1 && sends(o, 3, "9a") && !s.joining());
+    }
+    {
+        // A turn open with nothing queued: nothing is stopped, and a prompt queued later goes one per turn.
+        Supervisor s = working("go");
+        Output o = s.takeQueue("\n\n", kStart + 2);
+        CHECK(o.commands.empty() && o.effects.empty() && !o.durable && s.phase() == Phase::Working && !s.joining());
+        s.queued("q", kStart + 3);
+        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(o.taken == 1 && sends(o, 2, "q"));
+        // Idle, nothing open: nothing to stop and nothing kept for later.
+        s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(s.phase() == Phase::Idle);
+        o = s.takeQueue("\n\n", kStart + 6);
+        CHECK(o.commands.empty() && o.effects.empty() && !s.joining());
+        // Starting, a prompt waiting and one queued: no turn is open, so nothing is cancelled or joined.
+        Supervisor starting = make();
+        starting.prompt("x", kStart);
+        starting.queued("q", kStart);
+        o = starting.takeQueue("\n\n", kStart + 1);
+        CHECK(o.commands.empty() && o.effects.empty() && !starting.joining() &&
+              starting.state().waiting == std::vector<std::string>{"x"});
+    }
+    {
+        // A driver that exits instead: the stopped turn is cut, and the queue still goes as one prompt, to the next
+        // driver.
+        Supervisor s = working("go");
+        s.queued("a", kStart + 2);
+        s.queued("b", kStart + 2);
+        s.takeQueue("\n\n", kStart + 3);
+        Output o = s.exited("exited with status 1", kStart + 4);
+        CHECK(o.taken == 2 && s.state().waiting == std::vector<std::string>{"a\n\nb"} && s.queue().empty());
+    }
+    {
+        // /clear after the Enter discards the queue on purpose, and nothing is joined later.
+        Supervisor s = working("go");
+        s.queued("a", kStart + 2);
+        s.takeQueue("\n\n", kStart + 3);
+        s.resetContext(false, kStart + 4);
+        CHECK(!s.joining() && s.queue().empty());
+    }
+
+    // Through the hub, with the shipped server policy deciding (policy/rules/server.star take_queue): with a turn open
+    // and prompts queued the responder is told to take the queue, joined by a blank line; idle, or with nothing queued,
+    // the action is counted and nothing is stopped.
+    Millis now = kStart;
+    sync::MemoryStore store;
+    OneDriver responder(&now);
+    sync::Hub hub(store, {}, &responder);
+    std::string why;
+    CHECK(hub.apply(sync::Action{1, sync::ActionKind::Ensure, 0, "ada", "", ""}, &why, "w"));
+    const sync::SessionId id = 1;
+    CHECK(hub.apply(sync::Action{2, sync::ActionKind::TakeQueue, id, "", "", ""}, &why, "w"));
+    CHECK(responder.joins.empty() && store.applied("w") == 2);   // idle: counted, nothing taken
+    responder.sup.prompt("go", now);
+    responder.sup.message(Hello{1, "h"}, ++now);
+    // The store holds the open turn as the server's run of the driver's output commits it.
+    CHECK(store.commit(id, {sync::SessionChange{nullptr, {}, responder.sup.state()}}, "", 0, nullptr));
+    CHECK(hub.apply(sync::Action{3, sync::ActionKind::TakeQueue, id, "", "", ""}, &why, "w"));
+    CHECK(responder.joins.empty() && responder.sup.phase() == Phase::Working);   // nothing queued: the turn runs on
+    CHECK(hub.apply(sync::Action{4, sync::ActionKind::Queue, id, "", "first", ""}, &why, "w"));
+    CHECK(hub.apply(sync::Action{5, sync::ActionKind::Queue, id, "", "second", ""}, &why, "w"));
+    CHECK(hub.apply(sync::Action{6, sync::ActionKind::TakeQueue, id, "", "", ""}, &why, "w"));
+    CHECK(responder.joins == std::vector<std::string>{"\n\n"} && store.applied("w") == 6);
+    CHECK(written(responder.last) == std::vector<ServerMessage>{Stop{1}});
+    const Output o = responder.sup.message(stopped, ++now);
+    CHECK(o.taken == 2 && sends(o, 2, "first\n\nsecond"));
+    // A take-queue that carries text is refused and counted.
+    CHECK(!hub.apply(sync::Action{7, sync::ActionKind::TakeQueue, id, "", "text", ""}, &why, "w"));
+    CHECK(store.applied("w") == 7 && responder.joins.size() == 1);
 }
 
 // ---- the queue: one per turn, at the turn's end, oldest first, each once ----
@@ -2021,6 +2159,7 @@ const Group kGroups[] = {
     {"ai_removed", testAIRemoved},
     {"hub_ai_removed", testHubAIRemoved},
     {"queue", testQueue},
+    {"take_queue", testTakeQueue},
     {"shutdown", testShutdown},
     {"restart", testRestart},
     {"continuation", testContinuation},

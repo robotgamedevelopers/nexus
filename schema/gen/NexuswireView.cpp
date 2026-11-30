@@ -42,6 +42,7 @@ const UnitViewInfo * UnitView()
         { 24, "Close", 0x5e8250fb85d64c23ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 25, "SetFold", 0x1885f803e4c1d1d0ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 26, "View", 0x7f59f507e02a2f38ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 27, "TakeQueue", 0x07dcc982bf509a71ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
     static const ViewVariant Activity_view_variants[] = {
         { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
@@ -82,7 +83,7 @@ const UnitViewInfo * UnitView()
         { 5, "set_info", 0x5d21aec9380ade68ull, "SessionInfo", SessionInfoTableType(), NULL, TableDocNone, 0, NULL },
     };
     static const ViewVocabulary enums[] = {
-        { "ActionKind", "Nexus.schema", 26, 8, 27, ActionKind_view_variants, TableDocNone, 0, NULL },
+        { "ActionKind", "Nexus.schema", 27, 8, 28, ActionKind_view_variants, TableDocNone, 0, NULL },
         { "Activity", "Nexus.schema", 4, 8, 5, Activity_view_variants, TableDocNone, 0, NULL },
         { "Attention", "Nexus.schema", 2, 8, 3, Attention_view_variants, TableDocNone, 0, NULL },
         { "AttentionReason", "Nexus.schema", 4, 8, 5, AttentionReason_view_variants, TableDocNone, 0, NULL },

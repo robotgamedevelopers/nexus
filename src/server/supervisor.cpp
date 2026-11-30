@@ -280,6 +280,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     if (!compact) {
         if (phase_ == Phase::Working) stopOpen(now);
         queue_.clear();
+        joinNext_.reset();
     }
     const auto next = state_.nextTurn;
     state_ = {};
@@ -431,6 +432,18 @@ Output Supervisor::stop(Millis now) {
         // AI"; models/RpcWake.tla, Stop). A driver that keeps none skips it (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
+    }
+    return finish();
+}
+
+// An empty Enter the server policy took: the open turn stopped (once), and the next take joined. Nothing without a turn
+// open or with nothing queued.
+Output Supervisor::takeQueue(const std::string& join, Millis now) {
+    if ((phase_ == Phase::Working || phase_ == Phase::Stopping) && state_.openTurn != 0 && !queue_.empty()) {
+        joinNext_ = join;
+        if (phase_ == Phase::Working) {
+            stopOpen(now);
+        }
     }
     return finish();
 }
@@ -1138,7 +1151,49 @@ void Supervisor::writeNext() {
 // oldest queued prompt leaves the queue and waits, shown as the person's entry: one per turn. One that cannot be
 // written as a protocol line (the hub's text limit keeps every prompt far within the line limit, so only text that is
 // not UTF-8) leaves the queue with a notice, and the next is taken in its place.
+//
+// After takeQueue, the take is joined: the queued prompts, oldest first, leave the queue together as one prompt, joined
+// by the join text, while the joined text stays within the hub's text limit (Config::maxEntryBytes; the queue's own
+// byte limit keeps a whole queue within it but for its joins). What does not fit is taken the same way next, so each
+// queued prompt still goes once and in order. One that cannot be written leaves with its notice, as above.
 void Supervisor::take() {
+    while (joinNext_ && !config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
+           !down_ && config_.here && config_.present && !queue_.empty()) {
+        std::string joined;
+        std::size_t parts = 0;
+        while (!queue_.empty()) {
+            const std::string& next = queue_.front();
+            if (!encode(sendOf(state_.nextTurn, next)).error.empty()) {
+                effect(Effect::What::Notice, "A queued prompt to " + config_.name + " was not sent: " +
+                    sentence(encode(sendOf(state_.nextTurn, next)).error));
+                queue_.erase(queue_.begin());
+                ++out_.taken;
+                continue;
+            }
+            const std::size_t size = joined.size() + (parts != 0 ? joinNext_->size() : 0) + next.size();
+            if (parts != 0 && size > config_.maxEntryBytes) {
+                break;
+            }
+            if (parts != 0) {
+                joined += *joinNext_;
+            }
+            joined += next;
+            ++parts;
+            queue_.erase(queue_.begin());
+            ++out_.taken;
+        }
+        if (queue_.empty()) {
+            joinNext_.reset();
+        }
+        if (parts != 0) {
+            effect(Effect::What::Prompt, joined);
+            state_.waiting.push_back(std::move(joined));
+            out_.durable = true;
+        }
+    }
+    if (queue_.empty()) {
+        joinNext_.reset();
+    }
     while (!config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ && !down_ &&
            config_.here && config_.present && !queue_.empty()) {
         std::string text = std::move(queue_.front());
