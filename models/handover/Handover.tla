@@ -108,7 +108,7 @@ ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev"
                 "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
-                "interrupt_swaps"}
+                "interrupt_swaps", "swap_present_first"}
 
 Stages == {"switching", "draining", "starting", "rolling-back"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
@@ -659,7 +659,10 @@ Withdraw ==
 \*     was, nothing is written to a driver again, and nothing is shown in a conversation (the drivers are not started
 \*     again, so no harness re-applies a model). `swap_drops` puts back a target that ends the drivers it is handed;
 \*     `swap_resends` one that writes the open turn's prompt again (as a resume of an interrupted turn would);
-\*     `swap_as_person` one that re-applies each session's settings, which a harness shows as the person's /model.
+\*     `swap_as_person` one that re-applies each session's settings, which a harness shows as the person's /model;
+\*     `swap_present_first` one whose start tells a session present before it adopts (Drivers::present ahead of
+\*     Drivers::adopt, as the start does for the primary conversation): a supervisor made then cuts the open turn
+\*     and starts a second driver, which the adoption drops and leaves running.
 \*   - `swap_to_older`: the target does not take a swap. It starts as a fresh server: the drivers it was handed run on
 \*     with no server holding them, and it starts new ones for their sessions.
 \*   - the swap is refused: no swap point came, the exec failed, or the target refused the record and exec'd back. The
@@ -672,11 +675,11 @@ SrvSwap ==
            kept == Bug # "swap_drops"
        IN \/ /\ t \notin Broken /\ t \in Swaps /\ ~srv.draining
              /\ srv' = [b |-> t, draining |-> FALSE, late |-> FALSE, to |-> 0,
-                        turn |-> srv.turn /\ kept, agents |-> srv.agents /\ kept,
+                        turn |-> srv.turn /\ kept /\ Bug # "swap_present_first", agents |-> srv.agents /\ kept,
                         sent |-> IF ~kept THEN 0
                                  ELSE IF Bug = "swap_resends" /\ srv.turn THEN srv.sent + 1 ELSE srv.sent]
              /\ asPerson' = (asPerson \/ Bug = "swap_as_person")
-             /\ UNCHANGED orphan
+             /\ orphan' = (orphan \/ (Bug = "swap_present_first" /\ srv.turn))
           \/ /\ t \notin Broken /\ t \notin Swaps
              /\ srv' = UpSrv(t)
              /\ orphan' = TRUE

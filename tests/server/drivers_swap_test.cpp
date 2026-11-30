@@ -178,6 +178,9 @@ struct Image {
     std::unique_ptr<DurableStore> store;
     std::unique_ptr<Drivers> drivers;
     std::unique_ptr<sync::Hub> hub;
+    // Sessions the hub tells present before the drivers adopt or start, as the server's start does for the primary
+    // conversation (Hub::ensurePrimary) before Drivers::adopt.
+    std::vector<sync::SessionId> presentFirst;
 
     // Opens over `fs` and `host`: the drivers started as a boot starts them, or, with `adopt`, adopting those.
     bool open(store::MemFs& fs, FakeHost& host, const std::vector<SwapSession>* adopt, std::string* why) {
@@ -202,6 +205,7 @@ struct Image {
         accounts::Registry reg;
         reg.ais.push_back(accounts::AI{"ada", {}, std::string()});
         hub->useAccounts(reg, nullptr);
+        for (sync::SessionId id : presentFirst) drivers->present(id, true);
         if (adopt != nullptr) return drivers->adopt(*adopt, why);
         if (!drivers->start(kNow)) {
             *why = "drivers start failed";
@@ -402,6 +406,35 @@ void testRefusals() {
     }
 }
 
+// A session told present before the drivers adopt (the start tells the primary conversation so before adoption), with
+// a prompt queued behind the open turn: nothing is made for it ahead of the adoption. A supervisor made then would cut
+// the open turn the record carries, start a second driver on the same session, and be dropped by the adoption with
+// that driver left running.
+void testPresentFirst() {
+    Run r;
+    r.begin();
+    sync::Action q;
+    q.num = ++r.num;
+    q.kind = sync::ActionKind::Queue;
+    q.session = r.id;
+    q.text = "queued behind the turn";
+    std::string why;
+    CHECK(r.image.hub->apply(q, &why, "window"));
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Working);
+    const std::vector<SwapSession> sessions = throughText(r.image.drivers->swapSessions());
+    const std::vector<std::string> toldBefore = r.host.events;
+    r.image.vanish(r.host);
+    r.image.presentFirst = {r.id};
+    CHECK(r.image.open(r.fs, r.host, &sessions, &why));
+    CHECK(r.host.events == toldBefore);     // no driver started, nothing written or killed
+    CHECK(r.image.drivers->pid(r.id) == r.pid);
+    CHECK(r.image.drivers->supervisor(r.id)->state().openTurn == r.turn);
+    const sync::StoredSession* stored = r.image.store->find(r.id);
+    CHECK(stored != nullptr && stored->driver.openTurn == r.turn);  // the turn is not cut in the store
+    CHECK(stored != nullptr && stored->queue.size() == 1);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -409,7 +442,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     };
-    const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals}};
+    const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals}, {"presentfirst", testPresentFirst}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;
