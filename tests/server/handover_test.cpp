@@ -941,6 +941,7 @@ struct AgentRig {
     int supRolledBack = 0;
     std::vector<std::string> steps;
     bool lockHeldInAwait = false;
+    std::function<void()> onAwait;  // called at each of the command's awaits, after the supervisor's turn
     std::unique_ptr<Handover> sup;
     std::unique_ptr<Handover> cli;
 
@@ -968,6 +969,9 @@ struct AgentRig {
             }
             if (step == "await" && cli->holdsLock()) {
                 lockHeldInAwait = true;
+            }
+            if (step == "await" && onAwait) {
+                onAwait();
             }
         };
         cli = std::make_unique<Handover>(fs, pl, port, "handover", co);
@@ -1111,6 +1115,28 @@ void testAgent() {
         CHECK(!g.fs.has("handover/state"));
         CHECK(std::count(g.steps.begin(), g.steps.end(), "await") >= 2);
         CHECK(std::count(g.steps.begin(), g.steps.end(), "lock") == 2);
+    }
+
+    // 7. The supervisor finishes this command's handover to kB2, and another handover (to kB3) runs before the command
+    //    looks: what serves then is kB3, current. The command's own handover did finish: it says so and that it has
+    //    been superseded, and exits 0, never reporting a failure that is the later handover's doing.
+    {
+        AgentRig g;
+        bool superseded = false;
+        g.onAwait = [&] {
+            if (!superseded && !g.fs.has("handover/state") && g.srv.build == kB2 && !g.srv.down) {
+                superseded = true;
+                g.pl.prev = kB2;
+                g.pl.cur = kB3;
+                g.srv.build = kB3;
+            }
+        };
+        Result r;
+        CHECK(g.cli->to(kB2, r) == kExitOk);
+        CHECK(superseded);
+        CHECK(r.err.empty());
+        CHECK(std::find(r.out.begin(), r.out.end(), "build " + kB2 + " was put in place by the launch agent; a later "
+                        "handover has since made " + kB3 + " current") != r.out.end());
     }
 
     // 6. `handover resume` of an interrupted rollback goes through the agent too: the supervisor starts previous.
