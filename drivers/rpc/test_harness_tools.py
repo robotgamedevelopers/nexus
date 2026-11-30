@@ -46,8 +46,8 @@ class GrokPermission(unittest.TestCase):
         self.assertEqual(permission(grok_use_tool("s", "nexus_project__project_shell"), "s", {COMMAND}),
                          {"outcome": "selected", "optionId": "allow-once"})
 
-    def test_anything_else_is_cancelled(self):
-        cancelled = {"outcome": "cancelled"}
+    def test_anything_else_is_rejected_without_ending_the_turn(self):
+        cancelled = {"outcome": "selected", "optionId": "reject-once"}
         self.assertEqual(permission(grok_use_tool("s", "nexus_project__project_shell"), "other", {COMMAND}), cancelled)
         self.assertEqual(permission(grok_use_tool("s", "nexus_project__project_shell"), "s", set()), cancelled)
         self.assertEqual(permission(grok_use_tool("s", "other__project_shell"), "s", {COMMAND}), cancelled)
@@ -55,6 +55,12 @@ class GrokPermission(unittest.TestCase):
         params = grok_use_tool("s", "nexus_project__project_shell")
         params["toolCall"]["_meta"]["x.ai/tool"]["name"] = "run_terminal_cmd"
         self.assertEqual(permission(params, "s", {COMMAND}), cancelled)
+
+
+    def test_without_a_reject_option_the_prompt_is_cancelled(self):
+        params = grok_use_tool("s", "bind_local_session")
+        params["options"] = OPTIONS[:2]
+        self.assertEqual(permission(params, "s", {COMMAND}), {"outcome": "cancelled"})
 
 
 class MuseApproval(unittest.TestCase):
