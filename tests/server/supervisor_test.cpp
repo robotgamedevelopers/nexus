@@ -2760,9 +2760,26 @@ void testSteering() {
         CHECK(s.written().empty() && s.state().waiting.empty() && s.state().openTurn == 0);
         CHECK(written(o).empty());
     }
+    // A long turn takes any number of messages: what bounds it is how many the harness has not taken in yet, never how
+    // many were written into it. Each goes in as the person's entry, with no notice.
+    {
+        Supervisor s = steered();
+        std::vector<std::uint64_t> ids;
+        for (std::uint64_t i = 1; i <= driver::kMaxQueued; ++i) {
+            CHECK(written(s.steer("s" + std::to_string(i), kStart + 3)).size() == 1);
+            ids.push_back(i);
+        }
+        s.message(driver::Queue{1, ids, {}}, kStart + 4);
+        s.message(driver::Queue{1, {}, {}}, kStart + 5);    // the harness took every one in
+        for (std::uint64_t i = 1; i <= 3; ++i) {
+            const Output o = s.steer("bus " + std::to_string(i), kStart + 6);
+            CHECK(written(o).size() == 1 && whats(o) == std::vector<What>{What::Prompt});
+        }
+        CHECK(s.state().waiting.empty());
+    }
     // No limit on what waits counts what was written into the turn: a steer always goes in while fewer than kMaxQueued
-    // were written into the turn, and past that it waits for the next turn, with a notice; at the done what the
-    // driver never took in goes first, in the order written, then what waited. Nothing is refused or dropped.
+    // the harness has not taken in, and past that it waits for the next turn, silently; at the done what the driver
+    // never took in goes first, in the order written, then what waited. Nothing is refused or dropped.
     {
         Supervisor s = steered();
         CHECK(written(s.prompt("p1", kStart + 2)).empty());
@@ -2770,7 +2787,7 @@ void testSteering() {
             CHECK(written(s.steer("s" + std::to_string(i), kStart + 3)).size() == 1);
         }
         Output o = s.steer("past", kStart + 4);
-        CHECK(written(o).empty() && noticeHas(o, "waits for the next turn") && !noticeHas(o, "not sent"));
+        CHECK(written(o).empty() && !noticeHas(o, "waits for the next turn"));
         CHECK(s.written().size() == driver::kMaxQueued &&
               (s.state().waiting == std::vector<std::string>{"p1", "past"}));
         o = s.followUp("after", kStart + 5);

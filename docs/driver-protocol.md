@@ -278,7 +278,7 @@ the person's message waits as the next prompt.
 - **The queue.** The driver writes `queue` after every change of its queue, with both lists whole: when it takes a
   steer or follow-up, and when its harness takes one in. An id leaves the queue only when the harness takes it in, so
   the server knows from the reports which were taken in. Each list is oldest first, so its ids go up; at most 64 a
-  list (a server writes no more than 64 into one turn).
+  list (a turn holds no more than 64 the harness has not taken in).
 - **Settled.** The end of one model run is not the end of the turn while a retry, a compaction, a steer or a
   follow-up can follow it. A driver that names `"settled"` writes `settled` once a turn has nothing pending and nothing
   automatic left, and then the turn's `done`; nothing of the turn comes between them, and no `queue` after `settled`.
@@ -297,9 +297,9 @@ the person's message waits as the next prompt.
   the turn open, what it had not taken in is cut with the turn, with a notice, and never written again.
 - **No waiting limit.** Any number of prompts may wait for the AI, of any total size: a message the person writes is
   never refused for how many wait or how large they are together, only when it alone is past the text limit. The
-  server writes at most 64 steers and follow-ups into one turn (the most a `queue` line names); past that a steer or
-  follow-up waits for the next turn as a prompt, with a notice saying so, and what the server gives back at a turn's
-  `done` goes first among the waiting prompts, whole.
+  open turn holds at most 64 steers and follow-ups its harness has not taken in (the most a `queue` line names); one
+  taken in makes room for the next, so a long turn takes any number. Past that a steer or follow-up waits for the next
+  turn as a prompt, and what the server gives back at a turn's `done` goes first among the waiting prompts, whole.
 - **Refused.** A steer or follow-up to a driver whose hello did not name the kind, for a turn the driver never opened
   (above the last `send`), or whose `id` is not above the last, is the server's bug: the driver refuses the line (rule
   4), carrying its `turn`. A `queue` or `settled` from a driver that did not name it, for a turn that is not open, a

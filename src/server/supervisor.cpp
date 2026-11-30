@@ -550,7 +550,7 @@ Output Supervisor::takeQueue(const std::string& join, Millis now) {
 }
 
 bool Supervisor::queueIntoTurn(const std::string& join) {
-    if (!driverSteers_ || settled_ || !state_.waiting.empty() || written_.size() >= kMaxQueued) {
+    if (!driverSteers_ || settled_ || !state_.waiting.empty() || untaken() >= kMaxQueued) {
         return false;
     }
     std::string joined;
@@ -880,6 +880,14 @@ bool Supervisor::taken(std::uint64_t id) const {
         std::find(reported_.followUp.begin(), reported_.followUp.end(), id) == reported_.followUp.end();
 }
 
+// How many written into the open turn the harness has not taken in: what the turn may hold at once (kMaxQueued, the
+// most a queue line names). One taken in makes room for the next (models/Steering.tla InTurn).
+std::size_t Supervisor::untaken() const {
+    return static_cast<std::size_t>(std::count_if(written_.begin(), written_.end(), [this](const Written& w) {
+        return !taken(w.id);
+    }));
+}
+
 // At the turn's done: each written into it that the harness never took in waits again, first, in the order written
 // (models/Steering.tla Close, NeverLost).
 void Supervisor::giveBack() {
@@ -926,12 +934,13 @@ Output Supervisor::followUp(const std::string& text, Millis now) {
     return into(text, true, now);
 }
 
-// Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and fewer than
-// kMaxQueued were written into it (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt for the next turn,
-// which waits however many wait already. A message the person writes is never refused for count or size.
+// Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and it holds
+// fewer than kMaxQueued the harness has not taken in (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt
+// for the next turn, which waits however many wait already. A message the person writes is never refused for count or
+// size.
 Output Supervisor::into(const std::string& text, bool followUp, Millis now) {
     const bool takes = followUp ? driverFollowsUp_ : driverSteers_;
-    if (phase_ == Phase::Working && takes && !settled_ && written_.size() < kMaxQueued) {
+    if (phase_ == Phase::Working && takes && !settled_ && untaken() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
         const Encoded line = followUp ? encode(FollowUp{state_.openTurn, id, text})
                                       : encode(driver::Steer{state_.openTurn, id, text});
@@ -951,9 +960,6 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now) {
     if (!followUp && phase_ == Phase::Working && !driverSteers_) {
         effect(Effect::What::Notice, config_.name + "'s driver does not take a message into a turn that runs (its "
             "hello names no \"steer\"), so this one waits for the next turn.");
-    } else if (phase_ == Phase::Working && takes && !settled_ && written_.size() >= kMaxQueued) {
-        effect(Effect::What::Notice, std::to_string(kMaxQueued) + " messages were already written into this turn, "
-            "the most one turn takes, so this one waits for the next turn.");
     }
     return prompt(text, now);
 }
