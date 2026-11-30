@@ -34,6 +34,8 @@ set(server ${NEXUS_SERVER_PROGRAM})
 
 add_test(NAME link_e2e_loopback COMMAND link_e2e ${server} ${e2e_dir}-loopback roundtrip localhost $<TARGET_FILE:nexus_fake_driver>)
 add_test(NAME link_e2e_outage COMMAND link_e2e ${server} ${e2e_dir}-outage outage)
+# A window gone without a word: its session dropped after link::kServerSilentMs (30 s), a talking one kept.
+add_test(NAME link_e2e_silent_window COMMAND link_e2e ${server} ${e2e_dir}-silent silent_window)
 add_test(NAME link_e2e_soak COMMAND link_e2e ${server} ${e2e_dir}-soak soak 6 300)
 add_test(NAME link_e2e_restart COMMAND link_e2e ${server} ${e2e_dir}-restart restart)
 add_test(NAME link_e2e_older_server COMMAND link_e2e ${server} ${e2e_dir}-older older_server)
@@ -69,10 +71,11 @@ add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${server} ${e2e_dir}-i
          install_interrupt $<TARGET_FILE:nexus_fake_driver>)
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
-    link_e2e_takeover link_e2e_install_swap link_e2e_install_stale_supervisor link_e2e_install_interrupt)
-set(e2e_dirs ${e2e_dir}-loopback ${e2e_dir}-outage ${e2e_dir}-soak ${e2e_dir}-restart ${e2e_dir}-older
-    ${e2e_dir}-flush ${e2e_dir}-secret ${e2e_dir}-ais ${e2e_dir}-signin ${e2e_dir}-leaky ${e2e_dir}-verified-claude ${e2e_dir}-account-switch ${e2e_dir}-takeover
-    ${e2e_dir}-install ${e2e_dir}-install-stale ${e2e_dir}-install-interrupt)
+    link_e2e_takeover link_e2e_install_swap link_e2e_install_stale_supervisor link_e2e_install_interrupt
+    link_e2e_silent_window)
+set(e2e_dirs -loopback -outage -soak -restart -older
+    -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
+    -install -install-stale -install-interrupt -silent)
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME link_e2e_private_signin COMMAND link_e2e ${server} ${e2e_dir}-private-signin private-signin

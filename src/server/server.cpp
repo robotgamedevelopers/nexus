@@ -1667,9 +1667,18 @@ void Server::tick() {
     }
     bool linksEnded = false;
     for (auto it = links_.begin(); it != links_.end();) {
-        if (it->link->ended()) {
-            std::fprintf(stderr, "nexus-server: link %llu ended by its client after %llu actions\n",
-                static_cast<unsigned long long>(it->id), static_cast<unsigned long long>(it->link->applied()));
+        const bool ended = it->link->ended();
+        const std::uint64_t silentMs = it->link->heardMsAgo();
+        if (ended || (silentMs > link::kServerSilentMs && !it->link->waiting())) {
+            if (ended) {
+                std::fprintf(stderr, "nexus-server: link %llu ended by its client after %llu actions\n",
+                    static_cast<unsigned long long>(it->id), static_cast<unsigned long long>(it->link->applied()));
+            } else {
+                // Its window is gone (link/mosh_link.h kServerSilentMs): the session, its key and its port go too.
+                std::fprintf(stderr, "nexus-server: link %llu not heard for %llu s; dropped after %llu actions\n",
+                    static_cast<unsigned long long>(it->id), static_cast<unsigned long long>(silentMs / 1000),
+                    static_cast<unsigned long long>(it->link->applied()));
+            }
             // The sign-ins its window held are let go of, for another window to take over; with none left that
             // can, signInWindowsChanged ends them and asks for a paste.
             hub_->signInWindowGone(it->signIn);

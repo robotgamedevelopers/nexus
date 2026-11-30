@@ -1,6 +1,7 @@
 #include "link/mosh_link.h"
 
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 #include <exception>
@@ -144,7 +145,15 @@ std::vector<int> ServerSession::fds() const {
 }
 
 bool ServerSession::receive(std::string* why) {
+    freeze_timestamp();     // what it hears is stamped now, never at the clock of a pass that waited long
     return guarded([&] { impl_->transport.recv(); }, why);
+}
+
+bool ServerSession::waiting() const {
+    std::vector<pollfd> fds;
+    for (const int fd : impl_->transport.fds())
+        fds.push_back(pollfd{fd, POLLIN, 0});
+    return !fds.empty() && ::poll(fds.data(), static_cast<nfds_t>(fds.size()), 0) > 0;
 }
 
 std::vector<sync::Action> ServerSession::take(std::string* problem) {
@@ -199,6 +208,12 @@ int ServerSession::waitMs() {
 
 bool ServerSession::ended() const {
     return impl_->transport.counterparty_shutdown_ack_sent();
+}
+
+std::uint64_t ServerSession::heardMsAgo() const {
+    const std::uint64_t now = frozen_timestamp();
+    const std::uint64_t heard = impl_->transport.get_latest_remote_state().timestamp;
+    return now > heard ? now - heard : 0;
 }
 
 void ServerSession::shutdown() {
