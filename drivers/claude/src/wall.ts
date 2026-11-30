@@ -548,28 +548,41 @@ export const realFs: WallFs = {
     },
 };
 
-/** The path arguments a tool call names, by the tool's input fields. */
-function pathsOf(input: Record<string, unknown>): string[] {
+/** The path fields of a tool's input, by name: one path, or a list of them (`paths`, `file_paths`). */
+const kPathField = /^(file_|notebook_)?paths?$/;
+/** The fields that are commands, patterns or addresses: what a call acts on, never what it writes. */
+const kTargetField = /^(commands?|urls?|patterns?|globs?|(file_|notebook_)?paths?)$/;
+
+/**
+ * Each string a field named by `field` holds, at any depth of the input (a tool may nest its arguments, or take a
+ * list): a string, or each string in a list. Text in any other field (a document being written) is not looked at.
+ */
+function fieldsOf(input: unknown, field: RegExp, depth = 0): string[] {
     const out: string[] = [];
-    for (const key of ['file_path', 'path', 'notebook_path']) {
-        const v = input[key];
-        if (typeof v === 'string' && v !== '') {
+    if (depth > 8 || typeof input !== 'object' || input === null) {
+        return out;
+    }
+    for (const [key, v] of Object.entries(input)) {
+        if (field.test(key) && typeof v === 'string') {
             out.push(v);
+        } else if (field.test(key) && Array.isArray(v)) {
+            out.push(...v.filter((x): x is string => typeof x === 'string'));
+        }
+        if (typeof v === 'object' && v !== null) {
+            out.push(...fieldsOf(v, field, depth + 1));
         }
     }
     return out;
 }
 
+/** The path arguments a tool call names, by the tool's input fields. */
+function pathsOf(input: Record<string, unknown>): string[] {
+    return fieldsOf(input, kPathField).filter((p) => p !== '');
+}
+
 /** The input fields that are commands, patterns or addresses: what a call acts on, never what it writes. */
 function targetsOf(input: Record<string, unknown>): string[] {
-    const out: string[] = [];
-    for (const key of ['command', 'url', 'pattern', 'glob', 'file_path', 'path', 'notebook_path']) {
-        const v = input[key];
-        if (typeof v === 'string') {
-            out.push(v);
-        }
-    }
-    return out;
+    return fieldsOf(input, kTargetField);
 }
 
 /** Whether `p` is `root` or inside it. */
@@ -668,6 +681,10 @@ function globBase(pattern: string, base: string): string {
 function openedOf(tool: string, input: Record<string, unknown>, cwd: string): string[] {
     const out = pathsOf(input);
     const base = typeof input['path'] === 'string' && input['path'] !== '' ? input['path'] : cwd;
+    // A search with no path searches the working directory: judged as one that names it.
+    if (/^(Glob|Grep)$/.test(tool) && base === cwd) {
+        out.push(cwd);
+    }
     if (/^Glob$/.test(tool) && typeof input['pattern'] === 'string') {
         out.push(globBase(input['pattern'], base));
     }
@@ -772,7 +789,13 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
                 }
                 const toolInput = typeof input.tool_input === 'object' && input.tool_input !== null
                     ? input.tool_input as Record<string, unknown> : {};
-                const why = toolRefusal(input.tool_name, toolInput, wall, input.cwd === '' ? cwd : input.cwd, home, fs, limit);
+                let why: string | undefined;
+                try {
+                    why = toolRefusal(input.tool_name, toolInput, wall, input.cwd === '' ? cwd : input.cwd, home, fs, limit);
+                } catch (e) {
+                    // A call the hook cannot judge is refused, never let through.
+                    why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
+                }
                 if (why === undefined) {
                     return Promise.resolve({});
                 }
