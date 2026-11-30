@@ -683,22 +683,30 @@ void test_store() {
     CHECK(after.code() == Status::Code::Failed);
     CHECK(after.message().find("compacting the log: memfs: injected crash before create") != std::string::npos);
 
-    // a snapshot past what its u32 length holds (a limit of 8 bytes here, through the test seam, for 4 GiB): refused
+    // a snapshot past what its u32 length holds (a limit of 400 bytes here, through the test seam, for 4 GiB): refused
     // before anything changes on disk; the store goes on, says so once, and the log is kept and grows. It never
     // writes a snapshot with its length cut short, which the next open would refuse as damaged.
     StoreOptions capped;
     capped.compact_bytes = 1;
-    capped.test_max_payload = 8;
+    capped.test_max_payload = 400;
     MemFs fs6;
     Opened h = open_store(fs6, capped);
     CHECK_OK(h.st);
-    CHECK_OK(h.s->commit(1, made("ada", send), "w1", 1));
-    CHECK(!h.s->failed());
-    CHECK(!fs6.has("store/snapshot") && !fs6.has("store/snapshot.tmp"));
-    CHECK(h.s->take_note().find("is past the 8 its length holds") != std::string::npos);
-    CHECK(h.s->take_note().empty());
+    CHECK_OK(h.s->commit(1, made("ada"), "w1", 1));
+    CHECK(fs6.has("store/snapshot") && h.s->take_note().empty());       // compacted: the snapshot still fits
+    std::string said;
+    Bytes before;
+    std::uint64_t num = 2;
+    for (; num < 40 && said.empty(); ++num) {
+        before = fs6.data("store/snapshot");
+        CHECK_OK(h.s->commit(1, std::vector<Change>{append("message " + std::to_string(num))}, "w1", num));
+        said = h.s->take_note();
+    }
+    CHECK(said.find("is past the 400 its length holds") != std::string::npos);
+    CHECK(!h.s->failed() && h.s->take_note().empty());
+    CHECK(fs6.data("store/snapshot") == before && !fs6.has("store/snapshot.tmp"));   // nothing changed on disk
     const std::uint64_t grown = h.s->journal().log_bytes();
-    CHECK_OK(h.s->commit(1, std::vector<Change>{append("more")}, "w1", 2));
+    CHECK_OK(h.s->commit(1, std::vector<Change>{append("more")}, "w1", num));
     CHECK(!h.s->failed() && h.s->journal().log_bytes() > grown);
     const std::string kept = digest(*h.s, {"w1"});
     h.s.reset();
