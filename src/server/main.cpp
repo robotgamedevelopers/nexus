@@ -139,6 +139,9 @@ void enterServerBundle(char** argv) {
             "which macOS privacy knows by this build's path\n", bundle.c_str(), self.c_str());
         return;
     }
+    std::fprintf(stderr, "nexus-server: supervise: running as %s, which macOS privacy knows by its bundle identifier\n",
+        bundle.c_str());
+    std::fflush(stderr);
     ::execv(bundle.c_str(), argv);
     std::fprintf(stderr, "nexus-server: supervise: %s could not be started (%s); the supervisor runs as %s\n",
         bundle.c_str(), std::strerror(errno), self.c_str());

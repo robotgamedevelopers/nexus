@@ -126,7 +126,7 @@ std::string sandboxBinOf(const std::string& self) {
 
 std::string serverBundleProgramOf(const std::string& self) {
     const std::string tail = "/bin/nexus-server";
-    if (self.empty() || self.front() != '/' || self.size() <= tail.size() ||
+    if (self.empty() || self.front() != '/' || self.size() < tail.size() ||
         self.compare(self.size() - tail.size(), tail.size(), tail) != 0) {
         return std::string();
     }

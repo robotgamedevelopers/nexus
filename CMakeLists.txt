@@ -701,6 +701,19 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
 endif()
+# nexus-server.app, the copy the launchd supervisor runs as on macOS, is a sealed background bundle of the same link
+# (tests/build/server_bundle_check.cmake).
+if(TARGET nexus-server AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_test(NAME server_unit_bundle
+        COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:nexus-server> -DAPP=$<TARGET_FILE_DIR:nexus-server>/nexus-server.app
+            -DID=${NEXUS_SERVER_SIGN_ID} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/server_bundle_check.cmake)
+    set_tests_properties(server_unit_bundle PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME server_unit_bundle_detects
+        COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:nexus-server> -DAPP=$<TARGET_FILE_DIR:nexus-server>
+            -DID=${NEXUS_SERVER_SIGN_ID} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/server_bundle_check.cmake)
+    set_tests_properties(server_unit_bundle_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "server_bundle:FAIL")
+endif()
 # NEXUS_LTO reaches Prax's targets (tests/build/lto_check.cmake): a configure-time record, checked in a moment.
 add_test(NAME build_unit_lto COMMAND ${CMAKE_COMMAND} "-DRECORD=${CMAKE_BINARY_DIR}/prax-ipo.txt"
     -P "${PROJECT_SOURCE_DIR}/tests/build/lto_check.cmake")
