@@ -480,6 +480,8 @@ class Protocol(unittest.TestCase):
             after = [self.read(p), self.read(p)]
             self.assertEqual(after[0], {"kind": "child-agents", "count": 0})
             self.assertEqual(after[1], {"kind": "wake", "prompt": f"1 sub-agent finished:\n- {path}: {result}"})
+            # A change of effort between turns goes with the next turn on the kept app server.
+            self.send(p, "settings", effort="high")
             self.send(p, "send", turn=2, prompt=after[1]["prompt"], wake=True)
             events = []
             while not events or events[-1]["kind"] != "done":
@@ -490,6 +492,8 @@ class Protocol(unittest.TestCase):
             self.assertNotIn("---", given)      # a wake's turn has the results alone
             methods = (home / "methods.log").read_text().split()
             self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 2))
+            efforts = [json.loads(e) for e in (home / "turn-efforts.jsonl").read_text().splitlines()]
+            self.assertEqual(efforts, [None, "high"])
 
     def codex_in_turn(self, waited):
         """Codex 0.167.2's sub-agent of fixtures/codex-0.167.2-subagent-after-turn.json, its thread's turn completing
