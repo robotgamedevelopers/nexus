@@ -237,6 +237,10 @@ server's state is.
 - An older server that rewrites the store (a compaction) drops the appended fields; a newer one then reads their
   defaults.
 
+- The store's directory may hold side files named `log.cut.<n>` (then `log.cut.<n>.1`, `.2`, ...). An open that finds
+  whole records past the point where it must cut the log (damage inside it, not only a torn tail) first writes the cut
+  bytes there as they were, in the log's record layout, synced and durably named, and says so; `<n>` is the last
+  record kept. No reader opens them, so a build before them ignores them; the journal's own files are unchanged.
 - A newer server reads every older format. Format 2 records and format 3 snapshots are read as they are, never
   rewritten. An AI-tab store is compacted into the current format at open.
 - An unframed format holding an entry kind it never had is refused, naming the store, the record (or snapshot) and

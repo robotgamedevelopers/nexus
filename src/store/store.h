@@ -155,6 +155,11 @@ struct OpenReport {
     bool fresh = false;          // nothing there: a new store
     std::uint64_t records = 0;   // records replayed after the snapshot
     std::uint64_t cut_bytes = 0; // bytes of torn tail cut from the log
+    // Whole records found past the cut (damage inside the log): the side file the cut bytes were kept in, before the
+    // cut, in the store's directory; how many whole records it holds; the highest number. Empty and 0 when none.
+    std::string aside;
+    std::uint64_t aside_records = 0;
+    std::uint64_t aside_last = 0;
     std::uint64_t migrated = 0;  // sessions made from the AI tabs of an older format (then compacted into this one)
     std::uint64_t skipped = 0;   // unknown changes and frames with trailing fields from a later format skipped on replay
 };

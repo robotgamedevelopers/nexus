@@ -526,6 +526,14 @@ StartOrder::Outcome Server::openStore(std::string* why) {
         "cut; its lock (on the directory) held\n", paths_.store.c_str(), r.fresh ? "new" : "opened", store_.size(),
         store_.size() == 1 ? "" : "s", static_cast<unsigned long long>(r.records), r.records == 1 ? "" : "s",
         static_cast<unsigned long long>(r.cut_bytes));
+    if (r.aside_records > 0) {
+        std::fprintf(stderr, "nexus-server: store %s: DAMAGED: the log held %llu whole record%s (to record %llu) "
+            "past a damaged one, which could not be replayed; the cut bytes are kept in %s/%s, and the store goes on "
+            "from the records before the damage (check the disk, and restore the store directory from a backup if "
+            "those records matter)\n", paths_.store.c_str(), static_cast<unsigned long long>(r.aside_records),
+            r.aside_records == 1 ? "" : "s", static_cast<unsigned long long>(r.aside_last), paths_.store.c_str(),
+            r.aside.c_str());
+    }
     if (r.migrated > 0) {
         std::fprintf(stderr, "nexus-server: store %s: its %llu AI tab%s read as session%s, one each, and "
             "written in the sessions format\n", paths_.store.c_str(), static_cast<unsigned long long>(r.migrated),
@@ -2702,6 +2710,13 @@ int storeCommand(const Paths& p, const std::vector<std::string>& args) {
     }
     const std::string skippedText = r.skipped == 0 ? std::string() :
         ", " + std::to_string(r.skipped) + " later-format field" + (r.skipped == 1 ? "" : "s") + " skipped";
+    if (r.aside_records > 0) {
+        std::fprintf(stderr, "nexus-server: store %s: DAMAGED: the log holds %llu whole record%s (to record "
+                     "%llu) past a damaged one; a server's open would keep the cut bytes in a side file and go on "
+                     "from the records before the damage\n", p.store.c_str(),
+                     static_cast<unsigned long long>(r.aside_records),
+                     r.aside_records == 1 ? "" : "s", static_cast<unsigned long long>(r.aside_last));
+    }
     std::printf("OK store %s: %s, %zu session%s, next session %llu, %llu record%s after the snapshot, %llu bytes of torn "
                 "tail a server's open would cut%s; nothing was changed\n",
                 p.store.c_str(), r.fresh ? "empty" : "read",

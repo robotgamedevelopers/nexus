@@ -358,6 +358,12 @@ void test_journal() {
             std::uint64_t cut_to = want == 2 ? synced_bytes : want == 3 ? rec3_end : total;
             CHECK(c.data("j/log").size() == cut_to);
             CHECK(o.rec.cut_bytes == end - cut_to);
+            // record 4 whole past a damaged record 3: kept aside before the cut; a plain torn tail is not
+            const bool aside = damaged && bad < rec3_end && end == total;
+            CHECK(o.rec.aside == (aside ? "log.cut.2" : ""));
+            CHECK(c.has("j/log.cut.2") == aside);
+            CHECK(!aside || (o.rec.aside_records == 1 && o.rec.aside_last == 4 &&
+                             c.durable("j/log.cut.2").size() == total - synced_bytes));
             // the next record follows the cut, and survives the next crash once synced
             CHECK_OK(o.j->append(span_of("next")));
             CHECK_OK(o.j->sync());
@@ -380,13 +386,69 @@ void test_journal() {
         CHECK(o.st.code() == Status::Code::Failed);
         CHECK(o.st.message().find("snapshot is damaged") != std::string::npos);
     }
-    // A damaged durable record is cut like a torn tail (the checksum cannot tell them apart); what follows it goes.
-    {
-        MemFs c = fs;
-        c.corrupt("j/log", 20);
-        OpenedJournal o = open_journal(c);
+    // A damaged durable record, with acknowledged records on both sides of it: the log is cut there (the checksum
+    // cannot tell damage from a torn tail), but the whole records past it are kept first, byte for byte, in a side
+    // file synced and durably named, and the open says so. Damage to a header as much as to a payload.
+    for (std::uint64_t hit : {std::uint64_t(3), std::uint64_t(16 + 2)}) {
+        MemFs d;
+        std::uint64_t rec3_at = 0;
+        {
+            OpenedJournal o = open_journal(d);
+            for (std::uint64_t i = 1; i <= 5; ++i) {
+                if (i == 3)
+                    rec3_at = o.j->log_bytes();
+                CHECK_OK(o.j->append(span_of(rec_text(i))));
+                CHECK_OK(o.j->sync());
+            }
+        }
+        const Bytes before = d.durable("j/log");
+        d.corrupt("j/log", rec3_at + hit);
+        OpenedJournal o = open_journal(d);
         CHECK_OK(o.st);
-        CHECK(o.j->last_seq() == 3);
+        CHECK(o.j->last_seq() == 2);
+        CHECK(o.rec.aside == "log.cut.2" && o.rec.aside_records == 2 && o.rec.aside_last == 5);
+        Bytes kept(before.begin() + std::ptrdiff_t(rec3_at), before.end());
+        kept[std::size_t(hit)] ^= 0x5A;     // as the disk holds it
+        CHECK(d.has("j/log.cut.2") && d.durable("j/log.cut.2") == kept);
+        CHECK(d.data("j/log").size() == rec3_at);
+        // durably named: a power cut now keeps the side file and the cut
+        d.crash(d.plan_all(false));
+        CHECK(d.has("j/log.cut.2") && d.durable("j/log.cut.2") == kept);
+        OpenedJournal again = open_journal(d);
+        CHECK_OK(again.st);
+        CHECK(again.j->last_seq() == 2 && again.rec.aside.empty());
+        // damage again at the same record: a new side file, never one written over
+        CHECK_OK(again.j->append(span_of(rec_text(3))));
+        CHECK_OK(again.j->append(span_of(rec_text(4))));
+        CHECK_OK(again.j->sync());
+        d.corrupt("j/log", rec3_at + hit);
+        OpenedJournal third = open_journal(d);
+        CHECK_OK(third.st);
+        CHECK(third.rec.aside == "log.cut.2.1" && third.rec.aside_records == 1 && third.rec.aside_last == 4);
+        CHECK(d.durable("j/log.cut.2") == kept);
+    }
+    // A cut whose side file cannot be written leaves the log as it is, and the open says why.
+    {
+        MemFs d;
+        std::uint64_t rec2_at = 0;
+        {
+            OpenedJournal o = open_journal(d);
+            CHECK_OK(o.j->append(span_of(rec_text(1))));
+            CHECK_OK(o.j->sync());
+            rec2_at = o.j->log_bytes();
+            CHECK_OK(o.j->append(span_of(rec_text(2))));
+            CHECK_OK(o.j->append(span_of(rec_text(3))));
+            CHECK_OK(o.j->sync());
+        }
+        d.corrupt("j/log", rec2_at + 3);
+        const Bytes damaged = d.data("j/log");
+        d.fail_at(1);       // the side file's create
+        OpenedJournal o = open_journal(d);
+        CHECK(o.st.code() == Status::Code::Failed);
+        CHECK(o.st.message().find("could not be kept aside") != std::string::npos);
+        CHECK(o.st.message().find("1 whole record after it (to record 3)") != std::string::npos);
+        d.crash(d.plan_all(false));
+        CHECK(d.data("j/log") == damaged);
     }
     // A log that ends before the snapshot's number, and a gap after it: refused.
     {
@@ -1767,6 +1829,32 @@ void test_lock() {
         CHECK_OK(fourth.st);
         third.s.reset();    // the dead process's Store, destroyed late, takes nothing from the live one
         CHECK(m.lock_holders("store", LockMode::Exclusive) == 1);
+    }
+
+    // Damage inside the store's log with a whole record past it: a reader is told, and an open keeps the cut bytes in
+    // the side file its report names (the server says so loudly), then goes on from the records before the damage.
+    {
+        MemFs m;
+        std::uint64_t second = 0;
+        {
+            Opened o = open_store(m);
+            CHECK_OK(o.st);
+            CHECK_OK(o.s->commit(1, made("ada", {enqueue("queued")})));
+            second = m.data("store/log").size();
+            CHECK_OK(o.s->commit(1, std::vector<Change>{append("hello")}));
+            CHECK_OK(o.s->commit(1, std::vector<Change>{append("again")}));
+        }
+        m.corrupt("store/log", second + Journal::kRecordHeader + 1);
+        MemFs copy;
+        std::unique_ptr<Store> s;
+        OpenReport r;
+        CHECK_OK(Store::inspect(m, "store", copy, s, &r));
+        CHECK(r.aside_records == 1 && !r.aside.empty() && !m.has("store/" + r.aside));
+        Opened o = open_store(m);
+        CHECK_OK(o.st);
+        CHECK(o.report.aside == r.aside && o.report.aside_records == 1 && o.report.aside_last == r.aside_last);
+        CHECK(m.has("store/" + o.report.aside));
+        CHECK(o.s->session(1) != nullptr && o.s->session(1)->transcript.empty());
     }
 
     // Store::inspect: a reader changes nothing on the disk and makes nothing there, sees what an open would, and is
