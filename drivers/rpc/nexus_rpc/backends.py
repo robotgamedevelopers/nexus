@@ -303,8 +303,10 @@ class CodexAgents:
 
 
 async def codex(rpc, turn):
+    # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
-        "clientInfo": {"name": "nexus", "version": "1"}, "capabilities": {"experimentalApi": True},
+        "clientInfo": {"name": "nexus", "version": "1"},
+        "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
     first = await refresh_choices(rpc, "codex")
@@ -410,6 +412,27 @@ async def acp_efforts(rpc, sid, configs):
     return efforts, last
 
 
+def served_methods(turn):
+    """The tools the driver serves this turn (project_tools): the only ones a harness's approval request may run."""
+    from . import bus_tool, config_tool, vault_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
+    methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
+    if getattr(turn, "bus_status", False):
+        methods.add(bus_tool.STATUS)
+    if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
+        methods.add(bus_tool.TOOL)
+    for attribute, name in (("toolkit", toolkit.NAME), ("reserve", reserve_tool.NAME), ("fleet_config", config_tool.NAME),
+                            ("vault", vault_tool.NAME), ("cairn", cairn_tool.NAME), ("roadmap", roadmap_tool.NAME)):
+        if getattr(turn, attribute, None):
+            methods.add(name)
+    return methods
+
+
+def serve_project_methods(rpc, turn, sid):
+    if getattr(turn, "project_socket", None):
+        rpc.project_methods = served_methods(turn)
+        rpc.project_session = sid
+
+
 async def acp(rpc, turn):
     init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
     options = {"cwd": turn.cwd, "mcpServers": []}
@@ -453,26 +476,7 @@ async def acp(rpc, turn):
         billing = await rpc.call("_x.ai/billing", {})
         turn.credential(subscription("grok", billing.get("subscription_tier")))
     sid = turn.session(result.get("sessionId") or turn.resume)
-    if getattr(turn, "project_socket", None):
-        from . import bus_tool, config_tool, vault_tool, cairn_tool, project_tools, reserve_tool, roadmap_tool, toolkit
-        rpc.project_methods = {project_tools.COMMAND} if getattr(turn, "project_enabled", False) else set()
-        if getattr(turn, "bus_status", False):
-            rpc.project_methods.add(bus_tool.STATUS)
-        if getattr(turn, "native_bus", False) or getattr(turn, "bus_sender", None):
-            rpc.project_methods.add(bus_tool.TOOL)
-        if getattr(turn, "toolkit", None):
-            rpc.project_methods.add(toolkit.NAME)
-        if getattr(turn, "reserve", None):
-            rpc.project_methods.add(reserve_tool.NAME)
-        if getattr(turn, "fleet_config", None):
-            rpc.project_methods.add(config_tool.NAME)
-        if getattr(turn, "vault", None):
-            rpc.project_methods.add(vault_tool.NAME)
-        if getattr(turn, "cairn", None):
-            rpc.project_methods.add(cairn_tool.NAME)
-        if getattr(turn, "roadmap", None):
-            rpc.project_methods.add(roadmap_tool.NAME)
-        rpc.project_session = sid
+    serve_project_methods(rpc, turn, sid)
     configs = result.get("configOptions", [])
     known = True
     if turn.harness == "antigravity":
@@ -560,6 +564,9 @@ async def acp(rpc, turn):
         raise Failure("The ACP harness ended the turn before completion.")
 
 
+MUSE_APPROVAL = "promptUnmatched"
+
+
 def muse_quota(turn, usage):
     if not isinstance(usage, dict):
         return
@@ -572,14 +579,20 @@ def muse_quota(turn, usage):
 
 
 async def muse(rpc, turn):
+    # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
-        "clientInfo": {"name": "nexus", "version": "1"}, "capabilities": {"experimentalApi": True},
+        "clientInfo": {"name": "nexus", "version": "1"},
+        "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
     first = await refresh_choices(rpc, "muse")
     turn.model = turn.model or first
     turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
-    opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": "denyUnmatched"}
+    # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool
+    # the driver serves this session and rejects every other (Rpc.read, project_tools.muse_choice). The served tools
+    # are the only ones: the empty preset and toolset leave Muse no built-in tool. Under denyUnmatched the policy
+    # denied the served tools too, before the driver was asked.
+    opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": MUSE_APPROVAL}
     resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}
     if getattr(turn, "project_socket", None):
         config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
@@ -595,6 +608,11 @@ async def muse(rpc, turn):
         turn.missing,
     )
     sid = turn.session(result["session"]["sessionId"])
+    serve_project_methods(rpc, turn, sid)
+    mode = result["session"].get("approvalMode")
+    if not isinstance(mode, dict) or mode.get("mode") != MUSE_APPROVAL:
+        # A conversation started before keeps the mode it started with: select this one again.
+        await rpc.call("session/setApprovalMode", {"commandId": uuid7(), "sessionId": sid, "mode": MUSE_APPROVAL})
     if turn.model and result["session"].get("modelId") != turn.model:
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
