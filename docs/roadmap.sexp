@@ -157,6 +157,7 @@
      ("login-switch-trace" "Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses")
      ("install-through-ai" "Install through AI, proven: a cold run on a clean Mac of docs/setup.md, the guide a person's own AI follows on their own subscription to build nexus from source, install nexus-server as a login item and set up one AI with its own harness and account. No sprint, no fleet" :later t)
      ("real-isolation" "Real isolation, for people who need it: everything on the fleet (AIs, fleet workers on API billing, and CI workers) runs inside a sandboxed VM or container, so nothing it runs can reach the machine's own files, logins or services. The token wall today is best effort (docs/secrets.md). Candidates to try, none chosen, by host, in docs/secrets.md \"Real isolation: candidates\": on Mac hosts Tart (a separate program only: source-available, never taken in), Apple's containerization and container tool, Lima, lume, vfkit, Podman's VM mode; on Linux and WSL2 libkrun through BoxLite or microsandbox, Firecracker with Fireactions for CI runners, Cloud Hypervisor, gVisor, Kata Containers, Podman, Incus; on any host Kubernetes (agent-sandbox, a runner controller) or VMs on GCP or AWS; bubblewrap and nsjail as the process-level baseline. Day-to-day AIs on a Mac stay on the process sandbox (GPU and Xcode natively)." :later t)
+     ("sanitizers-fuzzing" "Sanitizers over every test program, ThreadSanitizer and fuzzing: the nightly's AddressSanitizer and UndefinedBehaviorSanitizer jobs build and run every unit test program and trace walk, from the test list the build already records (cmake/test_targets.cmake) rather than the nineteen programs nightly.yml names today (swap_record_test, swap_test, drivers_swap_test, reply_images_test and accounts_test are among those left out); a ThreadSanitizer job over the programs that run threads (the store's writer thread, the server loop, the network threads); and fuzz targets with a seed corpus for the hand-written parsers (the driver protocol, the store's records, the sexp and JSON readers), run nightly with no time limit, each crash kept as a unit test")
      )
    :columns (("done" "done"))
    :cells (
@@ -182,6 +183,7 @@
      ("login-switch-trace" "done" "t-login-switch-trace")
      ("install-through-ai" "done" "t-install-through-ai")
      ("real-isolation" "done" "t-real-isolation")
+     ("sanitizers-fuzzing" "done" "t-sanitizers-fuzzing")
      ))
   (:id "window-features" :type :roadmap :title "Window features"
    :rows (
@@ -543,6 +545,7 @@
   (:id "t-edge-18" :type :task :title "EDGE-18: the device's key file is written without O_NOFOLLOW, fchmod, a full-write loop or fsync; write it the way the journal writes" :state :todo)
   (:id "t-platforms-back" :type :task :title "Windows, iOS and watch back on per-pull-request CI after Nexus is feature complete on macOS" :state :todo)
   (:id "t-real-isolation" :type :task :title "Real isolation: AIs, API-billed fleet workers and CI workers in a sandboxed microVM, VM or container (local hypervisor, or GCP or AWS)" :state :todo)
+  (:id "t-sanitizers-fuzzing" :type :task :title "Sanitizers over every test program (derived, not listed), ThreadSanitizer, and fuzz targets for the hand-written parsers" :state :todo)
   (:id "t-win-hold-until-hello" :type :task :title "Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets" :state :todo)
   (:id "t-win-handle-list" :type :task :title "Windows depth: start wsl.exe with PROC_THREAD_ATTRIBUTE_HANDLE_LIST (relay_port_win.cpp:136) so it does not inherit the pipes of other child processes" :state :todo)
   (:id "t-win-one-relay" :type :task :title "Windows depth: one relay at a time holds for wsl.exe, not for the Linux relay; fix the comments and OneRelay to say so, and bind the port's real check in the trace, which relay_walk.cpp:204 re-implements" :state :todo)
