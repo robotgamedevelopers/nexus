@@ -137,9 +137,11 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(attachments_walk PRIVATE ${warnings})
     add_dependencies(model_checks attachments_walk)
 
-    # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla.
-    add_executable(find_walk find_walk.cpp)
-    target_link_libraries(find_walk PRIVATE nexus_window_logic)
+    # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla: its one source
+    # file over the model alone, so the model shards (no window logic, no Prax) build it too.
+    add_executable(find_walk find_walk.cpp ${PROJECT_SOURCE_DIR}/src/transcript_find.cpp)
+    target_include_directories(find_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(find_walk PRIVATE nexus_model)
     target_compile_options(find_walk PRIVATE ${warnings})
 
     # The UI voice's session (src/ui_audio_session.h), for UiAudioTrace.tla.

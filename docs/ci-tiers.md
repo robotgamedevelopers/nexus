@@ -44,6 +44,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
 - `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
+- `models` (`.github/workflows/models.yml`): every test labelled `model` (the TLA+ specs, their reversed witnesses and the trace checks that bind the code to its models), one 2-minute job per shard of `.github/model-shards.txt`, on the fleet's TLC runners (label `tlc`). These run by shard, not by tier: a model test keeps its `tier_nightly` label, so the `macos` and `linux` jobs never run TLC. Each shard builds what its tests run and nothing else (`.github/build-tests.sh`, from the `test-targets.txt` the configure writes).
 - `schema-generated`: the checked-in generated code is what the schema pin makes.
 - `roadmap`: `docs/roadmap.sexp` parses and `docs/ROADMAP.md`'s tables are what it renders (the repository's own `tools/roadmap`), after a planted roadmap missing its last parenthesis is refused.
 
@@ -54,7 +55,7 @@ By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device`
 Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 
 - `macos-debug`, `linux-nightly` and `windows-nightly`: the same configurations. They leave out the model checks, the Claude driver's conformance and the tests that time the real clock, which have their own jobs:
-  - the `model*` jobs;
+  - the `model*` jobs: `model`, the same shards as a pull request's `models` with no time limit; `model-large`, the largest instances (label `model_nightly`); `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS;
   - `claude-driver-macos` and `claude-driver-linux`;
   - `frame-budget`, `macos-release` and `server-lock`;
   - `watch-speech`: the watch's speech test, on the fleet Mac.

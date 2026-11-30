@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # cmake/tiers.cmake against its planted cases (tests/ci/tiers): the good table puts each test in exactly one tier, as
 # planted, and a table naming a missing test, a tier that is neither, two rows for one test, or a short row each fails
-# the configure. tier_pr_build makes what the tier_pr tests need and nothing the nightly's alone need, and a tier_pr
-# test whose program is a build-tree file no target makes fails the configure. Exits 1 if any case comes out
+# the configure. tier_pr_build makes what the tier_pr tests need and nothing the nightly's alone need, test-targets.txt
+# names what every test runs, and a test whose program is a build-tree file no target makes fails the configure. Exits 1 if any case comes out
 # otherwise. Run from the repository's root.
 set -uo pipefail
 here=$(pwd)
@@ -33,6 +33,15 @@ if cmake -S "$here/tests/ci/tiers" -B "$work/good" "-DNEXUS_TIERS_TABLE=$here/te
     cat "$work/out"
     bad=1
   fi
+  # test-targets.txt names every test with the targets it runs, whatever its tier (.github/build-tests.sh reads it).
+  got=$(sort "$work/good/test-targets.txt" | tr '\n' '|')
+  want="fast_unit|functional_one nightly_tool|happy_path pr_tool|no_label|slow_unit|"
+  if [ "$got" = "$want" ]; then
+    echo "tiers.cmake, test-targets.txt: every test with the targets it runs, as planted"
+  else
+    echo "::error title=tiers.cmake self-test::test-targets.txt came out '$got', not '$want'"
+    bad=1
+  fi
 else
   echo "::error title=tiers.cmake self-test::the good table failed the configure"
   cat "$work/out"
@@ -51,6 +60,6 @@ if cmake -S "$here/tests/ci/tiers" -B "$work/unbuilt" "-DNEXUS_TIERS_TABLE=$here
   echo "::error title=tiers.cmake self-test::a tier_pr test running a file no target makes configured; it should fail"
   bad=1
 else
-  echo "tiers.cmake, a tier_pr test running a file no target makes: the configure fails, as planted ($(grep -m1 -o 'unbuilt_unit is a tier_pr test.*' "$work/out" | head -1))"
+  echo "tiers.cmake, a tier_pr test running a file no target makes: the configure fails, as planted ($(grep -m1 -o 'unbuilt_unit is a test.*' "$work/out" | head -1))"
 fi
 exit "$bad"

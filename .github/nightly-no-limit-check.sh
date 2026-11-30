@@ -14,7 +14,8 @@
 #     has none; .github/test-timeouts-selftest.sh plants both configures);
 #   - a job that calls a workflow (`uses: ./.github/workflows/X.yml`) passes `prime: true`, and in X every
 #     `timeout-minutes` is exactly `${{ inputs.prime && 7200 || 2 }}`: 7200 for the nightly's call, and the 2 minutes
-#     of a pull request's call (ci.yml, prime false) untouched.
+#     of a pull request's call (ci.yml, prime false) untouched; and every `cmake -S .` configure in X passes
+#     "-DNEXUS_TLC_UNCAPPED=$UNCAPPED" with UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}.
 # Nothing here reads or changes a per-pull-request workflow's own limits.
 #
 #   bash .github/nightly-no-limit-check.sh [ROOT]   checks ROOT (defaults to .); exits 1 on a refusal
@@ -97,6 +98,15 @@ check() {
         rc=1
       fi
     done < <(grep -n 'timeout-minutes:' "$called")
+    # A configure of nexus (`cmake -S .`) in a called workflow takes NEXUS_TLC_UNCAPPED from prime: ON for the nightly.
+    if ! awk '
+        /^[[:space:]]*UNCAPPED: \$\{\{ inputs\.prime && .ON. \|\| .OFF. \}\}[[:space:]]*$/ { env = 1 }
+        /cmake -S \. / { cmd = $0; while (cmd ~ /\\[[:space:]]*$/ && (getline more) > 0) cmd = cmd more
+                         n++; if (index(cmd, "-DNEXUS_TLC_UNCAPPED=$UNCAPPED") == 0) bad = 1 }
+        END { exit (n > 0 && (bad || !env)) ? 1 : 0 }' "$called"; then
+      echo "::error file=.github/workflows/$name::a configure here lacks \"-DNEXUS_TLC_UNCAPPED=\$UNCAPPED\" with UNCAPPED: \${{ inputs.prime && 'ON' || 'OFF' }}: the nightly's call has no TLC cap and no ctest TIMEOUT"
+      rc=1
+    fi
     if ! grep -q 'timeout-minutes:' "$called"; then
       echo "::error file=.github/workflows/$name::no timeout-minutes at all: its jobs would have GitHub's default of 360 minutes in the nightly"
       rc=1
@@ -135,6 +145,7 @@ configure-capped|lacks -DNEXUS_TLC_UNCAPPED=ON
 action-capped|without `tlc-uncapped: "ON"`
 called-no-prime|without `prime: true`
 called-short|inputs.prime && 7200 || 2
+called-capped|a configure here lacks
 cmake-keeps-timeouts|does not include(cmake/no_test_timeouts.cmake)
 CASES
   exit "$bad"

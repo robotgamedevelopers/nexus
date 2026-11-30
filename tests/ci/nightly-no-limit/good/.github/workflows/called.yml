@@ -10,4 +10,9 @@ jobs:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
     steps:
-      - run: true
+      - name: Configure
+        env:
+          UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            "-DNEXUS_TLC_UNCAPPED=$UNCAPPED"
