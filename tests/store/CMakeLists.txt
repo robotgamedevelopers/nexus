@@ -20,6 +20,11 @@ add_executable(durable_test durable_test.cpp)
 target_link_libraries(durable_test PRIVATE nexus_durable)
 target_compile_options(durable_test PRIVATE ${warnings})
 
+# The trace walk of a session's life, made and closed, over the Hub and the DurableStore (models/SessionLife.tla).
+add_executable(session_close_walk session_close_walk.cpp)
+target_link_libraries(session_close_walk PRIVATE nexus_durable)
+target_compile_options(session_close_walk PRIVATE ${warnings})
+
 add_executable(journal_walk journal_walk.cpp)
 target_link_libraries(journal_walk PRIVATE nexus_store)
 target_compile_options(journal_walk PRIVATE ${warnings})
@@ -38,15 +43,16 @@ endif()
 
 # The programs the unit and model tests run, built with the model's (cmake --build <dir> --target model_checks), so
 # the sanitizer and model jobs build them without the app.
-add_custom_target(store_checks DEPENDS store_test durable_test journal_walk store_lock_walk)
+add_custom_target(store_checks DEPENDS store_test durable_test journal_walk store_lock_walk session_close_walk)
 add_dependencies(model_checks store_checks)
 
-foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats instance lock
+foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats instance closed lock
               start_order)
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
-foreach(group restart resend crash batch batch_flush take migrate kinds switch_notice_reconnect bus_reconnect bus_history native_bus)
+foreach(group restart resend crash batch batch_flush take migrate kinds switch_notice_reconnect bus_reconnect bus_history native_bus
+              close close_batch)
     add_test(NAME durable_unit_${group} COMMAND durable_test ${group})
     set_tests_properties(durable_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
@@ -63,7 +69,7 @@ set(store_tlc "${CMAKE_CURRENT_SOURCE_DIR}/tlc.cmake")
 
 # store_tlc_test(<name> <module> <cfg> <expect> [PROPERTY p] [WALK args...] [WORKERS w] [NIGHTLY])
 function(store_tlc_test name module cfg expect)
-    cmake_parse_arguments(T "NIGHTLY" "PROPERTY;WORKERS;WALKER" "WALK" ${ARGN})
+    cmake_parse_arguments(T "NIGHTLY" "PROPERTY;WORKERS;WALKER;MODELSDIR" "WALK" ${ARGN})
     if(NOT T_WORKERS)
         set(T_WORKERS 4)
     endif()
@@ -74,7 +80,11 @@ function(store_tlc_test name module cfg expect)
         set(cap 300)
     endif()
     nexus_tlc_limits(${cap} cap ctest_timeout)
-    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tlc/${name} -DMODELS=${store_models} -DMODULE=${module} -DCFG=${cfg}
+    set(models ${store_models})
+    if(T_MODELSDIR)
+        set(models ${T_MODELSDIR})
+    endif()
+    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tlc/${name} -DMODELS=${models} -DMODULE=${module} -DCFG=${cfg}
              -DEXPECT=${expect} -DWORKERS=${T_WORKERS} -DCAP=${cap})
     if(T_PROPERTY)
         list(APPEND defs -DPROPERTY=${T_PROPERTY})
@@ -84,6 +94,9 @@ function(store_tlc_test name module cfg expect)
         if(T_WALKER STREQUAL "store_lock_walk")
             list(APPEND defs -DWALK=$<TARGET_FILE:store_lock_walk> -DWALK_ARGS=${walk_args}
                  -DWALK_OUT=StoreLockTraceData.tla)
+        elseif(T_WALKER STREQUAL "session_close_walk")
+            list(APPEND defs -DWALK=$<TARGET_FILE:session_close_walk> -DWALK_ARGS=${walk_args}
+                 -DWALK_OUT=SessionLifeTraceData.tla)
         else()
             list(APPEND defs -DWALK=$<TARGET_FILE:journal_walk> -DWALK_ARGS=${walk_args})
         endif()
@@ -173,4 +186,26 @@ endforeach()
 foreach(fault unlocked restore-first held-refused reader-busy no-gate)
     store_tlc_test(tlc_store_lock_trace_${fault}_rejected StoreLockTrace StoreLockTrace.cfg deadlock
                    WALKER store_lock_walk WALK 1 2000 --faulty-${fault})
+endforeach()
+
+# A session's life over the store (models/SessionLife.tla): made, closed, flushed and crashed. The spec on three places
+# and six ids, every invariant and ClosedStays; its reversed witnesses (a close still counted, a close told but never
+# made durable, a restart that mints from the count); the code's walks on four seeds checked step by step against it
+# (session_close_walk: the Hub over a DurableStore on MemFs); and the walks of the broken code rejected.
+set(session_models "${PROJECT_SOURCE_DIR}/models")
+store_tlc_test(tlc_session_life_spec SessionLife SessionLife.cfg pass WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_counts_closed_rejected SessionLife witnesses/WSessionCountsClosed.cfg invariant
+               PROPERTY CountIsOpen WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_volatile_close_rejected SessionLife witnesses/WSessionVolatileClose.cfg invariant
+               PROPERTY CloseDurable WORKERS 2 MODELSDIR ${session_models})
+store_tlc_test(tlc_session_life_id_reuse_rejected SessionLife witnesses/WSessionIdReuse.cfg invariant
+               PROPERTY IdsNeverReused WORKERS 2 MODELSDIR ${session_models})
+foreach(seed 1 2 3 4)
+    store_tlc_test(tlc_session_life_trace_seed_${seed} SessionLifeTrace SessionLifeTrace.cfg pass WORKERS 1
+                   MODELSDIR ${session_models} WALKER session_close_walk WALK ${seed} 300)
+endforeach()
+foreach(fault count volatile)
+    store_tlc_test(tlc_session_life_trace_${fault}_rejected SessionLifeTrace SessionLifeTrace.cfg invariant
+                   PROPERTY Matches WORKERS 1 MODELSDIR ${session_models} WALKER session_close_walk
+                   WALK 1 300 --fault ${fault})
 endforeach()

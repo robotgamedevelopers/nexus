@@ -835,6 +835,23 @@ void escapeHidesAndCommandEscapeStops() {
     CHECK(h.model.tab(0).draft == "more!");
 }
 
+// Command-Escape handed over by the platform (View::forwardedChords; on macOS AppKit never gives the view the key,
+// key_forward.h) runs the binding as a press would: one stop, no hide, the draft kept; once, not again next round; and
+// nothing while the account dialog owns the keys.
+void forwardedCommandEscapeStops() {
+    Harness h;
+    h.type("draft");
+    h.view.forwardedChords.emplace_back(PrAppKey_Escape, style::kCommand);
+    h.frame();
+    CHECK(h.stops == 1 && h.hides == 0);
+    CHECK(h.active().draft == "draft");
+    h.frame();
+    CHECK(h.stops == 1 && h.view.forwardedChords.empty());
+    h.view.forwardedChords.emplace_back(PrAppKey_Escape, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift));
+    h.frame();
+    CHECK(h.stops == 1);      // no binding for Command-Shift-Escape
+}
+
 // Windowed, nothing is connected to hide: Escape requests no hide and changes nothing.
 void escapeWindowedHidesNothing() {
     Harness h;
@@ -1131,7 +1148,10 @@ void checkPromptBox(const Harness& h) {
     for (PrLayoutLength r : d.radii)
         CHECK(r.bits == radius.bits);
     PrRect outer = h.bounds(box);
-    CHECK(prLayoutNodeFirstChild(h.tree, box) == h.view.prompt);
+    // With the shipped plus (prompt_style.show_plus) it comes first, the area after it.
+    const auto first = prLayoutNodeFirstChild(h.tree, box);
+    const auto plus = h.look.prompt.showPlus ? first : kPrLayoutNodeNone;
+    CHECK((plus != kPrLayoutNodeNone ? prLayoutNodeNextSibling(h.tree, plus) : first) == h.view.prompt);
     const auto segment = prLayoutNodeNextSibling(h.tree, h.view.prompt);
     CHECK(segment != kPrLayoutNodeNone);
     if (segment != kPrLayoutNodeNone) {
@@ -1145,7 +1165,12 @@ void checkPromptBox(const Harness& h) {
     }
     PrRect area = h.bounds(h.view.prompt);
     CHECK(inside(area, outer));
-    CHECK(near(area.left - outer.left, style::kPromptPadX * k + 1));
+    if (plus != kPrLayoutNodeNone) {
+        const auto icon = h.bounds(plus);
+        CHECK(inside(icon, outer) && icon.right <= area.left && near(icon.left - outer.left, style::kPromptPadX * k + 1));
+    } else {
+        CHECK(near(area.left - outer.left, style::kPromptPadX * k + 1));
+    }
     // One line: the box is kPromptHeight tall. It is the shipped prompt_style width (98%) of the window wide, centred,
     // and so is the transcript's column.
     CHECK(near(outer.bottom - outer.top, style::kPromptHeight * k));
@@ -3565,24 +3590,295 @@ void lockedWindowDrawsOnlyTheLockScreen() {
     CHECK(anyTextHas(texts, "First") && anyTextHas(texts, "Second") && anyTextHas(texts, "secret plan"));
 }
 
-// A clipboard file or image whose read finishes after the lock starts, before the next frame takes the prompt away,
-// is not staged into the prompt (FrameHost::stageFile).
-void nothingStagedOnceLocked() {
-    Harness h;
-    FrameHost host;
+// ---- Pending attachments (src/attachments.h, models/PromptAttachments.tla) ----
+
+// A loader the test runs by hand (FrameHost::attachmentLoader): a paste's load, and a send's upload, run only when
+// the test says, on the test's thread, so that "typing during a load" is deterministic and no real time passes.
+struct HandLoader {
+    std::vector<std::function<void()>> jobs;
+    void attach(FrameHost& host) {
+        host.attachmentLoader = [this](std::function<void()> job) { jobs.push_back(std::move(job)); };
+    }
+    // Runs the job at `i` (in the order the jobs came), and the frame host takes its result in.
+    void run(FrameHost& host, std::size_t i = 0) {
+        auto job = std::move(jobs.at(i));
+        jobs.erase(jobs.begin() + static_cast<std::ptrdiff_t>(i));
+        job();
+        host.pollAttachments();
+    }
+};
+
+void bareHost(Harness& h, FrameHost& host, HandLoader& loader) {
     host.view = &h.view;
     host.model = &h.model;
     host.ui = h.ui;
+    loader.attach(host);
+    host.pollAttachments();
+}
+
+// A paste as main.cpp's pasted hands it over: a Paste event through the host first.
+void pasteText(Harness& h, FrameHost& host, const std::string& text) {
+    PrAppEvent e = textEvent(PrAppEventKind_Paste, PrStringView{text.data(), text.size()});
+    if (!host.event(e)) h.push(e);
+    h.frame();
+}
+
+// The hitch: a large paste returns before its load runs. The paste lists a loading attachment above the prompt and
+// leaves the draft as it was; the load (its copy checked off the frame thread) has not run when the paste returns.
+void pasteReturnsBeforeItsLoad() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.type("before ");
+    const std::string big(1024 * 1024, 'a');
+    PrAppEvent e = textEvent(PrAppEventKind_Paste, PrStringView{big.data(), big.size()});
+    CHECK(host.event(e));
+    // Returned: the load is still to run, the draft untouched, and the strip says it is loading.
+    CHECK(loader.jobs.size() == 1);
+    CHECK(h.active().draft == "before ");
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1 && list[0]->state == AttachmentState::Loading && list[0]->name == "pasted.txt");
+    h.frame();
+    CHECK(anyTextHas(allTexts(h), "pasted.txt · loading…"));
+    loader.run(host);
+    h.frame();
+    CHECK(host.attachments().of(h.active().id)[0]->state == AttachmentState::Ready);
+    CHECK(anyTextHas(allTexts(h), "pasted.txt · 1.0 MB"));
+    CHECK(h.active().draft == "before ");
+}
+
+// Typing goes on during a load, before and after the paste: the draft below the strip is the person's alone, and the
+// load's end changes only its attachment, never the text or the caret.
+void typingDuringALoadKeepsTheDraft() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.type("one ");
+    pasteText(h, host, std::string(8192, 'x'));
+    h.type("two");
+    CHECK(h.active().draft == "one two");
+    const auto caret = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    loader.run(host);
+    h.frame();
+    CHECK(h.active().draft == "one two");
+    CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == caret);
+    h.type(" three");
+    CHECK(h.active().draft == "one two three");
+    // A small paste is text, in the draft at once, with no load.
+    pasteText(h, host, " small");
+    CHECK(h.active().draft == "one two three small" && loader.jobs.empty());
+}
+
+// Several pastes in flight: each listed in paste order at once, each turning ready or failed as its own load ends, in
+// whatever order the loads end. A failed one shows why and stays until removed; the remove key at the prompt's start
+// removes the last attachment, and a click removes the one clicked.
+void severalPastesInFlight() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    CHECK(host.stageFile("a.txt", "alpha"));
+    const auto image = host.beginAttachment("pasted-image.png");
+    host.loadAttachment(image, [](std::string* error) {
+        *error = "The clipboard image could not be read within the 32 MiB limit.";
+        return std::string();
+    });
+    CHECK(host.stageFile("c.txt", "gamma"));
+    CHECK(loader.jobs.size() == 3);
+    loader.run(host, 2);
+    loader.run(host, 1);
+    loader.run(host, 0);
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 3 && list[0]->name == "a.txt" && list[1]->name == "pasted-image.png" && list[2]->name == "c.txt");
+    CHECK(list[0]->state == AttachmentState::Ready && list[1]->state == AttachmentState::Failed &&
+          list[2]->state == AttachmentState::Ready);
+    h.frame();
+    CHECK(anyTextHas(allTexts(h), "pasted-image.png · failed: The clipboard image could not be read"));
+    // The remove key with the caret at the start removes the last one; with text before the caret it edits the text.
+    h.type("x");
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    CHECK(h.active().draft.empty() && host.attachments().of(h.active().id).size() == 3);
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    CHECK(host.attachments().of(h.active().id).size() == 2);
+    // A click on the failed chip removes it.
+    const auto chip = h.findText(h.window(),
+        "pasted-image.png · failed: The clipboard image could not be read within the 32 MiB limit. ×");
+    CHECK(chip != kPrLayoutNodeNone);
+    if (chip != kPrLayoutNodeNone) {
+        h.pointer(PrAppEventKind_PointerDown, h.centre(chip));
+        h.pointer(PrAppEventKind_PointerUp, h.centre(chip));
+        const auto left = host.attachments().of(h.active().id);
+        CHECK(left.size() == 1 && left[0]->name == "a.txt");
+    }
+}
+
+// The plus by the prompt (shipped prompt_style.show_plus) opens the file picker (View::attachFiles); a file dropped on
+// the window reads its files (View::dropFiles). Both list attachments as a paste does, through the same loads.
+void plusOpensTheFilePicker() {
+    Harness h;
+    int pickers = 0;
+    h.view.attachFiles = [&] { ++pickers; };
+    h.frame();
+    h.frame();
+    const auto plus = prLayoutNodeFirstChild(h.tree, h.view.promptBox);
+    CHECK(h.look.prompt.showPlus && plus != kPrLayoutNodeNone && plus != h.view.prompt);
+    if (plus == kPrLayoutNodeNone || plus == h.view.prompt) return;
+    h.pointer(PrAppEventKind_PointerDown, h.centre(plus));
+    h.pointer(PrAppEventKind_PointerUp, h.centre(plus));
+    CHECK(pickers == 1);
+    // A drag of files from another app over the window, dropped: the drop's source goes to View::dropFiles.
+    std::vector<PrAppDataSource> drops;
+    h.view.dropFiles = [&](PrAppDataSource source) { drops.push_back(source); };
+    h.frame();
+    const PrVec2 at = h.centre(h.view.promptBox);
+    const auto drag = [&](PrAppEventKind kind) {
+        PrAppEvent e{};
+        e.kind = kind;
+        e.drag.position = at;
+        e.drag.forms = PrAppDataFormFlag_Files;
+        e.drag.operations = PrAppDragOperationFlags(1u << PrAppDragOperation_Copy);
+        e.drag.operation = PrAppDragOperation_Copy;
+        e.drag.drop = kind == PrAppEventKind_Drop ? PrAppDataSource(77) : kPrAppDataSourceNone;
+        h.push(e);
+        h.frame();
+    };
+    drag(PrAppEventKind_DragEnter);
+    drag(PrAppEventKind_DragOver);
+    drag(PrAppEventKind_Drop);
+    CHECK(drops == std::vector<PrAppDataSource>{77});
+}
+
+// A clipboard file or image whose read finishes after the lock starts, before the next frame takes the prompt away,
+// is not staged (FrameHost::beginAttachment); a load in flight when the lock comes is cancelled, and its result, when
+// it comes, lands nowhere, after the unlock too. What was ready stays, as the draft does.
+void nothingStagedOnceLocked() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
     h.frame();
     CHECK(host.stageFile("before.txt", "unlocked"));
+    loader.run(host);
+    CHECK(host.stageFile("inflight.txt", "loading"));
     h.frame();
     const std::string draft = h.active().draft;
     h.view.lockScreen = View::LockScreen{"nexus is locked", ""};
     CHECK(!host.stageFile("after.txt", "locked"));
     CHECK(!host.stageFile("pasted-image.png", "png"));
+    loader.run(host);
     h.view.lockScreen.reset();
+    host.pollAttachments();
     h.frame();
     CHECK(h.active().draft == draft);
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1 && list[0]->name == "before.txt" && list[0]->state == AttachmentState::Ready);
+    CHECK(loader.jobs.empty());
+}
+
+// Enter and Command-Enter send the ready attachments with the text, each a line naming its path in incoming/ ahead of
+// it; one still loading is not sent and stays above the now-empty prompt, finishing its load there and going with the
+// next message. A failed upload puts the attachments back and holds the text again. No process: the upload's
+// command answers as nexus-receive does.
+void sendCarriesTheLoadingOnesOver() {
+    Harness h(aisNamed(2), true, true);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    bool uploadFails = false;
+    std::vector<std::string> uploaded;
+    host.uploadCommand = [&](const Command&, int, std::string_view input) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        // The header's third line is the file's name.
+        std::string header(input.substr(0, 256));
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.push_back(header.substr(at, next - at));
+        uploaded.push_back(lines.size() == 3 ? lines[2] : "");
+        if (uploadFails) {
+            reply.code = 1;
+            reply.err = "nexus-receive: the disk is full.";
+        } else {
+            reply.out = "incoming/u" + std::to_string(uploaded.size()) + "/" + uploaded.back() + "\n";
+        }
+        return reply;
+    };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 17;
+    session->info = {"f1", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({session});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    link.sent.clear();
+
+    // A real 64 x 32 PNG, as a pasted image is encoded (main.cpp encodePng).
+    std::vector<uint8_t> pixels(64 * 32 * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView image{pixels.data(), 64 * 4, {64, 32}};
+    std::string png(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    CHECK(host.stageFile("shot.png", png));
+    CHECK(host.stageFile("notes.txt", "still loading"));
+    loader.run(host, 0);                      // shot.png ready; notes.txt still loading
+    h.type("hello");
+    h.enter(style::kCommand);
+    // The upload of shot.png is the one job waiting; the strip keeps notes.txt, loading, above an empty prompt.
+    CHECK(h.active().draft.empty());
+    auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
+    CHECK(loader.jobs.size() == 2);
+    loader.run(host, 1);                      // the upload
+    host.finishUpload();
+    CHECK(uploaded == std::vector<std::string>{"shot.png"});
+    CHECK(!link.sent.empty() && link.sent.back().session == 17 && link.sent.back().text == "incoming/u1/shot.png\nhello");
+    // The image shows in the person's message once the server has it, from the window's own copy.
+    h.model.append(h.model.active(), Entry{EntryKind::Person, link.sent.back().text});
+    h.frame();
+    h.frame();
+    const auto shown = h.view.sentPictures.find({h.active().id, "incoming/u1/shot.png"});
+    CHECK(shown != h.view.sentPictures.end() && shown->second.picture.source != nullptr);
+    // notes.txt finishes its load in the next message's strip, and goes with the next send, alone.
+    loader.run(host, 0);
+    list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1 && list[0]->state == AttachmentState::Ready);
+    uploadFails = true;
+    h.type("next");
+    h.enter(style::kCommand);
+    CHECK(host.attachments().of(h.active().id).empty() && loader.jobs.size() == 1);
+    loader.run(host, 0);
+    host.finishUpload();
+    // The upload failed: nothing sent, the attachment back above the prompt, the text held again, and why shown.
+    CHECK(link.sent.back().text == "incoming/u1/shot.png\nhello");
+    list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Ready);
+    CHECK(h.active().held == "next");
+    CHECK(h.view.problem.find("the disk is full") != std::string::npos);
+    // Sent again, with nothing typed: the attachment goes alone.
+    uploadFails = false;
+    h.model.pop_held(h.model.active());
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);
+    loader.run(host, 0);
+    host.finishUpload();
+    CHECK(link.sent.back().text == "incoming/u3/notes.txt");
+    CHECK(host.attachments().of(h.active().id).empty());
 }
 
 // ---- Terminal tabs ----
@@ -4643,6 +4939,45 @@ int main(int argc, char** argv) {
         h.enter();
         h.frame();
         CHECK(!link.sent.empty() && link.sent.back().text == "/effort high");
+        // Command-M opens the model picker over a draft, which stays; a repeat steps to the next model; Enter applies
+        // it as /model, and the draft comes back. Command-E opens the effort picker; Escape leaves the draft as it was.
+        h.type("keep this");
+        h.key('M', PrAppKeyCode_KeyM, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceKind == "model" && h.active().draft == "keep this");
+        h.key('M', PrAppKeyCode_KeyM, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceValue == "model-b");
+        h.enter();
+        h.frame();
+        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-b");
+        CHECK(h.active().draft == "keep this");
+        h.key('E', PrAppKeyCode_KeyE, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceKind == "effort" && h.active().draft == "keep this");
+        h.key('M', PrAppKeyCode_KeyM, style::kCommand);
+        h.frame();
+        CHECK(h.view.choiceKind == "model");
+        h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        h.frame();
+        CHECK(h.view.choiceKind.empty() && h.hides == 0 && h.active().draft == "keep this");
+        h.model.set_draft(h.model.active(), {});
+        // /close asks first, by its draft; Enter on the confirm sends the server a close of the tab's session and an
+        // ensure of its AI, and nothing else.
+        h.type("/close");
+        h.enter();
+        h.frame();
+        CHECK(h.active().draft == "/close confirm" && h.view.problem.find("close this session") != std::string::npos);
+        const auto beforeClose = link.sent.size();
+        h.enter();
+        h.frame();
+        CHECK(link.sent.size() == beforeClose + 2);
+        if (link.sent.size() == beforeClose + 2) {
+            CHECK(link.sent[beforeClose].kind == sync::ActionKind::Close && link.sent[beforeClose].session == 17);
+            CHECK(link.sent[beforeClose + 1].kind == sync::ActionKind::Ensure &&
+                  link.sent[beforeClose + 1].aiName == "f1");
+        }
+        CHECK(h.active().draft.empty());
         CHECK(h.look.prompt.width == 98 && h.view.windowApp.centeredAccounts && h.look.transcriptStyle.glyphPeak == 3);
         link.sent.clear();
         h.type("first held");
@@ -5079,7 +5414,13 @@ int main(int argc, char** argv) {
     textKeysWorkWithCapsLock();
     lockedWindowDrawsOnlyTheLockScreen();
     nothingStagedOnceLocked();
+    pasteReturnsBeforeItsLoad();
+    plusOpensTheFilePicker();
+    typingDuringALoadKeepsTheDraft();
+    severalPastesInFlight();
+    sendCarriesTheLoadingOnesOver();
     escapeHidesAndCommandEscapeStops();
+    forwardedCommandEscapeStops();
     typedStopTargetsActiveTurn();
     quitCommandQuitsTheClientOnly();
     escapeWindowedHidesNothing();

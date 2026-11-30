@@ -287,6 +287,7 @@ Drivers::Drivers(const sync::SessionStore& store, Options options)
     : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()) {}
 
 void Drivers::log(sync::SessionId id, const std::string& what) const {
+    if (options_.logged) options_.logged("session " + std::to_string(id) + ": " + what);
     if (!options_.quiet) {
         std::fprintf(stderr, "nexus-server: session %llu: %s\n", static_cast<unsigned long long>(id), what.c_str());
     }
@@ -644,15 +645,22 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
             "`nexus-server config reload` (docs/accounts.md); this session and its queued prompts are kept."), {}}};
     }
     Supervisor& sup = pending(id, r, now);
-    auto submitted = sup.prompt(prompt, now);
+    // Into the turn that runs when its driver takes a message there (its hello named steer): the person, or another
+    // AI over the bus, reaches the AI at its next tool boundary instead of after the whole turn (models/Steering.tla
+    // Steer; models/TurnStop.tla Deliver). Otherwise, or when the turn cannot take it, it waits as the next prompt.
+    const bool into = sup.phase() == Phase::Working && sup.driverSteers();
+    auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now);
     if (busRefusal) {
-        // Supervisor::prompt emits its admission first, before any effects of starting or advancing the turn.
-        // A refused bus message stays in its inbox. An admitted one has its attributed entry written by the hub.
-        if (submitted.effects.empty() || submitted.effects.front().what != Effect::What::Prompt) {
+        // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
+        // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted
+        // one has its attributed entry written by the hub.
+        const auto admitted = std::find_if(submitted.effects.begin(), submitted.effects.end(),
+            [](const Effect& e) { return e.what == Effect::What::Prompt; });
+        if (admitted == submitted.effects.end()) {
             *busRefusal = submitted.effects.empty() ? "The driver could not admit the message." : submitted.effects.front().text;
             return {};
         }
-        submitted.effects.erase(submitted.effects.begin());
+        submitted.effects.erase(admitted);
     }
     append(pendingOut_, std::move(submitted));
     return changes(pendingOut_, sup);
@@ -731,10 +739,18 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
     pendingOut_ = Output{};
     auto it = slots_.find(id);
     if (it == slots_.end()) {
+        log(id, "stop: no driver runs, nothing to stop");
         return {};      // no supervisor: no driver runs for the id, so nothing to stop
     }
+    // Every stop is logged with what it did, so that a stop that never arrived is told from one that did nothing.
+    const Phase before = it->second.sup.phase();
+    const std::uint64_t turn = it->second.sup.state().openTurn;
     pendingSup_ = it->second.sup;
     append(pendingOut_, pendingSup_->stop(options_.clock()));
+    log(id, before == Phase::Working ? "stop: turn " + std::to_string(turn) + " is being stopped"
+        : before == Phase::Stopping ? "stop: turn " + std::to_string(turn) + " is already being stopped"
+        : pendingOut_.effects.empty() ? "stop: no turn running, nothing to stop"
+        : "stop: the waiting work was cancelled");
     return changes(pendingOut_, *pendingSup_);
 }
 
@@ -895,6 +911,17 @@ void Drivers::present(sync::SessionId id, bool present) {
     run(id, std::move(out), now, false);
 }
 
+void Drivers::closed(sync::SessionId id) {
+    unresolved_.erase(id);
+    auto it = slots_.find(id);
+    if (it == slots_.end()) {
+        return;
+    }
+    log(id, "the session was closed: its driver is ended");
+    const Millis now = options_.clock();
+    run(id, it->second.sup.shutdown(now), now, false);
+}
+
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
     auto it = slots_.find(id);
     if (id == 0 || it == slots_.end() || !it->second.proc) {
@@ -998,6 +1025,12 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
 bool Drivers::commit(sync::SessionId id, const Output& out, bool* changed) {
     const std::vector<sync::SessionChange> changes = this->changes(out, slots_.at(id).sup);
     if (changes.empty()) {
+        return true;
+    }
+    if (store_.closed(id)) {
+        // A closed session takes nothing more: what its ending driver reports is dropped, and said in the log.
+        log(id, "the session is closed: " + std::to_string(changes.size()) + " change" +
+            (changes.size() == 1 ? "" : "s") + " from its driver dropped");
         return true;
     }
     std::string why;
@@ -1467,6 +1500,31 @@ bool Drivers::serve(Millis now, bool* changed) {
         }
     }
     return hub_ == nullptr || !hub_->failed();
+}
+
+bool stopTurnTarget(const sync::SessionStore& store, const std::string& target, sync::SessionId* id, std::string* why) {
+    std::vector<sync::SessionId> found;
+    if (!target.empty() && target.size() <= 20 && target.find_first_not_of("0123456789") == std::string::npos) {
+        const sync::SessionId n = std::stoull(target);
+        if (store.find(n)) found.push_back(n);
+    } else {
+        for (const auto n : store.ids()) {
+            const auto* row = store.find(n);
+            if (row && row->info.aiName == target && row->info.aiName != kPrimaryChat) found.push_back(n);
+        }
+    }
+    if (found.size() == 1) {
+        *id = found.front();
+        return true;
+    }
+    if (found.empty()) {
+        *why = "no session " + target;
+    } else {
+        std::string ids;
+        for (const auto n : found) ids += " " + std::to_string(n);
+        *why = target + " has more than one session (" + ids.substr(1) + "): name one by number";
+    }
+    return false;
 }
 
 } // namespace nexus::server

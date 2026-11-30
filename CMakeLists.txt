@@ -254,7 +254,7 @@ include(cmake/policy.cmake)
 
 # The non-drawing logic: tabs, transcripts, drafts, send and queue, and when the overlay shows and hides (overlay.h).
 # No OS, no time.
-add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/client_lock.cpp)
+add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/client_lock.cpp src/attachments.cpp)
 target_include_directories(nexus_model PUBLIC src)
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
 
@@ -590,11 +590,11 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
     # The app: on macOS a real bundle, nexus.app; on Windows a GUI program (no console window opens at launch, so
     # launch shows nothing), which still starts at main(). The system's part of the overlay is src/platform.h.
     if(APPLE)
-        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm)
+        add_executable(nexus MACOSX_BUNDLE src/main.cpp src/platform_mac.mm src/lock_mac.mm src/key_forward_mac.mm)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
-        set_source_files_properties(src/platform_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/platform_mac.mm src/key_forward_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_source_files_properties(src/lock_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication")
         # The app's name is nexus: the bundle's name and display name (cmake/Info.plist.in, CMake's
@@ -734,6 +734,11 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_quit_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_quit COMMAND policy_quit_test)
     set_tests_properties(policy_unit_quit PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(policy_close_test tests/policy/close_command.cpp)
+    target_link_libraries(policy_close_test PRIVATE nexus_policy)
+    target_compile_options(policy_close_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME policy_unit_close COMMAND policy_close_test)
+    set_tests_properties(policy_unit_close PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 add_subdirectory(tests/model)
 add_subdirectory(tests/sync)

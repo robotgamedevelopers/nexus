@@ -117,6 +117,15 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         auto shows = session_.find(tab.id);
         if (shows != session_.end()) {
             view = state.find(shows->second);
+            if (view == nullptr && !tab.primaryChat() && (view = state.first(tab.name)) != nullptr) {
+                // The session it showed was closed (the server holds it no more): the tab shows the AI's first
+                // session now, from its start, as a new tab does. The draft and held messages stay.
+                shows->second = view->id;
+                model.clear_output(i);  // the transcript only: what the person holds to send stays
+                seen_[tab.id] = {};
+                seen_[tab.id].epoch = view->info.contextEpoch;
+                changed = true;
+            }
         } else if ((view = state.first(tab.name)) != nullptr) {
             session_[tab.id] = view->id;     // the AI's first session, from now on
         }

@@ -113,6 +113,9 @@
 #include "offscreen.h"
 #include "overlay.h"
 #include "platform.h"
+#if NEXUS_MACOS
+#include "key_forward.h"
+#endif
 #include "style.h"
 #include "tab_order.h"
 #include "terminals.h"
@@ -194,6 +197,7 @@ struct App {
     bool failed = false;            // Prax closed the overlay's window before it opened (overlayCloseFailed)
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
+    void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
@@ -428,100 +432,197 @@ void pasted(void* context, PrStatus status, PrStringView text) {
     }
 }
 
-// Pin each asynchronous clipboard read to the tab and the focused composer that requested it.
-struct ComposerPaste {
+// Attachments (frame_host.h FrameHost::beginAttachment): each pasted image, clipboard file, file chosen with the plus
+// and file dropped on the window is listed above the prompt at once, loading, and its bytes are read, converted and
+// checked off the frame thread (loadAttachment). What runs here, on the app's thread, is only what must: asking the
+// system, and the one copy out of a buffer that is valid only during its callback.
+
+// A file's bytes read from its path, off the frame thread: exactly `size` bytes, or why not.
+AttachmentLoad readPath(std::string path, std::uint64_t size, std::string failed) {
+    return [path = std::move(path), size, failed = std::move(failed)](std::string* error) {
+        std::string bytes;
+        if (size > kMaxAttachmentBytes) {
+            *error = failed + " Attachments support 32 MiB per file.";
+            return bytes;
+        }
+        std::ifstream input(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+        bytes.resize(size);
+        if (!input || !input.read(bytes.data(), std::streamsize(bytes.size())) || input.peek() != EOF) {
+            *error = failed + " Check that it is still there and readable, and paste it again.";
+            bytes.clear();
+        }
+        return bytes;
+    };
+}
+
+// The bytes of a file already read (a platform without paths), checked off the frame thread.
+AttachmentLoad heldBytes(std::string bytes) {
+    return [held = std::make_shared<std::string>(std::move(bytes))](std::string*) { return std::move(*held); };
+}
+
+// A clipboard image's pixels made a PNG, off the frame thread.
+AttachmentLoad encodePng(std::vector<uint8_t> pixels, size_t stride, PrUVec2 extent, std::string failed) {
+    return [held = std::make_shared<std::vector<uint8_t>>(std::move(pixels)), stride, extent,
+            failed = std::move(failed)](std::string* error) {
+        std::string png;
+        std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(
+            prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+        const PrPixelView view{held->data(), stride, extent};
+        const size_t size = codecs ? prPngEncode(view, 0, codecs.get(), nullptr, 0) : 0;
+        if (size == 0 || size > kMaxAttachmentBytes) {
+            *error = failed;
+            return png;
+        }
+        png.resize(size);
+        prPngEncode(view, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), size);
+        return png;
+    };
+}
+
+// A clipboard PNG's bytes, as the system holds them (a screenshot), checked off the frame thread: no decode, no encode.
+AttachmentLoad checkPng(std::string bytes, std::string failed) {
+    return [held = std::make_shared<std::string>(std::move(bytes)), failed = std::move(failed)](std::string* error) {
+        static constexpr char kSignature[] = "\x89PNG\r\n\x1a\n";
+        if (held->size() < 8 || held->compare(0, 8, kSignature, 8) != 0) {
+            *error = failed;
+            return std::string();
+        }
+        return std::move(*held);
+    };
+}
+
+// The files of a source (the clipboard, a drop, the file picker's answer), each an attachment. A source other than the
+// clipboard is retained until its last read ends.
+struct FileRead {
     App& app;
-    size_t tab;
-    struct File { std::string name, path; size_t size; };
-    std::vector<File> files;
-    uint32_t index = 0;
-    bool active() const {
-        return app.window && app.model->tab_count() && app.model->tab(app.model->active()).id == tab &&
-            app.view.prompt != kPrLayoutNodeNone && prUiFocus(app.host.ui) == app.view.prompt;
+    PrAppDataSource source;
+    struct File { std::uint64_t id; std::string name; uint32_t index; uint64_t size; };
+    std::vector<File> files;    // read through the system, for a platform that gives no path
+    size_t next = 0;
+    ~FileRead() {
+        if (source != kPrAppDataSourceClipboard && app.window) prAppDataRelease(prStudioWindowApp(app.window), source);
     }
     void redraw() const { if (app.window) prAppWindowRequestFrame(prStudioWindowAppWindow(app.window)); }
 };
 
-void readClipboardFile(ComposerPaste* request);
-void clipboardBytes(void* context, PrStatus status, PrByteView bytes) {
-    std::unique_ptr<ComposerPaste> request(static_cast<ComposerPaste*>(context));
-    if (!request->active()) return;
-    const auto& file = request->files[request->index];
-    // AppKit supplies clipboard file URLs but only supports indexed byte reads on retained drop sources.
-    std::string local;
-    if (status == PrStatus_NotFound && !file.path.empty()) {
-        std::error_code error;
-        const auto path = std::filesystem::path(std::u8string(file.path.begin(), file.path.end()));
-        if (std::filesystem::is_regular_file(path, error)) {
-            std::ifstream input(path, std::ios::binary);
-            local.resize(file.size);
-            if (input && input.read(local.data(), std::streamsize(local.size())) && input.peek() == EOF) {
-                bytes = {reinterpret_cast<const uint8_t*>(local.data()), local.size()};
-                status = PrStatus_Ok;
-            }
-        }
-    }
+void readNextFile(std::unique_ptr<FileRead> request);
+void fileBytes(void* context, PrStatus status, PrByteView bytes) {
+    std::unique_ptr<FileRead> request(static_cast<FileRead*>(context));
+    const auto& file = request->files[request->next];
+    auto& words = request->app.view.windowApp.surface.words;
     if (status != PrStatus_Ok || bytes.size != file.size)
-        request->app.view.problem = uiFormat(request->app.view.windowApp.surface.words.clipboard_file_failed, {{"file", file.name}});
+        request->app.host.failAttachment(file.id, uiFormat(words.clipboard_file_failed, {{"file", file.name}}));
     else
-        request->app.host.stageFile(file.name, bytes.size ? std::string(reinterpret_cast<const char*>(bytes.data), bytes.size) : std::string());
+        request->app.host.loadAttachment(file.id, heldBytes(std::string(reinterpret_cast<const char*>(bytes.data), bytes.size)));
     request->redraw();
-    if (++request->index < request->files.size()) readClipboardFile(request.release());
+    ++request->next;
+    readNextFile(std::move(request));
 }
 
-void readClipboardFile(ComposerPaste* request) {
-    prAppDataReadFile(prStudioWindowApp(request->app.window), kPrAppDataSourceClipboard, request->index, 0,
-        request->files[request->index].size, clipboardBytes, request);
+void readNextFile(std::unique_ptr<FileRead> request) {
+    if (request->next >= request->files.size() || !request->app.window) return;
+    const auto& file = request->files[request->next];
+    auto* raw = request.release();
+    prAppDataReadFile(prStudioWindowApp(raw->app.window), raw->source, file.index, 0, file.size, fileBytes, raw);
+}
+
+void filesRead(void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t count) {
+    std::unique_ptr<FileRead> r(static_cast<FileRead*>(ctx));
+    auto& words = r->app.view.windowApp.surface.words;
+    if (read != PrStatus_Ok || !count) {
+        r->app.view.problem = words.clipboard_empty;
+        r->redraw();
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const std::string name(files[i].name.data, files[i].name.size);
+        const auto id = r->app.host.beginAttachment(name);
+        if (id == 0) continue;
+        if (files[i].directory || files[i].size > kMaxAttachmentBytes)
+            r->app.host.failAttachment(id, words.clipboard_size);
+        else if (files[i].path.size)
+            r->app.host.loadAttachment(id, readPath(std::string(files[i].path.data, files[i].path.size), files[i].size,
+                uiFormat(words.clipboard_file_failed, {{"file", name}})));
+        else
+            r->files.push_back({id, name, i, files[i].size});
+    }
+    r->redraw();
+    readNextFile(std::move(r));
+}
+
+// Reads the files of `source` into attachments; a source other than the clipboard is retained for the reads.
+void attachFilesOf(App& a, PrAppDataSource source) {
+    if (!a.window || source == kPrAppDataSourceNone) return;
+    if (source != kPrAppDataSourceClipboard) prAppDataRetain(prStudioWindowApp(a.window), source);
+    prAppDataReadFiles(prStudioWindowApp(a.window), source, filesRead, new FileRead{a, source, {}});
+}
+
+// A clipboard image: its PNG as the system holds it when there is one, else its pixels encoded. The attachment is
+// listed before either read.
+struct ImageRead {
+    App& app;
+    std::uint64_t id;
+};
+
+void imagePixels(void* ctx, PrStatus read, PrPixelView pixels) {
+    std::unique_ptr<ImageRead> r(static_cast<ImageRead*>(ctx));
+    const auto& failed = r->app.view.windowApp.surface.words.clipboard_image_failed;
+    if (read != PrStatus_Ok || pixels.extent.x == 0 || pixels.extent.y == 0 ||
+            uint64_t(pixels.extent.x) * pixels.extent.y > 32 * 1024 * 1024) {
+        r->app.host.failAttachment(r->id, failed);
+    } else {
+        // The pixels are valid only during this call: copied, tightly, then encoded off the frame thread.
+        const size_t row = size_t(pixels.extent.x) * 4;
+        std::vector<uint8_t> copy(row * pixels.extent.y);
+        for (uint32_t y = 0; y < pixels.extent.y; ++y)
+            std::memcpy(copy.data() + y * row, pixels.data + y * pixels.stride, row);
+        r->app.host.loadAttachment(r->id, encodePng(std::move(copy), row, pixels.extent, failed));
+    }
+    if (r->app.window) prAppWindowRequestFrame(prStudioWindowAppWindow(r->app.window));
+}
+
+void imagePng(void* ctx, PrStatus read, PrByteView bytes) {
+    std::unique_ptr<ImageRead> r(static_cast<ImageRead*>(ctx));
+    if (read == PrStatus_Ok && bytes.size != 0) {
+        if (bytes.size > kMaxAttachmentBytes)
+            r->app.host.failAttachment(r->id, r->app.view.windowApp.surface.words.clipboard_image_failed);
+        else
+            r->app.host.loadAttachment(r->id, checkPng(std::string(reinterpret_cast<const char*>(bytes.data), bytes.size),
+                r->app.view.windowApp.surface.words.clipboard_image_failed));
+        if (r->app.window) prAppWindowRequestFrame(prStudioWindowAppWindow(r->app.window));
+        return;
+    }
+    // No PNG on the clipboard: the system decodes the image to pixels (on the app's thread, inside Prax: a gap
+    // recorded for Prax), which are encoded off it.
+    if (!r->app.window) return;
+    auto* raw = r.release();
+    prAppDataReadImage(prStudioWindowApp(raw->app.window), kPrAppDataSourceClipboard, imagePixels, raw);
 }
 
 void clipboardForms(void* context, PrStatus status, PrAppDataFormFlags forms) {
-    std::unique_ptr<ComposerPaste> request(static_cast<ComposerPaste*>(context));
-    if (!request->active()) return;
-    auto* app = prStudioWindowApp(request->app.window);
+    App& a = appOf(context);
+    if (!a.window) return;
+    auto* app = prStudioWindowApp(a.window);
     if (status != PrStatus_Ok) {
-        request->app.view.problem = request->app.view.windowApp.surface.words.clipboard_failed;
-        request->redraw();
+        a.view.problem = a.view.windowApp.surface.words.clipboard_failed;
+        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
     } else if (forms & PrAppDataFormFlag_Files) {
-        prAppDataReadFiles(app, kPrAppDataSourceClipboard, [](void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t count) {
-            std::unique_ptr<ComposerPaste> r(static_cast<ComposerPaste*>(ctx));
-            if (!r->active()) return;
-            if (read != PrStatus_Ok || !count) {
-                r->app.view.problem = r->app.view.windowApp.surface.words.clipboard_empty;
-                r->redraw();
-                return;
-            }
-            for (uint32_t i = 0; i < count; ++i) {
-                if (files[i].directory || files[i].size > kMaxAttachmentBytes) {
-                    r->app.view.problem = r->app.view.windowApp.surface.words.clipboard_size;
-                    r->redraw();
-                    return;
-                }
-                r->files.push_back({std::string(files[i].name.data, files[i].name.size),
-                    files[i].path.size ? std::string(files[i].path.data, files[i].path.size) : std::string(), size_t(files[i].size)});
-            }
-            readClipboardFile(r.release());
-        }, request.release());
+        attachFilesOf(a, kPrAppDataSourceClipboard);
     } else if (forms & PrAppDataFormFlag_Image) {
-        prAppDataReadImage(app, kPrAppDataSourceClipboard, [](void* ctx, PrStatus read, PrPixelView pixels) {
-            std::unique_ptr<ComposerPaste> r(static_cast<ComposerPaste*>(ctx));
-            if (!r->active()) return;
-            std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(
-                prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
-            size_t size = 0;
-            if (read == PrStatus_Ok && codecs && uint64_t(pixels.extent.x) * pixels.extent.y <= 32 * 1024 * 1024)
-                size = prPngEncode(pixels, 0, codecs.get(), nullptr, 0);
-            if (size && size <= kMaxAttachmentBytes) {
-                std::string png(size, '\0');
-                prPngEncode(pixels, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), size);
-                r->app.host.stageFile("pasted-image.png", std::move(png));
-            } else r->app.view.problem = r->app.view.windowApp.surface.words.clipboard_image_failed;
-            r->redraw();
-        }, request.release());
+        const auto id = a.host.beginAttachment("pasted-image.png");
+        if (id != 0)
+            prAppDataReadCustom(app, kPrAppDataSourceClipboard, {"public.png", 10}, imagePng, new ImageRead{a, id});
+        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
     } else if (forms & PrAppDataFormFlag_Text) {
+        // The text goes to the composer that asked, if it still has the focus in the same tab.
+        struct TextPaste { App& app; size_t tab; };
         prAppDataReadText(app, kPrAppDataSourceClipboard, [](void* ctx, PrStatus read, PrStringView text) {
-            std::unique_ptr<ComposerPaste> r(static_cast<ComposerPaste*>(ctx));
-            if (r->active()) pasted(&r->app, read, text);
-        }, request.release());
+            std::unique_ptr<TextPaste> r(static_cast<TextPaste*>(ctx));
+            App& a = r->app;
+            if (a.window && a.model->tab_count() && a.model->tab(a.model->active()).id == r->tab &&
+                    a.view.prompt != kPrLayoutNodeNone && prUiFocus(a.host.ui) == a.view.prompt)
+                pasted(&a, read, text);
+        }, new TextPaste{a, a.model->tab_count() ? a.model->tab(a.model->active()).id : 0});
     }
 }
 
@@ -535,6 +636,20 @@ bool open(void* context, PrStudioWindow* window) {
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
         trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
+#endif
+#if NEXUS_MACOS
+    // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
+    PrSurface keySurface{};
+    if (prAppWindowSurface(prStudioWindowAppWindow(window), &keySurface) == PrStatus_Ok &&
+            keySurface.kind == PrSurfaceKind_NsView)
+        a.keyForward = forwardCommandEscape(keySurface.handle, [&a](unsigned held) {
+            auto modifiers = PrAppModifierFlags(style::kCommand);
+            if (held & kForwardShift) modifiers |= PrAppModifierFlag_Shift;
+            if (held & kForwardControl) modifiers |= PrAppModifierFlag_Control;
+            if (held & kForwardAlt) modifiers |= PrAppModifierFlag_Alt;
+            a.view.forwardedChords.emplace_back(PrAppKey_Escape, modifiers);
+            if (a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+        });
 #endif
     const auto power = prAppPower(prStudioWindowApp(window));
     a.view.savingPower = power.lowPower || power.source == PrAppPowerSource_Battery;
@@ -598,10 +713,23 @@ bool open(void* context, PrStudioWindow* window) {
         a.play(a.view.windowApp.surface.copyChirp);
         return true;
     };
+    // The plus by the prompt: the system's file picker, whose files become attachments above the prompt.
+    a.view.attachFiles = [&a] {
+        if (a.window == nullptr) return;
+        PrAppFileDialogDesc desc{};
+        desc.kind = PrAppFileDialogKind_Open;
+        desc.flags = PrAppFileDialogFlag_Multiple;
+        desc.parent = prStudioWindowAppWindow(a.window);
+        prAppFileDialog(prStudioWindowApp(a.window), &desc, [](void* ctx, PrStatus status, PrAppDataSource source) {
+            App& app = appOf(ctx);
+            if (status == PrStatus_Ok) attachFilesOf(app, source);
+        }, &a);
+    };
+    // Files dropped on the window: attachments above the prompt.
+    a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
     a.view.paste = [&a] {
         if (a.window != nullptr) {
-            prAppDataReadForms(prStudioWindowApp(a.window), kPrAppDataSourceClipboard, clipboardForms,
-                new ComposerPaste{a, a.model->tab(a.model->active()).id, {}});
+            prAppDataReadForms(prStudioWindowApp(a.window), kPrAppDataSourceClipboard, clipboardForms, &a);
         }
     };
     // In-app sign-in's URL, in the default browser off the frame thread (frame_host.h LinkSignIn, url_opener.h); a URL
@@ -665,6 +793,8 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     a.wakeApp = nullptr;
     a.window = nullptr;
     a.view.paste = nullptr;
+    a.view.attachFiles = nullptr;
+    a.view.dropFiles = nullptr;
     a.view.openLink = nullptr;
     a.host.signIn.lost();
     a.host.signIn.openUrl = nullptr;

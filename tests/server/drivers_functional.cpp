@@ -174,6 +174,7 @@ struct Server {
     // The secret dialog's effects through the server's own SecretLines: each answer to its asker's driver (and kept,
     // with each log line, for the case to read).
     std::vector<std::string> log;
+    std::vector<std::string> logged;    // each line the drivers logged (Drivers::Options::logged)
     std::unique_ptr<SecretLines> lines;
     bool takers = false;
     std::set<pid_t> pids;               // every driver seen running
@@ -185,8 +186,9 @@ struct Server {
             std::fprintf(stderr, "drivers_functional: %s\n", why.c_str());
             std::exit(1);
         }
-        drivers = std::make_unique<Drivers>(store, Drivers::Options{dir + "/drivers", dir, kTiming, now, kHost, {},
-                                                                    secrets});
+        Drivers::Options options{dir + "/drivers", dir, kTiming, now, kHost, {}, secrets};
+        options.logged = [this](const std::string& line) { logged.push_back(line); };
+        drivers = std::make_unique<Drivers>(store, std::move(options));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
         drivers->attach(*hub);
         if (secrets) {
@@ -334,6 +336,30 @@ void normal(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.sup().alive());
 }
 
+// Closing a session (sync/hub.h, models/SessionLife.tla): refused while a turn runs in it; once it is idle, closed
+// with its driver alive, the driver is ended and collected, nothing more is committed to it (the store refuses every
+// step to a closed session, and the drivers drop what its ending driver reports), and the server keeps serving.
+void closed(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
+        "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n");
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
+    std::string why;
+    CHECK(!s.hub->apply(s.action(sync::ActionKind::Close, ""), &why));
+    CHECK(why.find("was not closed") != std::string::npos && !s.store.closed(kAda));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
+    CHECK(s.serveUntil([&] { return idle(s); }, 10));
+    CHECK(s.sup().alive());
+    const pid_t driver = s.drivers->pid(kAda);
+    CHECK(driver > 0);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Close, ""), &why));
+    CHECK(s.store.closed(kAda) && s.store.find(kAda) == nullptr && s.hub->state().find(kAda) == nullptr);
+    CHECK(s.serveUntil([&] { return s.drivers->pid(kAda) < 0; }, 10));
+    CHECK(::kill(driver, 0) != 0 && errno == ESRCH);
+    CHECK(!s.store.failed());
+    CHECK(!s.hub->apply(s.action(sync::ActionKind::Send, "anyone?"), &why) && why.find("is closed") != std::string::npos);
+}
+
 // Stopped mid-turn: the text so far, then the stopped notice; the driver stays up for the next prompt.
 void stop(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
@@ -354,6 +380,64 @@ void stop(Server& s, const std::string& dir, const std::string& fake) {
     s.send("again");
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
     CHECK(s.drivers->pid(kAda) == first);
+}
+
+// Every stop is logged with what it did, so that a stop that never reached the server is told from one that did
+// nothing (2026-11-29: no stop in the log, and none known to have arrived); and nexus-server stop-turn names its
+// session by number or by AI.
+void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n");
+    CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
+    const auto count = [&](const std::string& part) {
+        return std::count_if(s.logged.begin(), s.logged.end(), [&](const std::string& l) { return has(l, part); });
+    };
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // idle: nothing to stop, logged all the same
+    CHECK(count("session 1: stop: no driver runs") + count("session 1: stop: no turn running") == 1);
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
+    CHECK(count("session 1: stop: turn 1 is being stopped") == 1);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // Command-Escape pressed again
+    CHECK(count("session 1: stop: turn 1 is already being stopped") == 1);
+    CHECK(s.serveUntil([&] { return idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "N Stopped."}));
+
+    sync::SessionId id = 0;
+    std::string why;
+    CHECK(stopTurnTarget(s.store, "1", &id, &why) && id == kAda);
+    CHECK(stopTurnTarget(s.store, "ada", &id, &why) && id == kAda);
+    CHECK(!stopTurnTarget(s.store, "99", &id, &why) && why == "no session 99");
+    CHECK(!stopTurnTarget(s.store, "bo", &id, &why) && why == "no session bo");
+    CHECK(!stopTurnTarget(s.store, "", &id, &why));
+}
+
+// A prompt the person sends while the turn runs goes into it, as a steer, to a driver whose hello named steer: the
+// AI reads it at its next tool boundary instead of after the whole turn (Glenn and Emma, 2026-11-29). One the driver
+// never took in, here because the turn was stopped first, is the next turn's prompt: nothing is lost.
+void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        // Turn 1: the steer is taken (queued) but never reaches a boundary before the stop.
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-steer\nawait-steer\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
+        // Turn 2: the message the stop left untaken is its prompt; a second message goes in at a tool boundary.
+        "send\nawait-steer\nboundary\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
+    s.send("look at the log first");
+    CHECK(s.driver().waiting.empty());              // written into the turn, not waiting for the next
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
+    // Stopped before any boundary: the message is the next turn's prompt, once.
+    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2; }, 10));
+    s.send("and tell me what you find");
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
+    const auto t = s.transcript();
+    CHECK(std::count(t.begin(), t.end(), "P look at the log first") == 1);
+    CHECK(std::count(t.begin(), t.end(), "P and tell me what you find") == 1);
+    CHECK(std::find(t.begin(), t.end(), "N Stopped.") != t.end());
+    CHECK(s.driver().waiting.empty());              // taken in at the boundary: not kept for another turn
 }
 
 // The AI's text growing shows as the tab's open entry, in memory only; a prompt queued meanwhile waits for the
@@ -2018,12 +2102,12 @@ int main(int argc, char** argv) {
         } else {
             Server s(dir);
             using Case = void (*)(Server&, const std::string&, const std::string&);
-            const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop},
+            const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed},
                 {"silent", silent}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
-                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"account", account},
+                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
                 {"sign_in", signIn}, {"no_credential", noCredential},
                 {"usage_limit", usageLimit}, {"continuation", continuation}, {"bus_continuation", busContinuation},

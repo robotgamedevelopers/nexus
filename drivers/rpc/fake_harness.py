@@ -2,6 +2,8 @@
 
 import json
 import os
+import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -112,7 +114,9 @@ for line in sys.stdin:
             check_context(p["developerInstructions"])
             assert p["modelProvider"] == "openai"
         if mode in {"antigravity", "grok"}:
-            assert Path.cwd() == (home / "room").resolve() and Path(p["cwd"]) == home / "room"
+            # The account's room, or with the driver's tools a room of the turn's own inside it.
+            room = (home / "room").resolve()
+            assert Path.cwd() in (room, *room.iterdir()) and Path(p["cwd"]).resolve() == Path.cwd()
         if mode == "muse":
             assert Path.cwd() == (home / "room").resolve()
             if m == "session/start":
@@ -151,7 +155,7 @@ for line in sys.stdin:
             check_context(parts[0]["text"])
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
-        assert prompt in ("Example?", "hold")
+        assert prompt in ("Example?", "hold", "hold-tool", "tool-steer")
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
@@ -165,7 +169,25 @@ for line in sys.stdin:
                 event(notification["method"], **notification["params"])
             print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
             continue
-        if prompt == "hold":
+        if prompt == "hold-tool":
+            # A tool command started in a process group of its own, as Codex starts a shell command.
+            tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+            (home / "tool-pid").write_text(str(tool.pid))
+        if prompt == "tool-steer":
+            # Once the test says so, a call of a tool the driver serves (its bus send), and the reply kept for the test.
+            for _ in range(2000):
+                if (home / "go").exists():
+                    break
+                time.sleep(0.005)
+            with socket.socket(socket.AF_UNIX) as tools:
+                tools.connect((home / "mcp-socket").read_text())
+                tools.sendall(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "nexus_bus_send", "arguments": {"to": "rowan", "subject": "status", "body": "working"}}}).encode() + b"\n")
+                reply = b""
+                while not reply.endswith(b"\n"):
+                    reply += tools.recv(65536)
+            (home / "tool-reply.json").write_bytes(reply)
+        if prompt in ("hold", "hold-tool"):
             time.sleep(50)
         if m == "session/prompt":
             event(

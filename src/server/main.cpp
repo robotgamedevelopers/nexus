@@ -70,6 +70,7 @@ namespace {
 int usage() {
     std::fprintf(stderr, "usage: nexus-server new [--dir DIR] [--client ID --next N]\n"
                          "       nexus-server serve|stop|drain|status [--dir DIR]\n"
+                         "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
                          "       nexus-server supervise [--start|status|unit ...|help] [--dir DIR]\n"
@@ -151,7 +152,7 @@ int main(int argc, char** argv) {
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
-                   command == "vault-window") {
+                   command == "vault-window" || command == "stop-turn") {
             configArgs.push_back(argv[i]);
         } else {
             return usage();
@@ -223,6 +224,9 @@ int main(int argc, char** argv) {
     }
     if (command == "stop") {
         return nexus::server::stop(paths);
+    }
+    if (command == "stop-turn") {
+        return nexus::server::stopTurn(paths, configArgs);
     }
     if (command == "drain") {
         return nexus::server::drain(paths);

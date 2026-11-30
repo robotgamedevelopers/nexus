@@ -18,7 +18,8 @@
 //
 // A session's id is minted here, from 1: a session is made by a step to the next id whose first change is its info,
 // and the next id is durable with it, so an id is never reused, across restarts and compactions. A session is never
-// removed.
+// removed: a closed one (Info::closed, set by a SetInfo step) stays here with its transcript, queue and driver as they
+// were, takes no step again (server/durable.h refuses one), and no longer counts toward the server's limit on sessions.
 //
 // One journal (journal.h) in the store's directory. Every commit is one record of the journal, appended and synced
 // before commit returns Ok, or, in a batch, before flush() returns Ok: a session's changes and the counter of the
@@ -39,7 +40,9 @@
 // The tails were added to formats 3 and 4 at the end of their frames, so a reader from before them skips them, and
 // neither format's number nor its reader byte changed. A frame without them reads as their defaults: the AI's
 // default instance, no summary owed, and the directory not known. A driver record or session snapshot frame may
-// end with 0xA1 and str session account. An absent owner makes a harness ID ineligible for resume.
+// end with 0xA1 and str session account. An absent owner makes a harness ID ineligible for resume. An info (a SetInfo
+// change, or a session's frame in the snapshot) of a closed session ends with the tag 0xA5, after every other tag; an
+// older reader skips it (the session reads as open there), and a frame without it is a session still open.
 //
 // Across versions (docs/formats.md): a reader skips, in a framed format, what a later one adds at the end of a frame
 // or of the record (a change of a kind it does not know is skipped whole), keeps an entry kind it does not know as it
@@ -103,6 +106,7 @@ struct Info {
     bool auto_account = false;
     std::string goal{};
     std::uint64_t goal_next_ms = 0;
+    bool closed = false;        // closed by the person: kept, never written again, not counted (tag 0xA5)
     bool operator==(const Info&) const = default;
 };
 

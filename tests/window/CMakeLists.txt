@@ -26,6 +26,14 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
+        # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
+        # the pickers, and a repeat steps through the choices. Pure logic.
+        add_executable(nexus_model_effort_keys_tests model_effort_keys_test.cpp)
+        target_compile_options(nexus_model_effort_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_model_effort_keys_tests PRIVATE nexus_view)
+        add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
+        set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
+
         # The reading features' logic: quotes, bus lines, the find bar's matches (reading_test.cpp). Pure logic.
         add_executable(nexus_reading_tests reading_test.cpp)
         target_compile_options(nexus_reading_tests PRIVATE ${NEXUS_WARNINGS})
@@ -359,6 +367,14 @@ if(NEXUS_WINDOW AND APPLE)
     target_link_libraries(nexus_platform_priority_tests PRIVATE prax::surface nexus_model "-framework AppKit" "-framework CoreGraphics")
     add_test(NAME window_functional_foreground_priority COMMAND nexus_platform_priority_tests)
     set_tests_properties(window_functional_foreground_priority PROPERTIES LABELS functional TIMEOUT 15)
+
+    # Command-Escape through AppKit's real key path to the program (src/key_forward.h): the stop key of 2026-11-29.
+    add_executable(nexus_key_forward_tests key_forward_test.mm ../../src/key_forward_mac.mm)
+    target_include_directories(nexus_key_forward_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_key_forward_tests PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_key_forward_tests PRIVATE "-framework AppKit" "-framework Carbon")
+    add_test(NAME window_functional_key_forward COMMAND nexus_key_forward_tests)
+    set_tests_properties(window_functional_key_forward PROPERTIES LABELS functional TIMEOUT 15)
 endif()
 
 if(NEXUS_WINDOW_LOGIC)
