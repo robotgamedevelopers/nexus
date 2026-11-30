@@ -37,6 +37,12 @@ target_link_libraries(take_queue_walk PRIVATE nexus_supervisor)
 target_include_directories(take_queue_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
 target_compile_options(take_queue_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk take_queue_walk)
+# Where a message taken into a running turn stands (models/SteerPlace.tla), for the same shard.
+add_executable(steer_place_walk steer_place_walk.cpp)
+target_link_libraries(steer_place_walk PRIVATE nexus_supervisor)
+target_include_directories(steer_place_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
+target_compile_options(steer_place_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk steer_place_walk)
 
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
@@ -115,7 +121,7 @@ endif()
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue take_queue take_queue_keeps_agents shutdown restart continuation settings account place limit activity
+              hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_restart system_prompts signin steering out_of_credits)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -222,7 +228,7 @@ endif()
 if(NOT WIN32)
     foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
-                 stop_hammered stop_logged steer_into_turn account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
+                 stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved
@@ -446,6 +452,19 @@ tlc_test(tlc_take_queue_trace_faulty_stop_rejected TakeQueueTrace TakeQueueTrace
          SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop)
 tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQueueTrace.cfg deadlock
          SIMPLEWALK take_queue_walk DATA TakeQueueTraceData SEED 1 STEPS 600 FAULTY stop-agents)
+
+# Where a message taken into a running turn stands (models/SteerPlace.tla; Glenn, 2026-11-30: "Ignore the CLA should
+# have been below all that."): the spec on five pieces of text, three messages taken in and two turns, every invariant;
+# the reversed witness of the code before it (the message's entry stored while the AI's block stays open: Placed); the
+# supervisor's walks (steer_place_walk) checked against the spec, and a walk that keeps the old order rejected.
+tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass)
+tlc_test(tlc_steer_place_witness_noflush SteerPlace witnesses/WSteerPlaceNoFlush.cfg invariant PROPERTY Placed)
+foreach(seed 1 2 3)
+    tlc_test(tlc_steer_place_trace_seed_${seed} SteerPlaceTrace SteerPlaceTrace.cfg pass SIMPLEWALK steer_place_walk
+             DATA SteerPlaceTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_steer_place_trace_faulty_late_rejected SteerPlaceTrace SteerPlaceTrace.cfg deadlock
+         SIMPLEWALK steer_place_walk DATA SteerPlaceTraceData SEED 1 STEPS 400 FAULTY late)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the

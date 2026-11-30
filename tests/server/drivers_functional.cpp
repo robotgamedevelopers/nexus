@@ -447,6 +447,75 @@ void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.driver().waiting.empty());              // taken in at the boundary: not kept for another turn
 }
 
+// A message steered into the running turn stands where it was taken in (Glenn, 2026-11-30: "please don't put the
+// bubble *ABOVE* the text I forced into" and "Ignore the CLA should have been below all that."): below every word of the
+// AI's reply shown when it went in, the AI's later text below it. Stored so, not only drawn so: the store's transcript,
+// the state every window is sent, a window that followed every state and a window that connects afresh (a reconnect)
+// all hold the same order (models/SteerPlace.tla Placed).
+void writeState(Server& s, const std::string& name);
+
+// Each state is written for the window's screenshots when a state directory is given.
+void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
+    setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Reading the CLA\"}\nawait-steer\n"
+        "emit {\"kind\":\"text\",\"delta\":\"Skipping it.\"}\nawait-steer\n"
+        "emit {\"kind\":\"text\",\"delta\":\"Done.\"}\nemit {\"kind\":\"text-end\"}\nboundary\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
+    Model live({{"ada", "m"}});
+    sync::Mirror liveMirror;
+    // What a window draws of ada's tab: its transcript, then the entry still growing after it (view.cpp).
+    const auto drawn = [](const Model& m, const sync::Mirror& mirror) {
+        std::vector<std::string> out;
+        for (const Entry& e : m.tab(0).transcript) {
+            out.push_back(std::string(e.kind == EntryKind::Person ? "P " : e.kind == EntryKind::AI ? "F " : "N ") + e.text);
+        }
+        if (const sync::SessionEntry* open = mirror.open(m.tab(0).id)) out.push_back("F " + open->text + " (growing)");
+        return out;
+    };
+    s.send("go");
+    CHECK(s.serveUntil([&] { return s.sup().gathered() == "Reading the CLA"; }, 10));
+    liveMirror.apply(live, s.hub->state());
+    CHECK((drawn(live, liveMirror) == std::vector<std::string>{"P go", "F Reading the CLA (growing)"}));
+    writeState(s, "steer_1_growing");
+    s.send("Ignore the CLA.");
+    // Taken in at once: the reply so far is closed above it, in the store and in what windows are sent.
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA."}));
+    liveMirror.apply(live, s.hub->state());
+    CHECK((drawn(live, liveMirror) == std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA."}));
+    writeState(s, "steer_2_taken_in");
+    CHECK(s.serveUntil([&] { return s.sup().gathered() == "Skipping it."; }, 10));
+    liveMirror.apply(live, s.hub->state());
+    CHECK((drawn(live, liveMirror) ==
+           std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA.", "F Skipping it. (growing)"}));
+    writeState(s, "steer_3_after");
+    // Another AI's message over the bus, taken into the turn the same way, stands below the reply so far too.
+    std::string why;
+    s.hub->setBusSenders({{"ada", {"bea"}}});     // bea in ada's roster: windows show her messages
+    if (!s.hub->receiveBus("ada", "100-0", "bea", "and the licence", "and the licence", &why)) {
+        std::fprintf(stderr, "drivers_functional: the bus message was refused: %s\n", why.c_str());
+        CHECK(false);
+    }
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
+    const std::vector<std::string> expect = {"P go", "F Reading the CLA", "P Ignore the CLA.", "F Skipping it.",
+                                             "N bea\nand the licence", "F Done."};
+    if (s.transcript() != expect) dump(s);
+    CHECK(s.transcript() == expect);
+    liveMirror.apply(live, s.hub->state());
+    if (drawn(live, liveMirror) != expect) {
+        for (const std::string& line : drawn(live, liveMirror)) std::fprintf(stderr, "  drawn | %s\n", line.c_str());
+    }
+    CHECK(drawn(live, liveMirror) == expect);
+    writeState(s, "steer_4_done");
+    // A window that connects now (a reconnect, or a second window) is sent the same order.
+    Model fresh({{"ada", "m"}});
+    sync::Mirror freshMirror;
+    freshMirror.apply(fresh, s.hub->state());
+    CHECK(drawn(fresh, freshMirror) == expect);
+    CHECK(s.driver().waiting.empty());
+}
+
 // The AI's text growing shows as the tab's open entry, in memory only; a prompt queued meanwhile waits for the
 // turn's end (here a stop), then goes to the driver as the next turn; one queued with the AI idle goes at once.
 void queue(Server& s, const std::string& dir, const std::string& fake) {
@@ -2411,7 +2480,7 @@ int main(int argc, char** argv) {
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
-                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"account", account},
+                {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"steer_place", steerPlace}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
                 {"sign_in", signIn}, {"no_credential", noCredential},
                 {"usage_limit", usageLimit}, {"out_of_credits", outOfCredits}, {"continuation", continuation}, {"bus_continuation", busContinuation},

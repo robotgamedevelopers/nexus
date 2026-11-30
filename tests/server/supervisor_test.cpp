@@ -2458,6 +2458,44 @@ Done doneOf(std::uint64_t turn, Outcome outcome = Outcome::Ok) {
     return Done{turn, outcome, std::nullopt, std::nullopt};
 }
 
+// ---- a message steered into the running turn stands where it was taken in (Glenn, 2026-11-30: "Ignore the CLA should
+// have been below all that."; models/SteerPlace.tla Placed) ----
+
+void testSteerPlace() {
+    {
+        // The AI's text streams, the person steers, the text streams on: the reply so far goes into the session first,
+        // then the person's entry, then the rest, which gathers afresh.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(Text{1, "Rea"}, kStart + 2);      // make() keeps entries to 10 bytes
+        s.message(Text{1, "ding"}, kStart + 3);
+        Output o = s.steer("Ignore it", kStart + 4);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}));
+        CHECK(o.effects[0].text == "Reading" && o.effects[1].text == "Ignore it" && o.effects[1].turn == 1);
+        CHECK(!s.gathering());
+        s.message(Text{1, " After."}, kStart + 5);
+        CHECK(s.gathered() == " After.");
+        o = s.message(TextEnd{1}, kStart + 6);
+        CHECK(whats(o) == std::vector<What>{What::Reply} && o.effects[0].text == " After.");
+    }
+    {
+        // The same for an empty Enter that takes the queue into the turn, and for a follow-up.
+        Supervisor s = steered();
+        s.message(Text{1, "Working"}, kStart + 2);
+        s.queued("q1", kStart + 2);
+        Output o = s.takeQueue("\n\n", kStart + 3);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].text == "Working");
+        s.message(Text{1, "more"}, kStart + 4);
+        o = s.followUp("then this", kStart + 5);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].text == "more");
+    }
+    {
+        // Nothing growing: only the person's entry.
+        Supervisor s = steered({"steer", "settled"});
+        const Output o = s.steer("go", kStart + 2);
+        CHECK(whats(o) == std::vector<What>{What::Prompt});
+    }
+}
+
 // ---- an empty Enter never ends the AI's sub-agents (Glenn, 2026-11-30; models/TakeQueue.tla KeepsAgents) ----
 
 void testTakeQueueKeepsAgents() {
@@ -2775,6 +2813,7 @@ const Group kGroups[] = {
     {"queue", testQueue},
     {"take_queue", testTakeQueue},
     {"take_queue_keeps_agents", testTakeQueueKeepsAgents},
+    {"steer_place", testSteerPlace},
     {"shutdown", testShutdown},
     {"restart", testRestart},
     {"interrupted", testInterrupted},
