@@ -988,6 +988,7 @@ void Supervisor::startDriver(Millis now) {
             }
             effect(Effect::What::Notice, reason + config_.name +
                 " starts afresh, given a summary of it with the next prompt.");
+            problem(std::string(kSessionFreshCode), "the harness session cannot be resumed here");     // log only
         }
         state_.session.clear();
         state_.sessionDir.clear();

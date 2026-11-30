@@ -714,11 +714,11 @@ void failsFirstStart(Server& s, const std::string& dir, const std::string& fake)
 // me. they are just noise." and "if the session is broken, just make the cursor red. the end."): the cursor goes red
 // when the turn ends, stays red, and goes back once a later turn is answered with no error.
 void turnError(Server& s, const std::string& dir, const std::string& fake) {
-    setUp(dir, fake, "count-starts " + dir + "/starts\n" + kHello + "send\n"
-        "on-start 1 emit {\"kind\":\"error\",\"turn\":1,\"cause\":\"the harness failed the turn\",\"fix\":\"retry\",\"code\":\"harness\"}\n"
-        "on-start 1 emit {\"kind\":\"done\",\"outcome\":\"error\"}\n"
-        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"fine\"}\non-start 2 emit {\"kind\":\"text-end\"}\n"
-        "on-start 2 emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    setUp(dir, fake, std::string(kHello) + "send\n"
+        "emit {\"kind\":\"error\",\"turn\":1,\"cause\":\"the harness failed the turn\",\"fix\":\"retry\",\"code\":\"harness\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"error\"}\n"
+        "send\nemit {\"kind\":\"text\",\"delta\":\"fine\"}\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     s.send("first");
     CHECK(s.serveUntil([&] { return idle(s) && s.sup().finished(); }, 10));
     CHECK((s.transcript() == std::vector<std::string>{"P first"}));      // no notice: the error is in the log
@@ -890,7 +890,7 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     CHECK(s.drivers->pid(kAda) != before && s.drivers->pid(kAda) > 0);
-    CHECK(s.transcript().size() == 6 && has(s.transcript().back(), "belongs to a different account"));
+    CHECK(s.transcript().size() == 5 && !has(s.transcript().back(), "belongs to a different account"));   // the fresh start is in the log only
     CHECK(s.store.size() == 1 && s.store.find(kAda)->info.account == "play");
     CHECK(!has(readFile(dir + "/starts.log"), "resume=s-1"));
     CHECK(s.drivers->retireForSignOut("unrelated").empty() && idle(s));
@@ -1561,14 +1561,15 @@ void instanceMoved(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.hub->applyAccounts(withInstance({"here", "testhost", dir + "/b"}), "moved", &report));
     CHECK(has(report, "session 1 (ada): instance here moved, on testhost in " + dir + "/a -> on testhost in " + dir +
               "/b"));
-    CHECK(told(s, "ada's instance here moved (the accounts and AIs were changed: moved)"));
+    CHECK(!told(s, "ada's instance here moved"));      // in the report (the log), not the transcript
+    CHECK(has(report, "session 1 (ada): ada's instance here moved (the accounts and AIs were changed: moved)"));
     CHECK(s.serveUntil([&] { return s.drivers->pid(kAda) < 0; }, 10));
     s.send("r");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     const std::string log = readFile(dir + "/starts.log");
     CHECK(has(log, "cwd=" + dir + "/a\ndir=" + dir + "/a\nresume=\n"));
     CHECK(has(log, "cwd=" + dir + "/b\ndir=" + dir + "/b\nresume=\n"));
-    CHECK(told(s, "ada now works in " + dir + "/b, and the conversation so far was held in " + dir + "/a"));
+    CHECK(!told(s, "ada now works in " + dir + "/b"));     // the fresh start is in the log, not the transcript
     CHECK(s.driver().sessionDir == dir + "/b" && !s.driver().summary);
     CHECK(readFile(dir + "/starts") == "2\n");
     // The first send there carries the summary of the turns before its prompt, then the prompt, once.

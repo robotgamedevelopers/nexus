@@ -1284,8 +1284,12 @@ bool Hub::settleOne(SessionId id, std::vector<std::string>* report, const std::s
     } else if (notice.empty() && instanceNotice.empty()) {
         return true;
     }
-    if (!moveTo(id, info, instanceNotice.empty() ? notice : notice.empty() ? instanceNotice :
-                instanceNotice + " " + notice)) {
+    // An instance that moved, a default instance taken, a limit changed: told in the log (the report), never the
+    // transcript (Glenn, 2026-11-29: "if the session is broken, just make the cursor red. the end.").
+    if (!instanceNotice.empty() && report != nullptr) {
+        report->push_back("session " + std::to_string(id) + " (" + info.aiName + "): " + instanceNotice);
+    }
+    if (!moveTo(id, info, notice)) {
         return false;
     }
     if (notice.empty()) {
