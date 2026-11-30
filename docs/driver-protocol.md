@@ -60,7 +60,9 @@ verb nova-sprint adds needs no change in Nexus. The driver adds to the helper's 
 brief, a policy file, a dump, a backup directory, a local stream repository, or any argument starting with `/`, `~` or
 `file:`) must be inside that directory, its links resolved and a relative path taken from it, unless the AI is the
 admin. It returns nova-sprint's output with its exit status, and when nova-sprint refuses with "hook in first" for
-this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so.
+this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so;
+it hooks the AI in as a worker only for a verb whose `nova-sprint help` says a worker runs it, never for a
+coordinator's verb.
 
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
