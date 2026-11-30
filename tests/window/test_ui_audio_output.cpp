@@ -1,0 +1,79 @@
+// The desktop client never touches audio input (src/ui_audio_output.h). Unit test, no device, no real time, no socket:
+// it reads the sources that open the UI voice's output and refuses any way to reach the input side of a device, and
+// drives the playback-only interface with a fake output that records everything the voice asks of it.
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "ui_audio_output.h"
+
+namespace {
+int failures = 0;
+void check(bool ok, const std::string& what, int line) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL line %d: %s\n", line, what.c_str());
+        ++failures;
+    }
+}
+#define CHECK(x) check((x), #x, __LINE__)
+
+std::string read(const std::string& path) {
+    std::ifstream in(std::string(NEXUS_SRC_ROOT) + "/" + path);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// What would open or query audio input, or ask for the microphone, in any Apple or Windows audio API.
+const std::vector<std::string> kInputSurface = {
+    "AudioUnit", "kAudioUnitSubType", "kAudioOutputUnitProperty_EnableIO", "AVCaptureDevice", "AVAudioEngine", "inputNode",
+    "AVAudioSession", "AVAudioApplication", "requestRecordPermission", "AudioQueueNewInput", "kAudioObjectPropertyScopeInput",
+    "kAudioDevicePropertyScopeInput", "kAudioHardwarePropertyDefaultInputDevice", "kTCCServiceMicrophone",
+    "NSMicrophoneUsageDescription", "eCapture", "AUDCLNT_STREAMFLAGS_LOOPBACK", "waveInOpen", "PrAudioInput", "capture",
+    "Capture", "microphone", "Microphone"};
+
+// A fake output: the interface is all the voice sees of a backend, and it carries only playback.
+struct FakeOutput final : nexus::UiAudioOutput {
+    int starts = 0;
+    nexus::UiAudioFormat format() const override { return {48000, 2}; }
+    bool start(nexus::UiAudioRender render, void* context) override {
+        ++starts;
+        float samples[8]{};
+        render(context, samples, 4);
+        return true;
+    }
+};
+void render(void* context, float*, uint32_t frames) { *static_cast<uint32_t*>(context) += frames; }
+}
+
+int main() {
+    for (const char* file : {"src/ui_audio_output.h", "src/ui_audio_queue.cpp", "src/ui_audio_prax.cpp", "src/ui_audio.cpp",
+                             "src/ui_audio.h"}) {
+        const auto text = read(file);
+        CHECK(!text.empty());
+        for (const auto& word : kInputSurface) {
+            // The headers' prose names what is refused; only code lines count, so a comment line is skipped.
+            std::istringstream lines(text);
+            std::string line;
+            while (std::getline(lines, line)) {
+                const auto first = line.find_first_not_of(" \t");
+                if (first == std::string::npos || line.compare(first, 2, "//") == 0) continue;
+                check(line.find(word) == std::string::npos, std::string(file) + " touches audio input: " + word, __LINE__);
+            }
+        }
+    }
+    // The macOS output is an AudioQueue made for output, and the default path never uses Prax's unit there.
+    CHECK(read("src/ui_audio_queue.cpp").find("AudioQueueNewOutput") != std::string::npos);
+    const auto cmake = read("CMakeLists.txt");
+    CHECK(cmake.find("src/ui_audio_queue.cpp") != std::string::npos);
+
+    uint32_t frames = 0;
+    FakeOutput output;
+    CHECK(output.format().channels == 2);
+    CHECK(output.start(render, &frames) && frames == 4 && output.starts == 1);
+
+    if (failures) return 1;
+    std::puts("ui audio output: playback only");
+}

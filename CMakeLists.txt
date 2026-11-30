@@ -645,8 +645,17 @@ if(NEXUS_WINDOW AND (APPLE OR WIN32))
             COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${nexus_no_stand_in}
             VERBATIM)
     endif()
+    # The UI voice plays through a playback-only output (src/ui_audio_output.h): an AudioQueue on macOS, never Prax's
+    # default-output unit, which asks macOS for the microphone.
     target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
-    target_link_libraries(nexus PRIVATE prax::audio prax::png nexus_ui_audio_session)
+    if(APPLE)
+        target_sources(nexus PRIVATE src/ui_audio_queue.cpp)
+        target_link_libraries(nexus PRIVATE "-framework AudioToolbox")
+    else()
+        target_sources(nexus PRIVATE src/ui_audio_prax.cpp)
+        target_link_libraries(nexus PRIVATE prax::audio)
+    endif()
+    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
         prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
