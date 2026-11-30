@@ -24,10 +24,12 @@ on:
 permissions:
   contents: read
 
-# Each commit to main has a group of its own: a group holds one pending run, and a newer one would cancel it. Two runs
-# never share a build directory (each is its runner's own: fleet-build).
+# One run at a time per branch: it gives no verdict, and only the newest commit's warmth matters. A run in progress
+# finishes; a newer push replaces the one waiting behind it (a group holds one pending run). ci.yml's runs on main each
+# have a group of their own, so every merge still gets its verdict. Two runs never share a build directory (each is its
+# runner's own: fleet-build).
 concurrency:
-  group: cache-warm-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: cache-warm-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
