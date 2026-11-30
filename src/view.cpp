@@ -4246,29 +4246,10 @@ struct Builder {
     // Model::insert_text alone: the prompt's own editing, paste and send are untouched. A quote past the prompt's room
     // is cut at a character, and the line saying how much was left out shows, as for a paste.
     void quoteSelection() {
-        const auto active = model.active();
-        if (model.tab(active).kind != TabKind::AI) return;
+        if (model.tab(model.active()).kind != TabKind::AI) return;
         const auto selected = view.selection.aiText([&](size_t entry) { return selectedReplyParts(view, entry); });
-        const std::string& draft = model.tab(active).draft;
-        std::size_t at = draft.size();
-        if (view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
-                view.prompted == model.tab(active).id)
-            at = std::min<std::size_t>(prUiTextEditSelection(ui, view.prompt).caret, draft.size());
-        auto quote = quoteForPrompt(selected, std::string_view(draft).substr(0, at));
         view.selection.clear();
-        view.promptDismissed = false;
-        if (quote.empty()) return;
-        const std::size_t room = draft.size() < kPromptBytes ? kPromptBytes - draft.size() : 0;
-        if (quote.size() > room) {
-            const auto kept = cutText(PrStringView{quote.data(), quote.size()}, room);
-            promptCut(view, quote.size(), kept.size, false);
-            quote.resize(kept.size);
-        }
-        std::size_t after = at;
-        model.insert_text(active, at, quote, &after);
-        view.promptCaret = static_cast<uint32_t>(after);
-        view.prompted = ~std::size_t(0);
-        if (view.prompt) prUiSetFocus(ui, view.prompt);
+        quoteIntoPrompt(view, ui, selected, true);
     }
 
     void shortcut(const Shortcut& key) {
@@ -4933,6 +4914,34 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
         result.push_back(std::move(text));
     }
     return result;
+}
+
+void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret) {
+    Model& model = *view.model;
+    if (!model.tab_count()) return;
+    const auto active = model.active();
+    if (model.tab(active).kind != TabKind::AI) return;
+    PrLayoutTree* tree = ui ? prUiTree(ui) : nullptr;
+    const std::string& draft = model.tab(active).draft;
+    std::size_t at = draft.size();
+    if (atCaret && tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+            view.prompted == model.tab(active).id)
+        at = std::min<std::size_t>(prUiTextEditSelection(ui, view.prompt).caret, draft.size());
+    auto quote = quoteForPrompt(text, std::string_view(draft).substr(0, at));
+    view.promptDismissed = false;
+    if (quote.empty()) return;
+    const std::size_t room = draft.size() < kPromptBytes ? kPromptBytes - draft.size() : 0;
+    if (quote.size() > room) {
+        const auto kept = cutText(PrStringView{quote.data(), quote.size()}, room);
+        promptCut(view, quote.size(), kept.size, false);
+        quote.resize(kept.size);
+    }
+    std::size_t after = at;
+    model.insert_text(active, at, quote, &after);
+    view.promptCaret = static_cast<uint32_t>(after);
+    view.prompted = ~std::size_t(0);
+    if (ui && tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt))
+        prUiSetFocus(ui, view.prompt);
 }
 
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace nexus {
 
@@ -28,6 +29,10 @@ std::string quoteForPrompt(std::string_view selected, std::string_view before) {
         selected.remove_prefix(end + 1);
     }
     return out + "\n";
+}
+
+std::optional<ChatSelection::Quote> ChatSelection::takeQuote() {
+    return std::exchange(quote_, std::nullopt);
 }
 
 void ChatSelection::clear() {
@@ -232,21 +237,19 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         dragging_ = true;
         pressedAt_ = pos;
         pressedLink_ = linkAt(pos, hit.node);
+        // A double-click on a paragraph asks for it whole as a quote (takeQuote; Glenn, 2026-11-29): an AI's block by
+        // its place, which the view reads as its Markdown source; any other paragraph (a notice, a bus message, a tool
+        // line, the person's text) by the text it shows. Nothing stays selected.
         if (e.pointer.clicks == 2 && nearestLine == 0 && nearestColumn == 0 && hit.node) {
-            for (const auto& [block, root] : blocks_) if (root == hitParagraph) {
-                clear();
-                origin_ = tip_ = block;
-                return true;
-            }
-            const auto raw = prLayoutNodeText(tree_, hit.node);
-            std::string_view word(raw.data, raw.size);
-            auto end = hit;
-            const auto space = [](char c) { return c == ' ' || c == '\n' || c == '\t'; };
-            while (anchor_.offset && !space(word[anchor_.offset - 1])) --anchor_.offset;
-            while (end.offset < word.size() && !space(word[end.offset])) ++end.offset;
-            select(end);
-            pressedLink_.clear();
-            dragging_ = false;
+            clear();
+            Quote quote;
+            for (const auto& [block, root] : blocks_) if (root == hitParagraph) { quote.block = block; break; }
+            if (!quote.block)
+                textNodes(tree_, hitParagraph, [&](PrLayoutNode leaf) {
+                    const auto text = prLayoutNodeText(tree_, leaf);
+                    quote.text.append(text.data, text.size);
+                });
+            quote_ = std::move(quote);
             return true;
         }
     }
