@@ -340,6 +340,12 @@ sync::Activity Supervisor::activity() const {
         phase_ == Phase::Starting) {
         return sync::Activity::Busy;
     }
+    // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing
+    // pending": red, as a turn that ended in a limit shows, and after a restart too, when turnErrored() is gone
+    // (models/GreyCursor.tla IdleMeansStopped).
+    if (state_.modelLimitPending) {
+        return sync::Activity::Down;
+    }
     if (config_.command.empty() || !config_.here || !config_.present || (crashed_ && !down_)) {
         return sync::Activity::Down;
     }
