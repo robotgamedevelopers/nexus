@@ -76,8 +76,8 @@ _WORKER_AGENT = (_SERVED_AGENT.replace("name: nexus-conversation", "name: " + WO
 
 # Grok's sub-agent tool (the model sees task as spawn_subagent, get_task_output as get_command_or_subagent_output,
 # wait_tasks as wait_commands_or_subagents, kill_task as kill_command_or_subagent). Grok refuses a profile with task
-# but without get_task_output and kill_task. The harness ends with the turn, so a sub-agent started in the background
-# needs the wait to finish its work inside the turn.
+# but without get_task_output and kill_task. A sub-agent started in the background outlives the turn: the driver keeps
+# the harness for it, and Grok gives the AI its result in a turn of its own (driver.Turn.idle, backends.grok_idle).
 _BUS_AGENT = _SERVED_AGENT.replace(
     "    - id: GrokBuild:use_tool\n",
     "    - id: GrokBuild:use_tool\n    - id: GrokBuild:task\n    - id: GrokBuild:get_task_output\n"

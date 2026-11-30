@@ -630,6 +630,49 @@ async def acp(rpc, turn):
         await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
+    turn.sid, turn.caps = sid, caps
+    turn.agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
+    await acp_prompt(rpc, turn)
+
+
+def acp_update(turn):
+    """The handler of an ACP turn's notifications: its replies, its sub-agents and its quota."""
+    sid, agents = turn.sid, turn.agents
+
+    def update(method, params):
+        if agents:
+            turn.child_agents(agents.update(method, params))
+        if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
+                and params.get("sessionId") == sid and grok_quota_kind(params)):
+            raise usage_limit()
+        u = params.get("update", {})
+        if (
+            method == "session/update"
+            and params.get("sessionId") == sid
+            and u.get("sessionUpdate") == "agent_message_chunk"
+        ) and u["content"].get("type") == "text":
+            turn.delta(u["content"]["text"])
+    return update
+
+
+async def acp_prompt(rpc, turn):
+    """One Nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
+    results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
+    prompt."""
+    sid, caps = turn.sid, turn.caps
+    update = acp_update(turn)
+    own = turn.adopt
+    turn.adopt = None
+    rpc.interrupt = {"method": "session/cancel", "params": {"sessionId": sid}}
+    while own:
+        method, params = await rpc.event()
+        update(method, params)
+        u = params.get("update") if isinstance(params.get("update"), dict) else {}
+        if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
+                and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+            break
+    if turn.wake:
+        return
     prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
     parts = [text(prompt)] + [
         {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
@@ -646,23 +689,6 @@ async def acp(rpc, turn):
             },
         )
 
-    agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
-
-    def update(method, params):
-        if agents:
-            turn.child_agents(agents.update(method, params))
-        if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
-                and params.get("sessionId") == sid and grok_quota_kind(params)):
-            raise usage_limit()
-        u = params.get("update", {})
-        if (
-            method == "session/update"
-            and params.get("sessionId") == sid
-            and u.get("sessionUpdate") == "agent_message_chunk"
-        ) and u["content"].get("type") == "text":
-            turn.delta(u["content"]["text"])
-
-    rpc.interrupt = {"method": "session/cancel", "params": {"sessionId": sid}}
     result = await rpc.call(
         "session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None, quota_provider=turn.harness
     )
@@ -812,6 +838,29 @@ async def muse_idle(rpc, turn):
             return woke(list(done.values()))
 
 
+async def grok_idle(rpc, turn):
+    """The host between turns while sub-agents outlive the last one (driver.Turn.idle), as muse_idle: Grok reports
+    each one's end (subagent_finished, its output the result) and then begins a turn of its own to give the AI the
+    results, a queue/changed naming the prompt it runs (fixtures/grok-1.0.88-subagent-after-turn.json); that is left
+    for the Nexus turn that takes it (acp_prompt)."""
+    sid, update = turn.sid, acp_update(turn)
+    done = {}
+    while True:
+        method, params = await rpc.event()
+        update(method, params)
+        u = params.get("update") if isinstance(params.get("update"), dict) else {}
+        if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
+                and u.get("sessionUpdate") == "subagent_finished"):
+            result = u.get("output") or u.get("error") or u.get("status") or "no result text"
+            done[u.get("subagent_id")] = f"{u.get('subagent_id') or 'sub-agent'}: {result}"
+        running = params.get("runningPromptId")
+        if (method == "_x.ai/queue/changed" and params.get("sessionId") == sid and isinstance(running, str)
+                and running):
+            rpc.events.appendleft((method, params))
+            turn.adopt = running
+            return woke(list(done.values()))
+
+
 def woke(results):
     """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result."""
     lines = [r if len(r) <= 400 else r[:400] + "…" for r in results[:16]]
@@ -823,5 +872,5 @@ def woke(results):
 BACKENDS = {"codex": codex, "antigravity": acp, "grok": acp, "muse": muse}
 # The harnesses whose host outlives a turn while its sub-agents run (driver.Turn.run): the next turn on it, and
 # what it does between turns.
-PROMPTS = {"muse": muse_prompt}
-IDLE = {"muse": muse_idle}
+PROMPTS = {"muse": muse_prompt, "grok": acp_prompt}
+IDLE = {"muse": muse_idle, "grok": grok_idle}

@@ -291,7 +291,7 @@ finish their results reach the AI as a new turn of their own.
 
 `wake`, and `send`'s `wake`, came into version 1 as a kind and a field an older reader skips (rule 8): an older server
 skips a wake, and the AI then has the results with its next prompt; an older driver never writes one, so it is never
-sent a `wake` send. The rpc driver (drivers/rpc) keeps the host for Muse.
+sent a `wake` send. The rpc driver (drivers/rpc) keeps the host for Muse and Grok; each begins a turn of its own with the results (Grok's is the prompt a `_x.ai/queue/changed` names, ended by its `turn_completed`, fixtures/grok-1.0.88-subagent-after-turn.json).
 
 ## Sequence rules
 
