@@ -987,13 +987,19 @@ void lockTwoProcess() {
 }
 
 // A panic with a node running: the call fails, the node keeps running, and the panic's text goes to its log. A panic
-// after the directory is held and its log opened gives both back.
+// after the directory is held and its log opened gives both back. A start that ends while it writes the directory's
+// record of its control server (a crash, a power loss) leaves no record, never an empty or partial one that refuses
+// every later start.
 void panics() {
     fs::path work = fresh("panics");
     fs::path dir = work / "state";
     std::string path = dir.string();
     char err[512];
     nts_start_params p = params(path, "nexus-test");
+    nts_test_inject_panic("nts_test_start_offline writing the control record");
+    CHECK(nts_test_start_offline(&p, err, sizeof err) == 0 && has(err, kPanicReason));
+    nts_test_inject_panic(nullptr);
+    CHECK(!fs::exists(dir / "nexus-tailscale.control"));
     nts_test_inject_panic("nts_test_start_offline after open");
     CHECK(nts_test_start_offline(&p, err, sizeof err) == 0 && has(err, kPanicReason));
     nts_test_inject_panic(nullptr);
