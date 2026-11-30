@@ -8,6 +8,7 @@
 // No clock (the frames' time is made up), no process, no socket, no network.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -222,7 +223,7 @@ void connectedShowsNothing() {
     CHECK(!w.view.disconnected);
 }
 
-// Lost: nothing for the grace, then "Disconnected", centred across the window and beneath the strip, on the AI's tab.
+// Lost: nothing for the grace, then "Disconnected", centred across and down the whole window, on the AI's tab.
 // Plant: drop stepDisconnect from beginFrame (the card never shows), or draw it on the frame the loss is seen.
 void lostShowsTheCardOnTheAITab() {
     Window w;
@@ -237,11 +238,10 @@ void lostShowsTheCardOnTheAITab() {
     CHECK(l.text == "Disconnected");
     CHECK(l.text == w.look.words.disconnected_label);
     const float middle = (l.card.left + l.card.right) / 2;
-    CHECK(middle > w.extent.x / 2 - 2 && middle < w.extent.x / 2 + 2);
+    CHECK(std::fabs(middle - w.extent.x / 2) <= 1);
     CHECK(l.card.top >= w.view.headerHeight);
-    const float below = (w.extent.y + w.view.headerHeight) / 2;
     const float centre = (l.card.top + l.card.bottom) / 2;
-    CHECK(centre > below - 2 && centre < below + 2);
+    CHECK(std::fabs(centre - w.extent.y / 2) <= 1);
     CHECK(l.card.right - l.card.left > 0 && l.card.bottom - l.card.top > 0);
 }
 

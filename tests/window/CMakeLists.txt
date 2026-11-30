@@ -273,6 +273,16 @@ if(NEXUS_WINDOW)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # Where every popup stands (view.cpp popupLayer, Prax's centred dialogs): each kind's card at the window's middle,
+    # across and down, at three window sizes, the transcript scrolled; over the real frame code as the desktop app
+    # builds it, a kit with no window and a fake link. The system's fonts, made-up time.
+    add_executable(nexus_popups_tests test_popups.cpp)
+    target_compile_options(nexus_popups_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_popups_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_popups_tests PRIVATE nexus_frame)
+    add_test(NAME popups_unit COMMAND nexus_popups_tests)
+    set_tests_properties(popups_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     if(NEXUS_SERVER_PARTS)
         add_executable(account_picker_trace account_picker_trace.cpp)
         target_compile_options(account_picker_trace PRIVATE ${NEXUS_WARNINGS})

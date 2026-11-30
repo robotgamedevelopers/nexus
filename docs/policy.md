@@ -615,8 +615,8 @@ The connection presentation uses `ui_text.connecting_label` ("Connecting to nexu
 
 Once a window has heard its server and then loses it (the server ended the session, as a stop or handover does, or it
 has not been heard for 6 s), every dashboard tab and every AI tab shows one centred card with `ui_text.disconnected_label`
-("Disconnected"), in the `message_card` fill, ink and radius over the tab dimmed by `message_card.backdrop_opacity`;
-the strip stays clear, and terminal tabs show nothing and keep working. The card waits one second after the loss is
+("Disconnected"), in the `message_card` fill, ink and radius, in the middle of the whole window (as every popup is),
+over the tab dimmed by `message_card.backdrop_opacity`; the strip stays clear, and terminal tabs show nothing and keep working. The card waits one second after the loss is
 first seen (a handover's new server is heard sooner, so it shows nothing), never blinks while the loss lasts, and goes
 the frame the link is heard again; the link reconnects by itself meanwhile (`src/sync/disconnected.h`,
 `models/Disconnected.tla`).

@@ -202,6 +202,11 @@ struct AccountMenuView {
     std::string logoutAccount, logoutShown, logoutNext;   // /logout: the account, its email, where the AI goes
 };
 
+// Every kind of popup the window draws (View::popups, view.cpp popupShown), each in the window's middle; the popup test
+// (tests/window/test_popups.cpp) walks each one. A new popup names its kind here.
+inline constexpr const char* kPopupKinds[] = {"disconnected", "account_selector", "sign_in", "account_dialog",
+    "account_modal", "secret", "server", "lock"};
+
 struct View {
     WindowCalendar calendar;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> connectingFont{nullptr, prTextFontRelease};
@@ -455,6 +460,13 @@ struct View {
     // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
     bool disconnected = false;
     PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
+    // Every popup drawn in the last round, by its kind and its card's node: each one is in the window's middle (view.cpp
+    // popupLayer, and Prax's centred dialogs).
+    struct Popup {
+        std::string kind;
+        PrLayoutNode card = kPrLayoutNodeNone;
+    };
+    std::vector<Popup> popups;
     bool promptOpen = true;                     // false: no prompt on an AI's tab (before the server is reached)
     std::string status;                         // one plain line where the prompt stands (the link's state); empty,
                                                 // none
