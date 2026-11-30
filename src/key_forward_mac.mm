@@ -29,7 +29,7 @@ void* forwardCommandEscape(void* view, std::function<void(unsigned modifiers)> d
 
 namespace {
 
-int releaseHideKey(NSMenu* menu) {
+int releaseHideKeyIn(NSMenu* menu) {
     int changed = 0;
     for (NSMenuItem* item in menu.itemArray) {
         if (item.action == @selector(hide:) && item.keyEquivalent.length != 0) {
@@ -37,7 +37,7 @@ int releaseHideKey(NSMenu* menu) {
             item.keyEquivalentModifierMask = 0;
             ++changed;
         }
-        if (item.submenu != nil) changed += releaseHideKey(item.submenu);
+        if (item.submenu != nil) changed += releaseHideKeyIn(item.submenu);
     }
     return changed;
 }
@@ -45,7 +45,7 @@ int releaseHideKey(NSMenu* menu) {
 } // namespace
 
 int releaseHideKey() {
-    return NSApp.mainMenu != nil ? releaseHideKey(NSApp.mainMenu) : 0;
+    return NSApp.mainMenu != nil ? releaseHideKeyIn(NSApp.mainMenu) : 0;
 }
 
 void stopForwarding(void* monitor) {
