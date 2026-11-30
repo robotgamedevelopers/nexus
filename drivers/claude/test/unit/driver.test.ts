@@ -946,7 +946,7 @@ void test('parseArguments', () => {
         { account: 'a', cwd: '/w', limit: 'cwd', settingSources: [], keepsOut: ['/data', '/net'] });
     const keepAlone = parseArguments(['--account', 'a', '--cwd', '/w', '--keep-out', '/data']);
     assert.ok('error' in keepAlone && keepAlone.error.includes('comes with --limit cwd'));
-    for (const dir of ['data', '/']) {
+    for (const dir of ['data', '/', '/data/[ab]', '/data/*']) {
         const r = parseArguments(['--account', 'a', '--cwd', '/w', '--limit', 'cwd', '--keep-out', dir]);
         assert.ok('error' in r && r.error.includes('not an absolute directory'), dir);
     }

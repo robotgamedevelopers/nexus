@@ -12,7 +12,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallSandbox,
+    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { LeakScan } from '../leak-scan.js';
@@ -659,4 +659,18 @@ void test('an AI not limited gets the process wall\'s directories, never HOME, t
     // No wall named: undefined, and the driver keeps what it had.
     assert.equal(processWallDirs({NEXUS_WALL_READ: '/usr'}, '/Users/me', '/Users/me/w', id, dir), undefined);
     assert.equal(processWallDirs({}, '/Users/me', '/Users/me/w', id, dir), undefined);
+});
+
+// Claude's sandbox reads its paths as patterns. A home, working directory or keep-out holding a wildcard character
+// would grant siblings it matches, or leave the place it names undenied, so the wall refuses to start on one, as it
+// does for a configured write or read directory. Each refusal comes before anything on disk is read.
+void test('the wall refuses a home, directory or keep-out holding a wildcard character', () => {
+    for (const p of ['/w/[ab]', '/w/a*', '/w/a?', '/w/a]', '/w/a\nb']) assert.ok(hasWildcard(p), p);
+    for (const p of ['/w/a b', '/w/a-b_c.d', '/Users/me/NexusWorkspaces/emma']) assert.ok(!hasWildcard(p), p);
+    const account = { name: 'a', dir: '/nowhere/a', configDir: '/nowhere/c', token: 'not-a-token' };
+    const start = (home: string, cwd: string, keepsOut: string[] = []) => () =>
+        wallOptions(account, home, cwd, () => undefined, 1, {}, { hook: true }, true, keepsOut);
+    assert.throws(start('/h', '/w/[ab]'), /\/w\/\[ab\] holds a wildcard character/);
+    assert.throws(start('/h[1]', '/w'), /\/h\[1\] holds a wildcard character/);
+    assert.throws(start('/h', '/w', ['/data/*']), /\/data\/\* holds a wildcard character/);
 });
