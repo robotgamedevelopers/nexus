@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -43,6 +45,9 @@ type storeExecHost struct {
 	run      func(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error)
 	lookPath func(string) (string, error)
 	sops     func(stdin io.Reader, env []string, dir, name string, args ...string) ([]byte, error)
+	// sopsPath is the sops exec decrypts with: the server build's own (nexus-sops beside this helper), so the host
+	// needs no sops of its own; "" for sops on the PATH.
+	sopsPath string
 }
 
 // limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams.
@@ -125,7 +130,11 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 		status = code
 		return err
 	}
-	if code := t.main(append([]string{"exec", "--only", strings.Join(q.Only, ","), "--"}, q.Command...)); code != 0 && status == 0 {
+	flags := []string{"exec", "--only", strings.Join(q.Only, ",")}
+	if h.sopsPath != "" {
+		flags = append(flags, "--sops", h.sopsPath)
+	}
+	if code := t.main(append(append(flags, "--"), q.Command...)); code != 0 && status == 0 {
 		status = code
 	}
 	text := diag.String() + out.String()
@@ -178,5 +187,13 @@ func serverHost() (storeExecHost, error) {
 		return storeExecHost{}, err
 	}
 	environ := []string{"HOME=" + home, "PATH=" + path, "LANG=en_US.UTF-8", "USER=" + login.Username, "LOGNAME=" + login.Username}
-	return storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram}, nil
+	host := storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram, ""}
+	if self, err := os.Executable(); err == nil {
+		if self, err = filepath.EvalSymlinks(self); err == nil {
+			if bundled := filepath.Join(filepath.Dir(self), "nexus-sops"); unix.Access(bundled, unix.X_OK) == nil {
+				host.sopsPath = bundled
+			}
+		}
+	}
+	return host, nil
 }
