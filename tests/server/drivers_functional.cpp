@@ -2042,7 +2042,7 @@ void noRegistry(const std::string& dir, const std::string& fake, bool listedFirs
 // own mirror: two AIs (ada, bob) and three sessions on one account (work): ada's 1, bob's 2, and ada's 3, made by a
 // create that copies 1. One window shows ada's tab and bob's (each its AI's first session: 1 and 2; 3 is shown by no
 // tab). Prompts go out from each tab as the window sends them (the session the tab shows, sync::sessionOf), the person
-// switching tabs between them; replies come late (ada's first after a pause, while 3's comes at once), bob's turn
+// switching tabs between them; replies come late (ada's first after a pause of 1.5 s, while 3's comes at once), bob's turn
 // fails, a prompt is queued behind a running turn, 3's turn is stopped by its id, and Command-Escape on bob's tab while
 // ada works stops nothing of ada's. Mid-stream the window loses its link and connects again: a new link's first state
 // (the state's whole picture, Sessions::init_diff) into the same mirror, as FrameHost keeps it. Every prompt lands in
@@ -2051,7 +2051,7 @@ void noRegistry(const std::string& dir, const std::string& fake, bool listedFirs
 void isolation(Server& s, const std::string& dir, const std::string& fake) {
     const std::string done = "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
     writeFile(dir + "/iso.script", std::string(kHello) +
-        "prompt a1\npause 400\nstream 0 \"reply to a1\"\n" + done +
+        "prompt a1\npause 1500\nstream 0 \"reply to a1\"\n" + done +
         "prompt a2\nstream 0 \"reply to a2\"\n" + done +
         "prompt c1\nstream 0 \"reply to c1\"\n" + done +
         "prompt c2\nemit {\"kind\":\"text\",\"delta\":\"partial c2\"}\nawait-stop\nemit {\"kind\":\"text-end\"}\n"
@@ -2159,9 +2159,9 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     sendTo(kAda3, "c1");
     receive();
     CHECK(s.serveUntil([&] {
-        return transcriptOf(kAda3).size() == 2 && activity(kBob) == sync::Activity::Down &&
-               s.drivers->supervisor(kAda) != nullptr && s.drivers->supervisor(kAda)->gathering();
+        return transcriptOf(kAda3).size() == 2 && activity(kBob) == sync::Activity::Down;
     }, 10));
+    CHECK(s.store.find(kAda)->driver.openTurn != 0 && transcriptOf(kAda).size() == 1);   // ada's reply is still coming
     receive();
     // ada's turn is still running: a second prompt to her is queued behind it, from her tab.
     CHECK(model.select_tab(0));
