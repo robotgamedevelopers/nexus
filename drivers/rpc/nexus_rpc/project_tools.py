@@ -35,9 +35,12 @@ def permission(params, session, tools):
     if name is None and isinstance(raw, dict) and raw.get("variant") == "UseTool" and isinstance(meta, dict):
         registered = (isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "use_tool"
                       and raw.get("tool_name") in {f"nexus_project__{tool}" for tool in tools})
-    if session and params.get("sessionId") == session and registered:
+    allowed = bool(session and params.get("sessionId") == session and registered)
+    # Anything else is rejected, and only that call: "cancelled" cancels the prompt, and Grok then ends the whole
+    # turn ("The ACP harness ended the turn before completion") over one call to a tool it was not served.
+    for kind in ("allow_once",) if allowed else ("reject_once",):
         for option in params.get("options", []):
-            if option.get("kind") == "allow_once" and isinstance(option.get("optionId"), str):
+            if option.get("kind") == kind and isinstance(option.get("optionId"), str):
                 return {"outcome": "selected", "optionId": option["optionId"]}
     return {"outcome": "cancelled"}
 
