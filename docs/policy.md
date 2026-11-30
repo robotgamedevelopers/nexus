@@ -456,6 +456,11 @@ say `"friend"` or `"nova_friends"` is refused, naming the file, the line and the
 nothing. Rename them in your fork and apply it again. The server's launcher command `nexus_policy friend-driver` and a
 drivers file's `friend <name> <harness>` lines and `{friend}` argument still read as `ai-driver`, `ai` and `{ai}`.
 
+A [driver startup](#claude-driver-startup) profile is read the old way too, for one release: its `policy.star`
+gets the AI's name as `context["friend"]` beside `context["ai"]`, and a `config.json` that keeps the AIs' settings
+under `"friends"` reads them as `"ais"` as well (`"ais"` wins when both are there). Nexus writes only the new names;
+rename them in the profile before the release after.
+
 ## Install and use
 
 On the server, install the policy host once with Python 3.11 or newer. From the Nexus checkout:

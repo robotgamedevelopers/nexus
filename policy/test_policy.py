@@ -115,6 +115,67 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(start(), ["--effort", "low", *original])
         self.assertEqual(json.loads(self.check().stdout), {"effort": "medium"})
 
+    def test_profile_names_from_before_ai_still_read_for_one_release(self):
+        # What a profile said before nexus called its AIs "AI": context["friend"] and config "friends". The words
+        # stay in this test only.
+        old_policy = ('def driver_start(context, config):\n'
+                      '    return config.get("friends", {}).get(context["friend"], {})\n')
+        cases = (
+            # An old policy.star and an old config.json, as a live server's profile still has them.
+            (old_policy, {"friends": {"review": {"effort": "high"}}}, {"effort": "high"}),
+            # The shipped policy.star over an old config.json: "friends" reads as "ais".
+            (None, {"friends": {"review": {"effort": "high"}}}, {"effort": "high"}),
+            # Both lists: "ais" wins.
+            (None, {"ais": {"review": {"effort": "low"}}, "friends": {"review": {"effort": "high"}}}, {"effort": "low"}),
+            # The new names alone, as Nexus writes them.
+            (None, {"ais": {"review": {"effort": "max"}}}, {"effort": "max"}),
+        )
+        shipped = (self.profile / "policy.star").read_text()
+        for source, config, expected in cases:
+            with self.subTest(source=source, config=config):
+                self.write(shipped if source is None else source)
+                (self.profile / "config.json").write_text(json.dumps(config))
+                run = self.check()
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout), expected)
+        # Nexus writes only the new names: the shipped profile says "ai" and "ais", never the old ones.
+        example = Path(__file__).parent / "example"
+        self.assertNotIn("friend", (example / "policy.star").read_text().lower())
+        self.assertEqual(set(json.loads((example / "config.json").read_text())), {"ais", "defaults"})
+
+    def test_old_launcher_command_name_starts_the_driver_with_an_old_profile(self):
+        # A live drivers file still says `nexus_policy friend-driver ... {friend}`, over a profile whose policy.star
+        # reads context["friend"]: the launcher runs it as ai-driver, and the old policy gets its answer.
+        root = self.profile.parent
+        checkout = root / "home"
+        checkout.mkdir()
+        (checkout / "standing.md").write_text("standing instructions")
+        for git in (["init"], ["add", "standing.md"],
+                    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
+            subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
+        registry = root / "registry"
+        # A nova-config row: its kind is "friend", the one place the word stays.
+        fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+            "name": "review", "harness": "codex", "enabled": True,
+            "startup": {"home": str(checkout), "prefix": "open the home", "files": ["standing.md"]}}}]}
+        registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+        registry.chmod(0o700)
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        self.write('def driver_start(context, config):\n'
+                   '    return config.get("friends", {}).get(context["friend"], {})\n')
+        (self.profile / "config.json").write_text(json.dumps({"friends": {"review": {"effort": "high"}}}))
+        capture = root / "driver.py"
+        capture.write_text("import json,sys\nprint(json.dumps(sys.argv[1:-2]))\n")
+        home = root / "ai-home"
+        home.mkdir()
+        for command in ("friend-driver", "ai-driver"):
+            with self.subTest(command=command):
+                run = subprocess.run([*self.command, command, str(self.profile), "review", "codex",
+                                      sys.executable, str(capture), "--cwd", str(root)],
+                                     env={**os.environ, "HOME": str(home)}, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), ["--cwd", str(root), "--effort", "high"])
+
     def test_work_route_reaches_claude_and_antigravity_drivers_only(self):
         root = self.profile.parent
         checkout = root / "home"

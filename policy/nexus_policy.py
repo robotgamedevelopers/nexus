@@ -70,6 +70,18 @@ def settings(answer):
     return answer
 
 
+# Before nexus called its AIs "AI" (2026-11-25), a profile's policy.star read the AI's name as context["friend"] and
+# its config.json kept the AIs' settings under "friends". For one release both still work, quietly: the context
+# carries the name under "ai" and "friend", and an old "friends" also reads as "ais" ("ais" wins when both are
+# there). Nexus itself writes only "ai" and "ais" (policy/example). The words stay here only.
+def old_profile_names(context, config):
+    if "ai" in context:
+        context = {**context, "friend": context["ai"]}
+    if "friends" in config and "ais" not in config:
+        config = {**config, "ais": config["friends"]}
+    return context, config
+
+
 def evaluate(profile, context):
     directory = os.open(profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -79,6 +91,7 @@ def evaluate(profile, context):
         os.close(directory)
     if not isinstance(config, dict):
         raise ValueError("config.json must contain a JSON object")
+    context, config = old_profile_names(context, config)
     # The host supplies plain, frozen data. No loader or host callbacks. A script
     # cannot print a protocol line. Both module initialization and the hook are metered.
     module = starlark.exec_file(
