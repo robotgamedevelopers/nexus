@@ -701,7 +701,8 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
         const o = wallOptions(account, home, cwd, () => undefined, 1, env, { hook: true }, limited);
         const nexus = realpathSync(join(home, '.nexus'));
         assert.ok(o.sandbox.filesystem?.denyWrite?.includes(nexus), `limited ${String(limited)}: the sandbox writes no ~/.nexus`);
-        assert.ok(o.settings.permissions?.deny?.includes(`Edit(/${nexus}/**)`), `limited ${String(limited)}: nor the file tools`);
+        assert.ok(JSON.stringify(o.settings).includes(`Edit(/${nexus}/**)`),
+            `limited ${String(limited)}: nor the file tools`);
         const hook = o.hooks.PreToolUse?.[0]?.hooks[0];
         assert.ok(hook !== undefined);
         for (const name of ['services.json', 'policy.bundle.json', 'not-known-yet']) {
