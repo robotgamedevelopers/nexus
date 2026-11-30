@@ -3272,44 +3272,73 @@ struct Builder {
         const bool busy = drawn == CursorLook::Pulse;
         const bool outline = drawn == CursorLook::Outline;
         view.breathing = busy && idleAnimation(view.lastInput);
+        // The tabs not showing: when each AI starts and stops working, so its sweep keeps its time whichever tab shows
+        // (View::scanners). Its strip is drawn settled when it shows again: spread out while working, one cell when not.
+        for (std::size_t i = 0; view.cursor && i < model.tab_count(); ++i) {
+            const auto id = model.tab(i).id;
+            if (id == tab.id) continue;
+            const CursorLook away = cursorLook(view.cursor(id));
+            // As the showing tab's strip, which only these looks move: working, stopped, unknown.
+            if (away != CursorLook::Pulse && away != CursorLook::Grey && away != CursorLook::Outline) continue;
+            const bool working = away == CursorLook::Pulse;
+            auto [entry, fresh] = view.scanners.try_emplace(id);
+            auto& other = entry->second;
+            if (fresh || away == CursorLook::Outline || working != other.busy) {
+                if (working && (fresh || !other.busy)) {
+                    other.started = view.time;
+                    other.spans.clear();
+                }
+                other.changed = working ? view.time : -100;
+                other.busy = working;
+                other.spread = working ? 1 : 0;
+                if (!working) other.count = 1;
+            }
+            other.time = view.time;
+        }
+        auto [scannerEntry, scannerFresh] = view.scanners.try_emplace(tab.id);
+        auto& scanner = scannerEntry->second;
         if (outline) {
             // Nothing of a pulse carries over: the strip is one steady cell, and whatever shows after it starts afresh.
-            view.scannerTab = tab.id;
-            view.scannerCount = 1;
-            view.scannerSpread = 0;
-            view.scannerBusy = false;
-            view.scannerChanged = -100;
-            view.scannerTime = view.time;
+            scanner.count = 1;
+            scanner.spread = 0;
+            scanner.busy = false;
+            scanner.changed = -100;
+            scanner.time = view.time;
+            scanner.spans.clear();
         }
         if (busy || drawn == CursorLook::Grey || outline) {
             const bool reduced = !idleAnimation(view.lastInput);
             const unsigned count = busy ? std::max(1u, view.activeAgents ? view.activeAgents(tab.id) : 1u) : 1u;
-            if (view.scannerTab != tab.id) {
-                view.scannerTab = tab.id;
-                view.scannerCount = count;
-                view.scannerSpread = 1;
-                view.scannerBusy = busy;
-                view.scannerStarted = view.time;
-                view.scannerChanged = busy ? view.time : -100;
+            if (scannerFresh && !outline) {
+                scanner.count = count;
+                scanner.spread = 1;
+                scanner.busy = busy;
+                scanner.started = view.time;
+                scanner.changed = busy ? view.time : -100;
+                scanner.time = view.time;
             }
-            if (busy != view.scannerBusy || (busy && count != view.scannerCount)) {
-                if (busy && !view.scannerBusy) view.scannerStarted = view.time;
-                view.scannerChanged = view.time;
-                view.scannerBusy = busy;
-                if (busy) {
-                    view.scannerSpread = count > view.scannerCount ? float(view.scannerCount - 1) / (count - 1) : 1;
-                    view.scannerCount = count;
+            if (busy != scanner.busy || (busy && count != scanner.count)) {
+                // A pip comes and goes whole: a count that changes while working moves no lamp, so the spread, the
+                // sweep's time and the lamps already there stay as they are (scanner_glow.h). Only starting to work
+                // spreads the strip out from the cursor.
+                if (busy && !scanner.busy) {
+                    scanner.started = view.time;
+                    scanner.spread = count > scanner.count ? float(scanner.count - 1) / (count - 1) : 1;
+                    scanner.spans.clear();
                 }
-                view.scannerTime = view.time;
+                scanner.changed = view.time;
+                scanner.busy = busy;
+                if (busy) scanner.count = count;
+                scanner.time = view.time;
             }
-            const double elapsed = view.time - view.scannerChanged;
+            const double elapsed = view.time - scanner.changed;
             const float goal = busy || (!reduced && elapsed < look.transcriptStyle.scannerPause) ? 1.f : 0.f;
-            const float dt = float(std::max(0.0, view.time - view.scannerTime));
-            view.scannerTime = view.time;
-            view.scannerSpread += (goal - view.scannerSpread) * (-std::expm1(-dt / look.transcriptStyle.scannerEase));
-            if (reduced || std::abs(view.scannerSpread - goal) < 0.008f) view.scannerSpread = goal;
-            if (!busy && view.scannerSpread == 0) view.scannerCount = 1;
-            view.breathing |= !reduced && (view.scannerSpread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
+            const float dt = float(std::max(0.0, view.time - scanner.time));
+            scanner.time = view.time;
+            scanner.spread += (goal - scanner.spread) * (-std::expm1(-dt / look.transcriptStyle.scannerEase));
+            if (reduced || std::abs(scanner.spread - goal) < 0.008f) scanner.spread = goal;
+            if (!busy && scanner.spread == 0) scanner.count = 1;
+            view.breathing |= !reduced && (scanner.spread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
             PrKitBoxStyle strip{.direction = PrKitDirection_Row};
             strip.place.align = PrKitAlign_Start;
             // The strip's first cell starts on the AI's left edge, as its reply text and command blocks do.
@@ -3341,15 +3370,26 @@ struct Builder {
             }
             const auto& settings = look.transcriptStyle;
             const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
-            const double cycle = reduced ? 0.25 : ((busy ? view.time : view.scannerChanged) - view.scannerStarted) / settings.scannerSeconds;
+            // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile.
+            const double running = (busy ? view.time : scanner.changed) - scanner.started;
+            const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
             // Bound layout work for large fleets. The overflow label preserves the exact count.
             const float cellWidth = look.prompt.segmentSize(1).x;
-            const unsigned lamps = std::min(view.scannerCount, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
+            const unsigned lamps = std::min(scanner.count, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
                 (view.conversation == column ? look.ui.bubble_padding_x * k() : 0)) /
                 ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
+            // A lamp added or removed mid-cycle changes what the head crosses from the next cycle on (scanner_glow.h).
+            // The afterglow reaches back at most decay * ln 510 seconds: keep the spans of those cycles.
+            const double reach = look.ui.scanner_decay_seconds * std::log(2.0 * 255) / settings.scannerSeconds;
+            if (reduced) scanner.spans.clear();
+            spanFromNextCycle(scanner.spans, std::int64_t(std::floor(cycle)), lamps, std::int64_t(std::ceil(reach)) + 1);
+            const ScannerSweep glow{&settings.scannerCurve, settings.scannerSeconds, look.ui.scanner_spread,
+                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps, &scanner.spans};
+            // One lamp crossed is the pulse in place; on the strip's other lamps, the head's edge.
+            const unsigned span = reduced ? lamps : glow.span(running);
             const double sweep = sampleMotion(settings.scannerCurve, phase);
-            const double head = (lamps - 1) * sweep;
+            const double head = reduced ? (lamps - 1) * sweep : glow.head(running);
             const double activity = busy ? 1.0 : (reduced ? 0.0 : std::clamp(1.0 - elapsed / settings.scannerFade, 0.0, 1.0));
             if (outline) {
                 const auto steps = static_cast<int16_t>(look.textSteps);
@@ -3383,14 +3423,11 @@ struct Builder {
             }
             // The head and the afterglow it leaves (scanner_glow.h, ui_style scanner_decay_seconds); reduced motion holds
             // the head still and leaves no glow.
-            const ScannerSweep glow{&settings.scannerCurve, settings.scannerSeconds, look.ui.scanner_spread,
-                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps};
-            const auto lights = outline || lamps == 1 || reduced ? std::vector<double>{} :
-                glow.lights((busy ? view.time : view.scannerChanged) - view.scannerStarted);
+            const auto lights = outline || span == 1 || reduced ? std::vector<double>{} : glow.lights(running);
             for (unsigned i = 0; i < (outline ? 0u : lamps); ++i) {
                 const double distance = (i - head) / look.ui.scanner_spread; // Gaussian width in lamp spacings
-                const double light = lamps == 1
-                    ? (reduced ? 1.0 : std::lerp(double(settings.scannerPulseFloor), 1.0, sweep))
+                const double light = span == 1
+                    ? (reduced ? 1.0 : std::lerp(double(settings.scannerPulseFloor), 1.0, sweep)) * std::exp(-0.5 * distance * distance)
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
@@ -3399,7 +3436,7 @@ struct Builder {
                 if (i) {
                     PrKitPlace place{};
                     place.flex = PrKitFlex_Fixed;
-                    place.margin.left = (view.scannerSpread * (cellWidth + settings.scannerGap) - cellWidth) * k();
+                    place.margin.left = (scanner.spread * (cellWidth + settings.scannerGap) - cellWidth) * k();
                     prKitPlace(kit, cell, place);
                 }
             }

@@ -99,6 +99,35 @@ void sweepNeverFlickers() {
     }
 }
 
+// A lamp added or removed mid-cycle (spanFromNextCycle) leaves the cycle under way as it was: every lamp already there
+// has the light it had, and the head crosses the new count from the next cycle on. The spans are kept only as far back
+// as the afterglow reaches. Plant: the span entered from the cycle under way.
+void aPipComesAndGoesWhole() {
+    for (const double at : {0.2, 0.55, 0.9}) {
+        const double running = 1.5 * (2 + at);   // in cycle 2
+        for (const auto [before, after] : {std::pair{3u, 4u}, std::pair{4u, 3u}, std::pair{1u, 2u}, std::pair{2u, 1u}}) {
+            nexus::ScannerSpans spans;
+            nexus::spanFromNextCycle(spans, 0, before, 3);
+            nexus::spanFromNextCycle(spans, 2, after, 3);
+            auto changed = sweep(after, 0.35);
+            changed.spans = &spans;
+            const auto was = sweep(before, 0.35).lights(running), is = changed.lights(running);
+            CHECK(changed.span(running) == before && changed.span(running + 1.5) == after);
+            for (unsigned i = 0; i < std::min(before, after); ++i) CHECK(was[i] == is[i]);
+            // The next cycle, at its far end, the head is on the last lamp there is.
+            const auto next = changed.lights(1.5 * 3.54);
+            CHECK(level(next[after - 1]) == 255);
+        }
+    }
+    nexus::ScannerSpans spans;
+    nexus::spanFromNextCycle(spans, 0, 3, 3);
+    nexus::spanFromNextCycle(spans, 4, 5, 3);
+    nexus::spanFromNextCycle(spans, 4, 3, 3);   // back before the next cycle: nothing changes
+    CHECK(spans.size() == 1 && spans[0].second == 3);
+    for (std::int64_t c = 5; c < 40; ++c) nexus::spanFromNextCycle(spans, c, unsigned(3 + c % 2), 3);
+    CHECK(spans.size() <= 5);
+}
+
 } // namespace
 
 int main() {
@@ -106,6 +135,7 @@ int main() {
     noGlowBeforeTheSweep();
     sameTimeSameFrame();
     sweepNeverFlickers();
+    aPipComesAndGoesWhole();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -8,11 +8,19 @@
 // e^(-age/decay). The past is walked in 1/120 s steps; within a step the head moves along a straight segment, and a lamp
 // takes the light of the segment's nearest point (so a fast head leaves no gaps between samples), at that point's age.
 // The walk stops where the glow falls below what a lamp's 8-bit level can show, or at the sweep's start.
+//
+// A pip comes and goes whole (Glenn, 2026-11-30: "Please just add/remove pips as a whole, don't do anything else."): a
+// lamp's light depends on its own place and the head's path, never on how many lamps there are, and the head crosses a
+// span of lamps that changes only at a cycle's start, where the shipped curve rests on the first lamp (`spans`). A lamp
+// added or removed mid-cycle leaves the head, its timing and every other lamp's light exactly as they were; the cycle
+// under way finishes over the lamps it started with (past a removed last lamp, the head goes on unseen and the lamp
+// before it shows only the head's edge, as it always does), and the next cycle crosses the lamps there are.
 
 #pragma once
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -31,17 +39,47 @@ inline double sampleMotion(const MotionCurve& curve, double time) {
     return std::lerp(start->second, end->second, (1 - std::cos(3.141592653589793 * t)) / 2);
 }
 
+// The lamps the head sweeps across from a cycle on: (first cycle, lamps), oldest first.
+using ScannerSpans = std::vector<std::pair<std::int64_t, unsigned>>;
+
+// Enter `lamps` as the span from the cycle after `cycle` (the one under way finishes over the lamps it started with),
+// keeping what the afterglow can still reach: `keep` cycles back.
+inline void spanFromNextCycle(ScannerSpans& spans, std::int64_t cycle, unsigned lamps, std::int64_t keep) {
+    if (spans.empty()) {
+        spans.push_back({INT64_MIN, lamps});
+        return;
+    }
+    if (spans.back().second == lamps) return;
+    if (spans.back().first > cycle) spans.back().second = lamps;
+    else spans.push_back({cycle + 1, lamps});
+    if (spans.size() > 1 && spans[spans.size() - 2].second == lamps) spans.pop_back();
+    while (spans.size() > 1 && spans[1].first <= cycle - keep) spans.erase(spans.begin());
+}
+
 struct ScannerSweep {
     const MotionCurve* curve = nullptr; // the head's position over one cycle, 0 (first lamp) to 1 (last)
     double seconds = 1.5;               // one cycle
     double spread = 0.55;               // the head's Gaussian width, in lamp spacings
     double decay = 0.7;                 // the afterglow's time to fall to 1/e, in seconds; 0 leaves none
-    unsigned lamps = 1;
+    unsigned lamps = 1;                 // the lamps drawn
+    const ScannerSpans* spans = nullptr; // the lamps the head crosses, by cycle; none: `lamps` throughout
+
+    // The lamps the head crosses in the cycle under way `running` seconds after the sweep started.
+    unsigned span(double running) const {
+        if (!spans || spans->empty()) return lamps;
+        const auto cycle = std::int64_t(std::floor(running / seconds));
+        unsigned out = spans->front().second;
+        for (const auto& [from, count] : *spans) {
+            if (from > cycle) break;
+            out = count;
+        }
+        return out;
+    }
 
     // The head's position in lamps, `running` seconds after the sweep started.
     double head(double running) const {
         const double cycle = running / seconds;
-        return (lamps - 1) * sampleMotion(*curve, cycle - std::floor(cycle));
+        return (std::max(1u, span(running)) - 1) * sampleMotion(*curve, cycle - std::floor(cycle));
     }
 
     // Each lamp's light, 0 to 1, `running` seconds after the sweep started.
@@ -54,7 +92,7 @@ struct ScannerSweep {
         };
         double now = head(running);
         for (unsigned i = 0; i < lamps; ++i) out[i] = gauss(i - now);
-        if (decay <= 0 || lamps < 2) return out;
+        if (decay <= 0) return out;
         constexpr double kStep = 1.0 / 120;
         // Below half of one 8-bit level the glow cannot change a lamp's drawn level.
         const double horizon = std::min(std::max(0.0, running), decay * std::log(2.0 * 255));
