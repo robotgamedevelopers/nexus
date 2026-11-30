@@ -18,6 +18,11 @@
 (* the one before, or no change at all. Every safety property of           *)
 (* Reconnect is checked on the trace.                                      *)
 (***************************************************************************)
+\* Seams: what the walk plays, and the code does not decide here (tests/sync/reconnect_walk.cpp).
+\*   - The servers (started, stopped cleanly, crashed) and whether a shutdown reaches the window.
+\*   - The link's passes: the walk runs the bootstrap when Redial::due says so; src/link/client.cpp's thread is not run.
+\*   - The clock, made up from 1000 s.
+\*   Redial's decisions (due, quiet, serverEnded, timerDue) are the code's.
 EXTENDS Integers, Sequences, TLC, ReconnectTraceData
 
 VARIABLES srv, started, link, heard, quiet, ended, due, gen, l
