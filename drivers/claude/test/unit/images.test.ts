@@ -19,30 +19,45 @@ function pngOf(w: number, h: number): Buffer {
     return b;
 }
 
-interface Entry { bytes?: Buffer; dir?: boolean; link?: string; nlink?: number; size?: number }
+/** An entry; `swapped`: a link that a look at it by path reports as the plain file it was a moment before. */
+interface Entry { bytes?: Buffer; dir?: boolean; link?: string; nlink?: number; size?: number; swapped?: boolean }
 
-/** Files in memory: paths to entries; a link's realpath is its target. */
-function memory(entries: Record<string, Entry>): ImageFiles {
+/** Files in memory: paths to entries; a link's realpath is its target. `asked` holds the most bytes each read took. */
+function memory(entries: Record<string, Entry>): ImageFiles & { asked: number[] } {
     const get = (p: string): Entry => {
         const e = entries[p];
         if (e === undefined) throw new Error(`ENOENT: ${p}`);
         return e;
     };
+    const asked: number[] = [];
     return {
+        asked,
         realpath: (p) => { const e = get(p); return e.link ?? p; },
         lstat: (p) => {
             const e = get(p);
+            const link = e.link !== undefined && e.swapped !== true;
             return {
-                isFile: () => e.bytes !== undefined && e.link === undefined,
-                isDirectory: () => e.dir === true && e.link === undefined,
-                isSymbolicLink: () => e.link !== undefined,
+                isFile: () => e.bytes !== undefined && !link,
+                isDirectory: () => e.dir === true && !link,
+                isSymbolicLink: () => link,
                 size: e.size ?? e.bytes?.length ?? 0,
                 nlink: e.nlink ?? 1,
             };
         },
         readdir: (p) => Object.keys(entries).filter((k) => k.startsWith(`${p}/`) && !k.slice(p.length + 1).includes('/'))
             .map((k) => k.slice(p.length + 1)),
-        read: (p) => { const e = get(p); if (e.bytes === undefined) throw new Error('EISDIR'); return e.bytes; },
+        readInside: (root, parts, max) => {
+            let p = root;
+            for (const part of parts) {
+                p = `${p}/${part}`;
+                if (get(p).link !== undefined) throw new Error(`ELOOP: ${p}`);
+            }
+            const e = get(p);
+            asked.push(max);
+            const whole = e.bytes === undefined ? Buffer.alloc(0)
+                : Buffer.concat([e.bytes, Buffer.alloc(Math.max(0, (e.size ?? 0) - e.bytes.length))]);
+            return { isFile: e.bytes !== undefined, nlink: e.nlink ?? 1, size: whole.length, bytes: whole.subarray(0, max) };
+        },
     };
 }
 
@@ -91,6 +106,26 @@ void test('nothing is read that the prompt does not name, or that is not a plain
     assert.deepEqual(images.refused, []);
     // A cwd that cannot be read gives nothing, and throws nothing.
     assert.deepEqual(promptImages(`incoming/${kHex}/pasted-image.png`, '/gone', files).blocks, []);
+});
+
+void test('a file swapped for a link after it was looked at is not read through the link', () => {
+    // The AI may change its workspace while the driver reads it: the file was plain when looked at, and is a link to
+    // an image outside the workspace by the time it is opened.
+    const files = memory({
+        ...base,
+        [`/work/incoming/${kHex}/pasted-image.png`]: { bytes: pngOf(2, 2), link: '/home/me/private.png', swapped: true },
+    });
+    const images = promptImages(`incoming/${kHex}/pasted-image.png`, '/work', files);
+    assert.deepEqual(images.blocks, []);
+    assert.deepEqual(images.refused, []);
+});
+
+void test('a file past the cap is read only to one byte past it, to know it is an image', () => {
+    const files = memory({ ...base, [`/work/incoming/${kHex}/huge.png`]: { bytes: kPng, size: 8 * 1024 * 1024 } });
+    const images = promptImages(`incoming/${kHex}/huge.png`, '/work', files);
+    assert.deepEqual(files.asked, [kMaxImageBytes + 1]);
+    assert.equal(images.refused.length, 1);
+    assert.match(images.refused[0] ?? '', /huge\.png is 8388608 bytes, past the 3932160/);
 });
 
 void test('an image Claude cannot take is not sent as one, and the AI is told why and where it is', () => {

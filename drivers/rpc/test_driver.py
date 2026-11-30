@@ -920,6 +920,58 @@ class Protocol(unittest.TestCase):
                     self.assertEqual(seen["images"], [f"image/png;{b64}"])
 
 
+class PastedImages(unittest.TestCase):
+    """backends.pasted_images over a workspace the AI changes while it is read."""
+
+    PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
+                        "f8cfc000000301010018dd8db00000000049454e44ae426082")
+
+    def test_a_file_swapped_for_a_link_after_its_check_is_not_read(self):
+        # The file the prompt names is a plain file when it is looked at, and a link to an image outside the
+        # workspace by the time it is read: what is read is never what the link points at.
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            outside = root / "outside.png"
+            outside.write_bytes(self.PNG)
+            folder = root / "workspace" / "incoming" / ("ab" * 12)
+            folder.mkdir(parents=True)
+            (folder / "pasted-image.png").symlink_to(outside)
+            looked = os.lstat(outside)
+            with patch.object(Path, "lstat", lambda self: looked):
+                images, refused = backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png",
+                                                         root / "workspace")
+            self.assertEqual((images, refused), ([], []))
+
+    def test_a_folder_that_is_a_link_is_not_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            real = root / "elsewhere"
+            real.mkdir()
+            (real / "pasted-image.png").write_bytes(self.PNG)
+            (root / "workspace" / "incoming").mkdir(parents=True)
+            (root / "workspace" / "incoming" / ("ab" * 12)).symlink_to(real)
+            self.assertEqual(backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png", root / "workspace"),
+                             ([], []))
+            (root / "workspace" / "incoming" / ("ab" * 12)).unlink()
+            (root / "workspace" / "incoming").rmdir()
+            (root / "other" / ("ab" * 12)).mkdir(parents=True)
+            (root / "other" / ("ab" * 12) / "pasted-image.png").write_bytes(self.PNG)
+            (root / "workspace" / "incoming").symlink_to(root / "other")
+            self.assertEqual(backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png", root / "workspace"),
+                             ([], []))
+
+    def test_an_image_past_the_cap_is_read_only_to_the_cap(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            folder = root / "incoming" / ("ab" * 12)
+            folder.mkdir(parents=True)
+            (folder / "huge.png").write_bytes(self.PNG + bytes(2 * backends.IMAGE_BYTES))
+            images, refused = backends.pasted_images(f"see incoming/{'ab' * 12}/huge.png", root)
+            self.assertEqual(images, [])
+            self.assertEqual(len(refused), 1)
+            self.assertIn("past the", refused[0])
+
+
 class RpcLines(unittest.TestCase):
     """driver.Rpc.read over an in-memory stream with the driver's line limit: no process, no clock."""
 
