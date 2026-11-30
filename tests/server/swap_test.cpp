@@ -334,7 +334,7 @@ void testFile() {
     const int fd = writeSwapFile(work.string(), text, &why);
     CHECK(fd >= 0);
     if (fd < 0) return;
-    CHECK(!cloexec(fd));               // it outlives the exec
+    CHECK(cloexec(fd));                // nothing started before the exec inherits it: the exec clears it
     CHECK(fs::is_empty(work));         // only the descriptor names it
     CHECK(::lseek(fd, 0, SEEK_CUR) == 0);
     std::string back;
