@@ -12,7 +12,7 @@
 // registry it leaves; a session's driver started (start), limited or not as accounts::limitedFor decides from the
 // hub's registry, the way the server decides it at every driver start (src/server/drivers.cpp), or ended (end). After it the walk records the code's whole state: each account absent,
 // signed in or needing sign-in, its provider, the AIs with their links, defaults and instances, each session's
-// AI, instance, account and harness, the next id, the sessions the step gave a notice (their transcripts' notices counted before and after), and whether the code took
+// AI, instance, account and harness, the next id, the sessions the step told (a notice added to its transcript, or a line naming it in the report of a reload: the server's log, where a moved instance and a changed limit are told), and whether the code took
 // the step or refused it.
 //
 // An account's provider is the registry's while it is set up; while it is not, the walk keeps the one it had (or the
@@ -35,6 +35,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "accounts/registry.h"
@@ -122,9 +123,22 @@ struct Walk {
         return hub.apply(sync::Action{++num, kind, session, aiName, text, account}, &why, "walk");
     }
 
+    // The sessions the step's report (the server's log of a reload) names: "session <id> (<AI>): ...". A moved
+    // instance, a default instance taken and a limit changed are told there, not in the transcript (Glenn,
+    // 2026-11-29: "if the session is broken, just make the cursor red. the end.").
+    std::set<sync::SessionId> reported;
+
     bool edit(const accounts::Registry& next) {
         std::vector<std::string> report;
-        return hub.applyAccounts(next, "a hand edit (walk)", &report);
+        const bool ok = hub.applyAccounts(next, "a hand edit (walk)", &report);
+        for (const std::string& line : report) {
+            constexpr std::string_view prefix = "session ";
+            if (line.rfind(prefix, 0) != 0) continue;
+            const std::size_t end = line.find(' ', prefix.size());
+            if (end == std::string::npos) continue;
+            reported.insert(std::stoull(line.substr(prefix.size(), end - prefix.size())));
+        }
+        return ok;
     }
 
     // The code's whole state, as the model's variables.
@@ -255,6 +269,7 @@ int main(int argc, char** argv) {
     std::size_t harnessChanged = 0;             // sessions whose harness changed
 
     for (long step = 0; step < steps; ++step) {
+        w.reported.clear();
         const auto noticesBefore = w.notices();
         const auto infosBefore = w.infos();
         std::string op;
@@ -461,7 +476,7 @@ int main(int argc, char** argv) {
             }
         }
         const auto noticesAfter = w.notices();
-        std::set<sync::SessionId> told;
+        std::set<sync::SessionId> told = w.reported;
         for (const auto& [id, n] : noticesAfter) {
             auto it = noticesBefore.find(id);
             if (n > (it == noticesBefore.end() ? 0 : it->second)) {
