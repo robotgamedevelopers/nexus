@@ -2484,9 +2484,11 @@ void workLinesClipAtReplyWidth() {
         const auto group = h.entries().front();
         const auto column = h.bounds(h.view.items[h.active().id].column);
         const auto bubble = h.bounds(group);
-        const float inset = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+        const float k = h.look.ui.scale(h.look.textSteps);
+        // The panel's left inset is the prompt text's (leftEdgeInset in view.cpp), its right the bubble padding.
+        const float inset = h.look.ui.prompt_border_width + h.look.prompt.paddingX * k;
         CHECK(near(bubble.left, column.left + inset));
-        CHECK((bubble.right - bubble.left) <= (column.right - column.left - 2 * inset) * 2.f / 3.f + 1);
+        CHECK((bubble.right - bubble.left) <= (column.right - column.left - inset - h.look.ui.bubble_padding_x * k) * 2.f / 3.f + 1);
         auto leaf = prLayoutNodeFirstChild(h.tree, group);
         while (leaf && prLayoutNodeKind(h.tree, leaf) != PrLayoutNodeKind_Text)
             leaf = prLayoutNodeFirstChild(h.tree, leaf);
@@ -3196,6 +3198,97 @@ void scannerHasPromptPadding() {
         CHECK(std::abs((lamp.top - text.bottom) - (caret.top - prompt.top)) < 1);
         CHECK(std::abs((panel.bottom - lamp.bottom) - (prompt.bottom - caret.bottom)) < 1);
     }
+}
+
+// The prompt's text and the AI's left edge are one edge (leftEdgeInset in view.cpp; Glenn, 2026-11-30: the orange cursor
+// "lines up vertically with the first pip in the knight rider bar always", and "the blue pip and text needs to move
+// left"): the caret in an empty prompt, the first character of a draft, the strip's first cell and the reply's text
+// stand at one x, at two window widths and two zooms, with the strip showing or not.
+void promptTextStartsOnTheAIEdge() {
+    for (const float width : {1000.f, 1700.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 780};
+        h.model.append(0, Entry{EntryKind::AI, "Finished."});
+        CursorState state = CursorState::Busy;
+        h.view.cursor = [&state](std::size_t) { return state; };
+        for (int zoom = 0; zoom < 2; ++zoom) {
+            if (zoom) h.larger();
+            state = CursorState::Busy;
+            h.model.set_draft(0, "");
+            h.frame();
+            h.frame();
+            const float lamp = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back())).left;
+            const float reply = h.bounds(h.findText(h.window(), "Finished.")).left;
+            CHECK(near(lamp, reply));
+            const float caret = h.bounds(prLayoutNodeNextSibling(h.tree, h.view.prompt)).left;
+            if (!near(caret, lamp))
+                std::fprintf(stderr, "promptTextStartsOnTheAIEdge: width %.0f zoom %d: caret at %.2f, first cell at %.2f\n",
+                    width, zoom, caret, lamp);
+            CHECK(near(caret, lamp));
+            h.type("Hello");
+            h.frame();
+            const auto text = h.findText(h.window(), "Hello");
+            CHECK(text);
+            if (text) CHECK(near(h.bounds(text).left, lamp));
+            // The strip gone, the prompt's text stays on the same edge.
+            state = CursorState::None;
+            h.model.set_draft(0, "");
+            h.frame();
+            h.frame();
+            CHECK(near(h.bounds(prLayoutNodeNextSibling(h.tree, h.view.prompt)).left, lamp));
+        }
+    }
+}
+
+// `nexus_input_tests --align-shot DIR`: the working strip over an empty prompt drawn at 2x (offscreen.h) at two window
+// widths, written to DIR/align-<width>.png; for each, the pixel column where the strip's first cell starts and where the
+// caret starts, read from the drawing, printed. Exits 1 unless they are the same column at both widths.
+int alignShot(const char* dir) {
+    int status = 0;
+    for (const float width : {1000.f, 1700.f}) {
+        Harness h;
+        h.extent = h.view.extent = {width, 640};
+        h.model.append(0, Entry{EntryKind::AI, "Finished."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 4u; };
+        h.frame();
+        const float ratio = 2;
+        OffscreenFrame shot(h.view, h.fonts, h.extent, ratio, false);
+        for (int i = 0; i < 6; ++i) shot.frame();
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        const auto bounds = [&](PrLayoutNode node) {
+            return prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+        };
+        PrLayoutNode last = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            last = n;
+        const auto lamp = bounds(prLayoutNodeFirstChild(tree, last));
+        const auto caret = bounds(prLayoutNodeNextSibling(tree, h.view.prompt));
+        const auto panel = bounds(h.view.transcript);
+        const auto box = bounds(h.view.promptBox);
+        std::vector<uint8_t> bytes;
+        const std::string path = std::string(dir) + "/align-" + std::to_string(int(width)) + ".png";
+        if (!shot.pixels(bytes, false) || !shot.write(path.c_str(), false)) return 1;
+        const uint32_t stride = uint32_t(width * ratio);
+        const auto pixel = [&](uint32_t x, uint32_t y) {
+            const uint8_t* p = &bytes[(size_t(y) * stride + x) * 4];
+            return uint32_t(p[0]) << 16 | uint32_t(p[1]) << 8 | p[2];
+        };
+        // The first column, from just inside `from`, that differs from the background there, along the row through
+        // the middle of `mark`.
+        const auto firstInk = [&](const PrRect& mark, float from) {
+            const auto y = uint32_t((mark.top + mark.bottom) / 2 * ratio);
+            const auto start = uint32_t((from + 3) * ratio);
+            for (uint32_t x = start + 1; x < stride; ++x)
+                if (pixel(x, y) != pixel(start, y)) return x;
+            return stride;
+        };
+        const uint32_t lampX = firstInk(lamp, panel.left), caretX = firstInk(caret, box.left);
+        std::printf("%s: width %.0f pt at 2x: first pip starts at pixel x %u (layout %.2f pt), caret at pixel x %u (layout %.2f pt)%s\n",
+            path.c_str(), width, lampX, lamp.left, caretX, caret.left, lampX == caretX ? "" : "  MISMATCH");
+        if (lampX != caretX) status = 1;
+    }
+    return status;
 }
 
 void sendingKeepsBubbleOnScannerRow() {
@@ -5303,6 +5396,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--header-line") {
@@ -5931,6 +6026,7 @@ int main(int argc, char** argv) {
     compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();
+    promptTextStartsOnTheAIEdge();
     sendingKeepsBubbleOnScannerRow();
     nothingAroundTheOpenPrompt();
     commandTAddsAndShowsATerminal();

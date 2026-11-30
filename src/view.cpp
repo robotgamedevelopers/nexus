@@ -213,6 +213,16 @@ float promptPadY(float k, float height, float linePitch) {
     return std::max(0.0f, (height * k - oneLineArea(k, linePitch)) / 2 - 1);
 }
 
+// The one left edge (docs/policy.md, "One left edge, one right edge"), from the left side of the prompt's box and of the
+// conversation panel, which are both look.prompt.width of the window, centred: the prompt's text and its caret start
+// here, and so does everything from the AI in the panel, the working strip's first cell among it (Glenn, 2026-11-30:
+// the orange cursor "lines up vertically with the first pip in the knight rider bar always", and "the blue pip and
+// text needs to move left"). The prompt's border and its padding; the panel's outline is drawn inside its box and
+// takes no room.
+float leftEdgeInset(const Look& look, float k) {
+    return look.ui.prompt_border_width + look.prompt.paddingX * k;
+}
+
 float caretInset(const PromptStyle& prompt, float offset, float scale) {
     const float room = std::max(0.f, (prompt.height - prompt.caretHeight) / 2);
     return std::max(0.f, room + offset) * scale;
@@ -312,7 +322,7 @@ struct BoxRecipe {
             case Part::Conversation:
                 box.position = PrLayoutPosition_Relative;
                 box.display = PrLayoutDisplay_Flex;
-                padding(box, look.ui.bubble_padding_y * k, look.ui.bubble_padding_x * k, caretInset(look.prompt, -look.prompt.caretOffsetY, k), look.ui.bubble_padding_x * k);
+                padding(box, look.ui.bubble_padding_y * k, look.ui.bubble_padding_x * k, caretInset(look.prompt, -look.prompt.caretOffsetY, k), leftEdgeInset(look, k));
                 break;
             case Part::Centered:
                 box.display = PrLayoutDisplay_Flex;
@@ -392,7 +402,8 @@ struct BoxRecipe {
                 box.position = PrLayoutPosition_Relative;
                 box.display = PrLayoutDisplay_Flex;
                 box.width = prLayoutLengthPercent(look.prompt.width);
-                padding(box, promptPadY(k, look.prompt.height, look.ui.line_pitch), look.prompt.paddingX * k, promptPadY(k, look.prompt.height, look.ui.line_pitch), look.prompt.paddingX * k);
+                padding(box, promptPadY(k, look.prompt.height, look.ui.line_pitch), look.prompt.paddingX * k, promptPadY(k, look.prompt.height, look.ui.line_pitch),
+                    leftEdgeInset(look, k) - look.ui.prompt_border_width);
                 for (PrLayoutUnit& b : box.border)
                     b = prLayoutUnitFromPx(look.ui.prompt_border_width);
                 break;
@@ -2742,7 +2753,7 @@ struct Builder {
             const auto full = format != previews.end() && separator != summary.npos
                 ? compactToolLabel(format->second, summary.substr(separator + 2))
                 : customPrompt ? prompt->second + std::string(shown) : std::string(shown);
-            const float panelPadding = look.transcriptStyle.conversationPanel ? 2 * look.ui.bubble_padding_x * k() : 0;
+            const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
             const float chevron = look.transcriptStyle.toolChevron ?
                 (look.transcriptStyle.toolChevronSize + look.transcriptStyle.toolChevronGap) * k() : 0;
             const float room = std::max(0.f, (items.width - panelPadding) * look.transcriptStyle.replyWidth / 100 -
@@ -2979,7 +2990,7 @@ struct Builder {
             PrKitBoxStyle strip{.direction = PrKitDirection_Row};
             strip.place.align = PrKitAlign_Start;
             // The strip's first cell starts on the AI's left edge, as its reply text and command blocks do.
-            const float panelInset = view.conversation == column ? look.ui.bubble_padding_x : 0;
+            const float panelInset = view.conversation == column ? leftEdgeInset(look, k()) : 0;   // in px, at this zoom
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
@@ -2997,8 +3008,8 @@ struct Builder {
                 auto& group = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, group);
                 box.position = PrLayoutPosition_Absolute;
-                box.inset[PrRectSide_Left] = px(panelInset * k());
-                box.inset[PrRectSide_Right] = px(panelInset * k());
+                box.inset[PrRectSide_Left] = px(panelInset);
+                box.inset[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
                 box.margin[PrRectSide_Bottom] = px(0);
                 box.inset[PrRectSide_Bottom] = px(below);
                 box.overflowX = PrLayoutOverflow_Hidden;
@@ -3011,7 +3022,8 @@ struct Builder {
             const double phase = cycle - std::floor(cycle);
             // Bound layout work for large fleets. The overflow label preserves the exact count.
             const float cellWidth = look.prompt.segmentSize(1).x;
-            const unsigned lamps = std::min(view.scannerCount, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - 2 * panelInset * k()) /
+            const unsigned lamps = std::min(view.scannerCount, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
+                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0)) /
                 ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
             const double sweep = sampleMotion(settings.scannerCurve, phase);
             const double head = (lamps - 1) * sweep;
@@ -3349,7 +3361,7 @@ struct Builder {
         const float left = inserting ? std::round((at.left - drawnWidth / 2) * ratio) / ratio :
             at.left + (afterText ? look.prompt.caretGap * k() : 0);
         box.inset[PrRectSide_Left] = px(std::clamp(left, field.left,
-            std::max(field.left, field.right - drawnWidth)) - origin.left - 1);
+            std::max(field.left, field.right - drawnWidth)) - origin.left - look.ui.prompt_border_width);
         const float alignedTop = std::clamp(top + look.prompt.caretOffsetY * k(), field.top, field.bottom - height);
         box.inset[PrRectSide_Top] = px(alignedTop - origin.top - 1);
         auto decoration = prLayoutDecorationStyleDefault();

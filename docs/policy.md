@@ -314,7 +314,10 @@ aligns left." and "All stuff from the human aligns right!").
   indent from its parent's text), quotes, tables, code and command blocks, images, its notices, other AIs' bus messages
   and the working strip (the scanner) all start there. A box with a fill (a command block, a notice, a bus message, a
   quote) puts its box on the edge; text with no box puts its first glyph's box there. There is no margin, inset or
-  offset setting that moves any of them off it.
+  offset setting that moves any of them off it. With the conversation panel on, the edge is where the prompt's text
+  and its caret start: the prompt's border and `prompt_style.padding_x` in from the panel's left side (the panel and
+  the prompt's box are the same width, centred), so the caret stands under the working strip's first cell (Glenn,
+  2026-11-30).
 - **Everything from the person ends on the right edge:** their sent, queued, sending and held messages and the
   pictures and attachments in them end on one shared right edge, the column's, less the panel's bottom inset when the
   conversation panel is on, so a bubble sits the same distance from the panel's right side as from its bottom.
