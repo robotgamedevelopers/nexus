@@ -150,7 +150,7 @@ func TestDarwinDenyWinsOverEveryGrant(t *testing.T) {
 	keep := mkdir(t, job, "keep")
 	link := filepath.Join(other, "keep-link")
 	require.NoError(t, os.Symlink(keep, link))
-	w, _, bad := parseAndBuild([]string{"--write", job, "--deny", keep, "--deny", link, "--", "/bin/sh"}, nil)
+	w, bad := build(spec{writes: []string{job}, denies: []string{keep, link}, argv: []string{"/bin/sh"}}, "darwin")
 	require.Empty(t, bad)
 	text, params, err := darwinProfile(w)
 	require.NoError(t, err)
