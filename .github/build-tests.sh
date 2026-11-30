@@ -71,7 +71,17 @@ if [ "$mode" = pack ]; then
   done
   # shellcheck disable=SC2086 # one word per path
   case "$tar" in
-    *.tar.zst) tar -C "$abs" -cf - $rel | zstd -q -T0 -3 -f -o "$tar" ;;  # what an artifact carries: quick to pack and send
+    *.tar.zst)
+      # What an artifact carries: a copy of each program with its symbol table stripped (an ELF program; the tests never
+      # read symbols), packed with zstd, so it is small to send and quick to fetch.
+      stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pack.XXXXXX")
+      for path in $rel; do
+        mkdir -p "$stage/$(dirname "$path")"
+        cp -p "$abs/$path" "$stage/$path"
+        if [ "$(head -c 4 "$stage/$path" | od -An -c | tr -d ' ')" = '177ELF' ]; then strip --strip-all "$stage/$path"; fi
+      done
+      tar -C "$stage" -cf - $rel | zstd -q -T0 -6 -f -o "$tar"
+      rm -rf "$stage" ;;
     *) tar -C "$abs" -cf "$tar" $rel ;;
   esac
   echo "packed $(echo $rel | wc -w | tr -d ' ') programs into $tar ($(du -h "$tar" | cut -f1))"

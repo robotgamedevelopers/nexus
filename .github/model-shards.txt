@@ -135,11 +135,15 @@ window-install       pr       ^tlc_install_                                  -  
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
-# programs' download). Each pack's tests ran about 80 s or less on PR #350's run 46517313880 (the sum of its shards'
-# test steps, each run alone): handover-rest 55 + store-lock 30; watch-app 24 + claude-rest 23 + link-rest 19 +
-# signin-rest 15; accounts-rest 13 + journal 12 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 +
-# migration 11 + relay 10; and the last, thirteen shards of 2 to 9 s (64 s).
-pack models-handover-store   handover-rest store-lock
-pack models-apps             watch-app claude-rest link-rest signin-rest
-pack models-sync             accounts-rest journal signin-trace-1 signin-trace-2 placement-rest migration relay
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
+# programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
+# about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
+# leaving the job's setup and the programs' download inside 2 minutes: store-lock 30 + accounts-rest 13 + journal 12 +
+# relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + migration 11; watch-app 24 +
+# claude-rest 23 + link-rest 19; witnesses 9 + loop-pass-rest 7 + glide-overlay 7 + takeover-rest 5 + tailscale-rest 5
+# + supervision-rest 5; handover-rest 55 with secrets-rest 5 + secrets-trace 4 + strip-rest 3 + session-life 2 +
+# reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most).
+pack models-store            store-lock accounts-rest journal relay
+pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
+pack models-apps             watch-app claude-rest link-rest
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
+pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
