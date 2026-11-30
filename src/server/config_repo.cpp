@@ -79,7 +79,24 @@ bool readFile(const std::string& path, std::string* out, std::string* why) {
     return readFile(path, out, &exists, why);
 }
 
-// Writes `text` to `path` atomically, mode 0600: a temporary file beside it, synced, renamed over it.
+std::string parentOf(const std::string& dir);
+
+// fsync, and on macOS F_FULLFSYNC, which also flushes the drive's cache (plain fsync there does not); a filesystem
+// without it (network, FUSE) gets fsync, the most it offers.
+bool syncToDisk(int fd) {
+#ifdef F_FULLFSYNC
+    if (::fcntl(fd, F_FULLFSYNC) == 0) {
+        return true;
+    }
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY) {
+        return false;
+    }
+#endif
+    return ::fsync(fd) == 0;
+}
+
+// Writes `text` to `path` atomically and durably, mode 0600: a temporary file beside it, synced to the disk, renamed
+// over it, and the directory synced so that the new name survives a power loss.
 bool writeAtomic(const std::string& path, const std::string& text, std::string* why) {
     const std::string tmp = path + ".tmp";
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -101,7 +118,7 @@ bool writeAtomic(const std::string& path, const std::string& text, std::string* 
         }
         done += static_cast<std::size_t>(n);
     }
-    if (::fchmod(fd, 0600) != 0 || ::fsync(fd) != 0 || ::close(fd) != 0) {
+    if (::fchmod(fd, 0600) != 0 || !syncToDisk(fd) || ::close(fd) != 0) {
         *why = errnoText("cannot finish " + tmp);
         ::unlink(tmp.c_str());
         return false;
@@ -111,6 +128,16 @@ bool writeAtomic(const std::string& path, const std::string& text, std::string* 
         ::unlink(tmp.c_str());
         return false;
     }
+    const std::string parent = parentOf(path);
+    const int dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dfd < 0 || !syncToDisk(dfd)) {
+        *why = errnoText("cannot sync " + parent + " after writing " + path);
+        if (dfd >= 0) {
+            ::close(dfd);
+        }
+        return false;
+    }
+    ::close(dfd);
     return true;
 }
 
@@ -173,7 +200,10 @@ bool spawnGit(const std::string& dir, const std::vector<std::string>& args, bool
         "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
         "-c", "tag.gpgsign=false", "-c", "user.name=nexus", "-c", "user.email=nexus@localhost",
         "-c", "init.defaultBranch=main", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always",
-        "-c", "protocol.ssh.allow=always", "-c", "protocol.https.allow=always", "-c", "credential.helper="};
+        "-c", "protocol.ssh.allow=always", "-c", "protocol.https.allow=always", "-c", "credential.helper=",
+        // Every object, ref and index git writes synced before it returns (on macOS with the drive's cache flushed):
+        // a commit acknowledged survives a power loss.
+        "-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync"};
     if (push) {
         full.insert(full.end(), {"-c", "credential.helper=!gh auth git-credential"});
     }
