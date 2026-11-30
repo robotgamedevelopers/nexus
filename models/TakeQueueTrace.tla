@@ -21,6 +21,11 @@ VARIABLES s, ids, queued, written, killed, i
 
 Q == INSTANCE TakeQueue WITH Prompts <- TracePrompts, MaxExits <- TraceMaxExits, MaxAgents <- TraceMaxAgents,
                              Fault <- "none"
+\* The same spec with the empty Enter free to stop the open turn whatever runs (the fault stopagents). A take step is
+\* the spec's or, while child agents run, the fault's: every step the fault adds stops the turn under them and sets
+\* killed, so KeepsAgents, not a deadlock, judges a code that does it: the property is bound to the trace.
+QA == INSTANCE TakeQueue WITH Prompts <- TracePrompts, MaxExits <- TraceMaxExits, MaxAgents <- TraceMaxAgents,
+                              Fault <- "stopagents"
 
 ASSUME Len(Trace) >= 1
 
@@ -28,7 +33,7 @@ Step(r) ==
     CASE r.op = "send"   -> Q!Send
       [] r.op = "queue"  -> Q!Queue
       [] r.op = "stop"   -> Q!Stop
-      [] r.op = "take"   -> Q!TakeQueue
+      [] r.op = "take"   -> Q!TakeQueue \/ (s.agents > 0 /\ QA!TakeQueue)
       [] r.op = "agent+" -> Q!AgentStarts
       [] r.op = "agent-" -> Q!AgentEnds
       [] r.op = "done"   -> Q!Done
