@@ -2279,7 +2279,10 @@ struct Builder {
     // 2026-11-30: "Please show them in the same minimal solid | to the left of all the text style (not as a bubble)
     // when pasted into output window as well."). A thin solid bar in the link ink, `quote_style`'s width, its ends
     // round; the quoted text in the muted ink the prompt dims its markup with; the bar this far from the text.
-    struct QuoteLook { PrColor16 bar; float barWidth = 1; float barRadius = 0; PrColor16 text; float gap = 0; };
+    struct QuoteLook { PrColor16 bar; float barWidth = 1; float barRadius = 0; PrColor16 text; float gap = 0;
+        float indent = 0;       // from the block's left edge to its text: the bar and the gap
+        PrKitTextRole role = PrKitTextRole_Body;    // the quoted text's weight: regular, never the person's bold
+    };
 
     QuoteLook quoteLook() const {
         QuoteLook q;
@@ -2288,6 +2291,7 @@ struct Builder {
         q.bar = prColor16FromColor(rgb(look.transcriptStyle.linkInk.value_or(look.tabs.selectedFill)));
         q.text = prColor16FromColor(faded(rgb(look.prompt.ink), look.ui.prompt_markup_opacity));
         q.gap = std::max(q.barWidth, (look.prompt.paddingX * k() - q.barWidth) / 2);
+        q.indent = q.barWidth + q.gap;
         return q;
     }
 
@@ -2802,9 +2806,10 @@ struct Builder {
                 if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
                     content.remove_prefix(quoteMark.size());
                 if (content.empty()) continue;
-                // A quote's text is the prompt's quote (quoteLook): the message's own face (the person's bold, as the prompt
-                // shows it), all of it in the muted ink.
-                const auto role = quoted ? (bold ? PrKitTextRole_Strong : PrKitTextRole_Body) :
+                // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
+                // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
+                // window, nor in my bubble after i go enter"), all of it in the muted ink.
+                const auto role = quoted ? quoteLook().role :
                     bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
                 auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
                 // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
@@ -3793,6 +3798,65 @@ struct Builder {
         prLayoutTreeFrameElement(tree, parent, 0, prLayoutStyleIntern(tree, &record));
     }
 
+    // The text leaves of the prompt's edit in order, each with where its text starts in all of it (a prompt with a quote
+    // has a leaf for each style run, promptQuoteBuffer), and all their text as one.
+    struct PromptLeaves {
+        struct Part { PrLayoutNode node; uint32_t base; uint32_t size; };
+        std::vector<Part> parts;
+        std::string text;
+        bool empty() const { return parts.empty(); }
+    };
+
+    PromptLeaves promptLeaves(PrLayoutNode edit) {
+        PromptLeaves leaves;
+        textNodes(tree, edit, [&](PrLayoutNode node) {
+            const auto text = prLayoutNodeText(tree, node);
+            leaves.parts.push_back({node, uint32_t(leaves.text.size()), uint32_t(text.size)});
+            leaves.text.append(text.data, text.size);
+        });
+        return leaves;
+    }
+
+    // While the prompt holds a quote, its text lives in a buffer of the view's own whose style runs mark each quote's
+    // lines (style 1, the regular weight), so the quote takes the weight quoteLook gives it and the text typed around it
+    // keeps the prompt's. The buffer follows what shows (a change of the shown text replaces it); with no quote there is
+    // none, and the area edits the value.
+    void promptQuoteBuffer(PrKitTextArea& area) {
+        const auto& shown = view.promptShown;
+        if (shown.quotes.empty() || shown.text != std::string_view(area.text.data, area.text.size)) {
+            view.promptBuffer.reset();
+            return;
+        }
+        if (!view.promptBuffer) {
+            view.promptBuffer.reset(prTextEditBufferCreate(area.text));
+            view.promptBufferMade = view.time;
+        }
+        auto* buffer = view.promptBuffer.get();
+        const auto held = prTextEditBufferText(buffer);
+        if (std::string_view(held.data, held.size) != shown.text) prTextEditBufferSetText(buffer, area.text);
+        std::vector<PrTextEditStyleRun> want{{0, 0}};
+        for (const auto& q : shown.quotes) {
+            if (q.lineTo <= q.lineFrom) continue;
+            if (q.lineFrom == 0) want.clear();
+            want.push_back({uint32_t(q.lineFrom), 1});
+            if (q.lineTo < shown.text.size()) want.push_back({uint32_t(q.lineTo), 0});
+        }
+        if (want.size() == 1 && want[0].style == 0) want.clear();
+        const auto* have = prTextEditBufferStyleRuns(buffer);
+        const auto count = prTextEditBufferStyleRunCount(buffer);
+        bool same = count == want.size();
+        for (uint32_t i = 0; same && i < count; ++i) same = have[i].start == want[i].start && have[i].style == want[i].style;
+        if (!same) {
+            prTextEditBufferSetStyle(buffer, 0, prTextEditBufferSize(buffer), 0);
+            for (size_t i = 0; i < want.size(); ++i)
+                if (want[i].style != 0)
+                    prTextEditBufferSetStyle(buffer, want[i].start,
+                        i + 1 < want.size() ? want[i + 1].start : prTextEditBufferSize(buffer), want[i].style);
+            prUiRequestFrame(ui);
+        }
+        area.buffer = buffer;
+    }
+
     // Each quote in the prompt rendered as a quote (prompt_quotes.h; Glenn, 2026-11-30): a bar down its left, in the
     // prompt's left padding so the text keeps the one left edge, as tall as its lines as they wrap, in the bar ink and
     // width every quote in the transcript has too (quoteLook); its text is muted by promptMarkdown. Read off the last layout,
@@ -3800,27 +3864,34 @@ struct Builder {
     void promptQuoteBars(PrLayoutNode parent, PrLayoutNode edit) {
         const auto& shown = view.promptShown;
         if (shown.quotes.empty()) return;
-        PrLayoutNode leaf = kPrLayoutNodeNone;
-        textNodes(tree, edit, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
-        if (!leaf) return;
-        const auto text = prLayoutNodeText(tree, leaf);
-        if (!showsPrompt(std::string_view(text.data, text.size), shown.text)) return;
+        const auto leaves = promptLeaves(edit);
+        if (leaves.empty() || !showsPrompt(leaves.text, shown.text)) return;
+        // The leaf a shown offset is in, and its offset there.
+        const auto leafAt = [&](size_t offset) -> const PromptLeaves::Part& {
+            for (const auto& part : leaves.parts)
+                if (offset < part.base + part.size) return part;
+            return leaves.parts.back();
+        };
         const auto coords = PrLayoutCoordinates_Viewport;
         const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, coords));
         const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, coords));
         if (field.right - field.left < 2 || field.bottom - field.top < 2) return;
         const auto q = quoteLook();
         const float width = q.barWidth;
-        const float left = field.left - origin.left - look.ui.prompt_border_width -
-            std::max(width, (look.prompt.paddingX * k() + width) / 2);
+        // On the field's left edge, the caret's, and nothing in the padding to the left of it (Glenn, 2026-11-30:
+        // "align the line left with left edge of cursor").
+        const float left = field.left - origin.left - look.ui.prompt_border_width;
         const auto ink = q.bar;
         uint64_t index = 0;
         for (const auto& quote : shown.quotes) {
             ++index;
             PrLayoutRect boxes[64]{};
+            const auto& part = leafAt(quote.lineFrom);
+            const auto leaf = part.node;
+            const auto from = uint32_t(quote.lineFrom) - part.base, to = uint32_t(std::min<size_t>(quote.lineTo, part.base + part.size)) - part.base;
             uint32_t count = quote.lineTo > quote.lineFrom ?
-                prLayoutNodeTextRangeBoxes(tree, leaf, uint32_t(quote.lineFrom), uint32_t(quote.lineTo), coords, boxes, 64) : 0;
-            if (count == 0 && !prLayoutNodeTextCaret(tree, leaf, uint32_t(quote.lineFrom), PrLayoutTextAffinity_Downstream,
+                prLayoutNodeTextRangeBoxes(tree, leaf, from, to, coords, boxes, 64) : 0;
+            if (count == 0 && !prLayoutNodeTextCaret(tree, leaf, from, PrLayoutTextAffinity_Downstream,
                                                      coords, &boxes[0])) continue;
             count = std::clamp<uint32_t>(count, 1, 64);
             float top = prLayoutRectToPx(boxes[0]).top, bottom = prLayoutRectToPx(boxes[0]).bottom;
@@ -3865,11 +3936,10 @@ struct Builder {
     void promptMarkdown(PrLayoutNode edit, PrColor selectionFill) {
         const auto& style = look.transcriptStyle;
         if (model.tab(model.active()).draft.empty()) return;
-        PrLayoutNode leaf = kPrLayoutNodeNone;
-        textNodes(tree, edit, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
-        if (!leaf) return;
-        const auto text = prLayoutNodeText(tree, leaf);
-        const std::string_view shown(text.data, text.size);
+        const auto leaves = promptLeaves(edit);
+        if (leaves.empty()) return;
+        const auto& allText = leaves.text;
+        const std::string_view shown(allText);
         // The quotes as the prompt shows them (prompt_quotes.h), while the area shows the draft's text as it is made
         // (an input method's marked text in it moves the offsets: then the quotes keep the prompt's ink a moment).
         const auto& quoted = view.promptShown;
@@ -3933,7 +4003,20 @@ struct Builder {
                 add(std::min(selection.anchor, selection.caret), std::max(selection.anchor, selection.caret), PrColor16{},
                     prColor16FromColor(selectionFill));
         }
-        prLayoutTreeFrameSetHighlights(tree, leaf, highlights.data(), uint32_t(highlights.size()));
+        // Each leaf gets the part of the highlights that lies in its text, in its own offsets.
+        for (const auto& part : leaves.parts) {
+            // A leaf of the last layout that this round has not declared (the runs changed) waits for the next round.
+            if (prLayoutTreeFrameOrder(tree, part.node) == kPrLayoutFrameNotCreated) continue;
+            std::vector<PrLayoutHighlight> mine;
+            for (auto h : highlights) {
+                const auto from = std::max<uint32_t>(h.start, part.base), to = std::min<uint32_t>(h.end, part.base + part.size);
+                if (from >= to) continue;
+                h.start = from - part.base;
+                h.end = to - part.base;
+                mine.push_back(h);
+            }
+            prLayoutTreeFrameSetHighlights(tree, part.node, mine.data(), uint32_t(mine.size()));
+        }
     }
 
     // `composing`: an input method was composing in the prompt before this round's events (read in build).
@@ -4020,9 +4103,12 @@ struct Builder {
         PrKitTextArea area{};
         area.key = prHashString(PrStringView{"prompt", 6}, 0);
         area.text = sv(promptShownOf(view, model.tab(active).draft).text);
-        const PrKitTextAreaStyle promptText{PrKitTextRole(look.prompt.bold ? PrKitTextRole_Strong : PrKitTextRole_Body), PrKitTone_Secondary};
-        area.styles = &promptText;
-        area.styleCount = 1;
+        const PrKitTextAreaStyle promptText[2] = {
+            {PrKitTextRole(look.prompt.bold ? PrKitTextRole_Strong : PrKitTextRole_Body), PrKitTone_Secondary},
+            {quoteLook().role, PrKitTone_Secondary}};      // style 1: a quote's text (quoteLook)
+        area.styles = promptText;
+        area.styleCount = 2;
+        promptQuoteBuffer(area);
         area.rows = view.promptRows;
         area.disabled = pickerInput;
         auto& highlight = kit->theme.palette.textSelection;
@@ -4046,23 +4132,73 @@ struct Builder {
             PrVec2 extent{};
             (void)prUiExtent(ui, edit, PrUiAxisFlag_Both, &extent);
         }
-        if (look.prompt.bold && value != kPrLayoutNodeNone) {
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, value));
+        // The prompt's own weight on the text, and not on a quote's (style 1 of the buffer: the regular weight).
+        const auto boldFace = [&](PrLayoutNode node, bool bold) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
             auto& group = record.groups[PrLayoutGroup_Font];
             auto font = prLayoutFontStyleRecord(tree, group);
             if (font.font) {
-                auto face = prTextFontStyle(font.font);
-                face.weight = look.ui.bold_weight;
-                if (!view.promptFont || prTextFontStyle(view.promptFont.get()).size != face.size ||
-                        prTextFontSet(view.promptFont.get()) != kit->theme.fonts) {
-                    const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui,
-                        .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
-                    view.promptFont.reset(prTextFontCreate(&desc));
+                if (bold) {
+                    auto face = prTextFontStyle(font.font);
+                    face.weight = look.ui.bold_weight;
+                    if (!view.promptFont || prTextFontStyle(view.promptFont.get()).size != face.size ||
+                            prTextFontSet(view.promptFont.get()) != kit->theme.fonts) {
+                        const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui,
+                            .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
+                        view.promptFont.reset(prTextFontCreate(&desc));
+                    }
+                    font.font = view.promptFont.get();
                 }
-                font.font = view.promptFont.get();
                 group = prLayoutFontStyleIntern(tree, &font);
-                prLayoutTreeFrameSetStyle(tree, value, prLayoutStyleIntern(tree, &record));
+                prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
             }
+        };
+        if (value != kPrLayoutNodeNone) {
+            if (view.promptBuffer && prTextEditBufferStyleRunCount(view.promptBuffer.get()) != 0) {
+                // A style's box takes the area's way with line feeds, spaces and wrapping (the kit's own collapses them),
+                // and the prompt's weight in style 0, the regular weight in style 1.
+                const auto outer = prLayoutFontStyleRecord(tree,
+                    prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, value)).groups[PrLayoutGroup_Font]);
+                uint32_t offset = 0;
+                textNodes(tree, edit, [&](PrLayoutNode leaf) {
+                    const auto box = prLayoutNodeParent(tree, leaf);
+                    const auto size = uint32_t(prLayoutNodeText(tree, leaf).size);
+                    if (prLayoutTreeFrameOrder(tree, box) == kPrLayoutFrameNotCreated) { offset += size; return; }
+                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
+                    auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+                    font.whiteSpaceCollapse = outer.whiteSpaceCollapse;
+                    font.textWrapMode = outer.textWrapMode;
+                    font.overflowWrap = outer.overflowWrap;
+                    font.lineHeight = outer.lineHeight;
+                    record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+                    prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &record));
+                    const bool quoteText = prTextEditBufferStyleAt(view.promptBuffer.get(), offset) != 0;
+                    if (quoteText) {
+                        // The quote's lines are a block of their own, indented by the bar and its gap, so the bar
+                        // stands on the prompt's one left edge (the caret's) and every line of the text, wrapped
+                        // ones too, starts after the bar (quoteLook).
+                        auto frame = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
+                        auto geometry = prLayoutBoxStyleRecord(tree, frame.groups[PrLayoutGroup_Box]);
+                        geometry.display = PrLayoutDisplay_InlineBlock;
+                        geometry.margin[PrRectSide_Left] = px(quoteLook().indent);
+                        frame.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &geometry);
+                        prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &frame));
+                    }
+                    boldFace(box, look.prompt.bold && !quoteText);
+                    offset += size;
+                });
+            } else if (look.prompt.bold) {
+                boldFace(value, true);
+            }
+        }
+        // A quote's boxes are styled off the last layout (above), so a round that makes them is followed by one that
+        // styles them; reading the area's extent makes the frame run it when the extent they change shows.
+        // Not in the frame that made the buffer: the prompt grows a frame after its quote comes, as it always did.
+        if (view.promptBuffer && view.promptBufferMade != view.time) {
+            PrVec2 extent{};
+            (void)prUiExtent(ui, edit, PrUiAxisFlag_Both, &extent);
+            // The rows come from the text's height at the last layout (promptRows), which the styling changes.
+            if (value != kPrLayoutNodeNone) (void)prUiExtent(ui, value, PrUiAxisFlag_Y, &extent);
         }
         view.prompt = edit;
         // The focus is the secret dialog's while it shows (secretDialog), and the account dialog's while it shows

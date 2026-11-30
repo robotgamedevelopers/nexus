@@ -24,6 +24,7 @@
 #include "pr/font_set.h"
 #include "pr/image.h"
 #include "pr/texture.h"
+#include "pr/text_edit.h"
 #include "pr/text_font.h"
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
@@ -340,6 +341,10 @@ struct View {
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
+    // The prompt's text while it holds a quote: a buffer of the view's own, so a quote's text is a style run of it (the
+    // regular weight, quoteLook); with no quote the area edits the value, as it always did.
+    std::unique_ptr<PrTextEditBuffer, decltype(&prTextEditBufferDestroy)> promptBuffer{nullptr, prTextEditBufferDestroy};
+    double promptBufferMade = -1;   // the frame time that made it
     ChatSelection selection;
     bool promptPointerDown = false;
     std::optional<uint32_t> marginAnchor;
