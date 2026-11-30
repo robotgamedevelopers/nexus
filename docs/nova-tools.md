@@ -156,7 +156,7 @@ Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `exec` | adapted | nexus_secrets exec | Selected AI and account; operator-installed job and explicit secrets.exec.JOB capability | tests/driver/vault_package.py |
+| `exec` | adapted | nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each value replaced by its name; or a named operator job | Every AI; runs on the server in the session's directory | tools/secrets/store_exec_test.go |
 | `grant` | available | nexus_secrets grant | Selected AI and account; explicit secrets.grant capability | tests/driver/vault_package.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
 | `init` | adapted | nexus_secrets init | Selected AI and account; explicit secrets.init capability | tests/driver/vault_package.py |

@@ -583,6 +583,8 @@ async def serve(args):
                     raise ValueError("Invalid fleet config binding")
                 if args.reserve and principal:
                     args.reserve += (principal, args.cwd)
+                if args.vault and args.cwd:
+                    args.vault += (args.cwd,)  # where nexus_secrets exec runs a command (tools/secrets/store_exec.go)
                 for name in ("toolkit", "sandbox"):
                     path = msg.get(name)
                     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):

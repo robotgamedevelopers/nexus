@@ -1,0 +1,182 @@
+package main
+
+// nexus_secrets exec: nova-secrets exec for an AI inside Nexus. The command runs on the server's side, as nexus-server's
+// login, against that login's own store and seat (the defaults nova-secrets exec takes: ~/.config/nova-secrets/store,
+// the machine's seat), with only the named values added to its environment. What it prints comes back with every
+// value it was handed replaced by the value's name, so no value reaches the AI or the server log.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	storeExecDefaultSeconds = 120
+	storeExecMaxSeconds     = 600 // under the Claude driver's 11 minutes for a tool call
+	storeExecOutput         = 1 << 20
+)
+
+// storeExecRequest is the part of a vault request exec reads.
+type storeExecRequest struct {
+	Only           []string
+	Command        []string
+	Cwd            string
+	TimeoutSeconds int
+}
+
+// storeExecHost is what storeExec needs from the machine; tests give it a fake one.
+type storeExecHost struct {
+	home     string
+	path     string
+	environ  []string // what the command starts from: the server login's plain shell environment
+	run      func(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error)
+	lookPath func(string) (string, error)
+	sops     func(stdin io.Reader, env []string, dir, name string, args ...string) ([]byte, error)
+}
+
+// limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams.
+type limitedBuffer struct {
+	bytes.Buffer
+	dropped int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	room := storeExecOutput - b.Len()
+	if room < len(p) {
+		if room > 0 {
+			b.Buffer.Write(p[:room])
+		}
+		b.dropped += len(p) - max(room, 0)
+		return len(p), nil
+	}
+	return b.Buffer.Write(p)
+}
+
+// redact replaces each handed value in text with <NAME>, the longest value first (one value can hold another).
+func redact(text string, values map[string]string) string {
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int { return len(values[b]) - len(values[a]) })
+	for _, name := range names {
+		if v := values[name]; v != "" {
+			text = strings.ReplaceAll(text, v, "<"+name+">")
+		}
+	}
+	return text
+}
+
+// storeExec runs nova-secrets exec's own code (tool.exec) with its last step, becoming the command, replaced by
+// running it here and keeping what it prints. It returns the text for the AI and the command's exit status;
+// a refusal is nova-secrets' own line and status 125, as at a shell.
+func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int) {
+	if len(q.Only) == 0 || len(q.Only) > 64 {
+		return "SECRETS EXEC REFUSED reason=other: name 1 to 64 secrets in only\n", 125
+	}
+	for _, name := range q.Only {
+		if !envName.MatchString(name) || len(name) > 128 {
+			return "SECRETS EXEC REFUSED reason=other: a secret name is letters, digits and _\n", 125
+		}
+	}
+	if len(q.Command) == 0 || len(q.Command) > 4096 || q.Command[0] == "" {
+		return "SECRETS EXEC REFUSED reason=no-command: give the command and its arguments in command\n", 125
+	}
+	dir := q.Cwd
+	if dir == "" {
+		dir = project
+	}
+	if info, err := os.Stat(dir); dir == "" || !filepath.IsAbs(dir) || err != nil || !info.IsDir() {
+		return fmt.Sprintf("SECRETS EXEC REFUSED reason=other: the working directory %q is not an absolute directory\n", dir), 125
+	}
+	seconds := q.TimeoutSeconds
+	if seconds <= 0 {
+		seconds = storeExecDefaultSeconds
+	}
+	seconds = min(seconds, storeExecMaxSeconds)
+	var diag bytes.Buffer
+	var out limitedBuffer
+	handed := map[string]string{}
+	status := 0
+	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath}
+	t.become = func(argv, env []string) error {
+		for _, kv := range env {
+			if k, v, _ := strings.Cut(kv, "="); slices.Contains(q.Only, k) {
+				handed[k] = v
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+		defer cancel()
+		code, err := h.run(ctx, argv, env, dir, &out)
+		if ctx.Err() != nil {
+			fmt.Fprintf(&out, "\nnexus_secrets exec: stopped after %d s (timeoutSeconds)\n", seconds)
+		}
+		status = code
+		return err
+	}
+	if code := t.main(append([]string{"exec", "--only", strings.Join(q.Only, ","), "--"}, q.Command...)); code != 0 && status == 0 {
+		status = code
+	}
+	text := diag.String() + out.String()
+	if out.dropped > 0 {
+		text += fmt.Sprintf("\n[%d bytes of output not shown]\n", out.dropped)
+	}
+	return redact(text, handed) + fmt.Sprintf("SECRETS EXEC EXIT %d\n", status), status
+}
+
+// runCommand runs argv in its own process group, which a timeout stops whole.
+func runCommand(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = env, dir, out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		case <-done:
+		}
+	}()
+	err := cmd.Wait()
+	close(done)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal()), nil
+		}
+		return exit.ExitCode(), nil
+	}
+	return 0, err
+}
+
+// serverHost is the real machine: nexus-server's login, its home and a plain PATH where sops and the fleet's tools are.
+func serverHost() (storeExecHost, error) {
+	// The drivers start helpers with an empty environment: the login comes from the account database.
+	login, err := user.Current()
+	if err != nil || !filepath.IsAbs(login.HomeDir) {
+		return storeExecHost{}, errors.New("SECRETS EXEC REFUSED reason=no-store: the server login has no home")
+	}
+	home := login.HomeDir
+	path := strings.Join([]string{home + "/.local/bin", home + "/go/bin", "/opt/nova/sdk/bin", "/opt/homebrew/bin",
+		"/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":")
+	// exec.LookPath reads this process's PATH: the drivers start helpers with an empty environment.
+	if err := os.Setenv("PATH", path); err != nil {
+		return storeExecHost{}, err
+	}
+	environ := []string{"HOME=" + home, "PATH=" + path, "LANG=en_US.UTF-8", "USER=" + login.Username, "LOGNAME=" + login.Username}
+	return storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram}, nil
+}

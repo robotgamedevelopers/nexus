@@ -787,9 +787,9 @@
     "tool": "secrets",
     "verb": "exec",
     "status": "adapted",
-    "nexus": "nexus_secrets exec",
-    "scope": "Selected AI and account; operator-installed job and explicit secrets.exec.JOB capability",
-    "evidence": "tests/driver/vault_package.py"
+    "nexus": "nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each value replaced by its name; or a named operator job",
+    "scope": "Every AI; runs on the server in the session's directory",
+    "evidence": "tools/secrets/store_exec_test.go"
   },
   {
     "tool": "secrets",
