@@ -2,15 +2,18 @@
 // (JournalTraceData.tla) for models/store/JournalTrace.tla, under which TLC checks that the trace is a behaviour of
 // models/store/Journal.tla.
 //
-//   journal_walk <seed> <steps> [--fault accept-torn | cut-too-far | no-truncate | no-sync] <out.tla>
+//   journal_walk <seed> <steps> [--fault accept-torn | cut-too-far | no-truncate | no-sync | no-open-sync |
+//                                no-fail-cut] <out.tla>
 //
 // The walk is a pure function of its arguments: its random numbers come from the seed (splitmix64), never from the
 // clock or the OS. Each step appends a record (1 to 8 bytes of payload), syncs and acknowledges what is durable,
 // compacts (a snapshot of 0 to 8 bytes), crashes at once, or arms a crash at one of the next few filesystem calls and
-// then appends and syncs or compacts, so that crashes land between every pair of calls, compaction's included. A
-// crash takes a plan drawn from the seed (MemFs::plan: each pending directory change kept or not, each changed file
-// reverted, cut short or damaged); the journal is then opened again, and a crash is sometimes armed inside that open
-// too. Every filesystem call the journal makes that succeeds is a record of the trace, with its file and byte count
+// then appends and syncs or compacts, so that crashes land between every pair of calls, compaction's included; or
+// ends the process with no crash (MemFs::exit), or makes a batch's flush fail with an I/O error the process survives
+// (MemFs::fail_sync_at: the step syncfail; the journal cuts the batch off and refuses, and the process then ends or
+// crashes). A crash takes a plan drawn from the seed (MemFs::plan: each pending directory change kept or not, each
+// changed file reverted, cut short or damaged); the journal is then opened again, and a crash is sometimes armed
+// inside that open too. Every filesystem call the journal makes that succeeds is a record of the trace, with its file and byte count
 // (a write to the log, which holds every record appended since the last sync, also with each record's length: the
 // spec's AppendRec once per record, bound to the one write); so are the recovery's decision (from Journal::Observer), each crash with its plan, and each acknowledgement. Each
 // record carries the size of every file in the directory after it, and the highest number acknowledged.
@@ -127,7 +130,7 @@ public:
         return note(s, "append", p, d.size(), lens);
     }
     Status truncate(const std::string& p, std::uint64_t n) override { return note(w_.mem.truncate(p, n), "truncate", p, n); }
-    Status sync(const std::string& p) override { return note(w_.mem.sync(p), "sync", p, 0); }
+    Status sync(const std::string& p) override { return note_sync(w_.mem.sync(p), p); }
     Status sync_dir(const std::string& d) override { return note(w_.mem.sync_dir(d), "syncdir", d + "/.", 0); }
     Status rename(const std::string& f, const std::string& t) override { return note(w_.mem.rename(f, t), "rename", f, 0); }
     Status remove(const std::string& p) override { return note(w_.mem.remove(p), "remove", p, 0); }
@@ -150,7 +153,7 @@ private:
             }
             return fs_.note(s, "append", path_, d.size(), lens);
         }
-        Status sync() override { return fs_.note(inner_->sync(), "sync", path_, 0); }
+        Status sync() override { return fs_.note_sync(inner_->sync(), path_); }
 
     private:
         RecordingFs& fs_;
@@ -158,6 +161,18 @@ private:
         std::unique_ptr<nexus::store::AppendFile> inner_;
     };
 
+    // A sync: a step when it succeeds; one that fails with an I/O error the process survives (MemFs::fail_sync_at, not
+    // a crash) is the step syncfail, the spec's SyncFail.
+    Status note_sync(Status s, const std::string& path) {
+        if (!s.is_ok() && !w_.mem.crashed()) {
+            Step st;
+            st.op = "syncfail";
+            st.name = nexus::store::name_of(path);
+            w_.push(std::move(st));
+            return s;
+        }
+        return note(s, "sync", path, 0);
+    }
     Status note(Status s, const char* op, const std::string& path, std::uint64_t n,
                 std::vector<std::uint64_t> lens = {}) {
         if (s.is_ok()) {
@@ -234,6 +249,14 @@ bool reopen(Walk& w, Journal& j, Rng& rng) {
     return false;
 }
 
+// The process ends with no crash (MemFs::exit): every file stays as it is, synced or not.
+void exit_process(Walk& w) {
+    w.mem.exit();
+    Step st;
+    st.op = "exit";
+    w.push(std::move(st));
+}
+
 void ack(Walk& w, Journal& j) {
     if (j.durable_seq() > w.acked) {
         w.acked = j.durable_seq();
@@ -297,7 +320,8 @@ std::string fmt_step(const Step& st) {
 
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 6) {
-        std::fprintf(stderr, "usage: journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync] "
+        std::fprintf(stderr, "usage: journal_walk <seed> <steps> [--fault accept-torn|cut-too-far|no-truncate|no-sync|"
+                             "no-open-sync|no-fail-cut] "
                              "<out.tla>\n");
         return 2;
     }
@@ -318,6 +342,10 @@ int main(int argc, char** argv) {
             fault = Journal::Fault::NoTruncate;
         else if (f == "no-sync")
             fault = Journal::Fault::NoSync;
+        else if (f == "no-open-sync")
+            fault = Journal::Fault::NoOpenSync;
+        else if (f == "no-fail-cut")
+            fault = Journal::Fault::NoFailCut;
         else {
             std::fprintf(stderr, "journal_walk: unknown fault %s\n", f.c_str());
             return 2;
@@ -344,7 +372,7 @@ int main(int argc, char** argv) {
     // A faulty journal can leave a disk its own open refuses (a gap, a log behind its snapshot): the walk stops there
     // and the trace so far, which holds the faulty step, goes to TLC.
     bool stopped = false;
-    std::uint64_t crashes = 0, compactions = 0, torn = 0, longest = 0;
+    std::uint64_t crashes = 0, exits = 0, syncfails = 0, compactions = 0, torn = 0, longest = 0;
     for (std::uint64_t i = 0; i < count; ++i) {
         std::uint64_t r = rng.below(100);
         bool armed = false;
@@ -352,8 +380,23 @@ int main(int argc, char** argv) {
             armed = true;
             r = rng.below(2) == 0 ? 0 : 70;
             // An append and sync is two calls (the batch's write, its flush): the crash lands on one of them, so that
-            // a written batch is often torn by the crash before its flush. A compaction is up to nine.
-            w.mem.fail_at(1 + rng.below(r == 0 ? 2 : 9));
+            // a written batch is often torn by the crash before its flush. A compaction is up to nine. Now and then
+            // the flush fails with an I/O error instead, and the process goes on.
+            if (r == 0 && rng.below(3) == 0)
+                w.mem.fail_sync_at(2);
+            else
+                w.mem.fail_at(1 + rng.below(r == 0 ? 2 : 9));
+        } else if (r >= 84) {
+            // The process ends with no crash, with whatever it wrote and never synced still readable.
+            exit_process(w);
+            ++exits;
+            if (!reopen(w, j, rng)) {
+                if (fault == Journal::Fault::None)
+                    return 1;
+                stopped = true;
+                break;
+            }
+            continue;
         }
         if (r < 50) {
             j.append(payload(rng, 1, 8));
@@ -377,7 +420,18 @@ int main(int argc, char** argv) {
             continue;
         }
         w.mem.fail_at(0);
-        if (w.mem.crashed() || j.failed()) {
+        w.mem.fail_sync_at(0);
+        if (!w.mem.crashed() && j.failed() && rng.below(2) == 0) {
+            // A failed flush: the journal refuses from here on, and the process ends with no crash.
+            exit_process(w);
+            ++exits;
+            if (!reopen(w, j, rng)) {
+                if (fault == Journal::Fault::None)
+                    return 1;
+                stopped = true;
+                break;
+            }
+        } else if (w.mem.crashed() || j.failed()) {
             crash(w, rng);
             ++crashes;
             if (!reopen(w, j, rng)) {
@@ -392,6 +446,8 @@ int main(int argc, char** argv) {
     for (const Step& st : w.steps) {
         if (st.op == "recover" && st.cut < st.sizes.at("log"))
             ++torn;
+        if (st.op == "syncfail")
+            ++syncfails;
     }
 
     std::ofstream out(out_path);
@@ -410,9 +466,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "journal_walk: could not write %s\n", out_path);
         return 1;
     }
-    std::printf("journal_walk: %zu trace steps, %llu crashes, %llu torn tails cut, %llu compactions, last record %llu, "
+    std::printf("journal_walk: %zu trace steps, %llu crashes, %llu exits, %llu failed syncs, %llu torn tails cut, "
+                "%llu compactions, last record %llu, "
                 "longest log %llu bytes%s\n",
-                w.steps.size(), (unsigned long long)crashes, (unsigned long long)torn,
+                w.steps.size(), (unsigned long long)crashes, (unsigned long long)exits, (unsigned long long)syncfails,
+                (unsigned long long)torn,
                 (unsigned long long)compactions, (unsigned long long)j.last_seq(), (unsigned long long)longest,
                 stopped ? "; stopped where the faulty journal refused its own disk" : "");
     return 0;

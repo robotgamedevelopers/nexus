@@ -281,7 +281,8 @@ void test_journal() {
             CHECK_OK(o.j->append(span_of(rec_text(2))));
             io.fail_sync_at(2);     // the batch's write, then its flush
             Status s = o.j->sync();
-            CHECK(s.code() == Status::Code::Failed && s.message().find("injected I/O error on sync") != std::string::npos);
+            CHECK(s.code() == Status::Code::Failed &&
+                  s.message().find("injected I/O error on sync") != std::string::npos);
             CHECK(o.j->failed() && io.data("j/log").size() == durable_len);
         }
         io.exit();

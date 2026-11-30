@@ -129,6 +129,8 @@ store_tlc_test(tlc_journal_witness_no_skip        Journal witnesses/JNoSkip.cfg 
                PROPERTY RecoveredWritten)
 store_tlc_test(tlc_journal_witness_trunc_off_by_one Journal witnesses/JTruncOffByOne.cfg  invariant PROPERTY CutExact)
 store_tlc_test(tlc_journal_witness_snap_too_long  Journal witnesses/JSnapTooLong.cfg      invariant PROPERTY NotBroken)
+store_tlc_test(tlc_journal_witness_no_open_sync   Journal witnesses/JNoOpenSync.cfg       invariant PROPERTY NoAckedLost)
+store_tlc_test(tlc_journal_witness_no_fail_cut    Journal witnesses/JNoFailCut.cfg        invariant PROPERTY NoAckedLost)
 
 # Trace binding: the real journal's random walks on MemFs, each a behaviour of Journal.tla.
 foreach(seed 1 2 3 4 5)
@@ -137,7 +139,8 @@ endforeach()
 
 # The binding can fail: a faulty journal's trace must be rejected. A recovery that keeps a torn record or cuts too far
 # decides differently from the spec (TraceMatches); one that leaves the torn tail, or a sync that does not sync, takes
-# a step the spec cannot (deadlock).
+# a step the spec cannot (deadlock), as does one that trusts the log at open without syncing it, or one that leaves a
+# batch whose flush failed in the log.
 store_tlc_test(tlc_journal_trace_accept_torn_rejected JournalTrace JournalTrace.cfg invariant PROPERTY TraceMatches
                WALK 1 1000 --fault accept-torn)
 store_tlc_test(tlc_journal_trace_cut_too_far_rejected JournalTrace JournalTrace.cfg invariant PROPERTY TraceMatches
@@ -146,6 +149,10 @@ store_tlc_test(tlc_journal_trace_no_truncate_rejected JournalTrace JournalTrace.
                WALK 1 1000 --fault no-truncate)
 store_tlc_test(tlc_journal_trace_no_sync_rejected     JournalTrace JournalTrace.cfg deadlock
                WALK 1 1000 --fault no-sync)
+store_tlc_test(tlc_journal_trace_no_open_sync_rejected JournalTrace JournalTrace.cfg deadlock
+               WALK 1 1000 --fault no-open-sync)
+store_tlc_test(tlc_journal_trace_no_fail_cut_rejected JournalTrace JournalTrace.cfg deadlock
+               WALK 1 1000 --fault no-fail-cut)
 
 # The store's lock and the start (models/store/StoreLock.tla): two servers and a reader with Serves under fairness,
 # two servers and a directory moved aside, three servers, two servers with failed steps (Serves and RefusedServes), and

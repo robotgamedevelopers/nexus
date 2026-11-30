@@ -177,14 +177,16 @@ Status Journal::open(Recovery& out) {
 
     // Truncate, then sync it: the next record starts at a clean end. Synced with no cut too: what was read may be bytes
     // a process wrote and never synced (it ended first), which are trusted only once they are durable.
-    if (cut < log.size() && fault_ != Fault::NoTruncate) {
+    // (Journal.tla Recover, Truncate, then SyncFile("log") in "truncsync".)
+    const bool cutting = cut < log.size() && fault_ != Fault::NoTruncate;
+    if (cutting) {
         if (!(s = fs_.truncate(path("log"), cut)).is_ok())
             return fail(s);
         log_bytes_ = cut;
     } else {
         log_bytes_ = log.size();
     }
-    if (fault_ != Fault::NoOpenSync && !(s = fs_.sync(path("log"))).is_ok())
+    if ((cutting || fault_ != Fault::NoOpenSync) && !(s = fs_.sync(path("log"))).is_ok())
         return fail(s);
     durable_bytes_ = log_bytes_;
     // The log, open from here on: every batch is written and flushed through it.

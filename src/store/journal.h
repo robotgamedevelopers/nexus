@@ -28,8 +28,8 @@ namespace nexus::store {
 // checksummed records numbered one after another. Whatever follows that run is a torn tail (bytes written and never
 // synced, cut short or damaged by the crash): open truncates the log there. It then syncs the log, cut or not, so that
 // the next record starts at a clean end and nothing it read is trusted before it is durable (a process that ended
-// between a write and its flush leaves bytes readable that no sync has made durable). Records the snapshot covers are skipped; the first record after the snapshot must be
-// seq + 1 (a gap is a disk fault: Failed).
+// between a write and its flush leaves bytes readable that no sync has made durable). Records the snapshot covers are
+// skipped; the first record after the snapshot must be seq + 1 (a gap is a disk fault: Failed).
 //
 // Durability: append() keeps the record in memory and writes nothing; sync() writes every record appended since the
 // last sync to the log in one write, then syncs it, so that a batch of records costs one write and one flush. A
@@ -64,7 +64,7 @@ public:
     //   NoTruncate  open leaves the torn tail in place and appends after it
     //   NoSync      sync() writes the batch and reports success without syncing it: a record acknowledged before it
     //               is durable
-    //   NoOpenSync  open trusts the log it read without syncing it (main before it did): bytes a process wrote and
+    //   NoOpenSync  open syncs the log only when it cut a torn tail (as it did before): bytes a process wrote and
     //               never synced are taken as durable
     //   NoFailCut   a failed write or flush leaves the batch in the log (main before the cut): a process started
     //               next reads it from the page cache as records, though it never reached the disk

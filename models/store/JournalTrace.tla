@@ -15,7 +15,9 @@
 (*     code writes every record since the last sync in one write), the     *)
 (*     recovery's decision (op recover: k, s, cut), each crash (op crash:  *)
 (*     which pending directory changes it kept, and each changed file's    *)
-(*     fate) and each acknowledgement (op ack: the record number); and     *)
+(*     fate), each sync that failed with an I/O error the process survived *)
+(*     (op syncfail), each end of the process with no crash (op exit) and *)
+(*     each acknowledgement (op ack: the record number); and              *)
 (*     after each, the size of every file in the journal's directory and   *)
 (*     the highest number acknowledged. Trace[1] is the journal just made  *)
 (*     (op init).                                                          *)
@@ -35,7 +37,7 @@
 EXTENDS Integers, Sequences, TLC, JournalTraceData
 
 VARIABLES data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, acked, writes, crashes, compacts, torn, wrong,
-          broken, found, l, sub
+          broken, found, lost, l, sub
 
 Unbounded == 1000000
 
@@ -71,14 +73,19 @@ Step(r) ==
         IF r.name = "snapshot.tmp" THEN J!RenameSnap
         ELSE r.name = "log.new" /\ J!RenameLog
     ELSE IF r.op = "remove" THEN J!RemoveTmp(r.name)
-    ELSE IF r.op = "truncate" THEN r.n = found.cut /\ J!Truncate
+    \* A truncate in open is the cut; after a failed sync, the cut back to the log's durable length.
+    ELSE IF r.op = "truncate" THEN
+        IF pc = "failcut" THEN r.n = Len(dur[dnow["log"]]) /\ J!TruncAfterFail
+        ELSE r.n = found.cut /\ J!Truncate
+    ELSE IF r.op = "syncfail" THEN r.name = "log" /\ J!SyncFail
+    ELSE IF r.op = "exit" THEN J!Exit
     ELSE IF r.op = "recover" THEN J!Recover
     ELSE IF r.op = "crash" THEN J!CrashWith(r.keep, FateOf(r.fates))
     ELSE IF r.op = "ack" THEN J!Ack(r.n)
     ELSE FALSE
 
 traceVars == <<data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, acked, writes, crashes, compacts, torn, wrong,
-               broken, found, l, sub>>
+               broken, found, lost, l, sub>>
 
 TraceInit == l = 1 /\ sub = 0 /\ J!Init
 
