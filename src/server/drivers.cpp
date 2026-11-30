@@ -481,7 +481,14 @@ DriverTable Drivers::readDriverTable(std::string& problem) const {
             return {};
         }
     }
-    return parseDriverTable(text, options_.home);
+    DriverTable table = parseDriverTable(text, options_.home);
+    // Old names said once each time they change, not at every prompt that reads the file.
+    std::string notice = oldNamesNotice(table, options_.table);
+    if (notice != oldNamesSaid_) {
+        if (!notice.empty()) std::fprintf(stderr, "nexus-server: %s\n", notice.c_str());
+        oldNamesSaid_ = std::move(notice);
+    }
+    return table;
 }
 
 std::optional<sync::AccountRoutes> Drivers::accountRoutes() const {

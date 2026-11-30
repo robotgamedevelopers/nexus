@@ -71,9 +71,22 @@ def settings(answer):
 
 
 # Before nexus called its AIs "AI" (2026-11-25), a profile's policy.star read the AI's name as context["friend"] and
-# its config.json kept the AIs' settings under "friends". For one release both still work, quietly: the context
-# carries the name under "ai" and "friend", and an old "friends" also reads as "ais" ("ais" wins when both are
-# there). Nexus itself writes only "ai" and "ais" (policy/example). The words stay here only.
+# its config.json kept the AIs' settings under "friends". For one release both still work, and say so in the server's
+# log (old_name_notices, on stderr, which the server's log is): the context carries the name under "ai" and "friend",
+# and an old "friends" also reads as "ais" ("ais" wins when both are there). Nexus itself writes only "ai" and "ais"
+# (policy/example). The words stay here only.
+OLD_NAME_NOTICE = "nexus_policy: old name read for one release, rename it: "
+
+
+def old_name_notices(source, config):
+    notices = []
+    if re.search(r"""["']friend["']""", source):
+        notices.append(OLD_NAME_NOTICE + 'policy.star says "friend" (context["friend"]); it is context["ai"] now')
+    if "friends" in config:
+        notices.append(OLD_NAME_NOTICE + 'config.json keeps the AIs\' settings under "friends"; it is "ais" now')
+    return notices
+
+
 def old_profile_names(context, config):
     if "ai" in context:
         context = {**context, "friend": context["ai"]}
@@ -91,6 +104,8 @@ def evaluate(profile, context):
         os.close(directory)
     if not isinstance(config, dict):
         raise ValueError("config.json must contain a JSON object")
+    for notice in old_name_notices(source, config):
+        print(notice, file=sys.stderr)
     context, config = old_profile_names(context, config)
     # The host supplies plain, frozen data. No loader or host callbacks. A script
     # cannot print a protocol line. Both module initialization and the hook are metered.
@@ -113,6 +128,10 @@ def decision(profile, context):
                          cwd="/", env={})
     if run.returncode:
         raise ValueError(run.stderr.strip()[:500] or f"policy evaluator exited {run.returncode}")
+    # The evaluator's only other stderr is its old-name notices: passed on to the server's log.
+    for line in run.stderr.splitlines()[:4]:
+        if line.startswith(OLD_NAME_NOTICE):
+            print(line[:500], file=sys.stderr)
     return settings(json.loads(run.stdout))
 
 
@@ -154,6 +173,7 @@ def cli():
     primary.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command == "friend-driver":
+        print(OLD_NAME_NOTICE + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now", file=sys.stderr)
         args.command = "ai-driver"
     try:
         if args.command == "primary-driver":

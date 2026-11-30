@@ -140,6 +140,9 @@ class PersonalPolicy(unittest.TestCase):
                 run = self.check()
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(json.loads(run.stdout), expected)
+                # An old name is said in the log, never read silently; the new names alone say nothing.
+                said = [line for line in run.stderr.splitlines() if line.startswith("nexus_policy: old name")]
+                self.assertEqual(len(said), (source is not None) + ("friends" in config), run.stderr)
         # Nexus writes only the new names: the shipped profile says "ai" and "ais", never the old ones.
         example = Path(__file__).parent / "example"
         self.assertNotIn("friend", (example / "policy.star").read_text().lower())
@@ -177,6 +180,10 @@ class PersonalPolicy(unittest.TestCase):
                                      env={**os.environ, "HOME": str(home)}, text=True, capture_output=True)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(json.loads(run.stdout.splitlines()[-1]), ["--cwd", str(root), "--effort", "high"])
+                self.assertEqual("`nexus_policy friend-driver`; it is `ai-driver` now" in run.stderr,
+                                 command == "friend-driver", run.stderr)
+                self.assertIn('policy.star says "friend"', run.stderr)
+                self.assertIn('under "friends"; it is "ais" now', run.stderr)
 
     def test_work_route_reaches_claude_and_antigravity_drivers_only(self):
         root = self.profile.parent
