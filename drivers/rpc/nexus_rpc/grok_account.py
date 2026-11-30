@@ -62,34 +62,61 @@ _SANDBOX = """(version 1)
 
 # With the driver's MCP server: Grok exposes MCP tools only through its search_tool and use_tool meta-tools, which
 # the profile must declare for the served tools to reach the model.
-_BUS_AGENT = (_AGENT.replace("mcpInheritance: none", "mcpInheritance:\n  named: [nexus_project]")
-              .replace("    - id: GrokBuild:read_file\n",
-                       "    - id: GrokBuild:read_file\n    - id: GrokBuild:search_tool\n    - id: GrokBuild:use_tool\n", 1))
+_SERVED_AGENT = (_AGENT.replace("mcpInheritance: none", "mcpInheritance:\n  named: [nexus_project]")
+                 .replace("    - id: GrokBuild:read_file\n",
+                          "    - id: GrokBuild:read_file\n    - id: GrokBuild:search_tool\n    - id: GrokBuild:use_tool\n", 1))
+
+# The sub-agent type the AI may start. Grok's own general-purpose type has every built-in tool (shell, file writes,
+# web, images), so the driver allows a spawn only of this one (project_tools.permission): the served tools and
+# nothing else, as its parent has, and no spawn tool of its own (Grok's depth limit is 1 on this route anyway).
+WORKER = "nexus-worker"
+_WORKER_AGENT = (_SERVED_AGENT.replace("name: nexus-conversation", "name: " + WORKER)
+                 .replace("description: Nexus text conversation",
+                          "description: A sub-agent with the same Nexus tools as you, for work you hand it"))
+
+# Grok's sub-agent tool (the model sees task as spawn_subagent, get_task_output as get_command_or_subagent_output,
+# wait_tasks as wait_commands_or_subagents, kill_task as kill_command_or_subagent). Grok refuses a profile with task
+# but without get_task_output and kill_task. The harness ends with the turn, so a sub-agent started in the background
+# needs the wait to finish its work inside the turn.
+_BUS_AGENT = _SERVED_AGENT.replace(
+    "    - id: GrokBuild:use_tool\n",
+    "    - id: GrokBuild:use_tool\n    - id: GrokBuild:task\n    - id: GrokBuild:get_task_output\n"
+    "    - id: GrokBuild:wait_tasks\n    - id: GrokBuild:kill_task\n", 1)
 
 
 def _prepare(home: Path, *, bus=False):
     fd = os.open(home, DIRECTORY)
     try:
-        for name in (".grok", ".grok/tmp", "room"):
+        for name in (".grok", ".grok/tmp", ".grok/agents", "room"):
             try:
                 os.mkdir(name, 0o700, dir_fd=fd)
             except FileExistsError:
                 pass
             child = os.open(name, DIRECTORY, dir_fd=fd)
             os.close(child)
-        name = ".nexus-agent-" + secrets.token_hex(12)
-        writer = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        _write(fd, "nexus-bus-agent.md" if bus else "nexus-agent.md", _BUS_AGENT if bus else _AGENT)
+        # Grok finds the sub-agent type among the user's agents ($GROK_HOME/agents).
+        agents = os.open(".grok/agents", DIRECTORY, dir_fd=fd)
         try:
-            with os.fdopen(writer, "w") as f:
-                f.write(_BUS_AGENT if bus else _AGENT)
-            os.replace(name, "nexus-bus-agent.md" if bus else "nexus-agent.md", src_dir_fd=fd, dst_dir_fd=fd)
+            _write(agents, WORKER + ".md", _WORKER_AGENT)
         finally:
-            try:
-                os.unlink(name, dir_fd=fd)
-            except FileNotFoundError:
-                pass
+            os.close(agents)
     finally:
         os.close(fd)
+
+
+def _write(fd, target, content):
+    name = ".nexus-agent-" + secrets.token_hex(12)
+    writer = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(writer, "w") as f:
+            f.write(content)
+        os.replace(name, target, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        try:
+            os.unlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            pass
 
 
 def _command(binary, home, project_socket=None):

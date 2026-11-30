@@ -12,6 +12,9 @@
 \* lines reach the server in order (the pipes). The driver can crash at any point; the harness and its agents end
 \* with it (its stdin closes), and the server resets the count when it sees the driver exit, then starts it again.
 \*
+\* Grok reports its sub-agents the same way (subagent_spawned, then subagent_finished, which may never come, on the
+\* parent's session; backends.GrokAgents), so this spec covers it too.
+\*
 \* backends.CodexAgents is the driver's set (known), Turn.child_agents its report (written when the number changes),
 \* and Turn.run's finally its zero after the harness is reaped, written before the turn's done.
 EXTENDS Naturals, Sequences, FiniteSets
