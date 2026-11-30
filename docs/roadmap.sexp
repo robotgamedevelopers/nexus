@@ -414,7 +414,8 @@
   (:id "t-sprint-tab" :type :task :title "Sprint tab: nova-sprint's board, first and Cmd-1, pinned" :state :doing)
   (:id "t-model-effort-keys" :type :task :title "Hotkeys to choose an AI's model and effort" :state :todo)
   (:id "t-hdr" :type :task :title "HDR and wide gamut: Prax's HDR swap chain, once its display pass keeps a see-through window's alpha" :state :todo)
-  (:id "t-upload" :type :task :title "Upload: the plus button sends a file to the selected AI's incoming/, images to the chat too" :state :todo)
+  (:id "t-upload" :type :task :title "Upload: the plus button sends a file to the selected AI's incoming/, images to the chat too" :state :done
+   :evidence ("src/attachments.h, models/PromptAttachments.tla, models/witnesses/WPromptAttachments*.tla, tests/model/attachments_walk.cpp: ctest -L model tlc_prompt_attachments_*" "tests/model/attachments_test.cpp: ctest -L unit attachments_unit" "tests/window/test_input.cpp pasteReturnsBeforeItsLoad, typingDuringALoadKeepsTheDraft, severalPastesInFlight, sendCarriesTheLoadingOnesOver, plusOpensTheFilePicker, nothingStagedOnceLocked: ctest window_input"))
   (:id "t-upload-store" :type :task :title "Upload storage: blobs by content hash in the store, chunks that resume, atomic placement in incoming/" :state :todo)  (:id "t-window" :type :task :title "Window: tabs, transcript and prompt draw and take input" :state :doing)
   (:id "t-server-sync" :type :task :title "Server and sync: server holds the state; mosh-style sync over the tailnet; nothing typed lost or applied twice" :state :doing)
   (:id "t-wire-version" :type :task :title "Wire version: the window names the wire it speaks in its new request, and the server refuses another with which side to update (today an older window against a newer server fails its diffs)" :state :todo)

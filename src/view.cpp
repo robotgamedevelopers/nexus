@@ -1049,6 +1049,8 @@ struct Builder {
     }
 
     // The kit's plus, centred on the prompt's last line, where the box aligns its items at the bottom.
+    // The plus by the prompt: a click opens the system's file picker (View::attachFiles), whose files come back as
+    // attachments above the prompt.
     void plus(PrLayoutNode box) {
         const float side = look.ui.plus_size * k();
         PrLayoutNode node = prKitIcon(kit, box, PrKitIcon{.key = 0, .icon = PrStudioIconKind_Plus},
@@ -1057,6 +1059,42 @@ struct Builder {
         place.margin.bottom = (oneLineArea(k(), look.ui.line_pitch) - side) / 2;
         place.flex = PrKitFlex_Fixed;
         prKitPlace(kit, node, place);
+        if (view.attachFiles && !pickerInput) {
+            prUiSetFlags(ui, node, PrUiFlag_Pressable);
+            prUiSetCursor(ui, node, PrAppCursor_Hand);
+            if (prUiClicked(ui, node, 0)) view.attachFiles();
+        }
+    }
+
+    static std::string sizeText(std::size_t bytes) {
+        char text[32];
+        if (bytes < 1024) std::snprintf(text, sizeof text, "%zu bytes", bytes);
+        else if (bytes < 1024 * 1024) std::snprintf(text, sizeof text, "%.1f KB", double(bytes) / 1024);
+        else std::snprintf(text, sizeof text, "%.1f MB", double(bytes) / (1024 * 1024));
+        return text;
+    }
+
+    // The active tab's pending attachments (View::attachments), in a strip above the prompt's box, in paste order: a
+    // chip each, saying it is loading, ready (with its size) or failed (with why). A chip clicked is removed.
+    void attachmentStrip(PrLayoutNode footer, std::size_t tabId) {
+        if (view.attachments == nullptr) return;
+        const auto list = view.attachments->of(tabId);
+        if (list.empty()) return;
+        const auto row = prKitBox(kit, footer, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center,
+            .wrap = true, .gap = 6 * k()});
+        PrKitPlace place{};
+        place.margin.bottom = 6 * k();
+        prKitPlace(kit, row, place);
+        for (const auto* a : list) {
+            const std::string text = a->state == AttachmentState::Loading ?
+                    uiFormat(look.words.attachment_loading, {{"name", a->name}}) :
+                a->state == AttachmentState::Ready ?
+                    uiFormat(look.words.attachment_ready, {{"name", a->name}, {"size", sizeText(a->bytes->size())}}) :
+                    uiFormat(look.words.attachment_failed, {{"name", a->name}, {"reason", a->error}});
+            const auto chip = prKitButton(kit, row, {.key = prHashString(sv("attachment"), a->id), .text = sv(text)},
+                {.variant = PrKitButtonVariant(a->state == AttachmentState::Failed ? PrKitButtonVariant_Danger : PrKitButtonVariant_Default)});
+            if (prKitActivated(kit, chip) && view.removeAttachment) view.removeAttachment(a->id);
+        }
     }
 
     // Takes the kit text area's own frame off: the kit draws a text area with a square frame (3 px corners), a border in
@@ -1869,35 +1907,57 @@ struct Builder {
             line("[Image not shown: " + named + ": " + slot.why + ".]", kNoticeTone);
             return;
         }
-        auto& picture = view.pictures[ref];
+        if (!picture(parent, view.pictures[ref], *slot.bytes, slot.facts,
+                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start))
+            line("[Image not shown: " + named + ": " + view.pictures[ref].error + ".]", kNoticeTone);
+    }
+
+    // An image's picture under `parent`, its texture made from `bytes` the first time: at most 640 by 480 (at the text
+    // scale), its ratio kept, never wider than its message. False, with the picture's error, if it did not decode.
+    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
+                 std::uint64_t key, PrKitAlign align) {
         if (picture.source == nullptr && picture.error.empty()) {
             const PrImageCodecSet* codecs = replyImageCodecs();
             const PrTextureSource* source = nullptr;
             const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
-                {reinterpret_cast<const uint8_t*>(slot.bytes->data()), slot.bytes->size()}, codecs,
+                {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, codecs,
                 nullptr, PrImageTextureColor_Srgb, &source) : PrStatus_NotSupported;
             if (status == PrStatus_Ok && source != nullptr) picture.source = source;
             else picture.error = "it did not decode (" + [&] { const auto n = prStatusName(status); return std::string(n.data, n.size); }() + ")";
         }
-        if (picture.source == nullptr) {
-            line("[Image not shown: " + named + ": " + picture.error + ".]", kNoticeTone);
-            return;
-        }
-        // At most 640 by 480 (at the text scale), its ratio kept, never wider than the reply.
+        if (picture.source == nullptr) return false;
         const float s = k();
-        float w = std::min(float(slot.facts.width), 640 * s);
-        float h = w * float(slot.facts.height) / float(slot.facts.width);
+        float w = std::min(float(facts.width), 640 * s);
+        float h = w * float(facts.height) / float(facts.width);
         if (h > 480 * s) {
             h = 480 * s;
-            w = h * float(slot.facts.width) / float(slot.facts.height);
+            w = h * float(facts.width) / float(facts.height);
         }
-        PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = PrKitAlign_Start};
+        PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
         style.place.width = prKitPx(std::max(w, 1.0f));
         style.place.height = prKitPx(std::max(h, 1.0f));
         style.place.maxWidth = prKitPercent(100);
         style.place.flex = PrKitFlex_Fixed;
-        prKitImage(kit, parent, {.key = prHashMixKeys(std::hash<std::string>{}(paragraph.image), session),
-            .image = picture.source}, style);
+        prKitImage(kit, parent, {.key = key, .image = picture.source}, style);
+        return true;
+    }
+
+    // The images a person's message sent as attachments (View::sentPictures): drawn under its text, each named by its
+    // own line, in the order the lines name them.
+    void sentPictures(PrLayoutNode bubble, const Tab& tab, const std::string& text) {
+        if (view.sentPictures.empty()) return;
+        std::size_t start = 0;
+        while (start < text.size()) {
+            auto end = text.find('\n', start);
+            if (end == std::string::npos) end = text.size();
+            const std::string line = text.substr(start, end - start);
+            start = end + 1;
+            if (!line.starts_with("incoming/")) continue;
+            auto it = view.sentPictures.find({tab.id, line});
+            if (it == view.sentPictures.end()) continue;
+            picture(bubble, it->second.picture, *it->second.bytes, it->second.facts,
+                prHashMixKeys(std::hash<std::string>{}(line), tab.id), PrKitAlign_End);
+        }
     }
 
     struct QuoteStyle { bool marks = false; float width = 3; };
@@ -2357,6 +2417,7 @@ struct Builder {
                         reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     message(bubble, compact == view.attachmentLabels.end() ? e.text : compact->second, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
+                    if (e.kind == EntryKind::Person) sentPictures(bubble, tab, e.text);
                 }
                 return entry;
             }
@@ -2851,7 +2912,7 @@ struct Builder {
         if (plan.delivery == policy::Delivery::Release) {
             model.hold_draft(active); // Command+Enter puts the current draft last.
             const auto draft = tab.draft;
-            if (!tab.held.empty()) {
+            if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
                 model.set_draft(active, tab.held);
                 if (view.submit) view.submit(active, true);
                 else model.send(active);
@@ -3086,8 +3147,18 @@ struct Builder {
         // The prompt's rounded box, holding the plus and the text area: the kit has no rounded text area and no slot
         // for an icon inside one (frameless). Enter sends and Command-Enter queues, captured on the box, so the area
         // never sees them; every other Enter (Shift-Enter among them) goes to the area, which breaks the line (pr/ui.h).
+        attachmentStrip(footer, model.tab(active).id);
         PrLayoutNode box = element(footer, Part::Prompt, 0, prHashString(sv("prompt-box"), 0));
         view.promptBox = box;
+        // The remove key with the caret at the prompt's start and nothing selected removes the last attachment; it is
+        // captured only then, so everywhere else the key edits the text as it always does.
+        if (!pickerInput && view.attachments && view.removeAttachment && view.prompt != kPrLayoutNodeNone &&
+                prUiFocus(ui) == view.prompt) {
+            const auto list = view.attachments->of(model.tab(active).id);
+            const auto at = prUiTextEditSelection(ui, view.prompt);
+            if (!list.empty() && at.anchor == 0 && at.caret == 0 && uiKey(box, view.windowApp.surface.keys.remove_attachment))
+                view.removeAttachment(list.back()->id);
+        }
         bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
         bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
@@ -4042,7 +4113,15 @@ struct Builder {
                 case Panel::Terminal: terminal(window, model.tab(model.active())); break;
                 case Panel::Spacer: prKitPlace(kit, prKitBox(kit, window, {}, {}), {.flex = PrKitFlex_Fill}); break;
                 case Panel::Transcript: transcript(window); break;
-                case Panel::Prompt: prompt(element(window, Part::Footer), composing); break;
+                case Panel::Prompt: {
+                    // Files dropped on the window become attachments above the prompt (View::dropFiles).
+                    if (view.dropFiles && !pickerInput) (void)prUiIsDropTarget(ui, window, kPrUiPayloadKindSystem);
+                    if (const auto* dropped = view.dropFiles && !pickerInput ? prUiDropped(ui, window) : nullptr;
+                            dropped && dropped->kind == kPrUiPayloadKindSystem && (dropped->forms & PrAppDataFormFlag_Files))
+                        view.dropFiles(dropped->drop);
+                    prompt(element(window, Part::Footer), composing);
+                    break;
+                }
                 case Panel::LimitChoice: limitPanel(window); break;
                 case Panel::Account: accountPanel(window); break;
                 case Panel::Native: {
@@ -4583,8 +4662,26 @@ void View::dropImage(const ImageRef& ref) {
     pictures.erase(it);
 }
 
+void View::keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes) {
+    SentPicture sent;
+    std::string why;
+    if (!bytes || !checkImage(*bytes, &sent.facts, &why) || sent.facts.width == 0 || sent.facts.height == 0) return;
+    sent.bytes = std::move(bytes);
+    sent.order = ++sentPictureCount;
+    auto& slot = sentPictures[{tab, std::move(path)}];
+    prTextureSourceRelease(slot.picture.source);
+    slot = std::move(sent);
+    while (sentPictures.size() > kMaxSentPictures) {
+        auto oldest = std::min_element(sentPictures.begin(), sentPictures.end(),
+            [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
+        prTextureSourceRelease(oldest->second.picture.source);
+        sentPictures.erase(oldest);
+    }
+}
+
 View::~View() {
     for (auto& [ref, picture] : pictures) prTextureSourceRelease(picture.source);
+    for (auto& [key, sent] : sentPictures) prTextureSourceRelease(sent.picture.source);
 }
 
 } // namespace nexus

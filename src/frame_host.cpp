@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <functional>
 #include <sstream>
+#include <thread>
 #include <string>
 #include <utility>
 #include <vector>
@@ -515,13 +516,18 @@ void FrameHost::finishUpload() {
         [&](const auto& b) { return b.tab == result.tab && b.action == 0; });
     if (result.error.empty()) {
         view->attachmentLabels[{result.tab, result.action.text}] = result.original;
+        // An image sent shows in the person's message, from the window's own copy.
+        for (auto& [path, bytes] : result.placed) view->keepSentPicture(result.tab, path, std::move(bytes));
         const auto number = link->send(std::move(result.action));
         if (bubble != view->outgoing.end()) bubble->action = number;
         return;
     }
+    // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again.
     if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
-    for (size_t i = 0; i < model->tab_count(); ++i)
-        if (model->tab(i).id == result.tab) model->restore_held(i, std::move(result.original));
+    attachments_.restore(std::move(result.attachments));
+    if (!result.typed.empty())
+        for (size_t i = 0; i < model->tab_count(); ++i)
+            if (model->tab(i).id == result.tab) model->restore_held(i, std::move(result.typed));
     view->problem = std::move(result.error);
 }
 
@@ -1393,16 +1399,31 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         const sync::SessionId session = sync::sessionOf(*model, i, mirror);
         if (session == 0 && i < model->tab_count() && model->tab(i).kind == TabKind::AI) {
             why = "No session with " + std::string(model->tab(i).displayName()) + " yet: the prompt is kept.";
-        } else if (sync::takePrompt(*model, i, sync::Limits{}.text, &text, &why)) {
+        } else if (sync::takePrompt(*model, i, sync::Limits{}.text, &text, &why) ||
+                   (why.empty() && i < model->tab_count() && attachments_.readyIn(model->tab(i).id))) {
+            // The tab's ready attachments go with the text (a blank draft sends them alone), each named by a line
+            // ahead of it that the upload makes its path in incoming/; the loading and failed ones stay above the
+            // prompt for the next message (PromptAttachments::take).
             view->problem.clear();
+            model->set_draft(i, std::string());
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
-            action.text = std::move(text);
-            std::vector<StagedFile> files;
             const auto tabId = model->tab(i).id;
-            for (const auto& file : stagedFiles_)
-                if (file.tab == tabId && action.text.find(file.marker) != std::string::npos) files.push_back(file);
+            auto taken = attachments_.take(tabId);
+            struct StagedFile {
+                std::string marker, name;
+                std::shared_ptr<const std::string> bytes;
+            };
+            std::vector<StagedFile> files;
+            std::string markers;
+            for (const auto& a : taken) {
+                files.push_back({"[" + (a.name == "pasted.txt" ? std::string("Pasted") : a.name) + " (" +
+                    std::to_string(a.bytes->size()) + " bytes) #" + std::to_string(a.id) + "]", a.name, a.bytes});
+                markers += files.back().marker + "\n";
+            }
+            const std::string typed = text;
+            action.text = text.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + text;
             if (files.empty()) {
                 if (!command && accountState_.nextAction()) {
                     auto shown = action.text;
@@ -1415,17 +1436,18 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             const auto aiName = model->tab(i).name;
             const auto instance = current ? current->info.instance : "";
             view->outgoing.push_back({tabId, 0, action.text});
-            std::promise<UploadResult> ready;
-            upload_ = ready.get_future();
-            uploadWorker_ = std::async(std::launch::async, [action = std::move(action), files = std::move(files),
-                    target = host, tabId, aiName, instance, wake = uploadWake, ready = std::move(ready)]() mutable {
-                UploadResult result{std::move(action), tabId, {}, {}};
+            auto ready = std::make_shared<std::promise<UploadResult>>();
+            upload_ = ready->get_future();
+            auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
+                    target = host, tabId, aiName, instance, wake = uploadWake, ready,
+                    run = uploadCommand]() mutable {
+                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}};
                 result.original = result.action.text;
                 for (const auto& file : files) {
                     const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
                         std::to_string(file.bytes->size()) + "\n";
                     Command command{"ssh", {"-T", "-o", "BatchMode=yes", "--", target, "exec \"$HOME/.local/bin/nexus-receive\""}, "attachment upload"};
-                    auto reply = runCommandWithInput(command, 120, header + *file.bytes);
+                    auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
                     if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
                     if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
                         !reply.out.ends_with("/" + file.name) || reply.out.find('\n') != std::string::npos) {
@@ -1433,6 +1455,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                             (reply.err.empty() ? "Check the server connection and nexus-receive installation." : reply.err);
                         break;
                     }
+                    result.placed.emplace_back(reply.out, file.bytes);
                     // Replace only the original composer markers. The remote path preserves the basename.
                     for (size_t pos = 0; (pos = result.action.text.find(file.marker, pos)) != std::string::npos;) {
                         result.action.text.replace(pos, file.marker.size(), reply.out);
@@ -1440,12 +1463,16 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                     }
                 }
                 if (result.action.text.size() > kPromptBytes) result.error = "Attachment paths exceed the prompt limit.";
-                ready.set_value(std::move(result));
-            });
+                ready->set_value(std::move(result));
+                if (wake) wake();
+            };
+            if (attachmentLoader) attachmentLoader(std::move(job));
+            else uploadWorker_ = std::async(std::launch::async, std::move(job));
             return;
 #else
-            // Unreachable: this build stages no file (stageFile), so no prompt names one.
+            // Unreachable: this build stages no file (beginAttachment), so no send takes one.
             (void)current;
+            (void)typed;
             link->send(std::move(action));
             return;
 #endif
@@ -1483,6 +1510,7 @@ void FrameHost::showState(const sync::Sessions& state, bool lost) {
 
 void FrameHost::pollBackground() {
     if (!view || !model) return;
+    pollAttachments();
     pollLink();
     settleLogin();
     const auto id = selectedSession();
@@ -1512,19 +1540,9 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     // a native child takes the keyboard, which correctly triggers the overlay's hide-on-focus-loss rule.
     // Prax still owns modal focus, Escape, and input routing; the client lock covers the whole surface.
     if (view && view->look && view->look->overlay) prUiSetHost(kit->ui, nullptr);
-    ++pasteFrame_;
     // Another tab chosen: its prompt takes the focus, as a switch does (View::promptDismissed).
     if (view->promptDismissed && (model->tab_count() == 0 || model->tab(model->active()).id != tapTab_))
         view->promptDismissed = false;
-    if (!upload_.valid()) std::erase_if(stagedFiles_, [&](const StagedFile& file) {
-        if (pasteFrame_ - file.frame < 3) return false;
-        for (size_t i = 0; i < model->tab_count(); ++i) {
-            const auto& tab = model->tab(i);
-            if (tab.id == file.tab && (tab.draft.find(file.marker) != std::string::npos ||
-                tab.held.find(file.marker) != std::string::npos)) return false;
-        }
-        return true;
-    });
     view->hitch = hitch;
 #if NEXUS_PROCESSES
     if (terminals != nullptr) {
@@ -1562,44 +1580,92 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     }
 }
 
-bool FrameHost::stageFile(std::string name, std::string bytes) {
+std::uint64_t FrameHost::beginAttachment(std::string name) {
     // Nothing is staged while locked (View::lockScreen): a clipboard file or image read that finishes after the lock
     // starts, before the next frame takes the prompt away, lands nowhere.
-    if (view->lockScreen) return false;
-    if (!ui || view->prompt == kPrLayoutNodeNone || prUiFocus(ui) != view->prompt ||
-        (view->secrets && view->secrets->showing()) || !model->tab_count()) return false;
+    if (view->lockScreen) {
+        attachments_.lock();
+        return 0;
+    }
+    if (!model->tab_count() || model->tab(model->active()).kind != TabKind::AI || view->prompt == kPrLayoutNodeNone ||
+        (view->secrets && view->secrets->showing())) return 0;
 #if !NEXUS_PROCESSES
     // An attachment goes to the server through a child process (ssh running nexus-receive, the upload worker above),
     // which this build cannot start (build_parts.h). The in-app ssh (link/inapp_ssh.h) runs only the link's commands.
-    (void)bytes;
     view->problem = "Attaching " + name + " is not available on iOS yet; nothing was sent.";
-    return false;
-#endif
+    return 0;
+#else
     if (name.empty() || name == "." || name == ".." || name.size() > 255 ||
         name.find_first_of("/\\") != std::string::npos || std::any_of(name.begin(), name.end(),
             [](unsigned char c) { return c < 32 || c == 127; })) {
         view->problem = "Cannot attach a file with this filename.";
-        return false;
+        return 0;
     }
-    size_t total = bytes.size();
-    for (const auto& file : stagedFiles_) total += file.bytes->size();
-    if (bytes.size() > kMaxAttachmentBytes || total > 4 * kMaxAttachmentBytes) {
-        view->problem = "Attachments support 32 MiB per file and 128 MiB staged at once.";
-        return false;
-    }
-    const auto marker = "[" + (name == "pasted.txt" ? "Pasted" : name) + " (" +
-        std::to_string(bytes.size()) + " bytes) #" + std::to_string(++stagedCount_) + "]";
-    if (marker.size() > promptRoom(*view, ui)) {
-        view->problem = "The prompt has no room for another attachment.";
-        return false;
-    }
-    stagedFiles_.push_back({model->tab(model->active()).id, pasteFrame_, marker, std::move(name),
-        std::make_shared<const std::string>(std::move(bytes))});
-    PrAppEvent event{};
-    event.kind = PrAppEventKind_Paste;
-    event.input.text = {marker.data(), marker.size()};
-    prUiPushEvent(ui, kPrUiViewportMain, &event);
+    return attachments_.begin(model->tab(model->active()).id, std::move(name));
+#endif
+}
+
+void FrameHost::loadAttachment(std::uint64_t id, AttachmentLoad load) {
+    if (id == 0) return;
+    auto job = [inbox = inbox_, id, load = std::move(load), wake = uploadWake] {
+        LoadedAttachment done{id, {}, {}};
+        done.bytes = load(&done.error);
+        if (done.error.empty() && done.bytes.size() > kMaxAttachmentBytes)
+            done.error = "Attachments support 32 MiB per file.";
+        if (!done.error.empty()) done.bytes.clear();
+        {
+            std::lock_guard<std::mutex> hold(inbox->lock);
+            inbox->done.push_back(std::move(done));
+        }
+        if (wake) wake();
+    };
+    if (attachmentLoader) attachmentLoader(std::move(job));
+    else std::thread(std::move(job)).detach();
+}
+
+void FrameHost::failAttachment(std::uint64_t id, std::string why) {
+    if (!view->lockScreen) attachments_.fail(id, std::move(why));
+}
+
+bool FrameHost::stageFile(std::string name, std::string bytes) {
+    const auto id = beginAttachment(std::move(name));
+    if (id == 0) return false;
+    loadAttachment(id, [held = std::make_shared<std::string>(std::move(bytes))](std::string*) {
+        return std::move(*held);
+    });
     return true;
+}
+
+void FrameHost::removeAttachment(std::uint64_t id) {
+    attachments_.remove(id);
+}
+
+void FrameHost::pollAttachments() {
+    if (view->attachments != &attachments_) {
+        view->attachments = &attachments_;
+        view->removeAttachment = [this](std::uint64_t id) { removeAttachment(id); };
+    }
+    if (view->lockScreen) attachments_.lock();
+    else if (attachments_.locked()) attachments_.unlock();
+    std::vector<LoadedAttachment> done;
+    {
+        std::lock_guard<std::mutex> hold(inbox_->lock);
+        done.swap(inbox_->done);
+    }
+    for (auto& d : done) {
+        if (!d.error.empty()) {
+            attachments_.fail(d.id, std::move(d.error));
+        } else if (attachments_.bytesHeld() + d.bytes.size() > kMaxAttachmentsHeld) {
+            attachments_.fail(d.id, "Attachments support 128 MiB staged at once: send or remove some first.");
+        } else {
+            attachments_.finish(d.id, std::make_shared<const std::string>(std::move(d.bytes)));
+        }
+    }
+    attachments_.dropTabsNotIn([&](std::size_t tab) {
+        for (std::size_t i = 0; i < model->tab_count(); ++i)
+            if (model->tab(i).id == tab) return true;
+        return false;
+    });
 }
 
 bool isInputEvent(const PrAppEvent& e) {
@@ -1824,6 +1890,8 @@ bool FrameHost::event(const PrAppEvent& e) {
         return false;
     }
     // Text that fits the room left (the selection it replaces counted) goes on as it came.
+    // A large paste becomes an attachment above the prompt, loading at once: the one copy out of the clipboard's
+    // text (valid only during this call) is made here, its checks off the frame thread.
     if (e.kind == PrAppEventKind_Paste && e.input.text.size >= pastePreviewBytes) {
         if (e.input.text.size > kMaxAttachmentBytes) view->problem = "The paste exceeds the 32 MiB attachment limit.";
         else stageFile("pasted.txt", std::string(e.input.text.data, e.input.text.size));

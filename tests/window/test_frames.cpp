@@ -729,21 +729,28 @@ void streamingReply(Window& w) {
     }
 }
 
-// Large pastes stay compact through edits and tab switches; ordinary pastes remain editable text.
+// A large paste becomes an attachment above the prompt, loading off the frame thread, and stays there through tab
+// switches; ordinary pastes remain editable text.
 void bigPaste(Window& w) {
     history(w.model, 1, 50);
     w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
     w.frames(5);
     const std::string big(1024 * 1024, 'a');
     w.commandV(big, false);
-    const auto marker = w.model.tab(1).draft;
-    CHECK(marker.starts_with("[Pasted (1048576 bytes)") && marker.size() < 64);
+    const auto tab = w.model.tab(1).id;
+    CHECK(w.model.tab(1).draft.empty());
+    CHECK(w.host.attachments().of(tab).size() == 1);
     CHECK(w.link.sent.empty() || w.link.sent.back().text != big);
+    CHECK(w.until([&] {
+        const auto list = w.host.attachments().of(tab);
+        return list.size() == 1 && list[0]->state == AttachmentState::Ready;
+    }, 600));
     w.commandDigit(3);
-    CHECK(w.model.tab(2).draft.empty());
+    CHECK(w.model.tab(2).draft.empty() && w.host.attachments().of(w.model.tab(2).id).empty());
     w.commandDigit(2);
     w.frames(3);
-    CHECK(w.model.tab(1).draft == marker);
+    CHECK(w.host.attachments().of(tab).size() == 1);
+    w.host.removeAttachment(w.host.attachments().of(tab)[0]->id);
     w.command('A', PrAppKeyCode_KeyA);
     w.type("x");
     w.commandV("small paste", false);
