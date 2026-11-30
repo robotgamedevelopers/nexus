@@ -686,3 +686,33 @@ void test('the driver keeps its sockets outside every directory a sandbox writes
         assert.ok(root !== shared && !root.startsWith(shared + '/') && !shared.startsWith(root + '/'), `${root} and ${shared}`);
     }
 });
+
+// An AI the server walls writes nothing in ~/.nexus with any tool, whatever its directory: nexus-server and the helpers
+// it runs read and obey what is there (its services, its policy bundle, the registry it is pointed at), and a name the
+// driver does not know yet is no less theirs. One working in HOME, not limited and held to the process wall, included.
+void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async () => {
+    const home = mkdtempSync(join(scratch, 'home-'));
+    mkdirSync(join(home, '.nexus/server/harness/claude/a'), { recursive: true });
+    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
+        token: 'not-a-token' };
+    const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin' };
+    for (const limited of [false, true]) {
+        const cwd = limited ? mkdtempSync(join(scratch, 'work-')) : home;
+        const o = wallOptions(account, home, cwd, () => undefined, 1, env, { hook: true }, limited);
+        const nexus = realpathSync(join(home, '.nexus'));
+        assert.ok(o.sandbox.filesystem?.denyWrite?.includes(nexus), `limited ${String(limited)}: the sandbox writes no ~/.nexus`);
+        assert.ok(JSON.stringify(o.settings).includes(`Edit(/${nexus}/**)`),
+            `limited ${String(limited)}: nor the file tools`);
+        const hook = o.hooks.PreToolUse?.[0]?.hooks[0];
+        assert.ok(hook !== undefined);
+        for (const name of ['services.json', 'policy.bundle.json', 'not-known-yet']) {
+            const out = await hook({ hook_event_name: 'PreToolUse', tool_name: 'Write', cwd,
+                tool_input: { file_path: join(home, '.nexus/server', name), content: 'x' } } as never, undefined, { signal: new AbortController().signal });
+            assert.equal((out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, 'deny',
+                `limited ${String(limited)}: ${name}`);
+        }
+    }
+    // Run by hand, with no wall named and not limited, the session's own Claude state stays writable as before.
+    const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin' });
+    assert.ok(!free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
+});
