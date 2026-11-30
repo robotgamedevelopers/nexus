@@ -116,7 +116,7 @@ add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supe
 
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart signin steering out_of_credits)
+              holds_work wake busy interrupted recover recover_restart system_prompts signin steering out_of_credits)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -355,6 +355,10 @@ tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
          PROPERTY OwedWorkSurvives)
+# A system prompt (the server's "please continue", as a wake) never shows as the person's entry (Supervisor.tla
+# NoSystemPromptAsPerson; Glenn, 2026-11-30), and its reversed witness: the code before, which showed it.
+tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant
+         PROPERTY NoSystemPromptAsPerson)
 
 # An AI working when the server stopped is told to go on, once per stop, and an idle one never
 # (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
@@ -594,6 +598,8 @@ tlc_test(tlc_loop_pass_witness_crash_drops_durable  WLoopCrashDropsDurable  WLoo
          PROPERTY DurableMonotonic)
 tlc_test(tlc_loop_pass_witness_out_before_flush     WLoopOutBeforeFlush     WLoopOutBeforeFlush.cfg     action
          PROPERTY NoOutBeforeFlush)
+tlc_test(tlc_loop_pass_witness_resume_as_person     WLoopResumeAsPerson     WLoopResumeAsPerson.cfg     invariant
+         PROPERTY NoSystemPromptAsPerson)
 
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_loop_pass_trace_seed_${seed} LoopPassTrace LoopPassTrace.cfg pass PASSWALK SEED ${seed} STEPS 250)

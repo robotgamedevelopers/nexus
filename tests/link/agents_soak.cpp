@@ -79,8 +79,9 @@ const std::vector<AIConfig> kSoakAIs = {
     {"ada", "claude"}, {"bo", "claude"}, {"cy", "claude"}, {"dee", "rpc"}, {"eve", "rpc"}};
 
 constexpr const char* kWakePrompt = "soak: the sub-agents finished";
-// What a server that starts again sends an AI that was working when it stopped
-// (server/supervisor.h kInterruptedPrompt).
+// What a server that starts again sends an AI that was working when it stopped (server/supervisor.h
+// kInterruptedPrompt): a system prompt, counted where it reaches the driver (the soak driver's "resume"), and never
+// shown as the person's entry (Glenn, 2026-11-30).
 constexpr const char* kInterrupted = "The session was interrupted. Please continue";
 
 // How long a contradiction must hold before it is a violation: the server's state reaches the window in a pass of its
@@ -295,7 +296,7 @@ struct AIState {
     CursorState shown = CursorState::None;
     Ms nextAction = 0;
     // Server restarts: whether the AI was surely working, or surely idle, when the server stopped (unsure: neither),
-    // and the person entries "The session was interrupted. Please continue" it has had since.
+    // and the times its driver has been sent "The session was interrupted. Please continue" since.
     std::optional<bool> workingAtStop;
     Ms stoppedAt = 0;
     int interruptedSince = 0;
@@ -617,6 +618,8 @@ private:
                     a.crashes.push_back(e.at);
                 if (e.event == "wake")
                     a.wakeAt = e.at;
+                if (e.event == "resume")
+                    ++a.interruptedSince;
                 if (e.event == "send" || e.event == "exit")
                     a.wakeAt.reset();
                 if (e.event == "kill-agents") {
@@ -766,7 +769,8 @@ private:
                 }
             }
             if (e.kind == EntryKind::Person && e.text == kInterrupted)
-                ++a.interruptedSince;
+                violation("resume-shown-" + a.name + "-" + std::to_string(e.origin), "no-system-chatter", a.name,
+                    "the server's prompt to go on shows as the person's entry");
             if (e.kind != EntryKind::Person)
                 continue;
             // A person's entry may hold several prompts (a taken queue's, joined by blank lines): each "soak <n>".

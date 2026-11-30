@@ -268,6 +268,10 @@ private:
         }
         note("send", (send.wake ? "wake " : "") + (tookWake ? std::string("took-wake ") : std::string()) + t.what +
             " " + id);
+        // The server's own prompt to go on (server/supervisor.h kInterruptedPrompt): a system prompt, which the
+        // transcript never shows, so the soak counts it here, where it reaches the driver.
+        if (send.prompt == "The session was interrupted. Please continue")
+            note("resume");
     }
 
     static long arg(const Turn& t, std::size_t i, long fallback) {

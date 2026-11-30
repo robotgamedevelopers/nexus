@@ -138,5 +138,6 @@ OneResumeAtATime == L!OneResumeAtATime
 MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
 RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
 RecoveryOnlyForWork == L!RecoveryOnlyForWork
+NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
 
 =============================================================================

@@ -31,4 +31,8 @@ Settled ==
     /\ \A c \in Clients : acked[c] = Len(acts[c]) /\ disk.applied[c] = Len(acts[c])
 
 Converges == <>[]Settled
+
+\* For the witness of the recovery's prompt shown as the person's entry (`ShowsResume <- YesShowsResume`:
+\* WLoopResumeAsPerson.cfg).
+YesShowsResume == TRUE
 =============================================================================

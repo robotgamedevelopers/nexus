@@ -423,11 +423,12 @@ void testSupervisor() {
     CHECK(mid.state().openTurn != 0);
     Output restarted;
     Supervisor fresh(config(), mid.state(), kStart + 100, &restarted);
-    bool cut = false, resent = false;
+    bool cut = false;
     for (const Effect& e : restarted.effects) {
         cut = cut || e.what == Effect::What::Cut;
-        resent = resent || (e.what == Effect::What::Prompt && e.text == kInterruptedPrompt);
     }
+    // kInterruptedPrompt is a system prompt: it waits first, and shows nothing (Glenn, 2026-11-30).
+    const bool resent = !fresh.state().waiting.empty() && fresh.state().waiting.front() == kInterruptedPrompt;
     CHECK(cut && resent);
     const Supervisor adopted = Supervisor::adopt(config(), mid.snapshot());
     CHECK(adopted.state().openTurn == mid.state().openTurn);
