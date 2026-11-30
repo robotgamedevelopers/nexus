@@ -30,6 +30,15 @@
 // Background updates keep the page's own polling and rendering alive on its worker, even with the overlay hidden.
 // Choosing the tab prepares the latest locally available frame; it never reloads or waits for network replies.
 // Forks can disable background updates to suspend tasks while hidden.
+//
+// Command-R on a dashboard tab reloads the page (reload): the board navigates to its address again, so the page's
+// document and every script and sheet it loads are fetched from its server afresh, as a browser's reload does. The
+// board's fetcher keeps no HTTP cache (PrFetchNetworkDesc::cache is unset), and a new document starts with an empty
+// module map, so nothing of the old build is reused: a new build of the page (index.html, app.js) shows. Its local
+// storage (fold preferences, the scroll) is kept, as a browser keeps it. The window goes on showing the page as it was
+// until the new one has loaded and settled (or failed, or kReloadHoldSeconds of the window's frames have passed), and
+// then shows the new one in a single frame: no blank or half-built page in between, and nothing else of the window
+// changes.
 
 #pragma once
 
@@ -109,6 +118,7 @@ public:
     void setBackgroundUpdates(bool enabled) override;
     // Loads the board again if the page shows another document, or is on its way to one.
     void home() override;
+    void reload() override;
     void prepare(PrVec2 extent) override;
     void cancelPreparation() override;
     bool prepared() override;
@@ -125,6 +135,9 @@ public:
     double overscroll();
     // The page's rectangle in the window, px, at the last layout.
     PrRect pane() const { return pane_; }
+    // How many paints the page's thread has handed the window to show: one more each time what the window shows
+    // changes. A reload holding the page as it was hands over none.
+    std::uint64_t handedOver();
 
     // The active dashboard's address, as the server's latest state gives it (frame_host.h takeDashboards): the page's
     // address when it has none yet, and a different one navigates the page there. Empty: ignored.
@@ -142,7 +155,7 @@ public:
 private:
     // What the window's thread hands the page's thread.
     struct Message {
-        enum class Kind { Event, WindowKey, Hidden, Home, Prepare, Run } kind;
+        enum class Kind { Event, WindowKey, Hidden, Home, Reload, Prepare, Run } kind;
         PrAppEvent event{};                     // Event: placed in the page's CSS px; its text is in `text`
         std::string text;
         std::function<void(PrHtmlPage*)> run;  // Run
@@ -231,6 +244,7 @@ private:
     UiScroll scrollStyle_;
     PrDomAgent* waiting_ = nullptr;         // the agent the page's thread waits on, to wake it
     Shown out_;
+    std::uint64_t handedOver_ = 0;          // protected by mutex_
 
     // The page's thread's own. Prax: fonts, network, agent, engine, page and view.
     PrFontSet* fonts_ = nullptr;
@@ -274,6 +288,10 @@ private:
     float paintedZoom_ = 0;
     bool hiddenSet_ = false;            // the page's visibility is hidden
     std::vector<std::string> opens_;    // links to open, until published
+    // A reload (reload) in flight: what the window shows stays the page as it was until the new one is ready, or until
+    // the window's frame passes revealBy_, s.
+    bool reloading_ = false;
+    double revealBy_ = 0;
     // The page's scroll as keys and the wheel move it (scroll_glide.h).
     GlideScroller scroller_;
 

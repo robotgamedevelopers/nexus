@@ -448,6 +448,17 @@ neither action reloads the document or waits for a network reply. Pending reques
 usable, and new replies paint when they arrive. `dashboard_background_updates: false` suspends hidden page tasks.
 The dashboard page owns its polling cadence; no additional poll is triggered by selection. Hidden updates do not
 request window frames. Security lock screens retain their protected reveal.
+
+Command-R on a dashboard tab reloads its page, as a browser's reload does (`reload_dashboard_keys` in the client's
+config, default `["Command+R"]`; `[]` unbinds it; `/help` lists it). The board navigates to its address again, so the
+document and every script and sheet it loads (index.html, app.js) are fetched from the server afresh: the board keeps
+no HTTP cache, and a new document starts with no modules, so a new build of the page shows. Its local storage (folds,
+the scroll) is kept. The page on screen stays until the new one has loaded and settled, then the new one replaces it in
+one frame, with nothing blank in between and nothing else in the window redrawn; a new page that has not settled after
+5 seconds shows as far as it has come, and one that fails to load says so as any failed load does. The key is bound on
+dashboard tabs only: on an AI's tab or a terminal it does nothing. A dashboard that should pick up a new build by
+itself does it in its own page: nova-sprint's app.js reloads when the `build` of `/api/sprint` changes
+(`tests/window/test_board.cpp` aNewBuildReloadsWithThePrelude), so the window adds no watcher of its own.
 `opaque_history_backdrop` covers the complete history scroll viewport, including its top inset, so the underlying
 window's title-bar buttons do not show through. The outer margins retain the configured overlay transparency.
 The clock uses 28-point regular text, matching the tab size. Command–Up/Down scroll to the transcript edges. Plain arrows in a conversation cycle through its AI’s signed-in accounts. In the prompt, Up/Down move the caret between displayed lines, including soft wraps. Shift–Enter inserts a newline. Control–Up/Down scroll history to the top or bottom.

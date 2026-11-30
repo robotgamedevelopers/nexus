@@ -150,6 +150,20 @@ alt="nova-sprint" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><span class="
 <footer id="more"><span id="note">made by the sprint</span> <a id="repo2" href="https://github.com/mas-bandwidth/nova-sprint/">repo</a></footer>
 </body></html>)HTML";
 
+// A page whose code is a script of its own, app.js, as nova-sprint's board loads its code: the script says which build
+// of it ran, and fills the page from one fetch of /api/sprint.
+constexpr const char* kScriptedPage = R"HTML(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>scripted</title>
+<style>html, body { margin: 0; background: #0d0f12; color: #e6e8eb; }</style></head>
+<body><div id="build">-</div><div id="data">waiting</div><script src="/app.js"></script></body></html>)HTML";
+
+std::string appScript(const char* build) {
+    return std::string("document.getElementById('build').textContent = 'app ") + build + "';\n"
+        "fetch('/api/sprint').then(function (r) { return r.json(); }).then(function (j) {\n"
+        "  document.getElementById('data').textContent = 'landed ' + j.landed;\n"
+        "});\n";
+}
+
 // What the fixture server answers, and what it was asked.
 struct Server {
     bool down = false;              // every request fails as a refused connection
@@ -161,6 +175,8 @@ struct Server {
     std::vector<PrFetchInterceptRequest*> held;
     int cards = 0;                  // requests for a card's page, /cards/...
     int others = 0;                 // requests for the second dashboard's page
+    std::string script = appScript("one");  // the page's /app.js
+    int scripts = 0;                // requests for /app.js
     std::string body;               // the last answer's body, kept while the fetch copies it
 
     static void answer(void* context, PrFetchInterceptRequest* request) {
@@ -180,6 +196,10 @@ struct Server {
             if (s.holdPolls) { s.held.push_back(request); return; }
             type.value = PrStringView{"application/json", 16};
             s.body = R"({"landed": 1234567, "cents": "12345678901", "build": ")" + s.build + "\"}";
+        } else if (url == std::string(kUrl) + "app.js") {
+            ++s.scripts;
+            type.value = PrStringView{"text/javascript", 15};
+            s.body = s.script;
         } else if (url == kOtherUrl) {
             ++s.others;
             s.body = "<!doctype html><title>other</title><p>the second dashboard</p>";
@@ -895,9 +915,58 @@ void dashboardReaderState() {
     std::filesystem::remove_all(dir);
 }
 
+// Command-R (Board::reload, the policy's reload_dashboard) loads the page again from its server, as a browser's reload
+// does: the document and its script are both fetched again, so a new build of the page's code runs. The window goes on
+// showing the page as it was until the new one has loaded and settled (its /api answer drawn): no blank or half-built
+// page is handed over in between, and then the new one in one step. A new page that never settles shows after the
+// hold's 5 s of frames, as far as it has come.
+void reloadFetchesTheNewBuildAndHoldsTheOldPage() {
+    Harness h;
+    h.server.page = kScriptedPage;
+    h.frames(10);
+    CHECK(h.server.pages == 1 && h.server.scripts == 1);
+    CHECK(h.board->settled() && h.board->problem().empty());
+    CHECK(has(h.text(), "app one") && has(h.text(), "landed 1234567"));
+
+    // A new build of the page's code; its answer from /api waits.
+    h.server.script = appScript("two");
+    h.board->onPage([&](PrHtmlPage*) { h.server.holdPolls = true; });
+    const std::uint64_t before = h.board->handedOver();
+    h.board->reload();
+    h.frames(20);
+    CHECK(h.server.pages == 2 && h.server.scripts == 2);
+    CHECK(has(h.text(), "app two") && has(h.text(), "waiting"));     // the new document is up, its data not yet
+    CHECK(h.board->handedOver() == before);                         // the window still shows the old page
+    CHECK(h.board->problem().empty());                              // and says nothing in its place
+
+    // The answer comes: the new page settles, and the window shows it.
+    h.board->onPage([&](PrHtmlPage*) {
+        h.server.holdPolls = false;
+        for (auto* request : h.server.held) Server::answer(&h.server, request);
+        h.server.held.clear();
+    });
+    h.frames(10);
+    CHECK(h.board->settled() && has(h.text(), "app two") && has(h.text(), "landed 1234567"));
+    CHECK(h.board->handedOver() > before && h.board->problem().empty());
+
+    // A reload whose new page never settles holds the old one for 5 s of frames, then shows what there is.
+    h.board->onPage([&](PrHtmlPage*) { h.server.holdPolls = true; });
+    const std::uint64_t held = h.board->handedOver();
+    h.board->reload();
+    h.frames(80);       // 4 s
+    CHECK(h.server.pages == 3 && h.board->handedOver() == held);
+    h.frames(30);       // past 5 s
+    CHECK(h.board->handedOver() > held && h.board->problem().empty());
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--reload") {
+        reloadFetchesTheNewBuildAndHoldsTheOldPage();
+        if (failures != 0) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures != 0 ? 1 : 0;
+    }
     largeDashboardRefresh(false);
     largeDashboardRefresh(true);
     activeAndTransferredCellsAnimate();
@@ -906,6 +975,7 @@ int main() {
     backgroundUpdatesAndOptOut();
     preparationRendersWithoutNetwork();
     aNewBuildReloadsWithThePrelude();
+    reloadFetchesTheNewBuildAndHoldsTheOldPage();
     anUnreachableBoardSaysWhyAndRecovers();
     theServersAddressLoads();
     aNewAddressNavigates();

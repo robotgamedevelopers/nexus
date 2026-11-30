@@ -113,6 +113,10 @@ struct Board {
     // The sprint tab was chosen, by its Command key or a click on its tab, whether or not it showed already: a page
     // that has left the board goes back to it.
     virtual void home() = 0;
+    // Command-R on a dashboard tab (the policy's reload_dashboard command): the page loads again from its server, as a
+    // browser's reload does, so that a new build of the page and its scripts shows. What shows stays until the new
+    // page has drawn.
+    virtual void reload() {}
     virtual void prepare(PrVec2) { home(); }
     virtual void cancelPreparation() {}
     virtual bool prepared() { return true; }

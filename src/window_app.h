@@ -14,7 +14,7 @@
 
 namespace nexus {
 
-enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode };
+enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard };
 struct Shortcut {
     PrAppKey key;
     PrAppModifierFlags modifiers;

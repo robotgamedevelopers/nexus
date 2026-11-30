@@ -142,6 +142,7 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     else if (op == "stop") out.command = WindowCommand::Stop;
     else if (op == "copy_message") out.command = WindowCommand::CopyMessage;
     else if (op == "hide_mode") out.command = WindowCommand::HideMode;
+    else if (op == "reload_dashboard") out.command = WindowCommand::ReloadDashboard;
     else return false;
     return true;
 }
