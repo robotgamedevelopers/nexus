@@ -115,7 +115,6 @@ void test('wake: a turn Claude begins itself with a background agent\'s result w
     const bg = readFileSync(join(fixtures, 'claude-2.1.322-bg.jsonl'), 'utf8').trim().split('\n')
         .map((l) => ({ ...JSON.parse(l) as object, session_id: S }) as SDKMessage);
     const { host, driver } = await started();
-    host.untraced = 'a turn Claude began itself (the wake), which models/ClaudeDriver.tla does not have';
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'Start an agent in the background.' }));
     await settle();
     host.harness.emit(...bg.slice(0, 2), ...streamedText(S, 'm1', ['Started.']), result(S));
@@ -143,7 +142,6 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     const begun = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', description: 'look' } as const;
     const ended = { ...base, subtype: 'task_notification', task_id: 'a', status: 'completed', output_file: '', summary: 'found it' } as const;
     const { host, driver } = await started();
-    host.untraced = 'a turn Claude began itself (the wake), which models/ClaudeDriver.tla does not have';
     host.harness.emit(begun, ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
     await settle();
     assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 1 }, { kind: 'child-agents', count: 0 },

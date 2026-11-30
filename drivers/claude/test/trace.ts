@@ -49,6 +49,9 @@ export class Trace {
             case 'bus-send':
                 w = { k: 'bus-send', t: m.turn };
                 break;
+            case 'wake':
+                w = { k: 'wake', t: 0 };
+                break;
             case 'done':
                 w = { k: `done-${m.outcome}`, t: m.turn };
                 break;
@@ -89,6 +92,8 @@ export class Trace {
             asking: state.asking,
             asks: state.asks,
             bus: state.bus,
+            own: state.own,
+            woke: state.woke,
             wrote,
         });
     }

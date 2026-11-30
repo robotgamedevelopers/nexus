@@ -102,6 +102,7 @@ tlc_test(tlc_claude_driver_witness_stopped_lost_hangs WDrvStoppedLostHangs WDrvS
 tlc_test(tlc_claude_driver_witness_bus_while_stopping WDrvBusWhileStopping WDrvBusWhileStopping.cfg action
          PROPERTY BusGate)
 tlc_test(tlc_claude_driver_witness_bus_after_end WDrvBusAfterEnd WDrvBusAfterEnd.cfg action PROPERTY BusGate)
+tlc_test(tlc_claude_driver_witness_wake_in_turn WDrvWakeInTurn WDrvWakeInTurn.cfg action PROPERTY WakeGate)
 # The other way round: the spec sends from a turn the harness began itself, which the driver before it refused.
 tlc_test(tlc_claude_driver_witness_bus_only_in_turn WDrvBusOnlyInTurn WDrvBusOnlyInTurn.cfg invariant
          PROPERTY OnlyInTurn)

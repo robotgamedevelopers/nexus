@@ -128,6 +128,8 @@ export interface DriverState {
     asking: number;                     // the open ask-secret number, 0 for none
     asks: number;                       // the last ask-secret number minted
     bus: boolean;                       // the server echoed "native-bus" before the first send
+    own: 'none' | 'wake' | 'first';     // the open turn runs a turn Claude began itself (Turn.own)
+    woke: boolean;                      // a wake was written, and Claude's own turn is held for the next send
 }
 
 /** What a recorded step was given: a turn, an ask, settings, or what kind of result or failure. */
@@ -135,7 +137,7 @@ export interface StepArgs {
     turn?: number;
     ask?: number;
     changes?: Changes;
-    kind?: 'ok' | 'error' | 'lost';
+    kind?: 'ok' | 'error' | 'lost' | 'wake' | 'first';
     code?: DriverState['failure'];
     rejectedLimit?: Turn['rejectedLimit'];
 }
@@ -572,6 +574,8 @@ export class Driver {
             asking: this.asking?.ask ?? 0,
             asks: this.asks,
             bus: this.nativeBus,
+            own: t?.own ?? 'none',
+            woke: this.held !== undefined,
         };
     }
 
@@ -842,6 +846,7 @@ export class Driver {
             return;
         }
         delete t.failure;
+        delete t.own;           // the new session has no turn of its own: this turn's prompt goes in as any other's
         if (t.stopping) {
             this.finish(t, 'stopped');
             return;
@@ -1014,19 +1019,21 @@ export class Driver {
         this.open = t;
         this.pending = {};
         this.finished = [];
-        this.record('send', { turn });
         const held = this.held;
         if (held === undefined) {
             // Nothing held (none woke, or the harness started again since): a wake's prompt is the turn's prompt.
+            this.record('send', { turn });
             this.enqueue(() => this.begin(t));
             return;
         }
         // The turn Claude began itself is this turn's (docs/driver-protocol.md, "Waking the AI"): all of it for the
         // wake's send; first, then the prompt, for a send that crossed the wake. What it held so far goes now.
         this.held = undefined;
-        t.own = wake ? 'wake' : 'first';
+        const own = wake ? 'wake' : 'first';
+        t.own = own;
         t.pushed = true;
         t.taken = true;
+        this.record('send', { turn, kind: own });
         for (const m of held) {
             if (this.ended) return;
             this.take(m);
@@ -1045,6 +1052,7 @@ export class Driver {
         this.finished = [];
         this.held = [m];
         this.write({ kind: 'wake', prompt: head + (lines.length > 0 ? `:\n${lines.join('\n')}` : '.') });
+        this.record('wake');
     }
 
     /**
@@ -1242,7 +1250,8 @@ export class Driver {
             this.held.push(m);
             return;
         }
-        if (turnMessage && this.open === undefined && this.ready && !this.ended) {
+        // An interrupt not yet answered may still end what Claude writes: that is the stopped turn's, and dropped.
+        if (turnMessage && this.open === undefined && this.ready && !this.ended && this.interrupting === 0) {
             this.wake(m);
             return;
         }
@@ -1417,6 +1426,7 @@ export class Driver {
             t.pushed = false;
             t.taken = false;
             t.streamed = new Set();
+            this.record('own-end');
             this.enqueue(() => this.begin(t));
             return;
         }

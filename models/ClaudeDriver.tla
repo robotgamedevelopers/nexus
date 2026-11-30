@@ -45,6 +45,17 @@
 (* deliver a background agent's result), an assistant's error, the result, *)
 (* a refusal (an API key, overage), the stream failing, a --resume id it   *)
 (* does not know, and an interrupt's answer.                               *)
+(*                                                                         *)
+(* The harness also begins turns of its own, with no Nexus turn open, to   *)
+(* give the AI what its background agents returned (docs/driver-          *)
+(* protocol.md, "Waking the AI"):                                          *)
+(*                                                                         *)
+(*   woke      the driver wrote a wake for such a turn and holds it for    *)
+(*             the next send                                               *)
+(*   own       the open turn runs that held turn: "wake" (the send the     *)
+(*             wake opened: that turn is all of it, and no prompt goes in) *)
+(*             or "first" (a send that crossed the wake: its prompt goes   *)
+(*             in once that turn ends), "none" otherwise                   *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC
 
@@ -66,17 +77,18 @@ Windows == {None, "harness", "usage-limit", "model-limit"}
 NoChanges == [f \in Fields |-> None]
 Changes == [Fields -> Values \cup {None}]
 Settled == [Fields -> Values \cup {Start}]
-Kinds == {"text", "text-end", "tool", "ask-secret", "bus-send", "done-ok", "done-stopped", "done-error",
+Kinds == {"text", "text-end", "tool", "ask-secret", "bus-send", "wake", "done-ok", "done-stopped", "done-error",
           "error-harness", "error-no-credential", "error-session-not-found", "error-usage-limit", "error-model-limit"}
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-          secrets, asking, asks, bus, sent, dones, wrote, want, turnWant, act
+          secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act
 
 \* The server's features and the asks. Only the server's line changes bus; every other step keeps it (S, StopWith,
 \* SecretWith, and the steps that keep secretVars or driver).
 secretVars == <<secrets, asking, asks, bus>>
+wakeVars == <<own, woke>>
 driver == <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-            secrets, asking, asks, bus>>
+            secrets, asking, asks, bus, own, woke>>
 ghost == <<sent, dones, want, turnWant>>
 vars == <<driver, ghost, wrote, act>>
 
@@ -98,6 +110,10 @@ TypeOK ==
     /\ asks \in 0..MaxAsk
     /\ asking \in 0..asks
     /\ bus \in BOOLEAN
+    /\ own \in {"none", "wake", "first"}
+    /\ own # "none" => open # 0
+    /\ woke \in BOOLEAN
+    /\ woke => open = 0 /\ intFor = 0 /\ phase # "checking"
     /\ sent \subseteq Turns
     /\ dones \in [Turns -> Nat]
     /\ wrote \in Seq([k : Kinds, t : Ids])
@@ -129,6 +145,8 @@ InitWith(r) ==
     /\ asking = 0
     /\ asks = 0
     /\ bus = FALSE
+    /\ own = "none"
+    /\ woke = FALSE
     /\ sent = {}
     /\ dones = [n \in Turns |-> 0]
     /\ wrote = <<>>
@@ -151,7 +169,8 @@ FinishWith(outcome, before) ==
     /\ asking' = 0
     /\ carry' = NoChanges
     /\ pending' = Over(carry, pending)
-    /\ UNCHANGED <<phase, resume, intFor, inUse, last, secrets, asks, sent, want, turnWant>>
+    /\ own' = "none"
+    /\ UNCHANGED <<phase, resume, intFor, inUse, last, secrets, asks, sent, want, turnWant, woke>>
 
 Finish(outcome) == FinishWith(outcome, CloseText)
 
@@ -168,7 +187,8 @@ RefuseWith(close) ==
     /\ failure' = None
     /\ asking' = 0
     /\ carry' = NoChanges
-    /\ UNCHANGED <<resume, intFor, pending, inUse, last, secrets, asks, sent, want, turnWant>>
+    /\ own' = "none"
+    /\ UNCHANGED <<resume, intFor, pending, inUse, last, secrets, asks, sent, want, turnWant, woke>>
 
 Refuse == RefuseWith(CloseText)
 
@@ -193,6 +213,8 @@ NotFoundStopping(settings) ==
     /\ failure' = None
     /\ carry' = NoChanges
     /\ pending' = Over(carry, pending)
+    /\ own' = "none"
+    /\ woke' = FALSE
     /\ UNCHANGED <<last, secrets, asks, sent, want, turnWant>>
 
 \* (A witness takes NotFoundOn alone: a turn being stopped waits again, with nothing left to stop.)
@@ -208,6 +230,8 @@ NotFoundOn(settings) ==
     /\ stage' = IF stage \in {"applying", "pushed", "taken"} THEN "waiting" ELSE stage
     /\ textOpen' = FALSE
     /\ failure' = None
+    /\ own' = "none"
+    /\ woke' = FALSE
     /\ UNCHANGED <<open, stopping, pending, carry, last, secrets, asks, sent, dones, want, turnWant>>
 
 NotFoundGoingOn(settings) == ~(open # 0 /\ stopping) /\ NotFoundOn(settings)
@@ -221,7 +245,7 @@ Fail ==
     /\ asking' = 0
     /\ wrote' = <<W("error-harness", open)>>
     /\ UNCHANGED <<resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secrets, asks, ghost>>
+                   secrets, asks, ghost, wakeVars>>
 
 -----------------------------------------------------------------------------
 \* The server.
@@ -241,15 +265,36 @@ ServerLine(s, b) ==
     /\ wrote' = <<>>
     /\ act' = [a |-> "step", n |-> 0]
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   asking, asks, ghost>>
+                   asking, asks, ghost, wakeVars>>
 
 Send(n) ==
     /\ phase # "ended"
     /\ open = 0
+    /\ ~woke
     /\ n > last
     /\ open' = n
     /\ last' = n
     /\ stage' = "waiting"
+    /\ carry' = pending
+    /\ pending' = NoChanges
+    /\ sent' = sent \cup {n}
+    /\ turnWant' = want
+    /\ wrote' = <<>>
+    /\ UNCHANGED <<phase, resume, stopping, textOpen, failure, intFor, inUse, secretVars, dones, want, wakeVars>>
+
+\* A send with the harness's own turn held (woke): that turn runs as this one's. The server's send names the wake
+\* (w) when it opened for it: the held turn is all of it; otherwise the send crossed the wake, and its prompt goes in
+\* once the held turn ends (OwnEnd). Its settings wait as any turn's, for its prompt or its done.
+SendOwn(n, w) ==
+    /\ phase # "ended"
+    /\ open = 0
+    /\ woke
+    /\ n > last
+    /\ open' = n
+    /\ last' = n
+    /\ stage' = "taken"
+    /\ own' = IF w THEN "wake" ELSE "first"
+    /\ woke' = FALSE
     /\ carry' = pending
     /\ pending' = NoChanges
     /\ sent' = sent \cup {n}
@@ -265,7 +310,8 @@ StopRunning(n) ==
     /\ intFor' = n
     /\ asking' = 0
     /\ wrote' = <<>>
-    /\ UNCHANGED <<phase, resume, open, stage, textOpen, failure, pending, carry, inUse, last, secrets, asks, ghost>>
+    /\ UNCHANGED <<phase, resume, open, stage, textOpen, failure, pending, carry, inUse, last, secrets, asks,
+                   ghost, wakeVars>>
 
 StopIgnored == UNCHANGED <<driver, ghost>> /\ wrote' = <<>>
 
@@ -287,7 +333,7 @@ Settings(c) ==
     /\ want' = Over(want, c)
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, carry, inUse, last,
-                   secretVars, sent, dones, turnWant>>
+                   secretVars, sent, dones, turnWant, wakeVars>>
 
 \* The server's answer to ask `a`: settles the open ask when `a` is it, and is skipped otherwise (docs/secrets.md).
 SecretWith(a, match) ==
@@ -297,7 +343,7 @@ SecretWith(a, match) ==
     /\ asking' = IF match THEN 0 ELSE asking
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secrets, asks, bus, ghost>>
+                   secrets, asks, bus, ghost, wakeVars>>
 
 Secret(a) == SecretWith(a, a = asking)
 
@@ -307,7 +353,7 @@ EndInput ==
     /\ asking' = 0
     /\ wrote' = <<>>
     /\ UNCHANGED <<resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secrets, asks, ghost>>
+                   secrets, asks, ghost, wakeVars>>
 
 -----------------------------------------------------------------------------
 \* The driver's own steps.
@@ -317,7 +363,7 @@ CheckPass ==
     /\ phase' = "ready"
     /\ wrote' = <<>>
     /\ UNCHANGED <<resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secretVars, ghost>>
+                   secretVars, ghost, wakeVars>>
 
 \* A turn's start, behind every operation before it: an interrupt not yet answered holds it.
 Apply ==
@@ -329,7 +375,8 @@ Apply ==
     /\ inUse' = Over(inUse, carry)
     /\ carry' = NoChanges
     /\ wrote' = <<>>
-    /\ UNCHANGED <<phase, resume, open, stopping, textOpen, failure, intFor, pending, last, secretVars, ghost>>
+    /\ UNCHANGED <<phase, resume, open, stopping, textOpen, failure, intFor, pending, last, secretVars,
+                   ghost, wakeVars>>
 
 Push ==
     /\ phase = "ready"
@@ -337,7 +384,7 @@ Push ==
     /\ stage' = "pushed"
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secretVars, ghost>>
+                   secretVars, ghost, wakeVars>>
 
 -----------------------------------------------------------------------------
 \* The harness.
@@ -348,7 +395,7 @@ Take ==
     /\ stage' = "taken"
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secretVars, ghost>>
+                   secretVars, ghost, wakeVars>>
 
 Answer ==
     /\ phase # "ended"
@@ -356,13 +403,13 @@ Answer ==
     /\ intFor' = 0
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, pending, carry, inUse, last,
-                   secretVars, ghost>>
+                   secretVars, ghost, wakeVars>>
 
 \* What the query writes is the open turn's while its prompt is in the query; otherwise it is dropped.
 Running == phase = "ready" /\ stage \in {"pushed", "taken"}
 
 Unchanged == UNCHANGED <<phase, resume, open, stage, stopping, failure, intFor, pending, carry, inUse, last,
-                         secretVars, ghost>>
+                         secretVars, ghost, wakeVars>>
 
 Delta ==
     /\ Running
@@ -402,7 +449,7 @@ AskSent ==
     /\ asking' = asks + 1
     /\ wrote' = <<W("ask-secret", asks + 1)>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
-                   secrets, ghost>>
+                   secrets, ghost, wakeVars>>
 
 AskRefused ==
     /\ MaxAsk > 0
@@ -440,7 +487,7 @@ AssistantError(code) ==
     /\ failure' = code
     /\ wrote' = <<>>
     /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, intFor, pending, carry, inUse, last,
-                   secretVars, ghost>>
+                   secretVars, ghost, wakeVars>>
 
 \* The query's result: "ok", "error", or "lost" (an error saying Claude does not know the session). While an ask is
 \* open in the driver, the query waits on the tool call and emits no result until the ask settles (by its secret line
@@ -457,11 +504,38 @@ ResultError(window) ==
 ResultWindow(kind, window, refuse, lost) ==
     /\ Running
     /\ asking = 0
+    /\ (own # "first" \/ stopping)
     /\ IF stopping THEN Finish("stopped")
        ELSE IF kind = "ok" /\ failure = None THEN Finish("ok")
        ELSE IF failure = "no-credential" THEN refuse
        ELSE IF failure = None /\ kind = "lost" /\ resume = "given" THEN lost
        ELSE FinishWith("error", CloseText \o <<W(ResultError(window), open)>>)
+
+\* The end of the harness's own turn inside a send that crossed the wake: the send's own prompt is next, behind every
+\* operation before it, as any turn's.
+OwnEnd ==
+    /\ Running
+    /\ asking = 0
+    /\ own = "first"
+    /\ ~stopping
+    /\ stage' = "waiting"
+    /\ own' = "none"
+    /\ textOpen' = FALSE
+    /\ failure' = None
+    /\ wrote' = CloseText
+    /\ UNCHANGED <<phase, resume, open, stopping, intFor, pending, carry, inUse, last, secretVars, woke, ghost>>
+
+\* The harness begins a turn of its own with no Nexus turn open and no interrupt waiting (one still waiting may yet
+\* end what the harness writes): the driver writes one wake and holds the turn for the next send.
+Wake ==
+    /\ phase = "ready"
+    /\ open = 0
+    /\ intFor = 0
+    /\ ~woke
+    /\ woke' = TRUE
+    /\ wrote' = <<W("wake", 0)>>
+    /\ UNCHANGED <<phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
+                   secretVars, own, ghost>>
 
 ResultWith(kind, refuse, lost) == \E window \in Windows : ResultWindow(kind, window, refuse, lost)
 
@@ -486,6 +560,9 @@ NextBusWith(StopOp(_), ApplyOp, ResultOp(_), RefuseOp, NotFoundOp, AskOp, Secret
     \/ ServerStep
     \/ S(BusOp)
     \/ \E n \in Turns : S(Send(n))
+    \/ \E n \in Turns, w \in BOOLEAN : S(SendOwn(n, w))
+    \/ S(Wake)
+    \/ S(OwnEnd)
     \/ \E n \in Turns : StopOp(n)
     \/ \E c \in Changes : S(Settings(c))
     \/ \E a \in Asks : SecretOp(a)
@@ -525,6 +602,7 @@ Spec ==
     /\ WF_vars(S(Apply)) /\ WF_vars(S(Push)) /\ WF_vars(S(Take)) /\ WF_vars(S(Answer))
     /\ WF_vars(\E a \in Asks : asking = a /\ Secret(a))
     /\ WF_vars(\E k \in ResultKinds : S(Result(k)))
+    /\ WF_vars(S(OwnEnd))
 
 \* Without the fairness: what a finite code trace is checked against.
 SafeSpec == Init /\ [][Next]_vars
@@ -572,6 +650,16 @@ HasBus(s) == \E i \in 1..Len(s) : s[i].k = "bus-send"
 BusGate ==
     [][/\ HasBus(wrote') => phase = "ready" /\ bus /\ ~stopping /\ last \in sent /\ wrote' = <<W("bus-send", last)>>
        /\ ~bus /\ bus' => last = 0 /\ open = 0]_vars
+
+HasWake(s) == \E i \in 1..Len(s) : s[i].k = "wake"
+
+\* A wake is written alone, only by a driver past its credential check with no turn open, no interrupt waiting, and
+\* none written since the last send: each batch of results opens at most one turn, and none while a turn is open.
+WakeGate ==
+    [][HasWake(wrote') => phase = "ready" /\ open = 0 /\ intFor = 0 /\ ~woke /\ wrote' = <<W("wake", 0)>>]_vars
+
+\* The turn a wake opened is the harness's own: no prompt of the driver's goes into it.
+WakeTurnNoPrompt == own = "wake" => stage = "taken"
 
 \* Only the open ask's own secret answer settles it; an answer for any other ask (its turn stopped) changes nothing.
 SecretMatchesAsk ==
