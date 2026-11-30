@@ -52,6 +52,10 @@ int main() {
     if (window.surface.ui.scanner_decay_seconds != 0.35f)
         std::fprintf(stderr, "scanner_decay_seconds: %.2f, expected 0.35\n", double(window.surface.ui.scanner_decay_seconds));
     CHECK(window.surface.ui.scanner_decay_seconds == 0.35f);
+    // The glow round the cursors and the scanner's lamps (view.cpp glowShadows, scannerLamp): the shipped profile's.
+    CHECK(window.surface.ui.scanner_glow_radius == 9 && window.surface.ui.scanner_glow_strength == 0.75f);
+    CHECK(window.surface.ui.scanner_core == 0.7f);
+    CHECK(window.surface.ui.cursor_glow_radius == 6 && window.surface.ui.cursor_glow_strength == 0.5f);
     // The compact header (t-compact-header): the strip is six points shorter than 3.1 body sizes (86.8), the pills'
     // own height (1.75 tab sizes) unchanged.
     CHECK(window.surface.tabs.height == 80.8f);

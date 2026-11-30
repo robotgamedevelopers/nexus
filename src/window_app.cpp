@@ -648,6 +648,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
         metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
         metricsValue.scanner_spread < 0.01 || metricsValue.scanner_decay_seconds > 3 ||
+        metricsValue.scanner_glow_radius > 64 || metricsValue.scanner_glow_strength > 1 || metricsValue.scanner_core > 1 ||
+        metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
         metricsValue.regular_width_column < 0.1 || metricsValue.regular_width_column > 1 ||
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||

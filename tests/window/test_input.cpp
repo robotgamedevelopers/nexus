@@ -4719,7 +4719,9 @@ void scannerDecaySettingIsDrawn() {
     if (none.size() != 4 || shipped.size() != 4 || slower.size() != 4) return;
     std::printf("scanner lamp 0 blue at decay 0, 0.7 (shipped), 1.5: %.3f %.3f %.3f; head %.3f\n", double(none[0].b),
         double(shipped[0].b), double(slower[0].b), double(shipped[3].b));
-    CHECK(shipped[0].b > none[0].b + 0.2f && slower[0].b > shipped[0].b);
+    // A lamp's brightness falls with the square of its light (view.cpp scannerLamp: it cools as a bulb does), so the
+    // glow 0.73 s on is a smaller step of blue than its light.
+    CHECK(shipped[0].b > none[0].b + 0.12f && slower[0].b > shipped[0].b);
     const auto same = [](PrColor a, PrColor b) {
         return std::abs(a.r - b.r) < 0.001f && std::abs(a.g - b.g) < 0.001f && std::abs(a.b - b.b) < 0.001f;
     };
@@ -4770,8 +4772,10 @@ ScannerFrame scannerFrame(const std::function<unsigned(int)>& agents, int at) {
     return out;
 }
 
-// The pixels of two frames that differ outside `cell` (a lamp's box in pixels, widened by a pixel for its edge).
-int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell) {
+// The pixels of two frames that differ outside `cell` (a lamp's box in pixels, widened by a pixel for its edge, and by
+// `glow` pixels more for the glow round it).
+int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell, float glow = 0) {
+    cell = {cell.left - glow, cell.top - glow, cell.right + glow, cell.bottom + glow};
     if (a.bytes.size() != b.bytes.size() || a.bytes.empty()) return -1;
     int differing = 0;
     for (uint32_t y = 0; y < a.height; ++y)
@@ -4808,8 +4812,11 @@ void scannerPipsComeAndGoWhole() {
                     CHECK(near(steady.lamps[i].left, added.lamps[i].left) && near(steady.lamps[i].right, added.lamps[i].right));
                     CHECK(near(full.lamps[i].left, removed.lamps[i].left) && near(full.lamps[i].right, removed.lamps[i].right));
                 }
-                const int addedDiff = differingOutside(steady, added, added.lamps[n]);
-                const int removedDiff = differingOutside(full, removed, full.lamps[n]);
+                // A lamp comes and goes with its own glow (view.cpp glowShadows): a bloom of blur 1.1 x scanner_glow_radius
+                // points, which reaches three of its standard deviations (1.5 blurs) out, at 2x.
+                const float glow = std::ceil(UiMetrics{}.scanner_glow_radius * 1.1f * 1.5f * 2);
+                const int addedDiff = differingOutside(steady, added, added.lamps[n], glow);
+                const int removedDiff = differingOutside(full, removed, full.lamps[n], glow);
                 if (addedDiff || removedDiff)
                     std::fprintf(stderr, "%u -> %u lamps at frame %d, read at %d: %d pixels changed outside the new lamp; "
                         "%u -> %u: %d outside the removed one\n", n, n + 1, change, at, addedDiff, n + 1, n, removedDiff);
@@ -4869,6 +4876,281 @@ void scannerKeepsItsTimeAcrossTabs() {
     }
     // The head is away from the first lamp: what came back is not a sweep started over.
     CHECK(stayed[0].b < stayed[3].b || stayed[0].b < stayed[2].b);
+}
+
+// The glow around a node at the last layout (view.cpp glowShadows): its outer shadows' alphas summed, its widest blur in
+// px, and whether it has an inset rim (a scanner lamp's coloured rim round its white core).
+struct GlowOf {
+    double alpha = 0;
+    float blur = 0;
+    bool rim = false;
+};
+GlowOf glowOf(const Harness& h, PrLayoutNode node) {
+    GlowOf out;
+    if (node == kPrLayoutNodeNone) return out;
+    const PrLayoutStyle record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+    const auto shadows = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]).shadows;
+    for (uint32_t i = 0; i < prLayoutShadowCount(h.tree, shadows); ++i) {
+        const PrLayoutShadow s = prLayoutShadowAt(h.tree, shadows, i);
+        if (s.inset) {
+            out.rim = true;
+            continue;
+        }
+        out.alpha += PrColor(s.color).a;
+        out.blur = std::max(out.blur, s.blur);
+    }
+    return out;
+}
+
+// A window showing one AI working with `agents` agents, `phase` of a cycle into its sweep (scannerAt), its settings
+// set by `configure` first, as the client policy gives them (ui_style).
+struct GlowWindow {
+    Harness h;
+    GlowWindow(unsigned agents, double phase, const std::function<void(Harness&)>& configure = {}, CursorState state =
+            CursorState::Working) {
+        if (configure) configure(h);
+        h.model.append(0, Entry{EntryKind::AI, "Hello."});
+        h.view.cursor = [state](std::size_t) { return state; };
+        h.view.activeAgents = [agents](std::size_t) { return agents; };
+        h.frame();
+        h.frame();
+        const auto found = h.view.scanners.find(h.model.tab(h.model.active()).id);
+        if (found != h.view.scanners.end())
+            h.time = found->second.started + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
+        h.frame();
+    }
+    std::vector<PrLayoutNode> lamps() const {
+        std::vector<PrLayoutNode> out;
+        for (auto n = prLayoutNodeFirstChild(h.tree, h.entries().back()); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(h.tree, n)) out.push_back(n);
+        return out;
+    }
+    PrLayoutNode caret() const { return prLayoutNodeNextSibling(h.tree, h.view.prompt); }
+};
+
+// Each lit lamp of the scanner glows in its own light, and the glow scales with that light (Glenn, 2026-11-30: "Can
+// you add some glow around the cursor, and the knight rider bar"): the head glows most, its afterglow less as it
+// fades, and an unlit lamp not at all; the head burns near white inside its colour, with a coloured rim (ui_style
+// scanner_core), and no lamp's light is whiter than the head's. Plants: no glow drawn; a glow the same on every lamp.
+void scannerLampsGlowWithTheirLight() {
+    // Eight lamps, the head at the last: a tail behind it, the first lamps long unlit.
+    GlowWindow w(8, 0.57);
+    const auto lamps = w.lamps();
+    CHECK(lamps.size() == 8);
+    if (lamps.size() != 8) return;
+    std::vector<GlowOf> glows;
+    for (const auto lamp : lamps) glows.push_back(glowOf(w.h, lamp));
+    std::printf("scanner glow alpha by lamp:");
+    for (const auto& g : glows) std::printf(" %.3f", g.alpha);
+    std::printf("\n");
+    const auto head = glows[7];
+    CHECK(head.alpha > 0.5 && head.blur > 0 && head.rim);
+    // The tail glows less as it fades, toward the oldest.
+    CHECK(glows[6].alpha < head.alpha && glows[5].alpha < glows[6].alpha && glows[6].alpha > 0);
+    // Unlit (the sweep just begun, the head at the first lamp): no glow, no rim.
+    GlowWindow start(8, 0.02);
+    const auto first = start.lamps();
+    CHECK(first.size() == 8 && glowOf(start.h, first.front()).alpha > 0.5);
+    if (first.size() == 8) CHECK(glowOf(start.h, first.back()).alpha == 0 && !glowOf(start.h, first.back()).rim);
+    // The head's fill burns toward white: its smallest channel well above the unlit lamp's, and above the ink's own.
+    const PrColor core = fillOf(w.h, lamps[7]), dark = fillOf(w.h, lamps[0]);
+    const auto ink = nexus::style::rgb(w.h.look.transcriptStyle.scannerInk.value_or(w.h.look.tabs.selectedFill));
+    CHECK(std::min({core.r, core.g, core.b}) > std::min({ink.r, ink.g, ink.b}) + 0.1f);
+    CHECK(dark.b < 0.5f);
+}
+
+// The glow is drawn: offscreen at 2x, the pixels just above the head lamp are lit in the scanner's blue, more than
+// just above a dimmer lamp of its tail, and above an unlit lamp they are the panel's own. Plant: a glow left out of
+// the drawing.
+void scannerGlowPixelsAroundTheLitLamps() {
+    const auto shot = scannerFrame([](int) { return 8u; }, 96 + 30);
+    CHECK(shot.lamps.size() == 8);
+    if (shot.lamps.size() != 8) return;
+    const auto above = [&](const PrRect& r) {
+        const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t(r.top - 4);
+        const uint8_t* p = &shot.bytes[(size_t(y) * shot.width + x) * 4];
+        return int(p[2]);
+    };
+    // The brightest lamp by its middle pixel's blue is the head.
+    size_t headAt = 0;
+    int dimmest = 1 << 20;
+    size_t dimAt = 0;
+    const auto middle = [&](const PrRect& r) {
+        const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
+        const uint8_t* p = &shot.bytes[(size_t(y) * shot.width + x) * 4];
+        return int(p[0]) + p[1] + p[2];
+    };
+    for (size_t i = 0; i < 8; ++i) {
+        if (middle(shot.lamps[i]) > middle(shot.lamps[headAt])) headAt = i;
+        if (middle(shot.lamps[i]) < dimmest) { dimmest = middle(shot.lamps[i]); dimAt = i; }
+    }
+    // The panel's own colour: far above the strip, between the lamps and the text.
+    const PrRect& h0 = shot.lamps[headAt];
+    const uint8_t* far = &shot.bytes[(size_t(h0.top - 20) * shot.width + uint32_t(h0.right + 40)) * 4];
+    const int panel = far[2];
+    std::printf("blue 2 pt above the head (lamp %zu): %d, above the dimmest (lamp %zu): %d, the panel %d\n", headAt,
+        above(h0), dimAt, above(shot.lamps[dimAt]), panel);
+    CHECK(above(h0) > panel + 12);
+    CHECK(above(h0) > above(shot.lamps[dimAt]) + 8);
+    CHECK(std::abs(above(shot.lamps[dimAt]) - panel) <= 3);
+}
+
+// The glow takes no room: every lamp, the caret, the reply's text and the prompt stand exactly where they stand with
+// no glow at all (every glow setting 0), at two zooms, working with four agents, stopped, and broken. Plant: a glow
+// drawn as margin or padding round a lamp.
+void glowMovesNothing() {
+    const auto none = [](Harness& h) {
+        auto& ui = h.view.windowApp.surface.ui;
+        ui.scanner_glow_strength = ui.scanner_glow_radius = ui.scanner_core = 0;
+        ui.cursor_glow_strength = ui.cursor_glow_radius = 0;
+    };
+    for (const auto state : {CursorState::Working, CursorState::Idle, CursorState::Down, CursorState::CreditsCheck}) {
+        for (int zoom = 0; zoom < 2; ++zoom) {
+            const auto zoomed = [zoom](const std::function<void(Harness&)>& more) {
+                return [zoom, more](Harness& h) {
+                    if (more) more(h);
+                    if (zoom) h.larger();
+                };
+            };
+            GlowWindow plain(4, 0.4, zoomed(none), state), lit(4, 0.4, zoomed({}), state);
+            const auto all = [](const GlowWindow& w) {
+                std::vector<PrRect> out;
+                for (const auto n : w.lamps()) out.push_back(w.h.bounds(n));
+                out.push_back(w.h.bounds(w.h.entries().back()));
+                out.push_back(w.h.bounds(w.h.entries().front()));
+                out.push_back(w.h.bounds(w.caret()));
+                out.push_back(w.h.bounds(w.h.view.promptBox));
+                return out;
+            };
+            const auto a = all(plain), b = all(lit);
+            CHECK(a.size() == b.size());
+            for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+                const bool same = a[i].left == b[i].left && a[i].top == b[i].top && a[i].right == b[i].right &&
+                    a[i].bottom == b[i].bottom;
+                if (!same)
+                    std::fprintf(stderr, "glowMovesNothing: state %d zoom %d node %zu at %.2f,%.2f-%.2f,%.2f with the glow, "
+                        "%.2f,%.2f-%.2f,%.2f without\n", int(state), zoom, i, double(b[i].left), double(b[i].top),
+                        double(b[i].right), double(b[i].bottom), double(a[i].left), double(a[i].top), double(a[i].right),
+                        double(a[i].bottom));
+                CHECK(same);
+            }
+            // With every glow setting 0 nothing glows.
+            for (const auto n : plain.lamps()) CHECK(glowOf(plain.h, n).alpha == 0 && !glowOf(plain.h, n).rim);
+            CHECK(glowOf(plain.h, plain.caret()).alpha == 0);
+        }
+    }
+    // The person's message last: the strip shares its row with the bubble (sendingKeepsBubbleOnScannerRow), its row
+    // standing out by the glow's room on the left; its lamps stand where they stand with no glow.
+    const auto person = [&](bool glows) {
+        Harness h;
+        if (!glows) none(h);
+        h.model.append(0, Entry{EntryKind::Person, "Go."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 4u; };
+        h.frame();
+        h.frame();
+        std::vector<PrRect> out;
+        for (const auto entry : h.entries())
+            for (auto n = prLayoutNodeFirstChild(h.tree, entry); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+                out.push_back(h.bounds(n));
+        return out;
+    };
+    const auto plainRow = person(false), litRow = person(true);
+    CHECK(plainRow.size() == litRow.size() && plainRow.size() >= 5);
+    for (size_t i = 0; i < std::min(plainRow.size(), litRow.size()); ++i)
+        CHECK(plainRow[i].left == litRow[i].left && plainRow[i].top == litRow[i].top &&
+            plainRow[i].right == litRow[i].right && plainRow[i].bottom == litRow[i].bottom);
+}
+
+// The cursors glow in their own colour (ui_style cursor_glow_radius, cursor_glow_strength): the broken red cell, the
+// out-of-credits red as it breathes (more at its brightest than its dimmest), and the prompt's caret, more at the
+// crest of its pulse than at its floor; reduced motion holds each glow still. The Lost outline has none: it is a
+// hollow "unknown". Plants: the cursor glow not drawn; the caret's glow not following its pulse.
+void cursorsGlow() {
+    GlowWindow broken(1, 0, {}, CursorState::Down);
+    const auto red = glowOf(broken.h, broken.h.entries().back());
+    std::printf("broken cursor glow %.3f (blur %.2f px), caret %.3f\n", red.alpha, double(red.blur),
+        glowOf(broken.h, broken.caret()).alpha);
+    CHECK(red.alpha > 0.3 && red.blur > 0);
+    GlowWindow lost(1, 0, {}, CursorState::Lost);
+    CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);
+    // Out of credits, checking: the glow breathes with the red.
+    {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Hello."});
+        h.view.cursor = [](std::size_t) { return CursorState::CreditsCheck; };
+        double low = 1, high = 0;
+        for (int f = 0; f < 100; ++f) {
+            h.time = 1000 + f / 60.0;
+            h.frame();
+            const double a = glowOf(h, h.entries().back()).alpha;
+            low = std::min(low, a);
+            high = std::max(high, a);
+        }
+        CHECK(high > low + 0.1 && low > 0);
+    }
+    // The caret: brighter glow at the pulse's crest than at its floor (promptSegmentTracksInsertionAndUsesHeadroom's
+    // times), the same at the same time.
+    {
+        Harness h({AIInfo{"alex", "m1"}}, true);
+        h.display.headroom = h.display.potentialHeadroom = 4;
+        const auto at = [&](double phase) {
+            h.time = phase - 1.0 / 60;
+            h.frame();
+            return glowOf(h, prLayoutNodeNextSibling(h.tree, h.view.prompt)).alpha;
+        };
+        const double rise = (1.8 - 0.1 - 0.1) / 3;
+        const double floor = at(0), crest = at(rise);
+        std::printf("caret glow at its floor %.3f, at its crest %.3f\n", floor, crest);
+        CHECK(floor > 0 && crest > floor + 0.1);
+        CHECK(at(rise) == crest);
+        // Reduced motion: the caret holds still, and its glow with it.
+        h.preferences.reducedMotion = true;
+        const double still = at(0);
+        CHECK(still > 0 && at(rise) == still && at(rise / 2) == still);
+    }
+    // Reduced motion holds the scanner's glow still: the same glow at two times.
+    {
+        GlowWindow a(4, 0.2, [](Harness& h) { h.preferences.reducedMotion = true; });
+        GlowWindow b(4, 0.7, [](Harness& h) { h.preferences.reducedMotion = true; });
+        const auto la = a.lamps(), lb = b.lamps();
+        CHECK(la.size() == lb.size());
+        for (size_t i = 0; i < std::min(la.size(), lb.size()); ++i) CHECK(glowOf(a.h, la[i]).alpha == glowOf(b.h, lb[i]).alpha);
+    }
+}
+
+// Every glow setting is what the window draws (docs/configuration-audit.md: no inert setting): scanner_glow_strength
+// and scanner_glow_radius change the head lamp's glow, scanner_core how white its core burns, cursor_glow_strength and
+// cursor_glow_radius the broken cursor's glow and the caret's. Plant: any one of them left unread.
+void glowSettingsAreDrawn() {
+    const auto head = [](const std::function<void(UiMetrics&)>& set) {
+        GlowWindow w(8, 0.57, [&](Harness& h) { set(h.view.windowApp.surface.ui); });
+        const auto lamps = w.lamps();
+        return std::make_pair(lamps.empty() ? GlowOf{} : glowOf(w.h, lamps.back()),
+            lamps.empty() ? PrColor{} : fillOf(w.h, lamps.back()));
+    };
+    const auto shipped = head([](UiMetrics&) {});
+    const auto fainter = head([](UiMetrics& ui) { ui.scanner_glow_strength /= 2; });
+    const auto wider = head([](UiMetrics& ui) { ui.scanner_glow_radius *= 2; });
+    const auto cool = head([](UiMetrics& ui) { ui.scanner_core = 0; });
+    CHECK(fainter.first.alpha < shipped.first.alpha - 0.1 && fainter.first.alpha > 0);
+    CHECK(wider.first.blur > shipped.first.blur * 1.5f && near(float(wider.first.alpha), float(shipped.first.alpha)));
+    CHECK(std::min({cool.second.r, cool.second.g}) < std::min({shipped.second.r, shipped.second.g}) - 0.05f);
+    CHECK(!cool.first.rim && shipped.first.rim);
+    const auto cursors = [](const std::function<void(UiMetrics&)>& set) {
+        GlowWindow w(1, 0, [&](Harness& h) { set(h.view.windowApp.surface.ui); }, CursorState::Down);
+        return std::make_pair(glowOf(w.h, w.h.entries().back()), glowOf(w.h, w.caret()));
+    };
+    const auto base = cursors([](UiMetrics&) {});
+    const auto faint = cursors([](UiMetrics& ui) { ui.cursor_glow_strength /= 2; });
+    const auto wide = cursors([](UiMetrics& ui) { ui.cursor_glow_radius *= 2; });
+    CHECK(faint.first.alpha < base.first.alpha - 0.1 && faint.second.alpha < base.second.alpha - 0.05);
+    CHECK(wide.first.blur > base.first.blur * 1.5f && wide.second.blur > base.second.blur * 1.5f);
+    // The scanner's settings leave the cursors alone and the cursors' leave the scanner alone.
+    const auto scannerOnly = cursors([](UiMetrics& ui) { ui.scanner_glow_strength = 0; ui.scanner_glow_radius = 0; });
+    CHECK(scannerOnly.first.alpha == base.first.alpha && scannerOnly.second.alpha == base.second.alpha);
+    const auto cursorOnly = head([](UiMetrics& ui) { ui.cursor_glow_strength = 0; ui.cursor_glow_radius = 0; });
+    CHECK(cursorOnly.first.alpha == shipped.first.alpha);
 }
 
 // `nexus_input_tests --pips-shot DIR`: the working scanner as agents come and go: three lamps, a fourth from frame
@@ -5052,6 +5334,137 @@ int scannerFrames(int argc, char** argv) {
 // cursor's neighbourhood enlarged four times, nearest pixel. Reads each cursor back from the drawing and exits 1
 // unless idle is filled, lost is hollow (its middle the background, its edge ink) in idle's place, and the four
 // differ.
+// An RGBA8 picture, for the shots below.
+struct Picture {
+    std::vector<uint8_t> bytes;
+    uint32_t width = 0, height = 0;
+};
+
+// The part of `from` (`width` px wide, drawn at `ratio`) around `r` (in points), `pad` px out on every side, each pixel
+// made `zoom` by `zoom` (nearest).
+Picture cropAround(const std::vector<uint8_t>& from, uint32_t width, uint32_t height, float ratio, PrRect r,
+    uint32_t pad, uint32_t zoom) {
+    const auto x0 = uint32_t(std::max(0.f, r.left * ratio - float(pad))), y0 = uint32_t(std::max(0.f, r.top * ratio - float(pad)));
+    const auto x1 = std::min(width, uint32_t(r.right * ratio + float(pad))), y1 = std::min(height, uint32_t(r.bottom * ratio + float(pad)));
+    Picture out;
+    out.width = (x1 - x0) * zoom;
+    out.height = (y1 - y0) * zoom;
+    out.bytes.resize(size_t(out.width) * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+        for (uint32_t x = 0; x < out.width; ++x)
+            std::memcpy(&out.bytes[(size_t(y) * out.width + x) * 4], &from[(size_t(y0 + y / zoom) * width + x0 + x / zoom) * 4], 4);
+    return out;
+}
+
+// `parts` side by side (`across`) or top to bottom, a 4 px black line between them.
+Picture joined(const std::vector<Picture>& parts, bool across) {
+    Picture out;
+    for (const auto& p : parts) {
+        out.width = across ? out.width + p.width + 4 : std::max(out.width, p.width);
+        out.height = across ? std::max(out.height, p.height) : out.height + p.height + 4;
+    }
+    out.bytes.assign(size_t(out.width) * out.height * 4, 0);
+    for (size_t i = 3; i < out.bytes.size(); i += 4) out.bytes[i] = 255;
+    uint32_t at = 0;
+    for (const auto& p : parts) {
+        for (uint32_t y = 0; y < p.height; ++y)
+            std::memcpy(&out.bytes[((size_t(across ? y : at + y)) * out.width + (across ? at : 0)) * 4],
+                &p.bytes[size_t(y) * p.width * 4], size_t(p.width) * 4);
+        at += (across ? p.width : p.height) + 4;
+    }
+    return out;
+}
+
+// `nexus_input_tests --glow-shot DIR`: the glow around the cursors and the scanner's lamps (Glenn, 2026-11-30: "Can you
+// add some glow around the cursor, and the knight rider bar"), drawn at 2x (offscreen.h, SDR) and enlarged 3x, nearest:
+// DIR/glow-scanner.png, eight lamps at four moments of a sweep, top to bottom; DIR/glow-cursors.png, left to right the
+// state cursor stopped (grey), working (one agent), broken (red), out of credits checking (red, breathing), unknown (the
+// outline), then the prompt's caret; DIR/glow-frame.png, a whole window working with eight agents, unenlarged, and
+// DIR/glow-person-row.png, one working with four under the person's last message, whose row the strip shares.
+int glowShot(const char* dir) {
+    constexpr uint32_t kZoom = 3, kPad = 28;
+    const float ratio = 2;
+    const PrVec2 extent{640, 420};
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    const auto lastEntry = [](PrLayoutTree* tree, PrLayoutNode column) {
+        PrLayoutNode last = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, column); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            last = n;
+        return last;
+    };
+    const auto bounds = [](PrLayoutTree* tree, PrLayoutNode n) {
+        return prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+    };
+    // The scanner, eight lamps, at four moments of its second cycle.
+    {
+        Harness h;
+        h.extent = h.view.extent = extent;
+        h.model.append(0, Entry{EntryKind::AI, "Working with eight agents."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 8u; };
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+        std::vector<Picture> rows;
+        for (int f = 0; f <= 126; ++f) {
+            shot.frame();
+            if (f != 96 && f != 106 && f != 116 && f != 126) continue;
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            const auto last = lastEntry(tree, h.view.conversation);
+            PrRect strip{1e9f, 1e9f, -1e9f, -1e9f};
+            for (auto n = prLayoutNodeFirstChild(tree, last); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+                const PrRect r = bounds(tree, n);
+                strip = {std::min(strip.left, r.left), std::min(strip.top, r.top), std::max(strip.right, r.right),
+                    std::max(strip.bottom, r.bottom)};
+            }
+            std::vector<uint8_t> bytes;
+            if (!shot.pixels(bytes, false)) return 1;
+            rows.push_back(cropAround(bytes, w, hgt, ratio, strip, kPad, kZoom));
+            if (f == 126 && !shot.write((std::string(dir) + "/glow-frame.png").c_str(), false)) return 1;
+        }
+        auto sheet = joined(rows, false);
+        // The strip sharing its row with the person's last message.
+        Harness p;
+        p.extent = p.view.extent = extent;
+        p.model.append(0, Entry{EntryKind::Person, "Go on with the next part."});
+        p.view.cursor = [](std::size_t) { return CursorState::Working; };
+        p.view.activeAgents = [](std::size_t) { return 4u; };
+        p.frame();
+        OffscreenFrame personShot(p.view, p.fonts, extent, ratio, false);
+        for (int f = 0; f < 100; ++f) personShot.frame();
+        if (!personShot.write((std::string(dir) + "/glow-person-row.png").c_str(), false)) return 1;
+        if (!writePng(sheet.bytes, {sheet.width, sheet.height}, (std::string(dir) + "/glow-scanner.png").c_str())) return 1;
+    }
+    // The cursors.
+    {
+        const CursorState states[] = {CursorState::Idle, CursorState::Working, CursorState::Down, CursorState::CreditsCheck,
+            CursorState::Lost};
+        std::vector<Picture> cells;
+        Picture caret;
+        for (const auto state : states) {
+            Harness h;
+            h.extent = h.view.extent = extent;
+            h.model.append(0, Entry{EntryKind::AI, "Finished."});
+            h.view.cursor = [state](std::size_t) { return state; };
+            h.view.activeAgents = [](std::size_t) { return 1u; };
+            h.frame();
+            OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+            for (int i = 0; i < 40; ++i) shot.frame();
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            const auto last = lastEntry(tree, h.view.conversation);
+            const auto first = prLayoutNodeFirstChild(tree, last);
+            std::vector<uint8_t> bytes;
+            if (!shot.pixels(bytes, false)) return 1;
+            cells.push_back(cropAround(bytes, w, hgt, ratio, bounds(tree, first != kPrLayoutNodeNone ? first : last), kPad, kZoom));
+            if (state == CursorState::Idle)
+                caret = cropAround(bytes, w, hgt, ratio, bounds(tree, prLayoutNodeNextSibling(tree, h.view.prompt)), kPad, kZoom);
+        }
+        cells.push_back(caret);   // the caret, from the stopped cursor's window
+        auto sheet = joined(cells, true);
+        if (!writePng(sheet.bytes, {sheet.width, sheet.height}, (std::string(dir) + "/glow-cursors.png").c_str())) return 1;
+    }
+    return 0;
+}
+
 int cursorStatesShot(const char* dir) {
     struct Panel {
         const char* name;
@@ -7524,8 +7937,18 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--glow-shot") return glowShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
+    if (argc == 2 && std::string(argv[1]) == "--glow") {
+        scannerLampsGlowWithTheirLight();
+        scannerGlowPixelsAroundTheLitLamps();
+        glowMovesNothing();
+        cursorsGlow();
+        glowSettingsAreDrawn();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--scanner") {
         scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();
@@ -8219,6 +8642,11 @@ int main(int argc, char** argv) {
     scannerDecaySettingIsDrawn();
     scannerPipsComeAndGoWhole();
     scannerKeepsItsTimeAcrossTabs();
+    scannerLampsGlowWithTheirLight();
+    scannerGlowPixelsAroundTheLitLamps();
+    glowMovesNothing();
+    cursorsGlow();
+    glowSettingsAreDrawn();
     compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();
     scannerHasPromptPadding();

@@ -108,7 +108,15 @@ are numeric. Cursor hue is degrees; lightness/chroma are OKLCH components. `ui_s
 with positive body size/line pitches and safe percentage/zoom limits. Scroll values are positive and at most 10000;
 `coast_decay_per_ms` must be below 1. `scanner_decay_seconds` is the working scanner's afterglow: every lamp its head
 lights keeps that light and lets it die away, to 1/e in that many seconds (0 leaves no trail, at most 3;
-`src/scanner_glow.h`). Unknown `ui_*` fields are refused. Caption templates are at most 4096 bytes; formatted clock
+`src/scanner_glow.h`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
+its brightness and its white fall faster than its light (the square and the cube), so a lamp the head leaves cools as a
+bulb does into its dark housing (an unlit lamp, at `scanner_dim_gain`). Each lamp glows in its own colour, a halo and a
+soft bloom about `scanner_glow_radius` points out at `scanner_glow_strength` (0 to 1) of the square of its light: the
+head glows most and an unlit lamp not at all. The state cursor and the prompt's caret glow the same way,
+`cursor_glow_radius` points out at `cursor_glow_strength` (0 to 1), breathing with a pulse from half to whole; the
+hollow Lost outline has none. A glow is box shadows: it takes no room and moves nothing, and on a display with headroom
+its colour is the light's own, lifted as the light is. Reduced motion holds every glow still. Radii are at most 64.
+ Unknown `ui_*` fields are refused. Caption templates are at most 4096 bytes; formatted clock
 text is at most 256 bytes.
 
 The higher-level binding maps (`tab_navigation`, `tab_reorder`, `account_picker_keys`, `account_shortcuts`,
@@ -178,6 +186,11 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
 | `scanner_decay_seconds` | `0.35` |
+| `scanner_glow_radius` | `9` |
+| `scanner_glow_strength` | `0.75` |
+| `scanner_core` | `0.7` |
+| `cursor_glow_radius` | `6` |
+| `cursor_glow_strength` | `0.5` |
 | `account_chevron_scale` | `0.7` |
 | `account_anchor_extra_height` | `4` |
 | `dialog_margin` | `60` |
