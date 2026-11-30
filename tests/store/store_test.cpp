@@ -695,16 +695,16 @@ void test_store() {
     CHECK_OK(h.s->commit(1, made("ada"), "w1", 1));
     CHECK(fs6.has("store/snapshot") && h.s->take_note().empty());       // compacted: the snapshot still fits
     std::string said;
-    Bytes before;
+    Bytes snapBefore;
     std::uint64_t num = 2;
     for (; num < 40 && said.empty(); ++num) {
-        before = fs6.data("store/snapshot");
+        snapBefore = fs6.data("store/snapshot");
         CHECK_OK(h.s->commit(1, std::vector<Change>{append("message " + std::to_string(num))}, "w1", num));
         said = h.s->take_note();
     }
     CHECK(said.find("is past the 400 its length holds") != std::string::npos);
     CHECK(!h.s->failed() && h.s->take_note().empty());
-    CHECK(fs6.data("store/snapshot") == before && !fs6.has("store/snapshot.tmp"));   // nothing changed on disk
+    CHECK(fs6.data("store/snapshot") == snapBefore && !fs6.has("store/snapshot.tmp"));   // nothing changed on disk
     const std::uint64_t grown = h.s->journal().log_bytes();
     CHECK_OK(h.s->commit(1, std::vector<Change>{append("more")}, "w1", num));
     CHECK(!h.s->failed() && h.s->journal().log_bytes() > grown);
