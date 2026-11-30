@@ -57,6 +57,8 @@
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
 #include "store/fs.h"
+#include "sync/client.h"
+#include "sync/mirror.h"
 
 // The process's environment, which withoutInherited() takes from a recorded one (POSIX declares it; not every header
 // does).
@@ -2036,6 +2038,197 @@ void noRegistry(const std::string& dir, const std::string& fake, bool listedFirs
 
 } // namespace
 
+// Session isolation (roadmap session-isolation), end to end through the real hub, drivers and store, and the window's
+// own mirror: two AIs (ada, bob) and three sessions on one account (work): ada's 1, bob's 2, and ada's 3, made by a
+// create that copies 1. One window shows ada's tab and bob's (each its AI's first session: 1 and 2; 3 is shown by no
+// tab). Prompts go out from each tab as the window sends them (the session the tab shows, sync::sessionOf), the person
+// switching tabs between them; replies come late (ada's first after a pause, while 3's comes at once), bob's turn
+// fails, a prompt is queued behind a running turn, 3's turn is stopped by its id, and Command-Escape on bob's tab while
+// ada works stops nothing of ada's. Mid-stream the window loses its link and connects again: a new link's first state
+// (the state's whole picture, Sessions::init_diff) into the same mirror, as FrameHost keeps it. Every prompt lands in
+// the session it named exactly once, every reply in its prompt's session, the error only on bob's, and each tab shows
+// exactly its own session's transcript, each entry once, with the drafts left in each tab where they were typed.
+void isolation(Server& s, const std::string& dir, const std::string& fake) {
+    const std::string done = "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
+    writeFile(dir + "/iso.script", std::string(kHello) +
+        "prompt a1\npause 400\nstream 0 \"reply to a1\"\n" + done +
+        "prompt a2\nstream 0 \"reply to a2\"\n" + done +
+        "prompt c1\nstream 0 \"reply to c1\"\n" + done +
+        "prompt c2\nemit {\"kind\":\"text\",\"delta\":\"partial c2\"}\nawait-stop\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
+        "prompt b1\nemit {\"kind\":\"error\",\"cause\":\"bob's harness failed the turn\",\"fix\":\"retry\","
+        "\"code\":\"harness\"}\nemit {\"kind\":\"done\",\"outcome\":\"error\"}\n");
+    std::filesystem::create_directories(dir + "/ada");
+    std::filesystem::create_directories(dir + "/bob");
+    writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/iso.script\nai ada fake " + dir +
+        "/ada\nai bob fake " + dir + "/bob\n");
+    accounts::Registry r = adaRegistry();
+    r.ais.push_back({"bob", {"work"}, ""});
+    CHECK(s.hub->useAccounts(r, nullptr).empty());
+
+    const std::string window = "window-iso";
+    std::uint64_t num = 0;
+    std::string why;
+    const auto apply = [&](sync::Action a) {
+        a.num = ++num;
+        why.clear();
+        const bool ok = s.hub->apply(a, &why, window);
+        s.see();
+        return ok;
+    };
+    sync::Action ensure;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "bob";
+    CHECK(apply(ensure));
+    sync::Action create;
+    create.kind = sync::ActionKind::Create;
+    create.aiName = "ada";
+    create.session = kAda;
+    CHECK(apply(create));
+    constexpr sync::SessionId kBob = 2, kAda3 = 3;
+    CHECK(s.store.find(kBob) && s.store.find(kBob)->info.aiName == "bob" && s.store.find(kBob)->info.account == "work");
+    CHECK(s.store.find(kAda3) && s.store.find(kAda3)->info.aiName == "ada" &&
+          s.store.find(kAda3)->info.account == "work");
+
+    // The window: ada's tab (0) and bob's (1), each showing its AI's first session once a state has held it.
+    Model model({AIInfo{"ada", ""}, AIInfo{"bob", ""}});
+    sync::Mirror mirror;
+    // The link carries states as diffs from the last one the window holds; a reconnect starts from nothing.
+    sync::Sessions held;
+    const auto receive = [&] {
+        sync::Sessions next = held;
+        next.apply_string(s.hub->state().diff_from(held));
+        held = next;
+        mirror.apply(model, held);
+    };
+    const auto reconnect = [&] {
+        sync::Sessions fresh;
+        fresh.apply_string(s.hub->state().init_diff());
+        held = fresh;
+        mirror.apply(model, held);
+    };
+    receive();
+    CHECK(sync::sessionOf(model, 0, mirror) == kAda && sync::sessionOf(model, 1, mirror) == kBob);
+    // A prompt from tab i, as FrameHost::submit sends it: the tab's draft taken, naming the session the tab shows.
+    const auto submit = [&](std::size_t i, bool queue) {
+        CHECK(model.select_tab(i));
+        std::string text, problem;
+        CHECK(sync::takePrompt(model, i, sync::Limits{}.text, &text, &problem));
+        sync::Action a;
+        a.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
+        a.session = sync::sessionOf(model, i, mirror);
+        a.text = text;
+        CHECK(apply(a));
+    };
+    const auto sendTo = [&](sync::SessionId id, const std::string& text) {
+        sync::Action a;
+        a.kind = sync::ActionKind::Send;
+        a.session = id;
+        a.text = text;
+        CHECK(apply(a));
+    };
+    const auto transcriptOf = [&](sync::SessionId id) {
+        std::vector<std::string> out;
+        if (const sync::StoredSession* t = s.store.find(id))
+            for (const sync::EntryRef& e : t->transcript)
+                out.push_back(std::string(e->kind == EntryKind::Person ? "P " : e->kind == EntryKind::AI ? "F " :
+                    e->kind == EntryKind::Tool ? "T " : "N ") + e->text);
+        return out;
+    };
+    const auto shown = [&](std::size_t i) {
+        std::vector<std::string> out;
+        for (const Entry& e : model.tab(i).transcript)
+            out.push_back(std::string(e.kind == EntryKind::Person ? "P " : e.kind == EntryKind::AI ? "F " :
+                e.kind == EntryKind::Tool ? "T " : "N ") + e.text);
+        return out;
+    };
+    const auto activity = [&](sync::SessionId id) {
+        const sync::SessionView* v = s.hub->state().find(id);
+        return v != nullptr ? v->activity : sync::Activity::Idle;
+    };
+
+    // ada (tab 0) is asked first and answers late; the person moves to bob's tab and types a draft there.
+    model.set_draft(0, "a1");
+    submit(0, false);
+    model.set_draft(0, "ada draft");
+    CHECK(model.select_tab(1));
+    model.set_draft(1, "b1");
+    submit(1, false);
+    model.set_draft(1, "bob draft");
+    // Session 3, ada's other, is asked by its id (no tab shows it) and answers at once, before 1 does.
+    sendTo(kAda3, "c1");
+    receive();
+    CHECK(s.serveUntil([&] {
+        return transcriptOf(kAda3).size() == 2 && activity(kBob) == sync::Activity::Down &&
+               s.drivers->supervisor(kAda) != nullptr && s.drivers->supervisor(kAda)->gathering();
+    }, 10));
+    receive();
+    // ada's turn is still running: a second prompt to her is queued behind it, from her tab.
+    CHECK(model.select_tab(0));
+    model.set_draft(0, "a2");
+    submit(0, true);
+    model.set_draft(0, "ada draft");
+    // Command-Escape on bob's tab while ada works: bob's session is named, and nothing of ada's stops.
+    CHECK(model.select_tab(1));
+    sync::SessionId stopped = 0;
+    CHECK(sync::stopTarget(model, model.active(), mirror, &stopped) && stopped == kBob);
+    sync::Action stop;
+    stop.kind = sync::ActionKind::Stop;
+    stop.session = stopped;
+    CHECK(apply(stop));
+    // 3 starts a turn that waits for a stop; it is stopped by its id.
+    sendTo(kAda3, "c2");
+    CHECK(s.serveUntil([&] { return s.drivers->supervisor(kAda3) && s.drivers->supervisor(kAda3)->gathering(); }, 10));
+    receive();
+    // The link is lost mid-stream (ada's reply pending, 3's growing) and comes back: a new link's first state.
+    reconnect();
+    sync::Action stop3;
+    stop3.kind = sync::ActionKind::Stop;
+    stop3.session = kAda3;
+    CHECK(apply(stop3));
+    CHECK(s.serveUntil([&] {
+        return transcriptOf(kAda).size() == 4 && activity(kAda) == sync::Activity::Idle &&
+               activity(kAda3) == sync::Activity::Idle && transcriptOf(kAda3).size() >= 5;
+    }, 10));
+    receive();
+    reconnect();     // and once more, with nothing new: nothing is shown again
+
+    // The server: each prompt in the session it named, once; each reply after its own prompt; bob's error his alone.
+    CHECK((transcriptOf(kAda) == std::vector<std::string>{"P a1", "F reply to a1", "P a2", "F reply to a2"}));
+    CHECK((transcriptOf(kBob) == std::vector<std::string>{"P b1"}));
+    CHECK(activity(kBob) == sync::Activity::Down && activity(kAda) == sync::Activity::Idle &&
+          activity(kAda3) == sync::Activity::Idle);
+    const std::vector<std::string> three = transcriptOf(kAda3);
+    CHECK(three.size() >= 5 && three[0] == "P c1" && three[1] == "F reply to c1" && three[2] == "P c2" &&
+          three[3] == "F partial c2");
+    CHECK(std::count(three.begin(), three.end(), "N Stopped.") == 1);
+    for (const std::string& t : {"a1", "a2", "b1", "c1", "c2"}) {
+        int seen = 0;
+        for (sync::SessionId id : {kAda, kBob, kAda3}) {
+            const auto tr = transcriptOf(id);
+            seen += static_cast<int>(std::count(tr.begin(), tr.end(), "P " + std::string(t)));
+        }
+        CHECK(seen == 1);
+    }
+    CHECK(s.store.find(kAda)->queue.empty());
+    // The window: each tab exactly its own session's transcript, each entry once, through the reconnects.
+    CHECK(shown(0) == transcriptOf(kAda));
+    CHECK(shown(1) == transcriptOf(kBob));
+    CHECK(mirror.session(model.tab(0).id) == kAda && mirror.session(model.tab(1).id) == kBob);
+    CHECK(model.tab(0).queue.empty() && model.tab(1).queue.empty());
+    CHECK(model.tab(0).draft == "ada draft" && model.tab(1).draft == "bob draft");
+    const sync::Activity* adaShown = mirror.activity(model.tab(0).id);
+    const sync::Activity* bobShown = mirror.activity(model.tab(1).id);
+    CHECK(adaShown && *adaShown == sync::Activity::Idle && bobShown && *bobShown == sync::Activity::Down);
+    if (failures != 0) {
+        for (sync::SessionId id : {kAda, kBob, kAda3})
+            for (const std::string& line : transcriptOf(id)) std::fprintf(stderr, "  %llu | %s\n",
+                static_cast<unsigned long long>(id), line.c_str());
+        for (std::size_t i = 0; i < 2; ++i)
+            for (const std::string& line : shown(i)) std::fprintf(stderr, "  tab %zu | %s\n", i, line.c_str());
+    }
+}
+
 int main(int argc, char** argv) {
     snapshotEnvironment();     // first, before any server code can change the environment
     if (argc != 4 && argc != 5) {
@@ -2120,7 +2313,7 @@ int main(int argc, char** argv) {
         } else {
             Server s(dir);
             using Case = void (*)(Server&, const std::string&, const std::string&);
-            const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed},
+            const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed}, {"isolation", isolation},
                 {"silent", silent}, {"turn_error", turnError}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
                 {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
