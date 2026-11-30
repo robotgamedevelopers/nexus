@@ -18,6 +18,7 @@ The server starts the driver with these arguments:
 | `--model <model>` | the session's model, given when it has one (absent: the harness's default). The harness starts on it, so a driver started again (a handover, a resume) changes no model after its start, which a harness may show in the conversation as the person's own switch. A later change comes as a `settings` line. A value the drivers file's line gives is replaced |
 | `--effort <level>` | the session's effort, given when it has one, as `--model` |
 | `--keep-out <dir>` | with `--limit cwd` only, once per directory of ais.json's `"limit_keeps_out"` (`docs/accounts.md`, "limit"): one more absolute directory the limited AI is kept out of, on top of the ones the driver always keeps out. It only adds. A driver refuses it without `--limit cwd`, and refuses a directory that is not absolute or is `/`; an older driver refuses the argument it does not know, so it never runs weaker |
+| `--no-sandbox` | the AI is ais.json's admin (`docs/accounts.md`, "admin"): the driver runs the harness and every tool it serves with no sandbox at all, under the login's own access. Never given with `--limit cwd`; a driver refuses it beside `--limit`, `--keep-out` or a grant, and an older driver refuses the argument it does not know, so nothing runs unsandboxed by accident |
 
 When started through the [AI launcher](policy.md#ai-identity-at-startup), the driver also receives
 `--startup-context-fd N`. It reads the UTF-8 standing instructions from this inherited descriptor, closes it,

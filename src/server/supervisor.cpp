@@ -202,6 +202,9 @@ Output Supervisor::setKeepsOut(std::vector<std::string> keepsOut, Millis now) {
 // The alive driver keeps less out than the session's limit says: started unlimited while the session is limited, or
 // limited without one of the directories the session's limit keeps out.
 bool Supervisor::weaker() const {
+    if (driverAdmin_ && !config_.admin) {
+        return true;
+    }
     if (!config_.limited) {
         return false;
     }
@@ -216,7 +219,10 @@ bool Supervisor::weaker() const {
 // A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does.
 void Supervisor::stopWeaker(Millis now) {
     if (phase_ == Phase::Working && weaker()) {
-        effect(Effect::What::Notice, driverLimited_
+        effect(Effect::What::Notice, driverAdmin_ && !config_.admin
+            ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
+              "stopped; the next turn starts sandboxed."
+            : driverLimited_
             ? config_.name + " is now kept out of more directories (limit_keeps_out), so the turn that was running "
               "without them kept out was stopped; the next turn starts keeping them out."
             : config_.name + " is now limited to its directory, so the turn that was running without the limit was "
@@ -285,15 +291,11 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     return finish();
 }
 
-Output Supervisor::refreshSandbox(bool tightened, Millis now) {
-    if (phase_ == Phase::None || phase_ == Phase::Ending) return finish();
-    sandboxChanged_ = true;
-    if (phase_ == Phase::Starting) {
-        retiring_ = true;
-        endQuietly(now);
-    } else if (tightened && phase_ == Phase::Working) {
-        stopOpen(now);
-    }
+// Taken away under an open turn on a driver started with no sandbox: that turn is stopped now, as a tightening of the
+// limit stops it (stopWeaker), and the next starts sandboxed. Given: the open turn finishes as it started.
+Output Supervisor::setAdmin(bool admin, Millis now) {
+    config_.admin = admin;
+    stopWeaker(now);
     advance(now);
     return finish();
 }
@@ -1012,6 +1014,9 @@ void Supervisor::startDriver(Millis now) {
             for (const std::string& d : config_.keepsOut) {
                 argv.insert(argv.end(), {"--keep-out", d});
             }
+        } else if (config_.admin) {
+            // ais.json's admin (accounts::adminFor): no sandbox at all, on every harness (docs/accounts.md "admin").
+            argv.emplace_back("--no-sandbox");
         }
         // The session's model and effort, where it has them: the harness starts on them, so no settings line changes
         // them after the start. Claude takes a change after its start as the person's /model and shows it in the
@@ -1045,7 +1050,7 @@ void Supervisor::startDriver(Millis now) {
     driverAccount_ = config_.account;
     driverEmail_ = expectedEmail(config_.command);
     driverCwd_ = config_.cwd;
-    sandboxChanged_ = false;
+    driverAdmin_ = config_.admin && !config_.limited;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};
     // Given at the start, above (Supervisor.tla StartDriver: told is the setting); a start naming no program tells none.
@@ -1135,7 +1140,7 @@ void Supervisor::retire(Millis now) {
     }
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());
-    if (phase_ == Phase::Idle && (sandboxChanged_ || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||
+    if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||
                                   driverLimited_ != config_.limited ||
                                   (driverLimited_ && driverKeepsOut_ != config_.keepsOut) || !config_.present ||
                                   cleared)) {

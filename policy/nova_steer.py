@@ -23,6 +23,8 @@ STEER = (
     ("nova-cairn", "", "nexus_cairn"),
     ("nova-roadmap", "", "nexus_roadmap"),
     ("nova-reserve", "", "nexus_reserve"),
+    ("nova-secrets", "exec", "nexus_secrets"),
+    ("nova-config", "", "nexus_registry"),
 )
 
 # The environment variable that names the stand-in directory to a driver whose harness gets its own PATH (drivers/rpc).

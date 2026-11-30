@@ -72,7 +72,7 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertIn("use the nexus MCP tools, not the nova-* commands", instructions)
                 for command, tool in (("nova-bus send", "nexus_bus_send"), ("nova-bus who", "nexus_bus_status"),
                                       ("nova-cairn", "nexus_cairn"), ("nova-roadmap", "nexus_roadmap"),
-                                      ("nova-reserve", "nexus_reserve")):
+                                      ("nova-reserve", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets"), ("nova-config", "nexus_registry")):
                     self.assertIn(f"`{command}` -> {tool}", instructions)
                 here = environ["NEXUS_NOVA_STAND_INS"]
                 self.assertEqual(environ["PATH"].split(":")[0], here)
@@ -88,8 +88,8 @@ class PersonalPolicy(unittest.TestCase):
             self.assertEqual(steered.stdout, "")
             self.assertEqual(steered.stderr, f"{argv[0]}: inside Nexus use the {tool} MCP tool instead of this command\n")
         self.assertEqual(run("nova-bus", "hook", "--x").stdout, "real nova-bus hook --x\n")
-        self.assertEqual(run("nova-secrets", "exec").stdout, "real nova-secrets exec\n")
-        self.assertFalse((Path(here) / "nova-secrets").exists())
+        self.assertIn("nexus_secrets", run("nova-secrets", "exec", "--only", "X", "--", "true").stderr)
+        self.assertEqual(run("nova-secrets", "names").stdout, "real nova-secrets names\n")
         # Claude's shell sources the env file before each command, after the person's profile has set its PATH.
         sourced = subprocess.run(["/bin/sh", "-c", f". '{here}/env.sh'; nova-cairn open"],
                                  env={"PATH": f"{real}:/usr/bin:/bin"}, capture_output=True, text=True)
@@ -218,13 +218,22 @@ class PersonalPolicy(unittest.TestCase):
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
         self.assertNotIn("--bus-listener", flags)
         self.assertEqual(flags[flags.index("--bus-sender") + 1], "review@127.0.0.1:6379")
+        # The registry's old startup.no_sandbox grants nothing: the driver is limited as any other.
         startup["no_sandbox"] = True
+        startup["writable_dirs"] = [str(root)]
         publish()
         flags, _ = json.loads(subprocess.check_output(claude, text=True))
+        self.assertNotIn("--no-sandbox", flags)
+        self.assertEqual(flags[flags.index("--limit") + 1], "cwd")
+        # The server's --no-sandbox (ais.json's "admin") is the one mark: no limit and no grants are added.
+        flags, _ = json.loads(subprocess.check_output([*claude, "--no-sandbox"], text=True))
         self.assertIn("--no-sandbox", flags)
         self.assertNotIn("--limit", flags)
         self.assertNotIn("--write-dir", flags)
+        refused = subprocess.run([*claude, "--no-sandbox", "--limit", "cwd"], capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
         startup.pop("no_sandbox")
+        startup.pop("writable_dirs")
         startup.pop("bus_owner")
         startup.pop("bus_listener")
         fixture["items"][0]["fields"]["harness"] = "codex"

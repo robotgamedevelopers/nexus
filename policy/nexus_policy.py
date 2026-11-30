@@ -146,7 +146,8 @@ def cli():
         if args.command == "primary-driver":
             if not os.path.isabs(args.program):
                 raise ValueError("the primary driver program must have an absolute path")
-            if args.harness in ("claude", "codex") and "--limit" not in args.arguments:
+            if (args.harness in ("claude", "codex") and "--limit" not in args.arguments
+                    and "--no-sandbox" not in args.arguments):
                 args.arguments.extend(["--limit", "cwd"])
             exec_with_context(args.program, args.arguments, "--primary-context-fd", PRIMARY_CONTEXT)
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
@@ -189,13 +190,14 @@ def cli():
                 defaults.setdefault("model", identity["model"])
             extra = [item for key, value in defaults.items() if not option("--" + key)
                      for item in ("--" + key, value)]
-            if identity["no_sandbox"]:
-                if option("--limit"):
-                    raise ValueError("no_sandbox conflicts with the instance directory limit")
-                extra.append("--no-sandbox")
-            elif args.harness == "claude" and not option("--limit"):
+            # No sandbox only when the server says so: ais.json's "admin" (docs/accounts.md "admin"), passed as
+            # --no-sandbox. The registry's old startup.no_sandbox grants nothing any more.
+            admin = "--no-sandbox" in args.arguments
+            if admin and option("--limit"):
+                raise ValueError("--no-sandbox conflicts with the instance directory limit")
+            if not admin and args.harness == "claude" and not option("--limit"):
                 extra.extend(["--limit", "cwd"])
-            for path in ([] if identity["no_sandbox"] else identity["writable_dirs"]):
+            for path in ([] if admin else identity["writable_dirs"]):
                 extra.extend(["--write-dir", path])
             # Existing registry rows keep their driver listener until the inbox owner transfers it.
             if identity["bus_listener"] and not identity["bus_owner"]:
@@ -206,7 +208,7 @@ def cli():
                            and option("--project-root") and option("--project-root") == option("--cwd"))
             if identity["bus_owner"] == "nexus-server" and (args.harness in ("claude", "codex") or project_bus):
                 extra.extend(["--bus-sender", args.ai + "@" + identity["bus_listener"]])
-            if not identity["no_sandbox"] and identity["readable_dirs"]:
+            if not admin and identity["readable_dirs"]:
                 if args.harness != "claude":
                     raise ValueError("this harness does not implement read-only directory grants")
                 for path in identity["readable_dirs"]:
@@ -217,7 +219,7 @@ def cli():
             # one, the person's own GitHub login as ssh has it for github.com (Glenn, 2026-11-29: "Until I create it,
             # the github they can use is my own"; docs/security.md, "GitHub for an AI").
             repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity.get("repository") or "")
-            if not identity["no_sandbox"] and repo and (args.harness != "claude" or option("--limit") == "cwd"
+            if not admin and repo and (args.harness != "claude" or option("--limit") == "cwd"
                                                         or "--limit" in extra):
                 alias = identity["github_ssh_alias"] or "github.com"
                 if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:

@@ -23,6 +23,13 @@ type vaultRequest struct {
 	Seat      string
 	PublicKey string
 	Names     []string
+	// exec: nova-secrets exec of the server login's store (store_exec.go)
+	Only           []string
+	Command        []string
+	Cwd            string
+	TimeoutSeconds int
+	// registry: nova-config's arguments (registry.go)
+	Args []string
 }
 
 // A model chooses an operator-installed job by name. Only the owner chooses its
@@ -86,8 +93,12 @@ func runJob(t tool, root, ai, account, name string) error {
 }
 
 func mcpVault(args []string, in io.Reader, out io.Writer) error {
-	if len(args) != 1 || !filepath.IsAbs(args[0]) {
+	if len(args) < 1 || len(args) > 2 || !filepath.IsAbs(args[0]) {
 		return errors.New("missing vault binding")
+	}
+	project := "" // the session's working directory, where exec runs a command unless told another
+	if len(args) == 2 && filepath.IsAbs(args[1]) {
+		project = args[1]
 	}
 	slot := filepath.Clean(args[0])
 	aiDir, account := filepath.Split(slot)
@@ -98,9 +109,9 @@ func mcpVault(args []string, in io.Reader, out io.Writer) error {
 		return errors.New("invalid vault binding")
 	}
 	root := filepath.Dir(parent)
-	raw, err := io.ReadAll(io.LimitReader(in, 8193))
+	raw, err := io.ReadAll(io.LimitReader(in, 65537))
 	var q vaultRequest
-	if err != nil || len(raw) > 8192 || !json.Valid(raw) {
+	if err != nil || len(raw) > 65536 || !json.Valid(raw) {
 		return errors.New("invalid vault request")
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -113,7 +124,34 @@ func mcpVault(args []string, in io.Reader, out io.Writer) error {
 	case "names", "seat list":
 	case "init", "seat add", "seat remove", "grant":
 		grant = "secrets." + strings.ReplaceAll(q.Action, " ", ".")
+	case "registry":
+		host, err := serverHost()
+		if err != nil {
+			return err
+		}
+		c, err := readRegistry(root)
+		if err != nil {
+			return err
+		}
+		text, status := registry(host, c, ai, q.Args, project, q.TimeoutSeconds)
+		if status != 0 {
+			return errors.New(strings.TrimRight(text, "\n"))
+		}
+		_, err = io.WriteString(out, text)
+		return err
 	case "exec":
+		if len(q.Command) > 0 || len(q.Only) > 0 {
+			host, err := serverHost()
+			if err != nil {
+				return err
+			}
+			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, q.TimeoutSeconds}, project)
+			if status != 0 {
+				return errors.New(strings.TrimRight(text, "\n"))
+			}
+			_, err = io.WriteString(out, text)
+			return err
+		}
 		if !slotName.MatchString(q.Name) {
 			return errors.New("invalid job")
 		}

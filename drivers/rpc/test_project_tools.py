@@ -1,4 +1,5 @@
 import os
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -137,6 +138,13 @@ class RoomEnvironment(unittest.TestCase):
         argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
         self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", "/private/tmp/nexus-git-x"])
         self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+
+    def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
+        # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.
+        argv, env = shell_command(None, "/root", "/scratch", "pwd", {"path": "/usr/bin", "reads": [], "env": {}})
+        self.assertEqual(argv, ["/bin/sh", "-c", "pwd"])
+        self.assertEqual(env["HOME"], os.environ["HOME"])
+        self.assertEqual((env["PATH"], env["TMPDIR"]), ("/usr/bin", "/scratch"))
 
 
 class RealWall(unittest.IsolatedAsyncioTestCase):
@@ -397,6 +405,39 @@ class HelperLog(unittest.TestCase):
                 self.assertEqual(result, {"isError": bool(code), "content": [{"type": "text",
                                           "text": "REFUSED reason=x" if code else "done"}]})
         self.assertEqual(tool_helper.log_line("/x/h", {"action": "rm -rf /; $(x)"}, 1), "nexus-mcp: h - exit 1")
+
+    def test_secrets_exec_maps_its_arguments_and_session_directory_and_waits_for_the_command(self):
+        import subprocess
+        from nexus_rpc import tool_helper, vault_tool
+        props = vault_tool.TOOL["inputSchema"]["properties"]
+        self.assertEqual({"only", "command", "cwd", "timeoutSeconds"} - props.keys(), set())
+        failed = subprocess.CompletedProcess([], 1, b"", b"SECRETS EXEC STARTING as=s keys=1 cmd=git\nfatal\nSECRETS EXEC EXIT 3")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=failed) as run, \
+                mock.patch.object(tool_helper.sys, "stderr"):
+            args = {"action": "exec", "only": ["GH_TOKEN"], "command": ["git", "push"]}
+            result = vault_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct", "/work/project"), args)
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/srv/vault/ai/acct", "/work/project"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 615)
+        self.assertEqual(run.call_args.kwargs["env"], {})
+        self.assertEqual(result, {"isError": True, "content": [{"type": "text", "text": failed.stderr.decode()}]})
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=failed) as run, \
+                mock.patch.object(tool_helper.sys, "stderr"):
+            vault_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct"), {"action": "names"})
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
+
+class Registry(unittest.TestCase):
+    def test_registry_is_nova_config_through_the_secrets_helper(self):
+        import subprocess
+        from nexus_rpc import registry_tool, tool_helper
+        ok = subprocess.CompletedProcess([], 0, b"studio\n", b"")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok) as run, mock.patch.object(tool_helper.sys, "stderr"):
+            result = registry_tool.call(("/srv/nexus-secrets", "/srv/vault/ai/acct", "/work"), {"args": ["machine", "list"]})
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/srv/vault/ai/acct", "/work"])
+        self.assertEqual(run.call_args.kwargs["input"], b'{"args":["machine","list"],"action":"registry"}')
+        self.assertEqual(run.call_args.kwargs["timeout"], 615)
+        self.assertEqual(result["content"][0]["text"], "studio\n")
+        self.assertEqual(registry_tool.TOOL["inputSchema"]["required"], ["args"])
 
 
 class Cairn(unittest.IsolatedAsyncioTestCase):

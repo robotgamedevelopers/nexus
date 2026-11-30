@@ -554,9 +554,10 @@
      ("mh-sprint-board" "7. The sprint board stays a client tab (sprint_board), fed by the server's state")
      ("mh-sprint-store" "8. Card, lane and stage state live in the server's store, under its formats rule")
      ("mh-sprint-verb" "9. `nexus sprint ...`: the nova-sprint CLI becomes a verb of nexus")
-     ("mh-tools-verbs" "10. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>`")
-     ("mh-one-binary" "11. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release")
-     ("mh-freeze-nova" "12. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only")
+     ("mh-nova-mcp" "10. Every nova-tools command an AI uses is a nexus MCP tool, the same under every harness; sessions are steered off the nova-* commands; then each tool made native in run-time Starlark modules")
+     ("mh-tools-verbs" "11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>`")
+     ("mh-one-binary" "12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release")
+     ("mh-freeze-nova" "13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only")
      )
    :columns (("done" "done"))
    :cells (
@@ -569,6 +570,7 @@
      ("mh-sprint-board" "done" "t-mh-sprint-board")
      ("mh-sprint-store" "done" "t-mh-sprint-store")
      ("mh-sprint-verb" "done" "t-mh-sprint-verb")
+     ("mh-nova-mcp" "done" "t-mh-nova-mcp")
      ("mh-tools-verbs" "done" "t-mh-tools-verbs")
      ("mh-one-binary" "done" "t-mh-one-binary")
      ("mh-freeze-nova" "done" "t-mh-freeze-nova")
@@ -591,6 +593,9 @@
    :note "Step 4. Under the store's formats rule (a format bump with its model, readable after a rollback). Measure: a sprint's state survives a takeover and a rollback, and no sprint database runs beside the store.")
   (:id "t-mh-sprint-verb" :type :task :title "nexus sprint: the nova-sprint CLI as a nexus verb" :state :todo
    :note "Step 5. Measure: every nova-sprint verb the coordinator and workers use has a `nexus sprint` equivalent, and the sprint's own tests run against it.")
+  (:id "t-mh-nova-mcp" :type :task :title "nova-tools commands as nexus MCP tools for every AI, then native" :state :doing
+   :note "Glenn, 2026-11-29: \"I think we need to replace nova tools with mcp commands.\" The pattern is in docs/nova-tools.md. Landed: steering (policy/nova_steer.py: every session's instructions carry the mapping, and nova-* stand-ins on its PATH name the tool, #184), nexus_secrets exec against the server login's store (#186), nexus_registry for nova-config (#190). Fleet, sandbox and the remaining commands, and the sprint verbs, are separate streams. Then native: the behaviour in run-time Starlark modules over generic primitives, the same cases run against the wrapper and the native code before each switch."
+   :evidence ("policy/test_policy.py" "tools/secrets/store_exec_test.go" "drivers/rpc/test_project_tools.py"))
   (:id "t-mh-tools-verbs" :type :task :title "Each nova-tools piece a nexus verb in the one binary" :state :todo
    :note "nova-tools is converging the same way: nexus-cairn, nexus-roadmap, nexus-reserve, nexus-config and nexus-secrets are already Nexus builds of nova-tools pieces (tools/, nexus-ai-work in Layers). Here each becomes `nexus <verb>` in the one binary, with fleet and sandbox after them, and nova-bus replaced by Nexus's bus (t-mh-retire-nova-bus). Measure: no nova-* binary needed on a host that runs Nexus.")
   (:id "t-mh-one-binary" :type :task :title "One application, nexus, in client or server mode" :state :todo

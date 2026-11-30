@@ -321,24 +321,30 @@ class Turn:
             options = {}
             if self.harness == "codex":
                 options = {"keep_out": self.keep_out, "limited": bool(self.limit)}
+                if getattr(self, "no_sandbox", False):
+                    options = {"admin": True}
                 if getattr(self, "bus_sender", None):
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
-                # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository through
-                # the driver (git_grant): its key never enters the sandbox.
-                options["tmp_dir"] = resources.enter_context(tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
-            project = project_enabled(self.harness, self.limit, self.cwd, self.project_root)
+                if not options.get("admin"):
+                    # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository
+                    # through the driver (git_grant): its key never enters the sandbox.
+                    options["tmp_dir"] = resources.enter_context(
+                        tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
+            admin = getattr(self, "no_sandbox", False)
+            project = project_enabled(self.harness, self.limit or admin, self.cwd, self.project_root)
             wall = getattr(self, "sandbox", None)
-            if project and not self.project_root and not (wall and os.access(wall, os.X_OK)):
+            if project and not admin and not self.project_root and not (wall and os.access(wall, os.X_OK)):
                 # The default project needs the sandbox packaged with the server; a named project root fails loudly
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
                 self.instructions += "\nThis Nexus server has no packaged sandbox, so you have no project shell."
             grant = None
-            if self.harness == "codex" or project:
+            if not admin and (self.harness == "codex" or project):
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
-                # has its own ssh alias (--git-alias), never a key or token in the sandbox.
+                # has its own ssh alias (--git-alias), never a key or token in the sandbox. The admin has no sandbox
+                # and runs git as the login itself.
                 from .git_grant import GitGrant
                 ai = (getattr(self, "bus_sender", None) or "").split("@")[0]
                 grant = await resources.enter_async_context(
@@ -360,7 +366,7 @@ class Turn:
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
-                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None),
+                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin,
                     inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker))
@@ -601,6 +607,8 @@ async def serve(args):
                     raise ValueError("Invalid fleet config binding")
                 if args.reserve and principal:
                     args.reserve += (principal, args.cwd)
+                if args.vault and args.cwd:
+                    args.vault += (args.cwd,)  # where nexus_secrets exec runs a command (tools/secrets/store_exec.go)
                 for name in ("toolkit", "sandbox"):
                     path = msg.get(name)
                     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):
@@ -638,6 +646,8 @@ def main():
     parser.add_argument("--limit", choices=["cwd"])
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
+    # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
+    parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
     parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
     parser.add_argument("--resume")
@@ -652,6 +662,8 @@ def main():
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
+        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir):
+            raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         if args.write_dir and args.harness != "codex":

@@ -68,6 +68,10 @@ struct AI {
     // docs/secrets.md "A limited AI"). True for an AI made now; an AI from before the field (a version 1
     // file, or the drivers file's) is false, as it ran then. Never false while the AI links an API-billed account.
     bool limit = true;
+    // Admin: the AI that administers nexus and the fleet runs with no sandbox at all, on every harness (the driver
+    // is started with `--no-sandbox`, docs/accounts.md "admin"). False unless the file says true; never true while
+    // the AI is limited or links an API-billed account.
+    bool admin = false;
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;
@@ -145,6 +149,10 @@ std::string landing(const Registry& registry, const std::set<std::string>& up, s
 // (deny-leaning: an AI nexus cannot read a "limit" for is limited). models/Accounts.tla `Eff` and `Start`
 // (ApiAlwaysLimited, NeverWeakerThanAI; tests/accounts/accounts_walk.cpp binds it).
 bool limitedFor(const Registry* registry, std::string_view aiName, std::string_view account);
+// Whether a session of `aiName` on `account` runs with no sandbox: only when the registry holds the AI with "admin":
+// true, the AI is not limited, and the account (if any) is one accounts.json holds, billed by subscription.
+// Deny-leaning: anything it cannot read is not admin.
+bool adminFor(const Registry* registry, std::string_view aiName, std::string_view account);
 
 // The words of a billing in the files ("subscription", "api").
 std::string_view billingName(Billing billing);

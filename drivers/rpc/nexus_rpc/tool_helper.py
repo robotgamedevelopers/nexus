@@ -6,6 +6,10 @@ import subprocess
 import sys
 
 
+# The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin.
+LONG_CALLS = {"nexus-reserve": {"run": 10815, "sandbox": 10815}, "nexus-secrets": {"exec": 615, "registry": 615}}
+
+
 def log_line(helper, arguments, code):
     """The server log's line for one tool call: the helper, its action and its exit, never an argument's value."""
     action = arguments.get("action") if isinstance(arguments, dict) else None
@@ -17,7 +21,7 @@ def call(helper, arguments, *context):
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
-    timeout=10815 if str(helper).endswith("/nexus-reserve") and arguments.get("action") in ("run","sandbox") else 15
+    timeout = LONG_CALLS.get(os.path.basename(str(helper)), {}).get(arguments.get("action"), 15)
     proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
     # The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting descriptor 2).
     print(log_line(helper, arguments, proc.returncode), file=sys.stderr, flush=True)

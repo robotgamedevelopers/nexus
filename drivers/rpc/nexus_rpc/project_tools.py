@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bus_tool, config_tool, vault_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
 from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
@@ -331,6 +331,10 @@ def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
 
 def shell_command(wall, root, scratch, command, setup=None):
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
+    if wall is None:
+        # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
+        env = {**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"}
+        return ["/bin/sh", "-c", command], env
     # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set: the scratch directory, which the wall writes.
     env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "TMPPREFIX": str(Path(scratch) / "zsh"),
            "LANG": "en_US.UTF-8", **setup["env"]}
@@ -375,12 +379,15 @@ async def shell(wall, root, scratch, command, setup=None):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, git_grant=None, broker=None):
-    root = workspace_root(cwd, keep_out) if cwd else None
-    if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False, git_grant=None, broker=None):
+    root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
+    if admin:
+        wall = None
+    elif root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
-    setup = await asyncio.to_thread(room_setup, keep_out, home, routes) if root else None
-    if setup and git_grant:
+    setup = (({"path": await asyncio.to_thread(login_path), "reads": [], "env": {}} if admin else
+              await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
+    if setup and git_grant and not admin:
         # The AI's own GitHub repository through the driver (git_grant.py): its git pushes and fetches there with no
         # key in the wall. A work route's own GitHub settings, when there are any, come after and win.
         setup = {**setup, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
@@ -391,7 +398,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         dir=room_base, prefix="project-") as room_name, tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
         # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
-        if setup:
+        if setup and not admin:
             view = Path(view).resolve()
             if await asyncio.to_thread(ssh_view, view) is not None:
                 setup = {**setup, "path": f"{view}/bin:{setup['path']}", "reads": [*setup["reads"], view]}
@@ -426,7 +433,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             if fleet_config:
                                 result["tools"].append(config_tool.TOOL)
                             if vault:
-                                result["tools"].append(vault_tool.TOOL)
+                                result["tools"] += [vault_tool.TOOL, registry_tool.TOOL]
                             if cairn:
                                 result["tools"].append(cairn_tool.TOOL)
                             if roadmap:
@@ -448,6 +455,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
                         elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
                             result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
+                        elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
+                            result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
                         elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
                             result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                         elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:

@@ -12,12 +12,20 @@ To compare the packaged catalog with upstream, build the eight pinned commands, 
 
 Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every harness. Each command moves in one PR with these parts:
 
-1. The helper: `tools/<name>`, a Go program built beside nexus-server that answers `mcp-call <context>` with a JSON request on standard input, calling the pinned nova-tools code rather than rewriting it, and keeping its exit codes and messages.
+1. The helper: `tools/<name>`, a Go program built beside nexus-server that answers `mcp-call <context>` with a JSON request on standard input, calling the pinned nova-tools code rather than rewriting it, and keeping its exit codes and messages. Run a nova-* command only through the one indirection, `novaCommand` (tools/secrets/registry.go), and reach a helper only through the shared callers below: never a path written into a tool. Nexus is becoming one executable (Glenn: "Nexus is the app. It's the OS"), and its own verbs will replace the helpers and the nova-* programs there alone.
 2. The tool: `drivers/rpc/nexus_rpc/<name>_tool.py` (Codex, Antigravity, Grok, Muse) and `drivers/claude/src/<name>.ts` (Claude), each a schema and a call through the shared helper caller (`tool_helper.py`, `tool-helper.ts`), which logs one line per call to the server log: `nexus-mcp: <helper> <action> exit <code>`, never an argument's value.
 3. The binding: the server passes the helper's path to the driver in its server message (`src/server/drivers.cpp`, `src/driver/protocol.cpp`).
 4. The steering: a row in `policy/nova_steer.py`. Every session's instructions then carry the command's tool, and the command run in a session's shell answers with one line naming the tool and exits 2. Verbs without a row still run the real command.
 5. The record: its rows in `tools/toolkit/assets/ports.json`, then `python3 tools/toolkit/check_ports.py --write-page` for this page.
 6. The tests: a unit test per tool with a fake runner (argument mapping, error pass-through, and for secrets that no value reaches the AI or the log), red when planted; no real time, sockets, network or outside services.
+
+### After the thin wrapper: native
+
+Glenn, 2026-11-29: Nexus re-implements what AIs use of nova-tools and nova-sprint, so no nova-* program is needed. Each wrapper's insides are replaced behind the same MCP tool and the same indirection:
+
+- Only what AIs use, with the same behaviour and the same errors. The same test cases run against the wrapper and the native code before the switch. TLA+ covers anything with state.
+- The behaviour lives in Starlark modules loaded at run time (like `policy/rules`, applied with `nexus-policy apply` with validation and rollback, then hot-loaded), so a tool changes without a new Nexus binary or a restart. The binary gives the modules only generic primitives: the store, files, processes, network, secrets injection and logging.
+- Do first what removes the most dependencies. Each switch is reported so it can be deployed.
 
 ## nova-bus
 
@@ -52,46 +60,46 @@ Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `friend add` | available | nexus_config friend add | Nexus fleet records; explicit config.friend.add capability | tests/driver/config_package.py |
-| `friend list` | available | nexus_config friend list | Nexus fleet records | tests/driver/config_package.py |
-| `friend remove` | available | nexus_config friend remove | Nexus fleet records; explicit config.friend.remove capability | tests/driver/config_package.py |
-| `friend set` | available | nexus_config friend set | Nexus fleet records; explicit config.friend.set capability | tests/driver/config_package.py |
-| `friend show` | available | nexus_config friend show | Nexus fleet records | tests/driver/config_package.py |
-| `friend watch` | adapted | nexus_config friend watch with a resumable revision cursor | Nexus fleet records | tests/driver/config_package.py |
-| `harness add` | available | nexus_config harness add | Nexus fleet records; explicit config.harness.add capability | tests/driver/config_package.py |
-| `harness list` | available | nexus_config harness list | Nexus fleet records | tests/driver/config_package.py |
-| `harness remove` | available | nexus_config harness remove | Nexus fleet records; explicit config.harness.remove capability | tests/driver/config_package.py |
-| `harness set` | available | nexus_config harness set | Nexus fleet records; explicit config.harness.set capability | tests/driver/config_package.py |
-| `harness show` | available | nexus_config harness show | Nexus fleet records | tests/driver/config_package.py |
+| `friend add` | available | nexus_registry friend add (the fleet's registry); also nexus_config friend add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `friend list` | available | nexus_registry friend list (the fleet's registry); also nexus_config friend list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `friend remove` | available | nexus_registry friend remove (the fleet's registry); also nexus_config friend remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `friend set` | available | nexus_registry friend set (the fleet's registry); also nexus_config friend set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `friend show` | available | nexus_registry friend show (the fleet's registry); also nexus_config friend show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `friend watch` | adapted | nexus_registry friend watch (the fleet's registry); also nexus_config friend watch (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `harness add` | available | nexus_registry harness add (the fleet's registry); also nexus_config harness add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `harness list` | available | nexus_registry harness list (the fleet's registry); also nexus_config harness list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `harness remove` | available | nexus_registry harness remove (the fleet's registry); also nexus_config harness remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `harness set` | available | nexus_registry harness set (the fleet's registry); also nexus_config harness set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `harness show` | available | nexus_registry harness show (the fleet's registry); also nexus_config harness show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `history` | available | nexus_config history | Nexus fleet records | tests/driver/config_package.py |
-| `inventory` | available | nexus_config inventory | Nexus fleet records | tests/driver/config_package.py |
-| `machine add` | available | nexus_config machine add | Nexus fleet records; explicit config.machine.add capability | tests/driver/config_package.py |
-| `machine list` | available | nexus_config machine list | Nexus fleet records | tests/driver/config_package.py |
-| `machine remove` | available | nexus_config machine remove | Nexus fleet records; explicit config.machine.remove capability | tests/driver/config_package.py |
-| `machine set` | available | nexus_config machine set | Nexus fleet records; explicit config.machine.set capability | tests/driver/config_package.py |
-| `machine show` | available | nexus_config machine show | Nexus fleet records | tests/driver/config_package.py |
-| `model add` | available | nexus_config model add | Nexus fleet records; explicit config.model.add capability | tests/driver/config_package.py |
-| `model list` | available | nexus_config model list | Nexus fleet records | tests/driver/config_package.py |
-| `model remove` | available | nexus_config model remove | Nexus fleet records; explicit config.model.remove capability | tests/driver/config_package.py |
-| `model set` | available | nexus_config model set | Nexus fleet records; explicit config.model.set capability | tests/driver/config_package.py |
-| `model show` | available | nexus_config model show | Nexus fleet records | tests/driver/config_package.py |
-| `provider add` | available | nexus_config provider add | Nexus fleet records; explicit config.provider.add capability | tests/driver/config_package.py |
-| `provider list` | available | nexus_config provider list | Nexus fleet records | tests/driver/config_package.py |
-| `provider remove` | available | nexus_config provider remove | Nexus fleet records; explicit config.provider.remove capability | tests/driver/config_package.py |
-| `provider set` | available | nexus_config provider set | Nexus fleet records; explicit config.provider.set capability | tests/driver/config_package.py |
-| `provider show` | available | nexus_config provider show | Nexus fleet records | tests/driver/config_package.py |
-| `rented add` | available | nexus_config rented add | Nexus fleet records; explicit config.rented.add capability | tests/driver/config_package.py |
-| `rented list` | available | nexus_config rented list | Nexus fleet records | tests/driver/config_package.py |
-| `rented remove` | available | nexus_config rented remove | Nexus fleet records; explicit config.rented.remove capability | tests/driver/config_package.py |
-| `rented set` | available | nexus_config rented set | Nexus fleet records; explicit config.rented.set capability | tests/driver/config_package.py |
-| `rented show` | available | nexus_config rented show | Nexus fleet records | tests/driver/config_package.py |
+| `history` | available | nexus_registry history (the fleet's registry); also nexus_config history (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `inventory` | available | nexus_registry inventory (the fleet's registry); also nexus_config inventory (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `machine add` | available | nexus_registry machine add (the fleet's registry); also nexus_config machine add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `machine list` | available | nexus_registry machine list (the fleet's registry); also nexus_config machine list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `machine remove` | available | nexus_registry machine remove (the fleet's registry); also nexus_config machine remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `machine set` | available | nexus_registry machine set (the fleet's registry); also nexus_config machine set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `machine show` | available | nexus_registry machine show (the fleet's registry); also nexus_config machine show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `model add` | available | nexus_registry model add (the fleet's registry); also nexus_config model add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `model list` | available | nexus_registry model list (the fleet's registry); also nexus_config model list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `model remove` | available | nexus_registry model remove (the fleet's registry); also nexus_config model remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `model set` | available | nexus_registry model set (the fleet's registry); also nexus_config model set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `model show` | available | nexus_registry model show (the fleet's registry); also nexus_config model show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `provider add` | available | nexus_registry provider add (the fleet's registry); also nexus_config provider add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `provider list` | available | nexus_registry provider list (the fleet's registry); also nexus_config provider list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `provider remove` | available | nexus_registry provider remove (the fleet's registry); also nexus_config provider remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `provider set` | available | nexus_registry provider set (the fleet's registry); also nexus_config provider set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `provider show` | available | nexus_registry provider show (the fleet's registry); also nexus_config provider show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `rented add` | available | nexus_registry rented add (the fleet's registry); also nexus_config rented add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `rented list` | available | nexus_registry rented list (the fleet's registry); also nexus_config rented list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `rented remove` | available | nexus_registry rented remove (the fleet's registry); also nexus_config rented remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `rented set` | available | nexus_registry rented set (the fleet's registry); also nexus_config rented set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `rented show` | available | nexus_registry rented show (the fleet's registry); also nexus_config rented show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
 | `schema` | available | nexus_tools schema (upstream reference SQL) | Read-only bundled data | tools/toolkit/check_ports.py |
-| `service add` | available | nexus_config service add | Nexus fleet records; explicit config.service.add capability | tests/driver/config_package.py |
-| `service list` | available | nexus_config service list | Nexus fleet records | tests/driver/config_package.py |
-| `service remove` | available | nexus_config service remove | Nexus fleet records; explicit config.service.remove capability | tests/driver/config_package.py |
-| `service set` | available | nexus_config service set | Nexus fleet records; explicit config.service.set capability | tests/driver/config_package.py |
-| `service show` | available | nexus_config service show | Nexus fleet records | tests/driver/config_package.py |
+| `service add` | available | nexus_registry service add (the fleet's registry); also nexus_config service add (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `service list` | available | nexus_registry service list (the fleet's registry); also nexus_config service list (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `service remove` | available | nexus_registry service remove (the fleet's registry); also nexus_config service remove (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `service set` | available | nexus_registry service set (the fleet's registry); also nexus_config service set (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
+| `service show` | available | nexus_registry service show (the fleet's registry); also nexus_config service show (Nexus's own records) | Every AI; writes recorded under the AI's name | tools/secrets/store_exec_test.go |
 
 ## nova-fleet
 
@@ -156,7 +164,7 @@ Inside Nexus the nexus MCP tools replace the nova-* commands, the same for every
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `exec` | adapted | nexus_secrets exec | Selected AI and account; operator-installed job and explicit secrets.exec.JOB capability | tests/driver/vault_package.py |
+| `exec` | adapted | nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each value replaced by its name; or a named operator job | Every AI; runs on the server in the session's directory | tools/secrets/store_exec_test.go |
 | `grant` | available | nexus_secrets grant | Selected AI and account; explicit secrets.grant capability | tests/driver/vault_package.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
 | `init` | adapted | nexus_secrets init | Selected AI and account; explicit secrets.init capability | tests/driver/vault_package.py |

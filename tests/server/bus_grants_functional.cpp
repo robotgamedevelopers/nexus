@@ -34,6 +34,11 @@ int main() {
     table.drivers["muse"] = table.drivers["codex"];
     table.drivers["muse"][5] = "/other";
     table.ais["writer"] = {"muse", "/other-work"};
+    // Wrappers (a GitHub login, then the push guard) run the launcher; its AI's inbox is still the server's.
+    table.drivers["guarded"] = table.drivers["codex"];
+    table.drivers["guarded"].insert(table.drivers["guarded"].begin(), "/push-guard/with-push-guard");
+    table.drivers["guarded"].insert(table.drivers["guarded"].begin(), "/recovery/with-rowan-github");
+    table.ais["guard"] = {"guarded", "/guarded-work"};
 
     enum Revision { Initial, HeldOld, Updated, Legacy, Invalid };
     std::atomic<Revision> revision{Initial};
@@ -52,7 +57,7 @@ int main() {
                 oldQueryCaptured = true;
                 if (gate.wait_for(3s) != std::future_status::ready) return CommandResult{};
                 [[fallthrough]];
-            case Initial: return success(header + owners + "former\tmuse\t\n");
+            case Initial: return success(header + owners + "former\tmuse\t\nguard\tguarded\t127.0.0.1:6381\n");
             case Updated: return success(header + owners + "admin\tclaude\t\tno-sandbox\nnew-peer\tclaude\t\n");
             case Legacy: return success(owners);
             case Invalid: return success(header + owners + "extra\tclaude\t192.0.2.1:6379\n");
@@ -79,7 +84,8 @@ int main() {
     };
 
     CHECK(subscriptions.knownSenders().empty());
-    CHECK(until(1, [&] { return subscriptions.addresses().size() == 2; }));
+    CHECK(until(1, [&] { return subscriptions.addresses().size() == 3; }));
+    CHECK(subscriptions.addresses().at("guard") == "127.0.0.1:6381");
     CHECK(subscriptions.addresses().at("review") == "127.0.0.1:6379");
     CHECK(subscriptions.addresses().at("writer") == "127.0.0.1:6380");
     CHECK(!subscriptions.addresses().contains("author"));
@@ -96,7 +102,6 @@ int main() {
     revision = Updated;
     releaseOld.set_value();
     CHECK(decision(31001, "review", "200-0", "new-peer", BusPeer::AI));
-    CHECK(subscriptions.unsandboxed().contains("admin"));
     CHECK(!subscriptions.addresses().contains("new-peer"));  // enabled in nova-config, no local inbox or driver
     CHECK(subscriptions.knownSenders().at("review").contains("new-peer"));
     CHECK(!subscriptions.knownSenders().at("review").contains("former"));
@@ -132,7 +137,6 @@ int main() {
     CHECK(subscriptions.sender("review", "204-0", "new-peer") == BusPeer::Pending);
     CHECK(decision(43001, "review", "204-0", "new-peer", BusPeer::Other));
 
-    CHECK(subscriptions.unsandboxed().empty());
 
     // Changing a fork's launcher must release inboxes that the fixed launcher arguments no longer cover.
     table.drivers.at("codex")[6] = "author";

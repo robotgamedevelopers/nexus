@@ -844,6 +844,28 @@ levels up, now and then fail each other's commands (`bwrap: Can't find source pa
 CI, 2026-11-15). The command fails closed. Only the tests avoid it (each CI job's runs go under a temporary directory
 of its runner's own, one run at a time); nexus does not yet.
 
+## Lockdown
+
+Once GitHub, ssh and command execution on other machines go through the server's MCP tools, the server is the only
+thing that holds credentials and reaches other machines, and every AI's sandbox can be locked down further. It is
+done in small steps, each the default for every harness only once the readiness check (`nexus-server check-ais`)
+proves it: each forbidden thing fails, and each thing the AI needs (a model turn, the project shell, a commit, a
+pull and push through the GitHub tool, the bus, the cairn, sprint work) still works. Every AI is locked down but the
+one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no sandbox at all.
+
+1. **Credentials out of reach.** No AI reads the person's credential stores, limited or not, on any harness: the
+   macOS keychains (`~/Library/Keychains`), the GitHub CLI's login (`~/.config/gh`), git's and curl's credential
+   files (`~/.git-credentials`, `~/.netrc`, `_netrc`, `~/.config/git/credentials`), and nova-secrets' store, keys and
+   pins (`~/.config/nova-secrets`, and wherever `NOVA_SECRETS_STORE`, `NOVA_SECRETS_KEY` and `NOVA_SECRETS_PINS`
+   point). Claude: they are in the wall (`wall.ts` `kCredentialStores`, those that exist), denied to the shell and to
+   the file tools. Codex: its permission profile names each `none` (`codex_account.py` `CREDENTIAL_STORES`).
+   Antigravity, Grok and Muse: their harness runs under a deny-default profile, and their project shell's wall grants
+   none of them. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
+   shell's ssh view and GitHub route follow once ssh and git go through the server's tools.
+2. **Network** (next): only the harness's own model API and the package registries and build needs measured for it;
+   github.com and the fleet's hosts only through the server's tools.
+3. **Files** (next): writes only in the AI's own home and its temporary directory.
+
 ## Real isolation: candidates
 
 Later, not built. The token wall and the limit are a process sandbox, best effort. Real isolation runs an AI, a

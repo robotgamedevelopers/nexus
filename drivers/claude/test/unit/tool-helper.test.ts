@@ -3,11 +3,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { logLine } from '../../src/tool-helper.js';
+import { helperWait, logLine } from '../../src/tool-helper.js';
+import { kVaultDescription } from '../../src/vault.js';
+import { kRegistryDescription } from '../../src/registry.js';
 
 void test('a helper call logs its helper, action and exit, never an argument', () => {
     assert.equal(logLine('/srv/nexus-secrets', { action: 'exec', name: 'hunter2-job' }, 0), 'nexus-mcp: nexus-secrets exec exit 0');
     assert.equal(logLine('/srv/nexus-config', { action: 'machine set' }, 3), 'nexus-mcp: nexus-config machine set exit 3');
     assert.equal(logLine('/srv/h', { action: 'rm -rf /; $(x)' }, 'SIGTERM'), 'nexus-mcp: h - exit SIGTERM');
     assert.equal(logLine('/srv/h', undefined, 1), 'nexus-mcp: h - exit 1');
+});
+
+void test('a command run through a helper gets its own wait, and secrets exec says no value comes back', () => {
+    assert.equal(helperWait('/srv/nexus-secrets', 'exec'), 615);
+    assert.equal(helperWait('/srv/nexus-secrets', 'registry'), 615);
+    assert.equal(helperWait('/srv/nexus-reserve', 'run'), 10815);
+    assert.equal(helperWait('/srv/nexus-secrets', 'names'), 15);
+    assert.equal(helperWait('/srv/nexus-cairn', 'exec'), 15);
+    assert.match(kVaultDescription, /no value ever comes back/u);
+});
+
+void test('the registry tool says it is nova-config and records writes under the AI', () => {
+    assert.match(kRegistryDescription, /^nova-config: /u);
+    assert.match(kRegistryDescription, /recorded under your name/u);
 });

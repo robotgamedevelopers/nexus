@@ -106,6 +106,10 @@ struct Config {
     // More directories a limited driver keeps the AI out of (ais.json "limit_keeps_out", accounts::Registry
     // keepsOut), given at each limited start as `--keep-out <dir>`, each once. Only ever more kept out.
     std::vector<std::string> keepsOut{};
+    // The driver starts with no sandbox (`--no-sandbox`): the session's AI is ais.json's admin (accounts::adminFor),
+    // never while limited. Weaker than any sandbox: taken away, an open turn is stopped and the driver ended; given,
+    // the driver is ended once no turn is open. Not admin unless the server says so: the safe direction.
+    bool admin = false;
     bool present = true;                // the session's AI is in ais.json (setPresent): else nothing runs
     Timing timing;
     int maxFailedStarts = kMaxFailedStarts;
@@ -183,7 +187,8 @@ public:
     // Nothing when starting is not held back.
     Output signedIn(Millis now);
     Output resetContext(bool compact, Millis now);
-    Output refreshSandbox(bool tightened, Millis now);
+    // The session's AI became ais.json's admin, or stopped being it (config.admin).
+    Output setAdmin(bool admin, Millis now);
     Output retireIdleLogin(Millis now);
     // The person wrote `text` into the turn that runs: a steer (taken in after the tool calls running, before the next
     // model call) or a follow-up (taken in only when the turn would otherwise settle). Written to the driver when it
@@ -379,7 +384,7 @@ private:
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)
     std::string driverEffort_;
-    bool sandboxChanged_ = false;
+    bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)
     bool retiring_ = false;             // it is being ended for a change of account or place (or a setting put back)
     bool driverSteers_ = false;         // the alive driver's hello named steer, follow-up, settled
     bool driverFollowsUp_ = false;

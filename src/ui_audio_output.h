@@ -1,0 +1,32 @@
+// The output the UI voice plays through (UiAudio, src/ui_audio.h): playback and nothing else.
+//
+// This surface has no input: no capture stream, no microphone, no device query on the input side. The desktop client
+// never touches audio input unless a feature that needs it is running, and none is, so macOS must never be asked for
+// microphone access on its account (the 72 requests with no dialog, measured 2026-11-29: each came with the output
+// opened for a burst of cues, by Core Audio's default-output unit, an AUHAL that reaches the input side of the device).
+// On macOS the output is an AudioQueue (src/ui_audio_queue.cpp), which plays and cannot capture.
+// No OS and no Prax in this header, so the unit test (tests/window/test_ui_audio_output.cpp) can read it.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+namespace nexus {
+struct UiAudioFormat {
+    uint32_t sampleRate, channels;    // interleaved 32-bit float frames
+};
+
+// Writes `frames` frames to `samples`; called on the output's thread.
+using UiAudioRender = void (*)(void* context, float* samples, uint32_t frames);
+
+class UiAudioOutput {
+public:
+    virtual ~UiAudioOutput() = default;
+    virtual UiAudioFormat format() const = 0;
+    // Starts calling `render`. False if the device does not start (a refusal the session handles).
+    virtual bool start(UiAudioRender render, void* context) = 0;
+};
+
+// The platform's playback output of `format`, or null if none can open. Playback only.
+std::unique_ptr<UiAudioOutput> openUiAudioOutput(UiAudioFormat format);
+}
