@@ -3211,7 +3211,7 @@ void hideModeChangesWithoutFlicker() {
         h.frame();
         OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
         const auto press = [&](PrAppKey key, PrAppKeyCode code, PrAppModifierFlags modifiers) {
-            for (const auto kind : {PrAppEventKind_KeyDown, PrAppEventKind_KeyUp}) {
+            for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)}) {
                 PrAppEvent e = keyEvent(kind, key, code, modifiers);
                 prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
             }

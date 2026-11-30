@@ -1900,7 +1900,7 @@ struct Builder {
             items.chars.push_back(uint32_t(e.text.size()));
             items.count.push_back(1);
             items.height.push_back(height);
-            items.continues.push_back(continues ? 1 : 0);
+            items.continues.push_back(std::uint8_t(continues));
         }
         items.entries = entries.size();
         return items;
