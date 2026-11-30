@@ -14,7 +14,7 @@ void test('a helper call logs its helper, action and exit, never an argument', (
     assert.equal(logLine('/srv/h', undefined, 1), 'nexus-mcp: h - exit 1');
 });
 
-void test('a command run through a helper gets its own wait, and secrets exec says no value comes back', () => {
+void test('a command run through a helper gets its own wait, and secrets exec says what it redacts and who may run it', () => {
     assert.equal(helperWait('/srv/nexus-secrets', 'exec'), 615);
     assert.equal(helperWait('/srv/nexus-secrets', 'registry'), 615);
     assert.equal(helperWait('/srv/nexus-reserve', 'run'), 10815);
@@ -22,7 +22,8 @@ void test('a command run through a helper gets its own wait, and secrets exec sa
     assert.equal(helperWait('/srv/nexus-sprint', 'take'), 615);
     assert.equal(helperWait('/srv/nexus-sprint', 'stream add'), 615);
     assert.equal(helperWait('/srv/nexus-cairn', 'exec'), 15);
-    assert.match(kVaultDescription, /no value ever comes back/u);
+    assert.match(kVaultDescription, /replaced by its name/u);
+    assert.match(kVaultDescription, /secrets\.exec capability: the admin AI has it/u);
 });
 
 void test('the registry tool says it is nova-config and records writes under the AI', () => {

@@ -5,7 +5,8 @@ NAME = "nexus_secrets"
 TOOL = {
     "name": NAME, "description": ("Use the account's secrets. exec is nova-secrets exec: it runs command (an argv) on the Nexus server, in the "
         "session's directory or cwd, with only the secrets named in only added to its environment, and returns what it printed "
-        "with each value replaced by its name, then SECRETS EXEC EXIT <status>; no value ever comes back. Also: list names, "
+        "with each value it printed as-is replaced by its name, then SECRETS EXEC EXIT <status>. exec with command needs the "
+        "secrets.exec capability: the admin AI has it; another AI only when the operator grants it. Also: list names, "
         "request human entry (set), and seat, grant and named job (name) operations."),
     "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
         "action": {"type": "string", "enum": ["names", "init", "seat add", "seat list", "seat remove", "set", "grant", "exec"]},
