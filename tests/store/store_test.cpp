@@ -659,6 +659,21 @@ void test_store() {
     fs4.crash(fs4.plan_all(true));
     Status later = f.s->commit(1, made("ada", send), "w1", 1);
     CHECK(later.code() == Status::Code::Failed && later.message().find("restart the server") != std::string::npos);
+    CHECK(later.message().find("injected crash before sync") != std::string::npos);    // the cause, said again
+
+    // a compaction that fails: the step it followed is durable (Ok), and every later step is refused naming what the
+    // compaction hit, which no one was told of at the step
+    StoreOptions tiny;
+    tiny.compact_bytes = 1;
+    MemFs fs5;
+    Opened g = open_store(fs5, tiny);
+    CHECK_OK(g.st);
+    fs5.fail_at(3);  // the record's write, its sync, then the snapshot's create
+    CHECK_OK(g.s->commit(1, made("ada", send), "w1", 1));
+    CHECK(g.s->failed());
+    Status after = g.s->flush();
+    CHECK(after.code() == Status::Code::Failed);
+    CHECK(after.message().find("compacting the log: memfs: injected crash before create") != std::string::npos);
 }
 
 // Ids are never reused: the next id is durable, across a crash, a compaction and a reopen, and a snapshot that names
