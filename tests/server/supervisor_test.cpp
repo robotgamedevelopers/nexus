@@ -2002,9 +2002,10 @@ void testSystemPrompts() {
     r.message(Session{"h-1"}, kStart + 1);
     o = r.exited("was killed by signal 9", kStart + 2);
     CHECK(r.owed() && r.owedWork());
-    o = r.tick(r.recoveryDue());
+    const Millis due = *r.recoveryDue();
+    o = r.tick(due);
     CHECK(nothingShown(o) && o.effects.empty() && r.state().waiting == std::vector<std::string>{kInterruptedPrompt});
-    o = r.message(Hello{1, "h"}, r.recoveryDue() + 1);
+    o = r.message(Hello{1, "h"}, due + 1);
     CHECK(sends(o, 2, kInterruptedPrompt) && nothingShown(o));
 
     // A driver's wake: its prompt reaches the driver as the next turn, marked wake, and nothing is shown.

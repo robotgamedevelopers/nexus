@@ -227,8 +227,9 @@ server's state is.
   `0xA6`, no payload, last in a SetDriver change (after `0xA3`'s continuation when there is one) and last in a
   session's snapshot frame (after `0xA5`). No tag means not working, as in every older record. The server keeps the mark
   as it was while it stops, and the next server sends each marked session `The session was interrupted. Please
-  continue` as the person's prompt, clearing the mark in the same step (`models/ResumeInterrupted.tla`). An older
-  reader skips the tag, as it skips any trailing extension, and loses nothing before it.
+  continue` as a system prompt, which no transcript entry shows (Glenn, 2026-11-30), clearing the mark in the
+  same step (`models/ResumeInterrupted.tla`). An older reader skips the tag, as it skips any trailing extension, and
+  loses nothing before it.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
