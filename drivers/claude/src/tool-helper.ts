@@ -4,7 +4,7 @@ import {basename} from 'node:path';
 export interface SessionToolContext {helper: string; store: string}
 
 /** The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin. */
-export const kLongCalls: Record<string, Record<string, number>> = {
+export const kLongCalls: Readonly<Record<string, Readonly<Record<string, number | undefined>> | undefined>> = {
     'nexus-reserve': {run: 10815, sandbox: 10815},
     'nexus-secrets': {exec: 3615},
 };
