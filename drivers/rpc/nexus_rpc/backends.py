@@ -303,6 +303,21 @@ class CodexAgents:
 
 
 
+def codex_programs(turn, agents, method, params):
+    """The AI's own programs Codex runs (driver.Turn.program): its shell, exec_command, runs a command that has not
+    ended within the call's yield on in the background and answers with its session; the turn may end while it runs.
+    Codex writes the command's commandExecution item at item/started (inProgress) and again at item/completed when it
+    ends, after the turn's end if it outlives it (fixtures/codex-0.167.2-background-program.json). A command of a
+    spawned agent counts too. Muse and Grok run none: Nexus gives them no shell of their own, and the served
+    project_shell ends each command, its process group with it, before the call returns."""
+    item = params.get("item")
+    thread = params.get("threadId")
+    if (method in ("item/started", "item/completed") and isinstance(item, dict)
+            and item.get("type") == "commandExecution" and isinstance(item.get("id"), str)
+            and isinstance(thread, str) and thread in agents.family):
+        turn.program((thread, item["id"]), method == "item/started" and item.get("status") == "inProgress")
+
+
 class MuseAgents:
     """The child agents a Muse turn runs (models/RpcChildAgents.tla).
 
@@ -456,6 +471,7 @@ async def codex(rpc, turn):
         if method == "account/rateLimits/updated":
             codex_quota(turn, params.get("rateLimits"))
             continue
+        codex_programs(turn, agents, method, params)
         turn.child_agents(agents.update(method, params))
         if params.get("threadId") != sid:
             continue
