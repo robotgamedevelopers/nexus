@@ -14,26 +14,35 @@ class ChildAgentsWalk(unittest.TestCase):
     model's properties are about (a start, an end reported and one never reported, the turn's end however it ends, a
     kept host and its release, the driver's crash), and each planted fault changes the trace."""
 
-    def walk(self, folder, name, seed, *args):
-        out = Path(folder) / name
-        done = subprocess.run([sys.executable, "child_agents_walk.py", str(seed), "600", str(out), *args], cwd=HERE,
-                              capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return out.read_text(), json.loads(done.stdout)
+    def walks(self, folder, runs):
+        """Runs each walk (name, seed, arguments) at once, and returns each one's trace and summary by name."""
+        started = {}
+        for name, seed, *args in runs:
+            out = Path(folder) / f"{name}.tla"
+            started[name] = (out, subprocess.Popen(
+                [sys.executable, "child_agents_walk.py", str(seed), "600", str(out), *args], cwd=HERE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        done = {}
+        for name, (out, proc) in started.items():
+            stdout, stderr = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, (name, stderr))
+            done[name] = (out.read_text(), json.loads(stdout))
+        return done
 
     def test_the_same_seed_writes_the_same_trace(self):
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
-            first, summary = self.walk(folder, "a.tla", 1)
-            second, _ = self.walk(folder, "b.tla", 1)
-            self.assertEqual(first, second)
-            self.assertTrue(first.startswith("-" * 23 + " MODULE RpcChildAgentsTraceData "))
-            self.assertEqual(summary["harness"], "codex")
+            done = self.walks(folder, [("a", 1), ("b", 1)])
+            self.assertEqual(done["a"][0], done["b"][0])
+            self.assertTrue(done["a"][0].startswith("-" * 23 + " MODULE RpcChildAgentsTraceData "))
+            self.assertEqual(done["a"][1]["harness"], "codex")
 
     def test_each_harness_reaches_every_step(self):
         common = ("send", "start", "finish-untold", "complete", "read", "end", "fail", "serve", "crash", "restart")
+        harnesses = ("codex", "grok", "muse", "antigravity")
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
-            for seed, harness in ((1, "codex"), (2, "grok"), (3, "muse"), (4, "antigravity")):
-                trace, summary = self.walk(folder, f"{harness}.tla", seed)
+            done = self.walks(folder, [(harness, seed) for seed, harness in enumerate(harnesses, 1)])
+            for harness in harnesses:
+                trace, summary = done[harness]
                 self.assertEqual(summary["harness"], harness)
                 steps = common + (("release", "finish-told") if harness != "antigravity" else ())
                 for step in steps:
@@ -42,11 +51,11 @@ class ChildAgentsWalk(unittest.TestCase):
                 self.assertEqual("keep |-> TRUE" in trace, harness != "antigravity", harness)
 
     def test_a_fault_changes_the_trace(self):
+        faults = ("zero-on-success", "blind")
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
-            good, _ = self.walk(folder, "a.tla", 1)
-            for fault in ("zero-on-success", "blind"):
-                bad, _ = self.walk(folder, f"{fault}.tla", 1, f"--faulty-{fault}")
-                self.assertNotEqual(good, bad, fault)
+            done = self.walks(folder, [("good", 1)] + [(fault, 1, f"--faulty-{fault}") for fault in faults])
+            for fault in faults:
+                self.assertNotEqual(done["good"][0], done[fault][0], fault)
 
 
 if __name__ == "__main__":
