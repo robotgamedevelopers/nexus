@@ -56,6 +56,9 @@ Config config() {
     c.limited = false;
     c.account = "first";        // a payer, so a model limit saves the interrupted work (Supervisor::message)
     c.autoAccount = false;
+    // No recovery of a broken session: GreyCursor.tla leaves it to Supervisor.tla (Recover, RedOnlyAfterRepeats), where
+    // a turn's error that owes one shows busy until it runs.
+    c.maxRecoveries = 0;
     return c;
 }
 
