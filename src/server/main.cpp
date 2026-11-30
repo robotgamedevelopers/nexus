@@ -276,6 +276,9 @@ int nexusServerMain(int argc, char** argv) {
             return 1;
         }
         paths.build = hold.hash();
+        // A copy of the hold's descriptor, well clear of 0 to 3, for each driver to inherit: the build stays held while any
+        // driver started from it lives, whichever image holds that driver after a swap (docs/builds.md "The swap").
+        if (hold.fd() >= 0) paths.buildHold = ::fcntl(hold.fd(), F_DUPFD_CLOEXEC, 10);
         paths.self = self;
         if (swapBack && swapFd < 0)
             return usage();

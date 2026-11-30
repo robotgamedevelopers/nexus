@@ -42,6 +42,8 @@ struct Paths {
                             // (server/home.h accountsDir)
     std::string build;      // serve: the placed build this program runs from (server/builds.h holdBuild), learnt from
                             // its own resolved path; empty for a program outside one (a build tree)
+    int buildHold = -1;     // serve: a close-on-exec descriptor of this program's hold on its build (BuildHold), for its
+                            // drivers to inherit (Drivers::Options::buildHold); -1 outside a placed build
     std::string self;       // this program's resolved path (serve): what a server process it starts runs
                             // (server/home.h serverCommand)
     std::string bin;        // its helpers' folder (serve; server/home.h helperDirOf): nexus-signin-open, nexus-roadmap,

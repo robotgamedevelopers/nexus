@@ -583,6 +583,7 @@ bool Server::restoreAll(std::string* why) {
                                                                   paths_.dir + "/services.json"};
     // The nova-tools commands as MCP tools (tools/nova, docs/nova-tools.md).
     if (!paths_.bin.empty()) driverOptions.nova = paths_.bin + "/nexus-nova";
+    driverOptions.buildHold = paths_.buildHold;
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });

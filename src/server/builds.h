@@ -169,6 +169,8 @@ public:
     BuildHold(BuildHold&& other) noexcept;
     BuildHold& operator=(BuildHold&& other) noexcept;
     const std::string& hash() const { return hash_; }
+    // The held folder's descriptor (-1 when nothing is held): a driver started with it inherited holds the build too.
+    int fd() const { return fd_; }
     void release();
 
 private:

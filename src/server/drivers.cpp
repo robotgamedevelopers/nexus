@@ -38,6 +38,8 @@ constexpr short kSpawnCloseOthers = POSIX_SPAWN_CLOEXEC_DEFAULT;
 #else
 constexpr short kSpawnCloseOthers = 0;
 #endif
+// The descriptor a driver holds its build on (Options::buildHold).
+constexpr int kDriverBuildHoldFd = 3;
 
 sync::EntryRef entry(EntryKind kind, std::string text) {
     return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, std::move(text), true});
@@ -115,7 +117,7 @@ std::vector<std::string> wallTemp(const char* tmpdir) {
 // in a process group of its own, with default signal handling and no other descriptor of ours. Returns the pid, or -1
 // with why. `env` (NAME=VALUE) goes over this process's environment.
 pid_t spawnDriver(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
-    std::string* why) {
+    std::string* why, int hold = -1) {
     if (argv.empty()) {
         *why = "no program is configured";
         return -1;
@@ -138,10 +140,12 @@ pid_t spawnDriver(const std::vector<std::string>& argv, const std::vector<std::s
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_adddup2(&files, toChild[0], 0);
     posix_spawn_file_actions_adddup2(&files, fromChild[1], 1);
+    // The build's hold, as descriptor 3 (a dup shares the lock): held by the driver for as long as it lives.
+    if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
 #if defined(__APPLE__)
     posix_spawn_file_actions_addinherit_np(&files, 2);
 #else
-    posix_spawn_file_actions_addclosefrom_np(&files, 3);
+    posix_spawn_file_actions_addclosefrom_np(&files, hold >= 0 ? kDriverBuildHoldFd + 1 : 3);
 #endif
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
@@ -289,12 +293,13 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
 
 class PosixHost : public Drivers::Host {
 public:
+    int hold = -1;  // Options::buildHold
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
-        return spawnDriver(argv, {}, in, out, why);
+        return spawnDriver(argv, {}, in, out, why, hold);
     }
     pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* in, int* out,
         std::string* why) override {
-        return spawnDriver(argv, env, in, out, why);
+        return spawnDriver(argv, env, in, out, why, hold);
     }
     ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
         const ssize_t n = ::write(fd, data, size);
@@ -320,7 +325,7 @@ public:
     }
 };
 
-Drivers::Host& posixHost() {
+PosixHost& posixHost() {
     static PosixHost host;
     return host;
 }
@@ -328,7 +333,9 @@ Drivers::Host& posixHost() {
 } // namespace
 
 Drivers::Drivers(const sync::SessionStore& store, Options options)
-    : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()) {}
+    : store_(store), options_(std::move(options)), host_(options_.host != nullptr ? options_.host : &posixHost()) {
+    if (options_.host == nullptr) posixHost().hold = options_.buildHold;
+}
 
 void Drivers::log(sync::SessionId id, const std::string& what) const {
     if (options_.logged) options_.logged("session " + std::to_string(id) + ": " + what);
