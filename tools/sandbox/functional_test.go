@@ -772,3 +772,36 @@ func TestAnOuterWallReachesNoUnixSocket(t *testing.T) {
 	assert.NotEqual(t, 0, code, "under an outer wall no unix socket is reachable: "+stderr)
 	assert.Contains(t, stderr, "WALL ", "the wall started, so the refusal is the connect's: "+stderr)
 }
+
+// TestADenyIsNeverReachedThroughAGrant: a --deny inside a --write is never read, listed, written or run through it on
+// macOS, while the rest of the --write is; Linux, which cannot take it back out of a grant, refuses to start.
+func TestADenyIsNeverReachedThroughAGrant(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	keep := filepath.Join(job, "keep")
+	require.NoError(t, os.Mkdir(keep, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(keep, "secret"), []byte("kept"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(job, "open"), []byte("ok"), 0o600))
+	sh := func(script string) (int, string, string) {
+		return sandbox(t, job, "--write", job, "--deny", keep, "--", "/bin/sh", "-c", script)
+	}
+	if runtime.GOOS != "darwin" {
+		code, _, stderr := sh("cat open")
+		assert.Equal(t, 125, code, stderr)
+		assert.Contains(t, stderr, "SANDBOX REFUSED reason=deny_inside")
+		return
+	}
+	code, out, stderr := sh("cat open")
+	assert.Equal(t, 0, code, "the rest of the --write is reachable: "+stderr)
+	assert.Equal(t, "ok", out)
+	for _, script := range []string{"cat keep/secret", "ls keep", "echo x > keep/new", "rm keep/secret", "cat " + keep + "/secret", "ln -s keep l; cat l/secret"} {
+		code, out, stderr := sh(script)
+		assert.NotEqual(t, 0, code, "%s reached the denied directory: %s %s", script, out, stderr)
+		assert.NotContains(t, out, "kept", script)
+		assert.Contains(t, stderr, "WALL ", "the wall started, so the denial is the kernel's: "+stderr)
+	}
+	got, err := os.ReadFile(filepath.Join(keep, "secret"))
+	require.NoError(t, err)
+	assert.Equal(t, "kept", string(got))
+	assert.NoFileExists(t, filepath.Join(keep, "new"))
+}

@@ -504,7 +504,8 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     wall = policy::limitedWall(wall, argv, context.temp);
     wall = policy::adminKeptOut(wall, argv, adminDirs, context.temp, context.home);
     return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
-            std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write)};
+            std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
+            std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
 }
 
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {

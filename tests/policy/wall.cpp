@@ -94,6 +94,10 @@ int main() {
         "a limited driver reads the system roots, its read directories inside the wall and what it writes",
         text(limited.read));
     check(limited.harness == wall.harness, "the harness state is the harness's own, limited or not");
+    check(limited.deny == std::vector<std::string>{home + "/NexusWorkspaces/emma/k"},
+        "a limited driver's keep-outs are denied, even inside its own directory", text(limited.deny));
+    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp).deny.empty(),
+        "a driver that is not limited has nothing denied");
     check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp).write == wall.write &&
         limitedWall(wall, {"driver", "--cwd", emma, "--no-sandbox"}, context.temp).read == wall.read,
         "a driver that is not limited gets the whole wall");

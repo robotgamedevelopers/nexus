@@ -15,6 +15,8 @@ import (
 const (
 	wallReadVariable  = "NEXUS_WALL_READ"
 	wallWriteVariable = "NEXUS_WALL_WRITE"
+	// A limited AI's keep-outs: never granted, and denied to nova-sandbox even inside a grant (--deny).
+	wallDenyVariable = "NEXUS_WALL_DENY"
 )
 
 // realPath is the path as the file system resolves it, or as given (cleaned) when it is not there.
@@ -88,6 +90,16 @@ func resolvedGrants(args []string) []string {
 	return out
 }
 
+// withDenies is nova-sandbox's arguments with a --deny for each directory the wall keeps this AI out of, first.
+func withDenies(args, env []string) []string {
+	denies, _ := wallList(env, wallDenyVariable)
+	var out []string
+	for _, d := range denies {
+		out = append(out, "--deny", d)
+	}
+	return append(out, args...)
+}
+
 // grantedDir is the first --write in nova-sandbox's arguments, else the first --read, else "".
 func grantedDir(args []string) string {
 	var read string
@@ -135,12 +147,24 @@ func wallHolds(reads, writes []string, env []string) error {
 	if home := envValue(env, "HOME"); filepath.IsAbs(home) {
 		homes = []string{filepath.Clean(home), realPath(home)}
 	}
+	denies, _ := wallList(env, wallDenyVariable)
+	var denied []string
+	for _, d := range denies {
+		denied = append(denied, d, realPath(d))
+	}
 	check := func(flag string, grants, roots []string) error {
 		for _, g := range grants {
 			if !filepath.IsAbs(g) {
 				return fmt.Errorf("%s %s is not an absolute path", flag, g)
 			}
 			clean := filepath.Clean(g)
+			for _, p := range []string{clean, realPath(clean)} {
+				for _, d := range denied {
+					if p == d || strings.HasPrefix(p, d+"/") {
+						return fmt.Errorf("%s %s is inside %s, a directory this AI is kept out of", flag, g, d)
+					}
+				}
+			}
 			if !within(clean, roots, homes) || !within(realPath(clean), roots, homes) {
 				return fmt.Errorf("%s %s is outside the process wall (docs/policy.md \"The process wall\"); %s is "+
 					"limited to: %s", flag, g, flag, strings.Join(roots, " "))

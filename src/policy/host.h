@@ -73,6 +73,7 @@ struct WallContext {
 };
 struct ProcessWall {
     std::vector<std::string> read, write, harness;
+    std::vector<std::string> deny; // never readable or writable, even inside a grant (a limited AI's keep-outs)
 };
 // The server policy's decide("process_wall"), then wallFloor on each list. A policy that fails or answers anything
 // but {read, write, harness} lists of strings gives an empty wall and why: nothing is granted, never more.
@@ -84,7 +85,7 @@ std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const 
     std::vector<std::string>* dropped = nullptr);
 // The wall of a driver started limited to its directory (`--limit cwd` in `argv`): writable, its own directory (`--cwd`),
 // its `--write-dir`s and the temporary directories (`temp`); readable, those, its `--read-dir`s and the read-only part
-// of `wall`; each only as far as `wall` already grants it. Never another AI's directory or the AIs' work root, which
+// of `wall`; each only as far as `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs' work root, which
 // `wall` grants every driver. Any other driver's wall is `wall` itself.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp);
@@ -99,6 +100,7 @@ ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>
 // The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
+inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";
 std::string joinWall(const std::vector<std::string>& paths);
 
 } // namespace nexus::policy

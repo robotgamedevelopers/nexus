@@ -323,6 +323,41 @@ func TestSandboxGetsTheCheckedGrantsAndTheWall(t *testing.T) {
 	}
 }
 
+// TestSandboxIsNeverGrantedAKeepOut: a limited AI's keep-outs (NEXUS_WALL_DENY) are refused as grants, given or as they
+// resolve, and nova-sandbox is told to deny each even inside the AI's own directory, which it may still grant.
+func TestSandboxIsNeverGrantedAKeepOut(t *testing.T) {
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a refused sandbox call")
+		return 0, nil
+	}
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
+	keep := filepath.Join(work, "keep")
+	if err := os.MkdirAll(filepath.Join(keep, "in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(keep, filepath.Join(work, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"HOME=/h", "PATH=/usr/bin", "NEXUS_WALL_READ=/usr:" + work, "NEXUS_WALL_WRITE=" + work, "NEXUS_WALL_DENY=" + keep}
+	for _, grant := range []string{keep, keep + "/in", work + "/alias", work + "/alias/in"} {
+		code, out := call(t, "sandbox", wall, `{"action":"run","read":["`+grant+`"],"argv":["/bin/ls"]}`, env, never)
+		if code != 2 || !strings.Contains(out, "kept out") {
+			t.Errorf("read %s: exit %d %q, want refused as kept out", grant, code, out)
+		}
+	}
+	var got ran
+	code, out := call(t, "sandbox", wall, `{"action":"run","write":["`+work+`"],"argv":["/bin/ls"]}`, env, fake("", 0, &got))
+	want := []string{"--deny", keep, "--write", work, "--", "/bin/ls"}
+	if code != 0 || !reflect.DeepEqual(got.args, want) || got.dir != work {
+		t.Errorf("exit %d %q: args %v in %s, want %v in %s", code, out, got.args, got.dir, want, work)
+	}
+}
+
 func TestGoCacheCleanMapping(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-go-cache-clean"), "SECRET_TOKEN=x"}
 	var got ran

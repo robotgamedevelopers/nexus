@@ -288,7 +288,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
   after the first check is refused, never granted.
   For a limited AI (`--limit cwd`) the server narrows both variables to that session's own wall (`policy::limitedWall`): its
   own directory, its `--write-dir`s and the temporary directories to write, those, its `--read-dir`s and the read-only
-  roots to read, so its nexus_sandbox grants never reach another AI's directory. A run starts in its first granted
+  roots to read, so its nexus_sandbox grants never reach another AI's directory. Its `--keep-out`s go in `NEXUS_WALL_DENY`:
+  a grant inside one is refused, and nova-sandbox gets each as `--deny`, so a grant of the AI's own directory never
+  reaches a keep-out inside it (macOS denies it in the profile; Linux, which cannot take a directory back out of a grant,
+  refuses to start and the AI grants the directories beside it). A run starts in its first granted
   directory, a write before a read: the driver's own working directory is the server's, which no grant may name.
   Its command reaches no unix socket, even inside a `write` (on macOS as on Linux): another session's sockets, the ssh
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
