@@ -2,6 +2,7 @@
 // Files, signing checks and dyld stay on the watcher thread.
 #include "client_reload.h"
 #include "client_module_version.h"
+#include "client_reload_attempts.h"
 
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
@@ -15,6 +16,7 @@
 #include <map>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 
 namespace nexus {
 namespace {
@@ -94,6 +96,8 @@ struct PackageSnapshot {
 bool hashText(const std::string& s) {
     return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
+
+std::uint64_t nowMs() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1'000'000; }
 }
 
 struct ClientReload::State {
@@ -102,32 +106,46 @@ struct ClientReload::State {
     dispatch_source_t watcher = nullptr;
     dispatch_semaphore_t stopped = nullptr;
     std::map<std::string, const ClientModule*> revisions;
-    // The executable already contains its own renderer at launch.
-    std::string checked = NEXUS_CLIENT_REVISION;
-    ino_t checkedMarker = 0;
+    // Which install to try, and when to try one that failed again (client_reload_attempts.h). The executable already
+    // contains its own renderer at launch.
+    ReloadAttempts attempts{NEXUS_CLIENT_REVISION};
+    bool retryQueued = false;
+    // False once stopped: a retry queued before then does nothing (the state may be gone).
+    std::shared_ptr<std::atomic<bool>> live = std::make_shared<std::atomic<bool>>(true);
 
+    // Tries the installed module when it is due, then says how it ended.
     void check(const Path& app, const std::function<void()>& wake) {
+        struct stat stamp{};
+        std::string revision;
+        if (!installed(app, &stamp, &revision) || !attempts.due(revision, stamp.st_ino, nowMs())) return;
+        attempts.ended(attempt(app, revision, wake), nowMs());
+    }
+
+    // The installed marker's revision, when its app, folders and marker are the person's and well formed.
+    bool installed(const Path& app, struct stat* stamp, std::string* revision) {
         const Path contents = app / "Contents", resources = contents / "Resources";
         const Path marker = resources / "client-module.txt";
         if (!trustedPath(app, true) || !trustedPath(contents, true) ||
-                !trustedPath(resources, true) || !trustedPath(marker, false)) return;
-        struct stat stamp{};
-        if (lstat(marker.c_str(), &stamp) != 0) return;
+                !trustedPath(resources, true) || !trustedPath(marker, false)) return false;
+        if (lstat(marker.c_str(), stamp) != 0) return false;
         std::ifstream in(marker);
-        std::string abi, revision;
-        if (!std::getline(in, abi) || !std::getline(in, revision) || !hashText(abi) ||
-                !hashText(revision) || (revision == checked && (checkedMarker == 0 || stamp.st_ino == checkedMarker))) return;
-        checked = revision;
-        checkedMarker = stamp.st_ino;
+        std::string abi;
+        return std::getline(in, abi) && std::getline(in, *revision) && hashText(abi) && hashText(*revision);
+    }
+
+    ReloadOutcome attempt(const Path& app, const std::string& revision, const std::function<void()>& wake) {
+        std::ifstream in(app / "Contents" / "Resources" / "client-module.txt");
+        std::string abi, again;
+        if (!std::getline(in, abi) || !std::getline(in, again) || again != revision) return ReloadOutcome::Failed;
         if (abi != NEXUS_CLIENT_COMPATIBILITY) {
             std::fprintf(stderr, "nexus: native update needs a new client host; keeping the open window\n");
-            return;
+            return ReloadOutcome::Incompatible;
         }
         PackageSnapshot snapshot;
         NSURL* package = snapshot.copy(app);
         if (!package || !validPackage(package, identity)) {
             std::fprintf(stderr, "nexus: native update failed package verification\n");
-            return;
+            return ReloadOutcome::Failed;
         }
         const Path sealed = Path(package.fileSystemRepresentation) / "Contents";
         const Path directory = sealed / "PlugIns";
@@ -136,29 +154,30 @@ struct ClientReload::State {
         std::string confirmedAbi, confirmedRevision;
         if (!std::getline(confirmed, confirmedAbi) || !std::getline(confirmed, confirmedRevision) ||
                 confirmedAbi != abi || confirmedRevision != revision ||
-                !trustedPath(directory, true) || !trustedPath(file, false)) return;
+                !trustedPath(directory, true) || !trustedPath(file, false)) return ReloadOutcome::Failed;
         if (const auto found = revisions.find(revision); found != revisions.end()) {
             ready.store(found->second);
             wake();
-            return;
+            return ReloadOutcome::Loaded;
         }
         void* library = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
         if (!library) {
             std::fprintf(stderr, "nexus: could not load the native client module: %s\n", dlerror());
-            return;
+            return ReloadOutcome::Failed;
         }
         const auto load = reinterpret_cast<GetClientModule>(dlsym(library, "nexusClientModule"));
         const auto* api = load ? load() : nullptr;
         if (!api || !api->compatibility || abi != api->compatibility || !api->revision || revision != api->revision || !api->begin || !api->event || !api->build || !api->wantsFrame) {
             dlclose(library);
             std::fprintf(stderr, "nexus: native module has an incompatible entry point\n");
-            return;
+            return ReloadOutcome::Incompatible;
         }
         // Previous revisions stay mapped: existing Prax nodes can retain callbacks into them.
         revisions.emplace(revision, api);
         ready.store(api);
         std::fprintf(stderr, "nexus: native client module %.12s ready\n", revision.c_str());
         wake();
+        return ReloadOutcome::Loaded;
     }
 };
 
@@ -177,8 +196,22 @@ void ClientReload::start(std::function<void()> wake) {
     if (!watcher) { ::close(directory); return; }
     state_->watcher = watcher;
     auto stopped = state_->stopped = dispatch_semaphore_create(0);
-    dispatch_block_t check = ^{
-        @autoreleasepool { state_->check(app, wake); }
+    // A check, then a retry queued when one failed that may load later (client_reload_attempts.h): one at a time.
+    State* state = state_.get();
+    auto live = state->live;
+    __block dispatch_block_t check = nullptr;
+    dispatch_block_t retry = ^{
+        if (!live->load()) return;
+        state->retryQueued = false;
+        check();
+    };
+    check = ^{
+        @autoreleasepool { state->check(app, wake); }
+        const auto wait = state->attempts.retryIn(nowMs());
+        if (wait && !state->retryQueued) {
+            state->retryQueued = true;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, std::int64_t(*wait) * NSEC_PER_MSEC), queue, retry);
+        }
     };
     dispatch_source_set_event_handler(watcher, check);
     dispatch_source_set_cancel_handler(watcher, ^{
@@ -191,6 +224,7 @@ void ClientReload::start(std::function<void()> wake) {
 
 void ClientReload::stop() {
     if (!state_->watcher) return;
+    state_->live->store(false);
     dispatch_source_cancel(state_->watcher);
     dispatch_semaphore_wait(state_->stopped, DISPATCH_TIME_FOREVER);
     state_->watcher = nullptr;

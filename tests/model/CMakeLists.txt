@@ -26,13 +26,19 @@ add_executable(attachments_test attachments_test.cpp)
 target_link_libraries(attachments_test PRIVATE nexus_model)
 target_compile_options(attachments_test PRIVATE ${warnings})
 
+# When the window tries an installed client module (src/client_reload_attempts.h): its unit tests.
+add_executable(reload_attempts_test reload_attempts_test.cpp)
+target_link_libraries(reload_attempts_test PRIVATE nexus_model)
+target_compile_options(reload_attempts_test PRIVATE ${warnings})
+
 # The prompt's rendered quotes (src/prompt_quotes.h): what shows, and edits, arrows and copies treating a quote as one unit.
 add_executable(prompt_quotes_test prompt_quotes_test.cpp)
 target_link_libraries(prompt_quotes_test PRIVATE nexus_model)
 target_compile_options(prompt_quotes_test PRIVATE ${warnings})
 
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
-add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test)
+add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test
+    reload_attempts_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
 # (tlc_test below) and so no walks (NEXUS_SERVER_PARTS in CMakeLists.txt).
@@ -114,6 +120,12 @@ if(NEXUS_SERVER_PARTS)
     add_dependencies(model_checks reply_images_walk find_walk readiness_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
+    # When the window tries an installed client module (src/client_reload_attempts.h), for ReloadRetryTrace.tla.
+    add_executable(reload_walk reload_walk.cpp)
+    target_link_libraries(reload_walk PRIVATE nexus_model)
+    target_compile_options(reload_walk PRIVATE ${warnings})
+    add_dependencies(model_checks reload_walk)
+
     add_executable(attachments_walk attachments_walk.cpp)
     target_link_libraries(attachments_walk PRIVATE nexus_model)
     target_compile_options(attachments_walk PRIVATE ${warnings})
@@ -134,6 +146,8 @@ add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
 set_tests_properties(attachments_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME reload_attempts_unit COMMAND reload_attempts_test)
+set_tests_properties(reload_attempts_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME prompt_quotes_unit COMMAND prompt_quotes_test)
 set_tests_properties(prompt_quotes_unit PROPERTIES LABELS unit TIMEOUT 30)
 
@@ -959,6 +973,19 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_ai_readiness_trace_faulty_stale AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
          READYWALK SEED 1 STEPS 1500 FAULTY stale)
+
+# When the window tries an installed client module (src/client_reload_attempts.h, models/ReloadRetry.tla): the spec,
+# its reversed witness (an install marked seen before it is tried, so a failure is final), the code's walks on three
+# seeds, and the walk of attempts that give up at the first failure rejected.
+tlc_test(tlc_reload_retry_spec ReloadRetry ReloadRetry.cfg pass)
+tlc_test(tlc_reload_retry_seen_first WReloadRetrySeenFirst witnesses/WReloadRetrySeenFirst.cfg invariant
+         PROPERTY GivesUpOnlyAtMax)
+foreach(seed 1 2 3)
+    tlc_test(tlc_reload_retry_trace_${seed} ReloadRetryTrace ReloadRetryTrace.cfg pass SIMPLEWALK reload_walk
+             DATA ReloadRetryTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_reload_retry_trace_faulty_seen ReloadRetryTrace ReloadRetryTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK reload_walk DATA ReloadRetryTraceData SEED 1 STEPS 400 FAULTY seen)
 
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and
