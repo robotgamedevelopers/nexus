@@ -1177,7 +1177,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why) 
             p->nativeBus = s.process->nativeBus;
             p->in = s.process->in;
             p->out = s.process->out;
-            p->pending = s.process->pending;
+            p->pending = s.process->pending + driver::encode(driver::Settings{"planted", ""}).line;  // PLANTED: must fail drivers_swap_test
             p->closeInput = s.process->closeInput;
             if (!p->reader.restore(s.process->reader)) {
                 *why = "session " + std::to_string(s.id) + "'s driver output reader cannot be where the record says";
