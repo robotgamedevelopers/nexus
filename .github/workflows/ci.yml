@@ -455,7 +455,7 @@ jobs:
           fi
 
   # The model checks: every test labelled model (TLA+ specs, reversed witnesses, and the trace checks that bind the code to
-  # its models), one 2-minute job per shard of .github/model-shards.txt on the fleet's TLC runners
+  # its models), one 2-minute job per shard of .github/model-shards.txt on the fleet's Linux runners
   # (.github/workflows/models.yml). The nightly runs the same shards with no time limit.
   models:
     uses: ./.github/workflows/models.yml
