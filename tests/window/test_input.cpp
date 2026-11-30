@@ -31,6 +31,7 @@
 #include "model.h"
 #include "style.h"
 #include "tab_order.h"
+#include "offscreen.h"
 #include "view.h"
 #include "bus_line.h"
 
@@ -1434,25 +1435,179 @@ void namedBusBubbles() {
     CHECK(h.bounds(h.findText(h.window(), "sage")).bottom <= h.bounds(h.findText(h.window(), "Build passed")).top + 1);
 }
 
-// An AI's reply text starts at the left edge of the text in the bubbles above it (a bus message's), with no indent of its
-// own, in any conversation and at any zoom; its cursor (the scanner) starts there too, moved only by scanner_offset.
-void replyTextIsNotIndented() {
+// The transcript has two edges (docs/policy.md, "One left edge, one right edge"; Glenn, 2026-11-29: "All stuff from AI
+// aligns left." and "All stuff from the human aligns right!"). A transcript of every kind of entry: the person's
+// messages, a group of command lines, an AI reply with a heading, paragraphs, a list with a nested list, a code block
+// and a quote, a notice and another AI's bus message.
+void edgesTranscript(Model& model) {
+    model.append(0, {EntryKind::Person, "Please put the paper on the roadmap."});
+    model.append(0, {EntryKind::Tool, "Bash: cd roadmap && nova-roadmap render"});
+    model.append(0, {EntryKind::Tool, "Bash: git status -s"});
+    model.append(0, {EntryKind::AI,
+        "## The roadmap\n\n"
+        "The paper is on the roadmap as a new row in the Width area.\n\n"
+        "The entry's note records:\n\n"
+        "- **The source:** your word, and the paper with its link.\n"
+        "- **The open questions:**\n"
+        "  - whether the loops can draft usefully;\n"
+        "  - whether the gain survives batched decode.\n"
+        "- **The gate:** it is measured first.\n\n"
+        "```\nnova-roadmap check\n```\n\n"
+        "> A quoted line.\n\n"
+        "The roadmap page is regenerated and its check passes."});
+    model.append(0, {EntryKind::Notice, "The turn was stopped."});
+    model.append(0, {EntryKind::Person, "Thanks. Merge it once it is green."});
+    model.append(0, {EntryKind::Bus, "sage\nBuild passed on main."});
+}
+
+struct Edges {
+    float left = 0, right = 0;          // the AI's left edge (the command block's box) and the person's right edge
+    std::vector<float> starts, ends;    // each AI entry's leftmost box; each person entry's rightmost box
+    float lamp = 0;                     // the working strip's first cell
+};
+
+// The leftmost and rightmost of the boxes under `node` (not `node` itself) that have any width.
+void extent(const Harness& h, PrLayoutNode node, float& left, float& right) {
+    for (PrLayoutNode n = prLayoutNodeFirstChild(h.tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n)) {
+        const auto b = h.bounds(n);
+        if (b.right - b.left > 0.5f) {
+            left = std::min(left, b.left);
+            right = std::max(right, b.right);
+        }
+        extent(h, n, left, right);
+    }
+}
+
+// Every edge of the transcript at the last layout, checked as it is read: every AI entry starts on the command block's
+// left edge and every person entry ends on one right edge, and nothing in the column is left out.
+Edges transcriptEdges(Harness& h, bool held) {
+    Edges e;
+    const auto entries = h.entries();
+    const PrLayoutNode column = prLayoutNodeParent(h.tree, entries.front());
+    const auto entryOf = [&](PrLayoutNode n) {
+        while (n != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, n) != column) n = prLayoutNodeParent(h.tree, n);
+        return n;
+    };
+    const auto leaf = [&](const std::string& text) {
+        const auto found = h.findText(h.window(), text);
+        if (!found) std::fprintf(stderr, "transcriptEdges: no text \"%s\"\n", text.c_str());
+        CHECK(found);
+        return found;
+    };
+    const auto command = entryOf(leaf("$ git status -s"));
+    e.left = h.bounds(command).left;
+    std::set<PrLayoutNode> ai{command}, person;
+    for (const auto* text : {"The roadmap", "Build passed on main.", "The turn was stopped."}) ai.insert(entryOf(leaf(text)));
+    for (const auto* text : {"Please put the paper on the roadmap.", "Thanks. Merge it once it is green."})
+        person.insert(entryOf(leaf(text)));
+    if (held) person.insert(entryOf(leaf("Held for later.")));
+
+    // The working strip: the entry after the transcript's last, before a held message.
+    const auto scanner = entries[entries.size() - (held ? 2 : 1)];
+    CHECK(!ai.contains(scanner) && !person.contains(scanner));
+    const auto lamp = prLayoutNodeFirstChild(h.tree, scanner);
+    CHECK(lamp);
+    e.lamp = lamp ? h.bounds(lamp).left : -1;
+    CHECK(near(e.lamp, e.left));
+
+    // Every entry in the column is one of these (or a spacer with no height).
+    for (const auto entry : entries)
+        CHECK(entry == scanner || ai.contains(entry) || person.contains(entry) || h.height(entry) < 0.5f);
+    e.right = -1;
+    for (const auto entry : person) {
+        float left = 1e9f, right = -1e9f;
+        extent(h, entry, left, right);
+        e.ends.push_back(right);
+        if (e.right < 0) e.right = right;
+        CHECK(near(right, e.right));
+    }
+    for (const auto entry : ai) {
+        float left = 1e9f, right = -1e9f;
+        extent(h, entry, left, right);
+        e.starts.push_back(left);
+        if (!near(left, e.left)) std::fprintf(stderr, "transcriptEdges: an AI entry starts at %.1f, the command block at %.1f\n", left, e.left);
+        CHECK(near(left, e.left));
+    }
+
+    // The reply's parts by name: a heading, paragraphs and the code block start on the edge.
+    for (const auto* text : {"The roadmap", "The paper is on the roadmap as a new row in the Width area.",
+             "The roadmap page is regenerated and its check passes.", "nova-roadmap check"}) {
+        const auto found = h.findText(h.window(), text);
+        CHECK(found);
+        if (found) {
+            const float at = h.bounds(found).left;
+            if (!near(at, e.left)) std::fprintf(stderr, "transcriptEdges: \"%s\" starts at %.1f, the command block at %.1f\n", text, at, e.left);
+            CHECK(near(at, e.left));
+        }
+    }
+    // A bullet sits on the edge and its item text hangs after it; a nested bullet steps in to its parent item's text.
+    // A list item is a row: its marker, then its text (leaf, in a run, in the item's text).
+    const auto itemText = [&](const std::string& text) { return prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, leaf(text))); };
+    const auto marker = [&](PrLayoutNode text) { return prLayoutNodeFirstChild(h.tree, prLayoutNodeParent(h.tree, text)); };
+    const auto first = itemText("The source:");
+    const auto questions = itemText("The open questions:");
+    const auto nested = itemText("whether the loops can draft usefully;");
+    CHECK(near(h.bounds(marker(first)).left, e.left));
+    CHECK(h.bounds(first).left > h.bounds(marker(first)).right - 0.5f);
+    CHECK(near(h.bounds(marker(questions)).left, e.left));
+    CHECK(near(h.bounds(marker(nested)).left, h.bounds(questions).left));
+    CHECK(h.bounds(nested).left > h.bounds(marker(nested)).right - 0.5f);
+    return e;
+}
+
+bool sameEdges(const Edges& a, const Edges& b) {
+    if (a.starts.size() != b.starts.size() || a.ends.size() != b.ends.size()) return false;
+    for (std::size_t i = 0; i < a.starts.size(); ++i) if (!near(a.starts[i], b.starts[i])) return false;
+    for (std::size_t i = 0; i < a.ends.size(); ++i) if (!near(a.ends[i], b.ends[i])) return false;
+    return near(a.left, b.left) && near(a.right, b.right) && near(a.lamp, b.lamp);
+}
+
+// Everything from the AI starts on one left edge, the command block's (its box, not its text): reply text, headings,
+// bullets, code, quotes, notices, bus messages and the working strip, with no inset of their own; everything from the
+// person ends on one right edge. At two zooms, while the AI works with and without a held message, and still: the
+// edges are the same from one frame to the next (no frame draws them anywhere else).
+void transcriptEdgesAreShared() {
     Harness h;
-    h.model.append(0, {EntryKind::Bus, "sage\nBus message body"});
-    h.model.append(0, {EntryKind::AI, "Finished reply."});
+    h.extent = h.view.extent = {1000, 2400};
+    edgesTranscript(h.model);
     h.view.cursor = [](std::size_t) { return CursorState::Busy; };
     for (int zoom = 0; zoom < 2; ++zoom) {
         if (zoom) h.larger();
         h.frame();
         h.frame();
-        const auto bus = h.findText(h.window(), "Bus message body");
-        const auto reply = h.findText(h.window(), "Finished reply.");
-        CHECK(bus && reply);
-        if (!bus || !reply) return;
-        CHECK(near(h.bounds(reply).left, h.bounds(bus).left));
-        const auto lamp = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
-        CHECK(near(lamp.left, h.bounds(reply).left + h.look.transcriptStyle.scannerOffset * h.look.ui.scale(h.look.textSteps)));
+        const Edges working = transcriptEdges(h, false);
+        for (int still = 0; still < 3; ++still) {
+            h.frame();
+            CHECK(sameEdges(transcriptEdges(h, false), working));
+        }
+        h.model.set_draft(0, "Held for later.");
+        h.model.hold_draft(0);
+        h.frame();
+        h.frame();
+        const Edges holding = transcriptEdges(h, true);
+        // The strip leaves the flow under a held message, and stays on the edge.
+        CHECK(near(holding.left, working.left) && near(holding.lamp, working.lamp));
+        for (int still = 0; still < 3; ++still) {
+            h.frame();
+            CHECK(sameEdges(transcriptEdges(h, true), holding));
+        }
+        h.model.pop_held(0);
+        h.frame();
+        h.frame();
     }
+}
+
+// `nexus_input_tests --edges-shot FILE`: the transcript of transcriptEdgesAreShared, drawn at 2x as the window draws
+// it (offscreen.h), to look at.
+int edgesShot(const char* path) {
+    Harness h;
+    h.extent = h.view.extent = {1000, 1300};
+    edgesTranscript(h.model);
+    h.view.cursor = [](std::size_t) { return CursorState::Busy; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
 }
 
 void checkMarkdownQuote(Harness& h, bool marks) {
@@ -5015,6 +5170,7 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--edges-shot") return edgesShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
@@ -5300,7 +5456,7 @@ int main(int argc, char** argv) {
             CHECK(h.look.prompt.caretCurve.at(1).second == 0);
             CHECK(h.look.transcriptStyle.scannerCurve.size() == 3);
             CHECK(h.look.transcriptStyle.scannerCurve.front().second == 1);
-            CHECK(h.look.transcriptStyle.scannerGap == 8 && h.look.transcriptStyle.scannerOffset == 4);
+            CHECK(h.look.transcriptStyle.scannerGap == 8);
             CHECK(h.look.prompt.fill == 0x221144 && h.look.prompt.width == 72 && !h.look.prompt.showPlus);
             CHECK(h.look.messageCard.fill == 0x223344 && h.look.messageCard.selectorWidthEm == 19);
             std::string error;
@@ -5597,7 +5753,7 @@ int main(int argc, char** argv) {
     noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();
-    replyTextIsNotIndented();
+    transcriptEdgesAreShared();
     copyMarkdownConversation();
     { Harness h; checkMarkdownQuote(h, false); }
     outputParagraphSelection();
