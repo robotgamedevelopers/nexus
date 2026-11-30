@@ -1,0 +1,2399 @@
+{
+ "messages": [
+  [
+   "remoteControl/status/changed",
+   {
+    "environmentId": null,
+    "installationId": "d27e1cec-7c0b-47e3-b85a-dabcb95d69b0",
+    "serverName": "mini-m5",
+    "status": "disabled"
+   }
+  ],
+  [
+   "thread/started",
+   {
+    "thread": {
+     "agentNickname": null,
+     "agentRole": null,
+     "canAcceptDirectInput": true,
+     "cliVersion": "0.167.2",
+     "createdAt": 1796013421,
+     "cwd": "/tmp/codex-fixture/room",
+     "daybreakEnabled": null,
+     "environments": [
+      {
+       "cwd": "/tmp/codex-fixture/room",
+       "environmentId": "local",
+       "runtimeWorkspaceRoots": [
+        "/tmp/codex-fixture/room"
+       ]
+      }
+     ],
+     "ephemeral": false,
+     "extra": null,
+     "forkedFromId": null,
+     "gitInfo": null,
+     "historyMode": "paginated",
+     "id": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "model": "fake",
+     "modelProvider": "fake",
+     "name": null,
+     "originator": "nexus",
+     "parentThreadId": null,
+     "path": "/tmp/codex-fixture/.codex/sessions/2026/11/29/rollout-2026-11-29T23-37-01-01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0.jsonl",
+     "preview": "",
+     "projectId": null,
+     "reasoningEffort": null,
+     "recencyAt": 1796013421,
+     "section": null,
+     "sectionEnteredAt": null,
+     "sessionId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "source": "vscode",
+     "status": {
+      "type": "idle"
+     },
+     "threadSource": null,
+     "turns": [],
+     "updatedAt": 1796013421
+    }
+   }
+  ],
+  [
+   "mcpServer/startupStatus/updated",
+   {
+    "error": null,
+    "failureReason": null,
+    "name": "nexus",
+    "status": "starting",
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "mcpServer/startupStatus/updated",
+   {
+    "error": null,
+    "failureReason": null,
+    "name": "nexus",
+    "status": "ready",
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "warning",
+   {
+    "message": "Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "activeFlags": [],
+     "type": "active"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "turn/started",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turn": {
+     "completedAt": null,
+     "durationMs": null,
+     "error": null,
+     "id": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+     "items": [],
+     "itemsView": "notLoaded",
+     "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+     "startedAt": 1796013421,
+     "status": "inProgress"
+    }
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "clientId": null,
+     "completedAtMs": null,
+     "content": [
+      {
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "text_elements": [],
+       "type": "text"
+      }
+     ],
+     "id": "01a22abd-f459-7cc1-aa79-f2eb88f54ed2",
+     "startedAtMs": 1796013421658,
+     "type": "userMessage"
+    },
+    "startedAtMs": 1796013421658,
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013421658,
+    "item": {
+     "clientId": null,
+     "completedAtMs": 1796013421658,
+     "content": [
+      {
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "text_elements": [],
+       "type": "text"
+      }
+     ],
+     "id": "01a22abd-f459-7cc1-aa79-f2eb88f54ed2",
+     "startedAtMs": 1796013421658,
+     "type": "userMessage"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "agentPath": "/root/hostname",
+     "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "completedAtMs": null,
+     "id": "call_1",
+     "kind": "started",
+     "model": "fake",
+     "reasoningEffort": null,
+     "startedAtMs": 1796013421668,
+     "type": "subAgentActivity"
+    },
+    "startedAtMs": 1796013421668,
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "type": "idle"
+    },
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+   }
+  ],
+  [
+   "warning",
+   {
+    "message": "Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013421668,
+    "item": {
+     "agentPath": "/root/hostname",
+     "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "completedAtMs": 1796013421668,
+     "id": "call_1",
+     "kind": "started",
+     "model": "fake",
+     "reasoningEffort": null,
+     "startedAtMs": 1796013421668,
+     "type": "subAgentActivity"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "activeFlags": [],
+     "type": "active"
+    },
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+   }
+  ],
+  [
+   "turn/started",
+   {
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turn": {
+     "completedAt": null,
+     "durationMs": null,
+     "error": null,
+     "id": "01a22abd-f464-7ce0-9530-1335cbf1a463",
+     "items": [],
+     "itemsView": "notLoaded",
+     "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+     "startedAt": 1796013421,
+     "status": "inProgress"
+    }
+   }
+  ],
+  [
+   "thread/tokenUsage/updated",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "tokenUsage": {
+     "last": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     },
+     "modelContextWindow": 258400,
+     "total": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     }
+    },
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "account/rateLimits/updated",
+   {
+    "rateLimits": {
+     "credits": null,
+     "individualLimit": null,
+     "limitId": "codex",
+     "limitName": null,
+     "normalModelSlug": null,
+     "planType": null,
+     "primary": null,
+     "rateLimitReachedType": null,
+     "secondary": null,
+     "spendControlReached": null
+    }
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "completedAtMs": null,
+     "delivery": null,
+     "id": "msg_2",
+     "memoryCitation": null,
+     "phase": null,
+     "questions": null,
+     "startedAtMs": 1796013421676,
+     "text": "",
+     "type": "agentMessage"
+    },
+    "startedAtMs": 1796013421676,
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "item/agentMessage/delta",
+   {
+    "delta": "parent-reply-2",
+    "itemId": "msg_2",
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013421676,
+    "item": {
+     "completedAtMs": 1796013421676,
+     "delivery": null,
+     "id": "msg_2",
+     "memoryCitation": null,
+     "phase": null,
+     "questions": null,
+     "startedAtMs": 1796013421676,
+     "text": "parent-reply-2",
+     "type": "agentMessage"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "thread/tokenUsage/updated",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "tokenUsage": {
+     "last": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     },
+     "modelContextWindow": 258400,
+     "total": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 20,
+      "outputTokens": 10,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 30
+     }
+    },
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "account/rateLimits/updated",
+   {
+    "rateLimits": {
+     "credits": null,
+     "individualLimit": null,
+     "limitId": "codex",
+     "limitName": null,
+     "normalModelSlug": null,
+     "planType": null,
+     "primary": null,
+     "rateLimitReachedType": null,
+     "secondary": null,
+     "spendControlReached": null
+    }
+   }
+  ],
+  [
+   "thread/readState/changed",
+   {
+    "readState": {
+     "firstUnread": {
+      "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "type": "turn"
+     },
+     "revision": "be2e38f6-7224-4a77-9a3e-206a664671a4"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "type": "idle"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "turn/completed",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turn": {
+     "completedAt": 1796013421,
+     "durationMs": 36,
+     "error": null,
+     "id": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+     "items": [
+      {
+       "completedAtMs": 1796013421676,
+       "delivery": null,
+       "id": "msg_2",
+       "memoryCitation": null,
+       "phase": null,
+       "questions": null,
+       "startedAtMs": 1796013421676,
+       "text": "parent-reply-2",
+       "type": "agentMessage"
+      }
+     ],
+     "itemsView": "summary",
+     "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+     "startedAt": 1796013421,
+     "status": "completed"
+    }
+   }
+  ],
+  [
+   "mcpServer/startupStatus/updated",
+   {
+    "error": null,
+    "failureReason": null,
+    "name": "nexus",
+    "status": "starting",
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+   }
+  ],
+  [
+   "mcpServer/startupStatus/updated",
+   {
+    "error": null,
+    "failureReason": null,
+    "name": "nexus",
+    "status": "ready",
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "appContext": null,
+     "arguments": {
+      "command": "hostname"
+     },
+     "completedAtMs": null,
+     "durationMs": null,
+     "error": null,
+     "id": "call_3",
+     "mcpAppUi": null,
+     "pluginId": null,
+     "readOnlyHint": null,
+     "result": null,
+     "server": "nexus",
+     "startedAtMs": 1796013421688,
+     "status": "inProgress",
+     "tool": "project_shell",
+     "type": "mcpToolCall"
+    },
+    "startedAtMs": 1796013421688,
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "warning",
+   {
+    "message": "Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "activeFlags": [],
+     "type": "active"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "turn/started",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turn": {
+     "completedAt": null,
+     "durationMs": null,
+     "error": null,
+     "id": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+     "items": [],
+     "itemsView": "notLoaded",
+     "rootTurnId": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+     "startedAt": 1796013422,
+     "status": "inProgress"
+    }
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "clientId": null,
+     "completedAtMs": null,
+     "content": [
+      {
+       "text": "Next turn: what did the sub-agent report?",
+       "text_elements": [],
+       "type": "text"
+      }
+     ],
+     "id": "01a22abd-f86b-7723-ac9c-9eb2636b285e",
+     "startedAtMs": 1796013422699,
+     "type": "userMessage"
+    },
+    "startedAtMs": 1796013422699,
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013422699,
+    "item": {
+     "clientId": null,
+     "completedAtMs": 1796013422699,
+     "content": [
+      {
+       "text": "Next turn: what did the sub-agent report?",
+       "text_elements": [],
+       "type": "text"
+      }
+     ],
+     "id": "01a22abd-f86b-7723-ac9c-9eb2636b285e",
+     "startedAtMs": 1796013422699,
+     "type": "userMessage"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "completedAtMs": null,
+     "delivery": null,
+     "id": "msg_4",
+     "memoryCitation": null,
+     "phase": null,
+     "questions": null,
+     "startedAtMs": 1796013422706,
+     "text": "",
+     "type": "agentMessage"
+    },
+    "startedAtMs": 1796013422706,
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+   }
+  ],
+  [
+   "item/agentMessage/delta",
+   {
+    "delta": "parent-reply-4",
+    "itemId": "msg_4",
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013422706,
+    "item": {
+     "completedAtMs": 1796013422706,
+     "delivery": null,
+     "id": "msg_4",
+     "memoryCitation": null,
+     "phase": null,
+     "questions": null,
+     "startedAtMs": 1796013422706,
+     "text": "parent-reply-4",
+     "type": "agentMessage"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+   }
+  ],
+  [
+   "thread/tokenUsage/updated",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "tokenUsage": {
+     "last": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     },
+     "modelContextWindow": 258400,
+     "total": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 30,
+      "outputTokens": 15,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 45
+     }
+    },
+    "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+   }
+  ],
+  [
+   "account/rateLimits/updated",
+   {
+    "rateLimits": {
+     "credits": null,
+     "individualLimit": null,
+     "limitId": "codex",
+     "limitName": null,
+     "normalModelSlug": null,
+     "planType": null,
+     "primary": null,
+     "rateLimitReachedType": null,
+     "secondary": null,
+     "spendControlReached": null
+    }
+   }
+  ],
+  [
+   "thread/readState/changed",
+   {
+    "readState": {
+     "firstUnread": {
+      "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "type": "turn"
+     },
+     "revision": "5c054ffc-fcd2-48a7-8f3b-69e2df503a9e"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "type": "idle"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+   }
+  ],
+  [
+   "turn/completed",
+   {
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turn": {
+     "completedAt": 1796013422,
+     "durationMs": 17,
+     "error": null,
+     "id": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+     "items": [
+      {
+       "completedAtMs": 1796013422706,
+       "delivery": null,
+       "id": "msg_4",
+       "memoryCitation": null,
+       "phase": null,
+       "questions": null,
+       "startedAtMs": 1796013422706,
+       "text": "parent-reply-4",
+       "type": "agentMessage"
+      }
+     ],
+     "itemsView": "summary",
+     "rootTurnId": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+     "startedAt": 1796013422,
+     "status": "completed"
+    }
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013429690,
+    "item": {
+     "appContext": null,
+     "arguments": {
+      "command": "hostname"
+     },
+     "completedAtMs": 1796013429690,
+     "durationMs": 8002,
+     "error": null,
+     "id": "call_3",
+     "mcpAppUi": null,
+     "pluginId": null,
+     "readOnlyHint": null,
+     "result": {
+      "_meta": null,
+      "content": [
+       {
+        "text": "fakehost",
+        "type": "text"
+       }
+      ],
+      "structuredContent": null
+     },
+     "server": "nexus",
+     "startedAtMs": 1796013421688,
+     "status": "completed",
+     "tool": "project_shell",
+     "type": "mcpToolCall"
+    },
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "thread/tokenUsage/updated",
+   {
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "tokenUsage": {
+     "last": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     },
+     "modelContextWindow": 258400,
+     "total": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     }
+    },
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "account/rateLimits/updated",
+   {
+    "rateLimits": {
+     "credits": null,
+     "individualLimit": null,
+     "limitId": "codex",
+     "limitName": null,
+     "normalModelSlug": null,
+     "planType": null,
+     "primary": null,
+     "rateLimitReachedType": null,
+     "secondary": null,
+     "spendControlReached": null
+    }
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "completedAtMs": null,
+     "delivery": null,
+     "id": "msg_5",
+     "memoryCitation": null,
+     "phase": null,
+     "questions": null,
+     "startedAtMs": 1796013429702,
+     "text": "",
+     "type": "agentMessage"
+    },
+    "startedAtMs": 1796013429702,
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "item/agentMessage/delta",
+   {
+    "delta": "SUBAGENT-RESULT-5",
+    "itemId": "msg_5",
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013429703,
+    "item": {
+     "completedAtMs": 1796013429703,
+     "delivery": null,
+     "id": "msg_5",
+     "memoryCitation": null,
+     "phase": null,
+     "questions": null,
+     "startedAtMs": 1796013429702,
+     "text": "SUBAGENT-RESULT-5",
+     "type": "agentMessage"
+    },
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "thread/tokenUsage/updated",
+   {
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "tokenUsage": {
+     "last": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15
+     },
+     "modelContextWindow": 258400,
+     "total": {
+      "cacheWriteInputTokens": 0,
+      "cachedInputTokens": 0,
+      "inputTokens": 20,
+      "outputTokens": 10,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 30
+     }
+    },
+    "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+   }
+  ],
+  [
+   "account/rateLimits/updated",
+   {
+    "rateLimits": {
+     "credits": null,
+     "individualLimit": null,
+     "limitId": "codex",
+     "limitName": null,
+     "normalModelSlug": null,
+     "planType": null,
+     "primary": null,
+     "rateLimitReachedType": null,
+     "secondary": null,
+     "spendControlReached": null
+    }
+   }
+  ],
+  [
+   "item/started",
+   {
+    "item": {
+     "agentPath": "/root/hostname",
+     "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "completedAtMs": null,
+     "id": "subagent-completed-01a22abd-f464-7ce0-9530-1335cbf1a463",
+     "kind": "completed",
+     "model": null,
+     "reasoningEffort": null,
+     "startedAtMs": 1796013429709,
+     "type": "subAgentActivity"
+    },
+    "startedAtMs": 1796013429709,
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ],
+  [
+   "thread/status/changed",
+   {
+    "status": {
+     "type": "idle"
+    },
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+   }
+  ],
+  [
+   "turn/completed",
+   {
+    "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+    "turn": {
+     "completedAt": 1796013429,
+     "durationMs": 8039,
+     "error": null,
+     "id": "01a22abd-f464-7ce0-9530-1335cbf1a463",
+     "items": [
+      {
+       "completedAtMs": 1796013429703,
+       "delivery": null,
+       "id": "msg_5",
+       "memoryCitation": null,
+       "phase": null,
+       "questions": null,
+       "startedAtMs": 1796013429702,
+       "text": "SUBAGENT-RESULT-5",
+       "type": "agentMessage"
+      }
+     ],
+     "itemsView": "summary",
+     "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+     "startedAt": 1796013421,
+     "status": "completed"
+    }
+   }
+  ],
+  [
+   "item/completed",
+   {
+    "completedAtMs": 1796013429709,
+    "item": {
+     "agentPath": "/root/hostname",
+     "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "completedAtMs": 1796013429709,
+     "id": "subagent-completed-01a22abd-f464-7ce0-9530-1335cbf1a463",
+     "kind": "completed",
+     "model": null,
+     "reasoningEffort": null,
+     "startedAtMs": 1796013429709,
+     "type": "subAgentActivity"
+    },
+    "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+    "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+   }
+  ]
+ ],
+ "model_requests": [
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-001.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-002.json"
+  },
+  {
+   "contains": null,
+   "line": "POST /v1/responses",
+   "request": "req-003.json"
+  },
+  {
+   "contains": [
+    "PARENT-TASK",
+    "parent-reply-2",
+    "Next turn"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-004.json"
+  },
+  {
+   "contains": [
+    "fakehost"
+   ],
+   "line": "POST /v1/responses",
+   "request": "req-005.json"
+  }
+ ],
+ "session": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+ "source": "codex 0.167.2 (codex-aarch64-apple-darwin from github.com/openai/codex releases rust-v0.167.2) app-server, features.multi_agent_v2 on, model_provider fake (wire_api responses) at a scripted Responses API (fakeresp), approval_policy never, mcp_servers.nexus mcpslow with default_tools_approval_mode approve, fake HOME and CODEX_HOME, keychain denied by sandbox-exec; the parent calls collaboration.spawn_agent with fork_turns none; the harness process kept alive after the turn (stdin open), the keepprobe client (bench/subagents-after/src/keepprobe on mini-m5) approving every permission once; the sub-agent's one project_shell call goes to a fake MCP server that sleeps 8 s before answering fakehost; the scripted model answers a sub-agent's last step SUBAGENT-RESULT-\u003cn\u003e and the parent parent-reply-\u003cn\u003e. messages: every message the harness sent with a method, in order; wire: every line both ways with ms since start and the client's marks; model_requests: what the fake model received, the markers each held and the input items that carry the sub-agent's result. Scenario: the parent spawns a sub-agent and ends its turn; 1 s later, the sub-agent still running, the client sends turn/start",
+ "wire": [
+  [
+   2,
+   "out",
+   {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "initialize",
+    "params": {
+     "capabilities": {
+      "experimentalApi": true
+     },
+     "clientInfo": {
+      "name": "nexus",
+      "version": "1"
+     }
+    }
+   }
+  ],
+  [
+   92,
+   "in",
+   {
+    "id": 1,
+    "result": {
+     "codexHome": "/tmp/codex-fixture/.codex",
+     "platformFamily": "unix",
+     "platformOs": "macos",
+     "userAgent": "nexus/0.167.2 (Mac OS 27.3.0; arm64) unknown (nexus; 1)"
+    }
+   }
+  ],
+  [
+   93,
+   "in",
+   {
+    "emittedAtMs": 1796013421624,
+    "method": "remoteControl/status/changed",
+    "params": {
+     "environmentId": null,
+     "installationId": "d27e1cec-7c0b-47e3-b85a-dabcb95d69b0",
+     "serverName": "mini-m5",
+     "status": "disabled"
+    }
+   }
+  ],
+  [
+   93,
+   "out",
+   {
+    "jsonrpc": "2.0",
+    "method": "initialized",
+    "params": {}
+   }
+  ],
+  [
+   93,
+   "out",
+   {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "method": "thread/start",
+    "params": {
+     "approvalPolicy": "never",
+     "cwd": "/tmp/codex-fixture/room"
+    }
+   }
+  ],
+  [
+   107,
+   "in",
+   {
+    "id": 2,
+    "result": {
+     "activePermissionProfile": null,
+     "approvalPolicy": "never",
+     "approvalsReviewer": "user",
+     "cwd": "/tmp/codex-fixture/room",
+     "disabledPluginIds": [],
+     "instructionSources": [],
+     "model": "fake",
+     "modelProvider": "fake",
+     "multiAgentMode": "explicitRequestOnly",
+     "reasoningEffort": null,
+     "runtimeWorkspaceRoots": [
+      "/tmp/codex-fixture/room"
+     ],
+     "sandbox": {
+      "networkAccess": false,
+      "type": "readOnly"
+     },
+     "serviceTier": null,
+     "thread": {
+      "agentNickname": null,
+      "agentRole": null,
+      "canAcceptDirectInput": true,
+      "cliVersion": "0.167.2",
+      "createdAt": 1796013421,
+      "cwd": "/tmp/codex-fixture/room",
+      "daybreakEnabled": null,
+      "environments": [
+       {
+        "cwd": "/tmp/codex-fixture/room",
+        "environmentId": "local",
+        "runtimeWorkspaceRoots": [
+         "/tmp/codex-fixture/room"
+        ]
+       }
+      ],
+      "ephemeral": false,
+      "extra": null,
+      "forkedFromId": null,
+      "gitInfo": null,
+      "historyMode": "paginated",
+      "id": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+      "model": "fake",
+      "modelProvider": "fake",
+      "name": null,
+      "originator": "nexus",
+      "parentThreadId": null,
+      "path": "/tmp/codex-fixture/.codex/sessions/2026/11/29/rollout-2026-11-29T23-37-01-01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0.jsonl",
+      "preview": "",
+      "projectId": null,
+      "reasoningEffort": null,
+      "recencyAt": 1796013421,
+      "section": null,
+      "sectionEnteredAt": null,
+      "sessionId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+      "source": "vscode",
+      "status": {
+       "type": "idle"
+      },
+      "threadSource": null,
+      "turns": [],
+      "updatedAt": 1796013421
+     }
+    }
+   }
+  ],
+  [
+   107,
+   "in",
+   {
+    "emittedAtMs": 1796013421638,
+    "method": "thread/started",
+    "params": {
+     "thread": {
+      "agentNickname": null,
+      "agentRole": null,
+      "canAcceptDirectInput": true,
+      "cliVersion": "0.167.2",
+      "createdAt": 1796013421,
+      "cwd": "/tmp/codex-fixture/room",
+      "daybreakEnabled": null,
+      "environments": [
+       {
+        "cwd": "/tmp/codex-fixture/room",
+        "environmentId": "local",
+        "runtimeWorkspaceRoots": [
+         "/tmp/codex-fixture/room"
+        ]
+       }
+      ],
+      "ephemeral": false,
+      "extra": null,
+      "forkedFromId": null,
+      "gitInfo": null,
+      "historyMode": "paginated",
+      "id": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+      "model": "fake",
+      "modelProvider": "fake",
+      "name": null,
+      "originator": "nexus",
+      "parentThreadId": null,
+      "path": "/tmp/codex-fixture/.codex/sessions/2026/11/29/rollout-2026-11-29T23-37-01-01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0.jsonl",
+      "preview": "",
+      "projectId": null,
+      "reasoningEffort": null,
+      "recencyAt": 1796013421,
+      "section": null,
+      "sectionEnteredAt": null,
+      "sessionId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+      "source": "vscode",
+      "status": {
+       "type": "idle"
+      },
+      "threadSource": null,
+      "turns": [],
+      "updatedAt": 1796013421
+     }
+    }
+   }
+  ],
+  [
+   107,
+   "in",
+   {
+    "emittedAtMs": 1796013421638,
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+     "error": null,
+     "failureReason": null,
+     "name": "nexus",
+     "status": "starting",
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   107,
+   "in",
+   {
+    "emittedAtMs": 1796013421638,
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+     "error": null,
+     "failureReason": null,
+     "name": "nexus",
+     "status": "ready",
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   107,
+   "mark",
+   "turn1"
+  ],
+  [
+   107,
+   "out",
+   {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "turn/start",
+    "params": {
+     "input": [
+      {
+       "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+       "type": "text"
+      }
+     ],
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   111,
+   "in",
+   {
+    "emittedAtMs": 1796013421643,
+    "method": "warning",
+    "params": {
+     "message": "Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   112,
+   "in",
+   {
+    "id": 3,
+    "result": {
+     "turn": {
+      "completedAt": null,
+      "durationMs": null,
+      "error": null,
+      "id": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "items": [],
+      "itemsView": "notLoaded",
+      "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "startedAt": null,
+      "status": "inProgress"
+     }
+    }
+   }
+  ],
+  [
+   122,
+   "in",
+   {
+    "emittedAtMs": 1796013421653,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "activeFlags": [],
+      "type": "active"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   122,
+   "in",
+   {
+    "emittedAtMs": 1796013421653,
+    "method": "turn/started",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turn": {
+      "completedAt": null,
+      "durationMs": null,
+      "error": null,
+      "id": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "items": [],
+      "itemsView": "notLoaded",
+      "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "startedAt": 1796013421,
+      "status": "inProgress"
+     }
+    }
+   }
+  ],
+  [
+   127,
+   "in",
+   {
+    "emittedAtMs": 1796013421658,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "clientId": null,
+      "completedAtMs": null,
+      "content": [
+       {
+        "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+        "text_elements": [],
+        "type": "text"
+       }
+      ],
+      "id": "01a22abd-f459-7cc1-aa79-f2eb88f54ed2",
+      "startedAtMs": 1796013421658,
+      "type": "userMessage"
+     },
+     "startedAtMs": 1796013421658,
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   128,
+   "in",
+   {
+    "emittedAtMs": 1796013421659,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013421658,
+     "item": {
+      "clientId": null,
+      "completedAtMs": 1796013421658,
+      "content": [
+       {
+        "text": "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.",
+        "text_elements": [],
+        "type": "text"
+       }
+      ],
+      "id": "01a22abd-f459-7cc1-aa79-f2eb88f54ed2",
+      "startedAtMs": 1796013421658,
+      "type": "userMessage"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   137,
+   "in",
+   {
+    "emittedAtMs": 1796013421668,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "agentPath": "/root/hostname",
+      "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+      "completedAtMs": null,
+      "id": "call_1",
+      "kind": "started",
+      "model": "fake",
+      "reasoningEffort": null,
+      "startedAtMs": 1796013421668,
+      "type": "subAgentActivity"
+     },
+     "startedAtMs": 1796013421668,
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   138,
+   "in",
+   {
+    "emittedAtMs": 1796013421669,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "type": "idle"
+     },
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+    }
+   }
+  ],
+  [
+   138,
+   "in",
+   {
+    "emittedAtMs": 1796013421669,
+    "method": "warning",
+    "params": {
+     "message": "Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+    }
+   }
+  ],
+  [
+   138,
+   "in",
+   {
+    "emittedAtMs": 1796013421669,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013421668,
+     "item": {
+      "agentPath": "/root/hostname",
+      "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+      "completedAtMs": 1796013421668,
+      "id": "call_1",
+      "kind": "started",
+      "model": "fake",
+      "reasoningEffort": null,
+      "startedAtMs": 1796013421668,
+      "type": "subAgentActivity"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   140,
+   "in",
+   {
+    "emittedAtMs": 1796013421672,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "activeFlags": [],
+      "type": "active"
+     },
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+    }
+   }
+  ],
+  [
+   140,
+   "in",
+   {
+    "emittedAtMs": 1796013421672,
+    "method": "turn/started",
+    "params": {
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turn": {
+      "completedAt": null,
+      "durationMs": null,
+      "error": null,
+      "id": "01a22abd-f464-7ce0-9530-1335cbf1a463",
+      "items": [],
+      "itemsView": "notLoaded",
+      "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "startedAt": 1796013421,
+      "status": "inProgress"
+     }
+    }
+   }
+  ],
+  [
+   141,
+   "in",
+   {
+    "emittedAtMs": 1796013421672,
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "tokenUsage": {
+      "last": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      },
+      "modelContextWindow": 258400,
+      "total": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      }
+     },
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   141,
+   "in",
+   {
+    "emittedAtMs": 1796013421672,
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "credits": null,
+      "individualLimit": null,
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "planType": null,
+      "primary": null,
+      "rateLimitReachedType": null,
+      "secondary": null,
+      "spendControlReached": null
+     }
+    }
+   }
+  ],
+  [
+   144,
+   "in",
+   {
+    "emittedAtMs": 1796013421676,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "completedAtMs": null,
+      "delivery": null,
+      "id": "msg_2",
+      "memoryCitation": null,
+      "phase": null,
+      "questions": null,
+      "startedAtMs": 1796013421676,
+      "text": "",
+      "type": "agentMessage"
+     },
+     "startedAtMs": 1796013421676,
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   144,
+   "in",
+   {
+    "emittedAtMs": 1796013421676,
+    "method": "item/agentMessage/delta",
+    "params": {
+     "delta": "parent-reply-2",
+     "itemId": "msg_2",
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   145,
+   "in",
+   {
+    "emittedAtMs": 1796013421676,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013421676,
+     "item": {
+      "completedAtMs": 1796013421676,
+      "delivery": null,
+      "id": "msg_2",
+      "memoryCitation": null,
+      "phase": null,
+      "questions": null,
+      "startedAtMs": 1796013421676,
+      "text": "parent-reply-2",
+      "type": "agentMessage"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   147,
+   "in",
+   {
+    "emittedAtMs": 1796013421678,
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "tokenUsage": {
+      "last": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      },
+      "modelContextWindow": 258400,
+      "total": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 20,
+       "outputTokens": 10,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 30
+      }
+     },
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   147,
+   "in",
+   {
+    "emittedAtMs": 1796013421678,
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "credits": null,
+      "individualLimit": null,
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "planType": null,
+      "primary": null,
+      "rateLimitReachedType": null,
+      "secondary": null,
+      "spendControlReached": null
+     }
+    }
+   }
+  ],
+  [
+   151,
+   "in",
+   {
+    "emittedAtMs": 1796013421682,
+    "method": "thread/readState/changed",
+    "params": {
+     "readState": {
+      "firstUnread": {
+       "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+       "type": "turn"
+      },
+      "revision": "be2e38f6-7224-4a77-9a3e-206a664671a4"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   151,
+   "in",
+   {
+    "emittedAtMs": 1796013421682,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "type": "idle"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   151,
+   "in",
+   {
+    "emittedAtMs": 1796013421682,
+    "method": "turn/completed",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turn": {
+      "completedAt": 1796013421,
+      "durationMs": 36,
+      "error": null,
+      "id": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "items": [
+       {
+        "completedAtMs": 1796013421676,
+        "delivery": null,
+        "id": "msg_2",
+        "memoryCitation": null,
+        "phase": null,
+        "questions": null,
+        "startedAtMs": 1796013421676,
+        "text": "parent-reply-2",
+        "type": "agentMessage"
+       }
+      ],
+      "itemsView": "summary",
+      "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "startedAt": 1796013421,
+      "status": "completed"
+     }
+    }
+   }
+  ],
+  [
+   151,
+   "mark",
+   "turn1-ended"
+  ],
+  [
+   153,
+   "in",
+   {
+    "emittedAtMs": 1796013421684,
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+     "error": null,
+     "failureReason": null,
+     "name": "nexus",
+     "status": "starting",
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+    }
+   }
+  ],
+  [
+   156,
+   "in",
+   {
+    "emittedAtMs": 1796013421687,
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+     "error": null,
+     "failureReason": null,
+     "name": "nexus",
+     "status": "ready",
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+    }
+   }
+  ],
+  [
+   157,
+   "in",
+   {
+    "emittedAtMs": 1796013421688,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "appContext": null,
+      "arguments": {
+       "command": "hostname"
+      },
+      "completedAtMs": null,
+      "durationMs": null,
+      "error": null,
+      "id": "call_3",
+      "mcpAppUi": null,
+      "pluginId": null,
+      "readOnlyHint": null,
+      "result": null,
+      "server": "nexus",
+      "startedAtMs": 1796013421688,
+      "status": "inProgress",
+      "tool": "project_shell",
+      "type": "mcpToolCall"
+     },
+     "startedAtMs": 1796013421688,
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   1153,
+   "mark",
+   "turn2"
+  ],
+  [
+   1153,
+   "out",
+   {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "method": "turn/start",
+    "params": {
+     "input": [
+      {
+       "text": "Next turn: what did the sub-agent report?",
+       "type": "text"
+      }
+     ],
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   1161,
+   "in",
+   {
+    "emittedAtMs": 1796013422692,
+    "method": "warning",
+    "params": {
+     "message": "Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   1162,
+   "in",
+   {
+    "id": 4,
+    "result": {
+     "turn": {
+      "completedAt": null,
+      "durationMs": null,
+      "error": null,
+      "id": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+      "items": [],
+      "itemsView": "notLoaded",
+      "rootTurnId": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+      "startedAt": null,
+      "status": "inProgress"
+     }
+    }
+   }
+  ],
+  [
+   1164,
+   "in",
+   {
+    "emittedAtMs": 1796013422696,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "activeFlags": [],
+      "type": "active"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   1164,
+   "in",
+   {
+    "emittedAtMs": 1796013422696,
+    "method": "turn/started",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turn": {
+      "completedAt": null,
+      "durationMs": null,
+      "error": null,
+      "id": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+      "items": [],
+      "itemsView": "notLoaded",
+      "rootTurnId": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+      "startedAt": 1796013422,
+      "status": "inProgress"
+     }
+    }
+   }
+  ],
+  [
+   1168,
+   "in",
+   {
+    "emittedAtMs": 1796013422699,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "clientId": null,
+      "completedAtMs": null,
+      "content": [
+       {
+        "text": "Next turn: what did the sub-agent report?",
+        "text_elements": [],
+        "type": "text"
+       }
+      ],
+      "id": "01a22abd-f86b-7723-ac9c-9eb2636b285e",
+      "startedAtMs": 1796013422699,
+      "type": "userMessage"
+     },
+     "startedAtMs": 1796013422699,
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+    }
+   }
+  ],
+  [
+   1170,
+   "in",
+   {
+    "emittedAtMs": 1796013422701,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013422699,
+     "item": {
+      "clientId": null,
+      "completedAtMs": 1796013422699,
+      "content": [
+       {
+        "text": "Next turn: what did the sub-agent report?",
+        "text_elements": [],
+        "type": "text"
+       }
+      ],
+      "id": "01a22abd-f86b-7723-ac9c-9eb2636b285e",
+      "startedAtMs": 1796013422699,
+      "type": "userMessage"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+    }
+   }
+  ],
+  [
+   1174,
+   "in",
+   {
+    "emittedAtMs": 1796013422706,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "completedAtMs": null,
+      "delivery": null,
+      "id": "msg_4",
+      "memoryCitation": null,
+      "phase": null,
+      "questions": null,
+      "startedAtMs": 1796013422706,
+      "text": "",
+      "type": "agentMessage"
+     },
+     "startedAtMs": 1796013422706,
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+    }
+   }
+  ],
+  [
+   1174,
+   "in",
+   {
+    "emittedAtMs": 1796013422706,
+    "method": "item/agentMessage/delta",
+    "params": {
+     "delta": "parent-reply-4",
+     "itemId": "msg_4",
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+    }
+   }
+  ],
+  [
+   1175,
+   "in",
+   {
+    "emittedAtMs": 1796013422707,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013422706,
+     "item": {
+      "completedAtMs": 1796013422706,
+      "delivery": null,
+      "id": "msg_4",
+      "memoryCitation": null,
+      "phase": null,
+      "questions": null,
+      "startedAtMs": 1796013422706,
+      "text": "parent-reply-4",
+      "type": "agentMessage"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+    }
+   }
+  ],
+  [
+   1177,
+   "in",
+   {
+    "emittedAtMs": 1796013422709,
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "tokenUsage": {
+      "last": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      },
+      "modelContextWindow": 258400,
+      "total": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 30,
+       "outputTokens": 15,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 45
+      }
+     },
+     "turnId": "01a22abd-f861-7562-8c29-8bd568ae35a0"
+    }
+   }
+  ],
+  [
+   1177,
+   "in",
+   {
+    "emittedAtMs": 1796013422709,
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "credits": null,
+      "individualLimit": null,
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "planType": null,
+      "primary": null,
+      "rateLimitReachedType": null,
+      "secondary": null,
+      "spendControlReached": null
+     }
+    }
+   }
+  ],
+  [
+   1181,
+   "in",
+   {
+    "emittedAtMs": 1796013422712,
+    "method": "thread/readState/changed",
+    "params": {
+     "readState": {
+      "firstUnread": {
+       "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+       "type": "turn"
+      },
+      "revision": "5c054ffc-fcd2-48a7-8f3b-69e2df503a9e"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   1181,
+   "in",
+   {
+    "emittedAtMs": 1796013422712,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "type": "idle"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0"
+    }
+   }
+  ],
+  [
+   1181,
+   "in",
+   {
+    "emittedAtMs": 1796013422712,
+    "method": "turn/completed",
+    "params": {
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turn": {
+      "completedAt": 1796013422,
+      "durationMs": 17,
+      "error": null,
+      "id": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+      "items": [
+       {
+        "completedAtMs": 1796013422706,
+        "delivery": null,
+        "id": "msg_4",
+        "memoryCitation": null,
+        "phase": null,
+        "questions": null,
+        "startedAtMs": 1796013422706,
+        "text": "parent-reply-4",
+        "type": "agentMessage"
+       }
+      ],
+      "itemsView": "summary",
+      "rootTurnId": "01a22abd-f861-7562-8c29-8bd568ae35a0",
+      "startedAt": 1796013422,
+      "status": "completed"
+     }
+    }
+   }
+  ],
+  [
+   1181,
+   "mark",
+   "turn2-ended"
+  ],
+  [
+   8162,
+   "in",
+   {
+    "emittedAtMs": 1796013429693,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013429690,
+     "item": {
+      "appContext": null,
+      "arguments": {
+       "command": "hostname"
+      },
+      "completedAtMs": 1796013429690,
+      "durationMs": 8002,
+      "error": null,
+      "id": "call_3",
+      "mcpAppUi": null,
+      "pluginId": null,
+      "readOnlyHint": null,
+      "result": {
+       "_meta": null,
+       "content": [
+        {
+         "text": "fakehost",
+         "type": "text"
+        }
+       ],
+       "structuredContent": null
+      },
+      "server": "nexus",
+      "startedAtMs": 1796013421688,
+      "status": "completed",
+      "tool": "project_shell",
+      "type": "mcpToolCall"
+     },
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   8166,
+   "in",
+   {
+    "emittedAtMs": 1796013429697,
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "tokenUsage": {
+      "last": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      },
+      "modelContextWindow": 258400,
+      "total": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      }
+     },
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   8166,
+   "in",
+   {
+    "emittedAtMs": 1796013429697,
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "credits": null,
+      "individualLimit": null,
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "planType": null,
+      "primary": null,
+      "rateLimitReachedType": null,
+      "secondary": null,
+      "spendControlReached": null
+     }
+    }
+   }
+  ],
+  [
+   8171,
+   "in",
+   {
+    "emittedAtMs": 1796013429703,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "completedAtMs": null,
+      "delivery": null,
+      "id": "msg_5",
+      "memoryCitation": null,
+      "phase": null,
+      "questions": null,
+      "startedAtMs": 1796013429702,
+      "text": "",
+      "type": "agentMessage"
+     },
+     "startedAtMs": 1796013429702,
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   8171,
+   "in",
+   {
+    "emittedAtMs": 1796013429703,
+    "method": "item/agentMessage/delta",
+    "params": {
+     "delta": "SUBAGENT-RESULT-5",
+     "itemId": "msg_5",
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   8172,
+   "in",
+   {
+    "emittedAtMs": 1796013429704,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013429703,
+     "item": {
+      "completedAtMs": 1796013429703,
+      "delivery": null,
+      "id": "msg_5",
+      "memoryCitation": null,
+      "phase": null,
+      "questions": null,
+      "startedAtMs": 1796013429702,
+      "text": "SUBAGENT-RESULT-5",
+      "type": "agentMessage"
+     },
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   8176,
+   "in",
+   {
+    "emittedAtMs": 1796013429707,
+    "method": "thread/tokenUsage/updated",
+    "params": {
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "tokenUsage": {
+      "last": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 10,
+       "outputTokens": 5,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 15
+      },
+      "modelContextWindow": 258400,
+      "total": {
+       "cacheWriteInputTokens": 0,
+       "cachedInputTokens": 0,
+       "inputTokens": 20,
+       "outputTokens": 10,
+       "reasoningOutputTokens": 0,
+       "totalTokens": 30
+      }
+     },
+     "turnId": "01a22abd-f464-7ce0-9530-1335cbf1a463"
+    }
+   }
+  ],
+  [
+   8176,
+   "in",
+   {
+    "emittedAtMs": 1796013429707,
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "credits": null,
+      "individualLimit": null,
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "planType": null,
+      "primary": null,
+      "rateLimitReachedType": null,
+      "secondary": null,
+      "spendControlReached": null
+     }
+    }
+   }
+  ],
+  [
+   8178,
+   "in",
+   {
+    "emittedAtMs": 1796013429709,
+    "method": "item/started",
+    "params": {
+     "item": {
+      "agentPath": "/root/hostname",
+      "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+      "completedAtMs": null,
+      "id": "subagent-completed-01a22abd-f464-7ce0-9530-1335cbf1a463",
+      "kind": "completed",
+      "model": null,
+      "reasoningEffort": null,
+      "startedAtMs": 1796013429709,
+      "type": "subAgentActivity"
+     },
+     "startedAtMs": 1796013429709,
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   8178,
+   "in",
+   {
+    "emittedAtMs": 1796013429710,
+    "method": "thread/status/changed",
+    "params": {
+     "status": {
+      "type": "idle"
+     },
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84"
+    }
+   }
+  ],
+  [
+   8178,
+   "in",
+   {
+    "emittedAtMs": 1796013429710,
+    "method": "turn/completed",
+    "params": {
+     "threadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+     "turn": {
+      "completedAt": 1796013429,
+      "durationMs": 8039,
+      "error": null,
+      "id": "01a22abd-f464-7ce0-9530-1335cbf1a463",
+      "items": [
+       {
+        "completedAtMs": 1796013429703,
+        "delivery": null,
+        "id": "msg_5",
+        "memoryCitation": null,
+        "phase": null,
+        "questions": null,
+        "startedAtMs": 1796013429702,
+        "text": "SUBAGENT-RESULT-5",
+        "type": "agentMessage"
+       }
+      ],
+      "itemsView": "summary",
+      "rootTurnId": "01a22abd-f449-77f3-a0d6-2d106480dd49",
+      "startedAt": 1796013421,
+      "status": "completed"
+     }
+    }
+   }
+  ],
+  [
+   8179,
+   "in",
+   {
+    "emittedAtMs": 1796013429711,
+    "method": "item/completed",
+    "params": {
+     "completedAtMs": 1796013429709,
+     "item": {
+      "agentPath": "/root/hostname",
+      "agentThreadId": "01a22abd-f461-71c3-a4a4-82477ca9ef84",
+      "completedAtMs": 1796013429709,
+      "id": "subagent-completed-01a22abd-f464-7ce0-9530-1335cbf1a463",
+      "kind": "completed",
+      "model": null,
+      "reasoningEffort": null,
+      "startedAtMs": 1796013429709,
+      "type": "subAgentActivity"
+     },
+     "threadId": "01a22abd-f43a-79d0-bb73-a6ddfcdbd9c0",
+     "turnId": "01a22abd-f449-77f3-a0d6-2d106480dd49"
+    }
+   }
+  ],
+  [
+   16183,
+   "mark",
+   "end"
+  ]
+ ]
+}

@@ -234,7 +234,8 @@ class Protocol(unittest.TestCase):
 
     def test_codex_reports_its_spawned_agents(self):
         # Codex 0.167's multi-agent v2, as the app server writes it on the spawning thread: three agents start, one
-        # is given a message as it runs, and two end before the turn does; the third ends with the app server.
+        # is given a message as it runs, and two end before the turn does; the third runs on past it, on the app
+        # server the driver keeps for it, and stays counted through the next turn.
         def activity(kind, agent, thread="provider-session"):
             return {"method": "item/completed", "params": {"threadId": thread, "turnId": "t", "item": {
                 "type": "subAgentActivity", "id": "call-" + agent, "kind": kind, "agentThreadId": agent,
@@ -245,10 +246,8 @@ class Protocol(unittest.TestCase):
         with self.driver("codex") as (p, home):
             (home / "codex-events.json").write_text(json.dumps(script))
             events = self.reply(p, 1)
-            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 3, 2, 1, 0])
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 3, 2, 1])
             self.assertEqual(events[-1]["outcome"], "ok", events)
-            # The zero comes before the turn's done, so the server never sees the turn over with agents counted.
-            self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
             (home / "codex-events.json").unlink()
             events = self.reply(p, 2)
             self.assertEqual([e for e in events if e["kind"] == "child-agents"], [])
@@ -272,9 +271,9 @@ class Protocol(unittest.TestCase):
     def test_codex_recorded_agents_follow_the_app_server(self):
         # Codex 0.167.2's own notifications, recorded from its app server against a scripted Responses API
         # (fixtures/codex-0.167.2-*.json): two agents spawned and waited for; one left running as the turn ends; one
-        # running when the parent is interrupted. The parent's own end is the fake's; the driver reaps the app
-        # server there and writes zero before the done.
-        for name, counts in (("two-wait", [1, 2, 1, 0]), ("leave", [1, 0]), ("stop", [1, 0])):
+        # running when the parent is interrupted. The parent's own end is the fake's; an agent still running there
+        # keeps the app server, and its count, past the done.
+        for name, counts in (("two-wait", [1, 2, 1, 0]), ("leave", [1]), ("stop", [1])):
             notifications = json.loads((HERE / "fixtures" / f"codex-0.167.2-{name}.json").read_text())["notifications"]
             with self.subTest(name=name), self.driver("codex") as (p, home):
                 (home / "codex-events.json").write_text(json.dumps(
@@ -285,16 +284,18 @@ class Protocol(unittest.TestCase):
 
     def test_codex_counts_a_background_program(self):
         # Codex 0.167.2 runs a command of the AI's that has not ended within exec_command's yield on in the background
-        # (fixtures/codex-0.167.2-background-program.json): the AI shows working from its start; the driver reaps the
-        # app server, and the program with it, at the turn's end, and writes zero before the done.
+        # (fixtures/codex-0.167.2-background-program.json): the AI shows working from its start; the driver keeps the
+        # app server past the turn while it runs, and its end, which Codex writes after the turn's, drops the count.
         recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-background-program.json").read_text())
         with self.driver("codex") as (p, home):
             (home / "codex-events.json").write_text(json.dumps(
                 [{"method": method, "params": params} for method, params in recorded["notifications"]]))
+            (home / "after-turn.json").write_text(json.dumps(
+                [{"method": method, "params": params} for method, params in recorded["after_turn"]]))
             events = self.reply(p, 1)
-            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0])
-            self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
             self.assertEqual(events[-1]["outcome"], "ok", events)
+            self.assertEqual(self.read(p), {"kind": "child-agents", "count": 0})
         # On a host kept past the turn the program's end, which Codex writes after the turn's, drops it.
         seen = []
         turn = type("Turn", (), {"program": lambda self, key, running: seen.append((key, running))})()
@@ -411,6 +412,45 @@ class Protocol(unittest.TestCase):
             self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], wake_reply)
             methods = (home / "methods.log").read_text().split()
             self.assertEqual((methods.count("initialize"), methods.count("session/prompt")), (1, 1))
+
+    def test_codex_subagents_outlive_the_turn_and_wake_the_ai(self):
+        # Codex 0.167.2 kept alive after the AI's turn ended with a spawned agent running (fixtures/codex-0.167.2-
+        # subagent-after-turn.json): the agent's thread completes after the turn's done, and Codex begins no turn of
+        # its own. The driver keeps the app server, gathers the agent's result from its thread, writes a wake, and
+        # gives the result in full as the wake turn's prompt, on the same app server.
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-subagent-after-turn.json").read_text())
+        messages = json.loads(json.dumps(recorded["messages"]).replace(recorded["session"], "provider-session"))
+        def root_end(i):
+            method, params = messages[i]
+            return method == "turn/completed" and params.get("threadId") == "provider-session"
+        first = next(i for i in range(len(messages)) if root_end(i))
+        done = next(i for i in range(first, len(messages)) if messages[i][0] == "item/completed"
+                    and messages[i][1].get("item", {}).get("kind") == "completed")
+        def script(part):
+            return [{"method": method, "params": params} for method, params in part]
+        child = next(p for m, p in messages[first + 1:done] if m == "turn/completed")
+        result, = [i["text"] for i in child["turn"]["items"] if i.get("type") == "agentMessage"]
+        path, = {p["item"]["agentPath"] for _, p in messages if p.get("item", {}).get("type") == "subAgentActivity"}
+        with self.driver("codex") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "codex-events.json").write_text(json.dumps(script(messages[:first])))
+            (home / "after-turn.json").write_text(json.dumps(script(messages[first + 1:done + 1])))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            after = [self.read(p), self.read(p)]
+            self.assertEqual(after[0], {"kind": "child-agents", "count": 0})
+            self.assertEqual(after[1], {"kind": "wake", "prompt": f"1 sub-agent finished:\n- {path}: {result}"})
+            self.send(p, "send", turn=2, prompt=after[1]["prompt"], wake=True)
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read(p))
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            given = json.loads((home / "images.json").read_text())["text"]
+            self.assertIn(f"Sub-agent {path} finished. Its result:\n{result}", given)
+            self.assertNotIn("---", given)      # a wake's turn has the results alone
+            methods = (home / "methods.log").read_text().split()
+            self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 2))
 
     def test_antigravity_reports_its_sub_agents(self):
         # Antigravity 1.5.16's own notifications during the prompt (fixtures/antigravity-1.5.16-subagent-*.json), on
