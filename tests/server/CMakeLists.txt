@@ -113,9 +113,9 @@ endif()
 
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 
-foreach(group start turns waiting protocol deadlines text failed_starts credential stop stop_hammered ai_removed
+foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents shutdown restart continuation settings account place limit activity
-              holds_work wake interrupted signin steering out_of_credits)
+              holds_work wake busy interrupted recover signin steering out_of_credits)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -124,6 +124,10 @@ set_tests_properties(ais_unit_driver_table PROPERTIES LABELS unit TIMEOUT 30)
 # Native peer messaging: which bus-send the server takes as the live session's (Supervisor::takesBusSend).
 add_test(NAME supervisor_unit_bus_send COMMAND supervisor_test bus_send)
 set_tests_properties(supervisor_unit_bus_send PROPERTIES LABELS unit TIMEOUT 30)
+# Every group at once (supervisor_test with no group runs them all): a group left out of the lists above still runs
+# (waiting_unbounded, busy and recover were never registered before 2026-11-30, found by the agents soak work).
+add_test(NAME supervisor_unit_every_group COMMAND supervisor_test)
+set_tests_properties(supervisor_unit_every_group PROPERTIES LABELS unit TIMEOUT 30)
 
 # The secret dialog (docs/secrets.md): the desk, the prompt, their codecs, the hub over the server's store, the account's
 # file at every crash point (all on MemFs: unit), and the leak test, which searches every output for the fake value.
