@@ -354,8 +354,9 @@ class Protocol(unittest.TestCase):
             while not events or events[-1]["kind"] != "done":
                 events.append(self.read(p))
             self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
-            # The wake's turn ends with nothing on the host: it is reaped, and said not busy before the done.
-            self.assertEqual(events[-2], {"kind": "busy", "busy": False})
+            # The wake's turn ends with nothing on the host: it is reaped, and said not busy before the done (and its
+            # settled, which comes just before the done).
+            self.assertEqual(events[-3:-1], [{"kind": "busy", "busy": False}, {"kind": "settled", "turn": 2, "aborted": False}])
             wake_reply = [i["text"] for m, i in ((m, pr.get("item", {})) for m, pr in messages[ends[0]:ends[1]])
                           if m == "item/completed" and i.get("kind") == "agentMessage"]
             self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], wake_reply)
@@ -779,39 +780,6 @@ class Protocol(unittest.TestCase):
             events.append(self.read(p))
         return events
 
-    def test_steer_goes_in_with_the_next_tool_result(self):
-        # Glenn could not talk with Emma while she worked (2026-11-29): a message waited for the whole turn. Antigravity
-        # has no way to take input into a turn, so the driver gives it with the next result of a tool it serves.
-        with self.driver("antigravity") as (p, account):
-            self.assertIn("steer", p.driver_features)
-            self.assertIn("settled", p.driver_features)
-            self.send(p, "server", features=["native-bus"])
-            self.send(p, "send", turn=1, prompt="tool-steer")
-            self.until(p, "session")
-            self.send(p, "steer", turn=1, id=1, text="Glenn: check the build log first")
-            self.send(p, "steer", turn=1, id=2, text="Glenn: and tell me what you find")
-            self.assertEqual(self.read(p), {"kind": "queue", "turn": 1, "steer": [1], "follow_up": []})
-            self.assertEqual(self.read(p), {"kind": "queue", "turn": 1, "steer": [1, 2], "follow_up": []})
-            (account / "go").touch()            # the harness calls a tool now
-            sent = self.until(p, "bus-send")[-1]
-            self.send(p, "bus-result", nonce=sent["nonce"], receipt="nx-1-" + "0" * 32, error="")
-            events = self.until(p, "done")
-            kinds = [e["kind"] for e in events]
-            self.assertEqual(events[kinds.index("queue")], {"kind": "queue", "turn": 1, "steer": [], "follow_up": []})
-            self.assertEqual(kinds[-2:], ["settled", "done"])
-            self.assertEqual(events[-2], {"kind": "settled", "turn": 1, "aborted": False})
-            self.assertEqual(events[-1]["outcome"], "ok")
-            self.assertEqual(kinds.count("queue"), 1)
-            texts = [c["text"] for c in json.loads((account / "tool-reply.json").read_text())["result"]["content"]]
-            self.assertEqual(len(texts), 2)
-            self.assertEqual(texts[1].count("Glenn: check the build log first"), 1)
-            self.assertLess(texts[1].index("check the build log"), texts[1].index("tell me what you find"))
-            # A steer for the turn just ended crossed its end: ignored, answered by nothing; the next turn is clean.
-            self.send(p, "steer", turn=1, id=3, text="late")
-            events = self.reply(p, 2)
-            self.assertEqual(events[-1]["outcome"], "ok")
-            self.assertNotIn("queue", [e["kind"] for e in events])
-
     def test_steer_not_taken_stays_queued_at_a_stop(self):
         # No tool boundary before the stop: the queue the driver settles with still holds the message, which the
         # server then keeps for the next turn. Nothing is lost, and nothing of the turn follows settled but done.
@@ -827,11 +795,54 @@ class Protocol(unittest.TestCase):
             self.assertEqual(events[-1]["outcome"], "stopped")
             self.assertNotIn("queue", [e["kind"] for e in events])
 
+    def test_native_steer_goes_into_the_running_turn(self):
+        # Glenn, 2026-11-30: an empty Enter should "just wake up his primary session", never end its sub-agents. Every
+        # rpc harness takes a message into the turn that runs, as recorded with a sub-agent running on: Codex and Muse
+        # by turn/steer naming it (fixtures/codex-0.167.2-steer-wait.json, fixtures/muse-1.4.25-steer-wait.json), Grok
+        # by _x.ai/interject (fixtures/grok-1.0.88-interject-wait.json), Antigravity as a prompt sent while one runs
+        # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Each one the server writes goes to the harness, in
+        # order and after the turn's own prompt, even one written before the turn started, and leaves the queue once
+        # the harness took it in. Nothing is stopped.
+        for h in ("codex", "muse", "grok", "antigravity"):
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                self.assertIn("steer", p.driver_features)
+                self.assertIn("settled", p.driver_features)
+                (account / "steers").write_text("2")
+                self.send(p, "send", turn=1, prompt="steer-wait")
+                self.send(p, "steer", turn=1, id=1, text="q1\n\nq2")
+                self.send(p, "steer", turn=1, id=2, text="q3")
+                events = self.until(p, "done")
+                kinds = [e["kind"] for e in events]
+                queues = [e["steer"] for e in events if e["kind"] == "queue"]
+                self.assertEqual(queues[0], [1])
+                self.assertEqual(queues[-1], [])
+                self.assertTrue(all(q in ([], [1], [2], [1, 2]) for q in queues), queues)
+                self.assertEqual(kinds[-2:], ["settled", "done"])
+                self.assertEqual(events[-2], {"kind": "settled", "turn": 1, "aborted": False})
+                self.assertEqual(events[-1]["outcome"], "ok")
+                steered = [json.loads(line) for line in (account / "steered.jsonl").read_text().splitlines()]
+                self.assertEqual([s if isinstance(s, list) else [s] for s in steered], [["q1\n\nq2"], ["q3"]])
+                methods = (account / "methods.log").read_text().split()
+                self.assertNotIn("turn/interrupt", methods)
+                self.assertNotIn("session/cancel", methods)
+
+    def test_native_steer_refused_stays_queued(self):
+        # The harness refuses a steer for a turn that ended first (fixtures/codex-0.167.2-steer-late.json: "no active
+        # turn to steer"; fixtures/muse-1.4.25-steer-late.json: already_terminal): it stays in the queue the driver
+        # settles with, and the server keeps it for the next turn. It is never written to the harness again.
+        for h in ("codex", "muse"):
+            with self.subTest(h=h), self.driver(h) as (p, account):
+                self.send(p, "send", turn=1, prompt="steer-refuse")
+                self.send(p, "steer", turn=1, id=1, text="look at this")
+                events = self.until(p, "done")
+                self.assertEqual([e["steer"] for e in events if e["kind"] == "queue"], [[1]])
+                self.assertEqual(events[-2], {"kind": "settled", "turn": 1, "aborted": False})
+                self.assertEqual(events[-1]["outcome"], "ok")
+                self.assertEqual(len((account / "steered.jsonl").read_text().splitlines()), 1)
+
     def test_steer_refusals(self):
-        # Codex's driver names no steer yet: one written to it is the server's bug, refused. So is an id not above the
-        # last, and one for a turn never opened.
-        for harness, lines in (("codex", [{"kind": "steer", "turn": 0, "id": 1, "text": "x"}]),
-                               ("antigravity", [{"kind": "steer", "turn": 1, "id": 1, "text": "x"}]),
+        # A steer for a turn never opened is the server's bug, refused; so is a follow-up, which no rpc driver names.
+        for harness, lines in (("antigravity", [{"kind": "steer", "turn": 1, "id": 1, "text": "x"}]),
                                ("antigravity", [{"kind": "follow-up", "turn": 0, "id": 1, "text": "x"}])):
             with self.subTest(harness=harness, lines=lines), self.driver(harness) as (p, _):
                 for line in lines:

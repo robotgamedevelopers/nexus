@@ -441,7 +441,7 @@ def progress_to(writer, params):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None):
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
@@ -531,13 +531,6 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                         else:
                             reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
                         if "error" not in reply:
-                            # A tool boundary the driver serves: the messages that came into the turn meanwhile go
-                            # to the AI with this result, each once (inbox, Turn.inbox; models/TurnStop.tla Deliver).
-                            if (method == "tools/call" and inbox and isinstance(result, dict)
-                                    and isinstance(result.get("content"), list)):
-                                arrived = inbox()
-                                if arrived:
-                                    result = {**result, "content": [*result["content"], {"type": "text", "text": arrived}]}
                             reply["result"] = result
                     except (KeyError, TypeError, OSError, ValueError, TimeoutError):
                         reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
