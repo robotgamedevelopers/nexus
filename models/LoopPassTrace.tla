@@ -114,4 +114,5 @@ LinkStateDurable == L!LinkStateDurable
 AckedOnlyDurable == L!AckedOnlyDurable
 DurableMonotonic == L!DurableMonotonic
 NoOutBeforeFlush == L!NoOutBeforeFlush
+NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
 =============================================================================
