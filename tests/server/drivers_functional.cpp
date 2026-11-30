@@ -612,13 +612,14 @@ void window(Server& s, const std::string& dir, const std::string& fake) {
 void exitMidTurn(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"par\"}\nexit 5\n");
     s.send("q");
-    CHECK(s.serveUntil([&] { return s.transcript().size() == 4 && none(s); }, 10));
+    CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0 && s.sup().crashed(); }, 10));
+    // Glenn, 2026-11-29: "Hide these. they don't really add value to me. they are just noise." and "if the session
+    // is broken, just make the cursor red. the end.": the exit and the cut-short turn are in the server log and the
+    // cursor, never a transcript item.
     const std::vector<std::string> t = s.transcript();
-    CHECK(t.size() == 4);
-    if (t.size() == 4) {
+    CHECK(t.size() == 2);
+    if (t.size() == 2) {
         CHECK(t[1] == "F par");
-        CHECK(has(t[2], "ada's driver exited with status 5."));
-        CHECK(has(t[3], "cut short. Whether ada got the prompt is unknown"));
     }
     CHECK(s.driver().openTurn == 0 && s.driver().waiting.empty() && s.driver().nextTurn == 2);
     CHECK(s.activity() == sync::Activity::Down);     // the driver crashed: down until the next prompt
@@ -630,11 +631,8 @@ void malformed(Server& s, const std::string& dir, const std::string& fake) {
     s.send("q");
     CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0; }, 10));
     const std::vector<std::string> t = s.transcript();
-    CHECK(t.size() == 3);
-    if (t.size() == 3) {
-        CHECK(has(t[1], "wrote a line the server refused"));
-        CHECK(has(t[2], "cut short"));
-    }
+    CHECK(t.size() == 1);     // the prompt alone: a driver that broke the protocol is told by the red cursor and the log
+    CHECK(s.activity() == sync::Activity::Down);
 }
 
 // A stop the driver ignores: ended after the stop deadline, the turn cut.
@@ -647,12 +645,11 @@ void ignoresStop(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.serveUntil([&] { return none(s); }, 10));
     CHECK(now() - stopped >= kTiming.stop);
     const std::vector<std::string> t = s.transcript();
-    CHECK(t.size() == 4);
-    if (t.size() == 4) {
+    CHECK(t.size() == 2);
+    if (t.size() == 2) {
         CHECK(t[1] == "F a");
-        CHECK(has(t[2], "did not end the stopped turn within"));
-        CHECK(has(t[3], "cut short"));
     }
+    CHECK(s.activity() == sync::Activity::Down);
 }
 
 // A driver that ignores the end of its input and SIGTERM: only SIGKILL ends it, after both graces.

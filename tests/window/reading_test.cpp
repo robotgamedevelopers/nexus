@@ -53,6 +53,20 @@ void busLines() {
     CHECK(busLine("no sender line").sender.empty());
 }
 
+// The collapsed bubble's summary (Glenn, 2026-11-29: "message from nexus/stella", and "If a nice human readable
+// summary can be written, then great!"): hashes and PR numbers dropped, a dangling connector dropped, and none when
+// the line is long, code-like or mostly jargon.
+void busSummaries() {
+    CHECK(busSummary("Final re-review 17e83f7: original cases cleared; two spill fixes for #166") ==
+          "Final re-review: original cases cleared; two spill fixes");
+    CHECK(busSummary("Review passed, two small fixes") == "Review passed, two small fixes");
+    CHECK(busSummary("17e83f7 #166").empty());
+    CHECK(busSummary("see src/server/drivers.cpp line 12").empty());
+    CHECK(busSummary("ok").empty());
+    CHECK(busSummary(std::string(100, 'a') + " b").empty());
+    CHECK(busSummary("").empty());
+}
+
 void finds() {
     CHECK((TranscriptFind::find("Apple apple APPLE", "apple") == std::vector<std::size_t>{0, 6, 12}));
     CHECK((TranscriptFind::find("aaaa", "aa") == std::vector<std::size_t>{0, 2}));
@@ -89,6 +103,7 @@ void finds() {
 int main() {
     quotes();
     busLines();
+    busSummaries();
     finds();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);

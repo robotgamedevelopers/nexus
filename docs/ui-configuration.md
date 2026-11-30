@@ -327,7 +327,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clipboard_empty` | `"No files could be read from the clipboard."` |
 | `clipboard_size` | `"Paste individual files up to 32 MiB each."` |
 | `clipboard_image_failed` | `"The clipboard image could not be read within the 32 MiB limit."` |
-| `bus_collapsed` | `"{sender} · {subject} · {size}"` (a collapsed bus message's line) |
+| `bus_collapsed` | `"message from {sender}{summary}"` (a collapsed bus message's line; `{summary}` is `": <short summary>"` made from the message's first line by `busSummary`, or empty when none is to be had) |
 | `find_count` | `"{current} of {total}"` |
 | `find_count_loading` | `"{current} of {total}, history still loading"` (older entries are still being fetched) |
 | `find_none` | `"No matches"` |

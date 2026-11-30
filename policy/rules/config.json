@@ -191,6 +191,7 @@
   },
   "transcript_style": {
     "bus_ink": "#86c5ff",
+    "bus_title_ink": "#ffffff",
     "bus_collapse_bytes": 600,
     "code_background": true,
     "code_fill": "#303030",
@@ -456,7 +457,7 @@
     "attachment_more": "+{count}",
     "attachment_failed": "Attachment failed: {reason}",
     "attachment_read_failed": "Could not read {file}: {reason}",
-    "bus_collapsed": "{sender} · {subject} · {size}",
+    "bus_collapsed": "message from {sender}{summary}",
     "find_count": "{current} of {total}",
     "find_count_loading": "{current} of {total}, history still loading",
     "find_none": "No matches",

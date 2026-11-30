@@ -255,9 +255,11 @@ void Supervisor::acceptModelChoice(const sync::DriverState& durable) {
 
 Output Supervisor::rotationExhausted() {
     if (awaitingRotation()) {
-        if (!config_.autoAccount)
+        if (!config_.autoAccount) {
             effect(Effect::What::Notice, "The selected account " + config_.account +
                 " already reached its limit on this request. The interrupted work stopped.");
+            problem("usage-limit", "The selected account " + config_.account + " already reached its limit on this request");
+        }
         clearContinuation();
         held_ = true;
         out_.durable = true;

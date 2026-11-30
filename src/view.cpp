@@ -2706,8 +2706,8 @@ struct Builder {
         const Entry& e = tab.transcript[items.first[i]];
         switch (e.kind) {
             case EntryKind::Bus: {
-                // A bus message: its first line (its sender) and its body, or, collapsed, one line of its sender,
-                // subject and size. A press on that first line collapses or expands it (sync/folds.h). A collapsed
+                // A bus message: its first line (its sender) and its body, or, collapsed, one quiet line, "message from" its
+                // sender and a short summary of it when one is to be had (busSummary). A press on that first line collapses or expands it (sync/folds.h). A collapsed
                 // message holding the find bar's current match shows whole while the match is there.
                 const auto row = element(column, Part::ReplyRow, 0, key);
                 const auto bubble = element(row, Part::Bubble);
@@ -2721,9 +2721,10 @@ struct Builder {
                 };
                 if (collapsed) {
                     const auto summary = label(bubble, uiFormat(look.words.bus_collapsed,
-                        {{"sender", line.sender}, {"subject", line.subject}, {"size", line.size}}),
+                        {{"sender", line.sender}, {"summary", busSummary(line.subject).empty() ? std::string() :
+                            ": " + busSummary(line.subject)}}),
                         textStyle(PrKitTextRole_Meta, kChatTone));
-                    ink(summary, look.transcriptStyle.busInk);
+                    ink(summary, look.transcriptStyle.busTitleInk);
                     view.controls.push_back({summary, fold});
                     return row;
                 }
@@ -2731,7 +2732,7 @@ struct Builder {
                 const auto separator = body.find('\n');
                 if (separator != body.npos) {
                     const auto sender = label(bubble, body.substr(0, separator), textStyle(PrKitTextRole_Meta, kChatTone));
-                    ink(sender, look.transcriptStyle.busInk);
+                    ink(sender, look.transcriptStyle.busTitleInk);
                     view.selection.paragraph(sender, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
                     view.controls.push_back({sender, fold});
                     body.remove_prefix(separator + 1);

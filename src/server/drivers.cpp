@@ -1006,6 +1006,9 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         changes.push_back(sync::takeQueued());
     }
     for (const Effect& e : out.effects) {
+        if (hiddenFailure(id, e)) {
+            continue;
+        }
         sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
         changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text), {}});
     }
@@ -1013,6 +1016,30 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         changes.push_back(sync::SessionChange{nullptr, {}, sup.state()});
     }
     return changes;
+}
+
+// A failure the person is not told in the transcript (server/driver_messages.h MessageShown): a turn cut short (the
+// server restarted, the driver went, a message written into it may not have arrived) and every failure of a driver but
+// the ones that answer the person's own ask. Each goes to the server log with its cause, so nothing fails silently; a
+// failure that breaks the session also marks it, and the state cursor shows it red until it works again.
+bool Drivers::hiddenFailure(sync::SessionId id, const Effect& e) const {
+    MessageShown how = MessageShown::Shown;
+    if (!e.problemCode.empty()) {
+        how = driverMessageShown(driverMessageId(e.problemCode, e.problemCause));
+    } else if (e.what == Effect::What::Cut) {
+        how = MessageShown::Quiet;
+    }
+    if (how == MessageShown::Shown) {
+        return false;
+    }
+    log(id, std::string(how == MessageShown::Broken ? "failure (session broken)" : "turn cut short") + ": " +
+        e.text + (e.problemCause.empty() ? std::string() : " [" + e.problemCode + ": " + e.problemCause + "]"));
+    if (how == MessageShown::Broken && id != 0) {
+        Quiet& q = quiet_[id];
+        q.broken = true;
+        q.failedRun = true;
+    }
+    return true;
 }
 
 // A failure told in plain words (server/driver_messages.h): the policy's sentence for its message id, naming the AI and
@@ -1044,7 +1071,19 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 // cursor): in memory only, never in the store. True when either changed.
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered());
-    const bool activity = hub_->setActivity(id, t.sup.activity(), t.sup.activeAgents());
+    sync::Activity shown = t.sup.activity();
+    Quiet& q = quiet_[id];
+    const bool busy = shown == sync::Activity::Busy || shown == sync::Activity::Working;
+    if (busy && !q.wasBusy) {
+        q.failedRun = false;            // a new run: only a failure told from here on counts against it
+    } else if (!busy && q.wasBusy && !q.failedRun) {
+        q.broken = false;               // a run that ended with no failure: the session works again
+    }
+    q.wasBusy = busy;
+    if (shown == sync::Activity::Idle && q.broken) {
+        shown = sync::Activity::Down;
+    }
+    const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     return open || activity;
 }
 

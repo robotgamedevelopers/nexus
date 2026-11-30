@@ -235,6 +235,7 @@ private:
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
     std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
@@ -260,6 +261,15 @@ private:
     // A send between send() and sent().
     std::optional<Supervisor> pendingSup_;
     Output pendingOut_;
+    // What the person sees of a session's failures (server/driver_messages.h MessageShown): no transcript item, only
+    // the state cursor, red while `broken`. `failedRun` is a failure told since the session last went busy; a run
+    // that ends with none mends it. Written as the steps are shown, so mutable beside the const changes().
+    struct Quiet {
+        bool broken = false;
+        bool failedRun = false;
+        bool wasBusy = false;
+    };
+    mutable std::map<sync::SessionId, Quiet> quiet_;
     std::set<sync::SessionId> unresolved_;  // the sessions shown down for want of a driver: read again each kResolveMs
     Millis resolveAt_ = 0;
     bool started_ = false;
