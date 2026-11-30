@@ -124,7 +124,9 @@ void test('wake: a turn Claude begins itself with a background agent\'s result w
     await settle();
     // One wake, and nothing of Claude's turn until the server opens the wake's turn.
     const prompt = '1 sub-agent finished:\n- wait a while: done';
-    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt }]);
+    // Busy from the agent's end, before its count falls to zero; not busy once Claude's own turn has ended.
+    assert.deepEqual(host.take(), [{ kind: 'busy', busy: true }, { kind: 'child-agents', count: 0 }, { kind: 'wake', prompt },
+        { kind: 'busy', busy: false }]);
     driver.feed(line({ kind: 'send', turn: 2, prompt, wake: true }));
     await settle();
     assert.deepEqual(host.take(), [
@@ -139,7 +141,7 @@ void test('wake: a turn Claude begins itself with a background agent\'s result w
 
 void test('wake: a send that crosses the wake carries Claude\'s own turn first, then its prompt; one wake per batch', async () => {
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
-    const begun = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', description: 'look' } as const;
+    const begun = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a', description: 'look', is_backgrounded: true } as const;
     const ended = { ...base, subtype: 'task_notification', task_id: 'a', status: 'completed', output_file: '', summary: 'found it' } as const;
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'Look, in the background.' }));
@@ -149,7 +151,7 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     assert.deepEqual(host.take().map((m) => m.kind), ['child-agents', 'done']);
     host.harness.emit(ended, ...streamedText(S, 'm1', ['Here is ', 'what it found.']));
     await settle();
-    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
+    assert.deepEqual(host.take(), [{ kind: 'busy', busy: true }, { kind: 'child-agents', count: 0 }, { kind: 'wake', prompt: '1 sub-agent finished:\n- look: found it' }]);
     // The person's prompt crosses the wake: its turn shows Claude's turn, then runs the prompt once that ends.
     driver.feed(line({ kind: 'send', turn: 2, prompt: 'And now?' }));
     await settle();
@@ -160,6 +162,7 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     host.harness.emit(...streamedText(S, 'm2', ['Now this.']), result(S));
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind !== 'text-end'), [
+        { kind: 'busy', busy: false },
         { kind: 'text', turn: 2, delta: 'Here is ' },
         { kind: 'text', turn: 2, delta: 'what it found.' },
         { kind: 'text', turn: 2, delta: 'Now this.' },
@@ -186,7 +189,9 @@ void test('wake: Claude Code 2.1.322 recorded end to end, a background agent fin
     host.harness.emit(...rec.slice(end));
     await settle();
     const prompt = '1 sub-agent finished:\n- wait a while: done';
-    assert.deepEqual(host.take(), [{ kind: 'child-agents', count: 0 }, { kind: 'wake', prompt }]);
+    // Busy from the agent's end, before its count falls to zero; not busy once Claude's own turn has ended.
+    assert.deepEqual(host.take(), [{ kind: 'busy', busy: true }, { kind: 'child-agents', count: 0 }, { kind: 'wake', prompt },
+        { kind: 'busy', busy: false }]);
     driver.feed(line({ kind: 'send', turn: 2, prompt, wake: true }));
     await settle();
     assert.deepEqual(host.take().map((m) => m.kind === 'text' ? `text:${m.delta}` : m.kind),
@@ -680,7 +685,7 @@ void test('a subagent\'s stream is dropped; Claude\'s messages after a turn\'s r
     const sub = streamedText(S, 'sub', ['inside a subagent']).map((m) => ({ ...m, parent_tool_use_id: 'tool-1' }));
     host.harness.emit(...sub, result(S), ...streamedText(S, 'm9', ['after the result']), toolUse(S, 'm10', 'Read', { file_path: '/x' }));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['done', 'wake']);
+    assert.deepEqual(host.take().map((m) => m.kind), ['done', 'busy', 'wake']);
 });
 
 void test('text that arrived only in an assistant message is still written', async () => {

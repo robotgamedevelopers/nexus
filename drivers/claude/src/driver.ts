@@ -69,7 +69,7 @@ import {
 
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
-    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
+    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
 
 /** How a harness is started: a new session (`sessionId`) or a resumed one (`resume`). */
 export interface HarnessStart {
@@ -457,9 +457,25 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
 }
 
 export class Driver {
+    // The counted tasks (child-agents), by task with their run: every agent, and every other task while it runs in the
+    // background (a backgrounded shell outlives the turn, and Claude begins a turn of its own when it ends). Ambient
+    // tasks never count (models/ClaudeChildAgents.tla).
     private readonly children = new Map<string, string | undefined>();
-    private readonly described = new Map<string, string>();   // each counted agent's description, for the wake
+    // The counted tasks the main thread started that run in the background: their ends reach the AI (a task an agent
+    // started reports to that agent).
+    private readonly background = new Set<string>();
+    private readonly nested = new Set<string>();              // tasks an agent started (parent_task_id)
+    private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
+    private readonly described = new Map<string, string>();   // each counted task's description, for the wake
     private finished: string[] = [];             // the agents that ended since the last turn or wake, with results
+    private commands = 0;                        // and how many of those are background commands, not agents
+    // Claude has results it will give the AI: a background task ended (not stopped) and no request has begun since.
+    // Claude folds them into its next request, or, with none to come, begins a turn of its own for them (recorded:
+    // test/fixtures/claude-2.1.322-bgshell.jsonl and -bgwake.jsonl).
+    private queued = false;
+    private claudeTurn = false;                  // Claude runs a turn: from a request's start to the turn's result
+    private busy = false;                        // the busy the driver last wrote
+    private quelled = false;                     // a turn of Claude's own the person stopped, until its result
     // A wake was written: the turn Claude began itself, with no Nexus turn open, waits here for the next send.
     private held: SDKMessage[] | undefined;
     private readonly host: Host;
@@ -651,6 +667,19 @@ export class Driver {
         }
     }
 
+    /**
+     * Writes busy when it changes: with no Nexus turn open, Claude runs a turn of its own or has results queued that it
+     * will begin one for (docs/driver-protocol.md, busy; models/ClaudeChildAgents.tla, Busy). Its counted tasks are
+     * child-agents.
+     */
+    private syncBusy(): void {
+        const busy = this.open === undefined && (this.queued || this.claudeTurn);
+        if (busy !== this.busy && !this.ended) {
+            this.busy = busy;
+            this.write({ kind: 'busy', busy });
+        }
+    }
+
     private error(cause: string, fix: string, code: ErrorCode, turn?: number): void {
         const m: DriverMessage = { kind: 'error', cause: cut(whole(cause), 4000), fix, code };
         this.write(turn === undefined ? m : { ...m, turn });
@@ -686,10 +715,19 @@ export class Driver {
             this.children.clear();
             this.write({kind: 'child-agents', count: 0});
         }
-        // The old process ended with its agents, and with any turn it began.
+        // The old process ended with its agents, and with any turn it began (a background command it ran was stopped
+        // first: replace).
+        this.background.clear();
+        this.nested.clear();
+        this.foreground.clear();
         this.described.clear();
         this.finished = [];
+        this.commands = 0;
         this.held = undefined;
+        this.queued = false;
+        this.claudeTurn = false;
+        this.quelled = false;
+        this.syncBusy();
         this.cancelMail('The Claude harness was started again; nothing waits for this send.');
         const generation = ++this.generation;
         this.ready = false;
@@ -1024,9 +1062,11 @@ export class Driver {
         this.open = t;
         this.pending = {};
         this.finished = [];
+        this.commands = 0;
         const held = this.held;
         if (held === undefined) {
             // Nothing held (none woke, or the harness started again since): a wake's prompt is the turn's prompt.
+            this.syncBusy();
             this.record('send', { turn });
             this.enqueue(() => this.begin(t));
             return;
@@ -1044,9 +1084,10 @@ export class Driver {
         t.pushed = true;
         t.taken = true;
         this.record('send', { turn, kind: own });
+        this.syncBusy();
         for (const m of held) {
             if (this.ended) return;
-            this.take(m);
+            this.take(m, true);
         }
     }
 
@@ -1055,12 +1096,23 @@ export class Driver {
      * background agents returned. One wake for it, and the turn is held for the send the wake opens, or one that
      * crossed it; until then Claude's other messages (its agents' counts among them) go on as they come.
      */
-    private wake(m: SDKMessage): void {
+    private wake(m: SDKMessage, replay: boolean, requested: boolean): void {
         const lines = this.finished.slice(0, 16).map((r) => `- ${cut(r, 400)}`);
         const n = this.finished.length;
-        const head = n > 0 ? `${String(n)} sub-agent${n === 1 ? '' : 's'} finished` : 'Sub-agents finished';
+        const agents = n - this.commands;
+        const parts = [...(agents > 0 ? [`${String(agents)} sub-agent${agents === 1 ? '' : 's'}`] : []),
+            ...(this.commands > 0 ? [`${String(this.commands)} background command${this.commands === 1 ? '' : 's'}`] : [])];
+        const head = n > 0 ? `${parts.join(' and ')} finished` : 'Sub-agents finished';
         this.finished = [];
+        this.commands = 0;
         this.held = [m];
+        if (!replay) {
+            // Claude began a turn of its own and runs until its result; with no request seen first (a harness that
+            // says none), the turn is what took the results queued.
+            if (!requested) this.queued = false;
+            this.claudeTurn = m.type !== 'result';
+            this.syncBusy();
+        }
         this.write({ kind: 'wake', prompt: head + (lines.length > 0 ? `:\n${lines.join('\n')}` : '.') });
         this.record('wake');
     }
@@ -1078,6 +1130,15 @@ export class Driver {
             const changed = await this.refreshCredential();
             if (!waiting()) return;
             if (changed) {
+                // A background command outlives Claude's process (recorded): stop each first, so that none runs on
+                // unseen once the new harness counts nothing.
+                const old = this.harness;
+                const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
+                const stopTask = old?.stopTask?.bind(old);
+                if (stopTask !== undefined && commands.length > 0) {
+                    await Promise.allSettled(commands.map((id) => stopTask(id)));
+                    if (!waiting()) return;
+                }
                 this.prompts.close();
                 this.harness?.close();
                 this.replace();
@@ -1160,6 +1221,10 @@ export class Driver {
     /** A stop ends what runs when it arrives, or nothing: it is never kept for a later turn. */
     private stop(turn: number): void {
         const t = this.open;
+        if (t === undefined && turn === this.lastTurn) {
+            this.stopOwn();
+            return;
+        }
         if (t?.turn !== turn || t.stopping) {
             return;
         }
@@ -1193,6 +1258,24 @@ export class Driver {
                 this.record('answered');
             }
         });
+    }
+
+    /**
+     * A stop of the last turn with no turn open, which the server sends while the driver reports child agents or busy
+     * (docs/driver-protocol.md, "Waking the AI", Stop): every counted task is stopped (each then ends with its
+     * notification, status stopped, and no turn follows one: recorded), and a turn Claude runs of its own is
+     * interrupted. Closing the harness would not do: a background shell outlives its process (recorded).
+     */
+    private stopOwn(): void {
+        const harness = this.harness;
+        if (harness === undefined || this.ended || !this.ready) return;
+        for (const id of this.children.keys()) {
+            void harness.stopTask?.(id).catch((e: unknown) => { this.host.log(`nexus-claude-driver: Claude did not stop task ${id}: ${message(e)}`); });
+        }
+        if (this.claudeTurn) {
+            this.quelled = true;            // the person stopped it: what it wrote wakes nothing
+            void harness.interrupt().catch((e: unknown) => { this.host.log(`nexus-claude-driver: Claude did not stop its own turn: ${message(e)}`); });
+        }
     }
 
     private settings(m: Settings): void {
@@ -1249,9 +1332,24 @@ export class Driver {
 
     // ---- From the harness ----
 
-    private take(m: SDKMessage): void {
+    /** `replay`: a message held for a wake's turn, read again when that turn opens; Claude's state was taken from it as
+     * it came (live). */
+    private take(m: SDKMessage, replay = false): void {
         if (this.ready && 'session_id' in m && typeof m.session_id === 'string') {
             this.reportSession(m.session_id);
+        }
+        const requested = this.claudeTurn;     // a request of this turn was seen before this message
+        if (!replay) {
+            // Claude's own state, as it comes: a request of the main thread begins (it takes what is queued), or its
+            // turn ends. A result with results still queued means Claude begins a turn of its own next: busy now,
+            // before the done of a Nexus turn it may close (recorded: the shell ends while the last request runs).
+            if (m.type === 'system' && m.subtype === 'status' && m.status === 'requesting') {
+                this.queued = false;
+                this.claudeTurn = true;
+            } else if (m.type === 'result') {
+                this.claudeTurn = false;
+            }
+            this.syncBusy();
         }
         // A turn's own messages, with no Nexus turn open: Claude began a turn itself, to give the AI its background
         // agents' results; it wakes the AI, once, and waits for the turn that opens (send).
@@ -1261,28 +1359,60 @@ export class Driver {
             return;
         }
         // Not before the first turn (no agent ran), nor while an interrupt has not answered: what Claude writes then
-        // may still be the stopped turn's, and is dropped.
+        // may still be the stopped turn's, and is dropped; so is a turn of Claude's own that the person stopped
+        // (stopOwn), up to its result.
+        const quelled = this.quelled;
+        if (m.type === 'result' && !replay) this.quelled = false;
         if (turnMessage && this.open === undefined && this.ready && !this.ended
-            && this.interrupting === 0 && this.lastTurn > 0) {
-            this.wake(m);
+            && this.interrupting === 0 && this.lastTurn > 0 && !quelled) {
+            this.wake(m, replay, requested);
             return;
         }
         switch (m.type) {
             case 'system': {
                 const before = this.children.size;
-                // A child agent, not a shell, and not an ambient (housekeeping) task, which the SDK says is no
-                // activity (models/ClaudeChildAgents.tla).
-                if (m.subtype === 'task_started' && m.ambient !== true && (m.task_type === 'local_agent' || m.subagent_type || m.spawn_depth)) {
-                    this.children.set(m.task_id, m.run_id);
-                    this.described.set(m.task_id, oneLine(m.description));
-                } else if (m.subtype === 'task_notification' && (!m.run_id || this.children.get(m.task_id) === m.run_id)) {
-                    if (this.children.delete(m.task_id)) {
-                        const said = this.described.get(m.task_id);
-                        const name = said === undefined || said === '' ? m.task_id : said;
-                        this.finished.push(`${name}: ${oneLine(m.summary) || m.status}`);
-                        this.described.delete(m.task_id);
+                // A child agent, or another task (a shell) once it runs in the background; never an ambient
+                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla).
+                if (m.subtype === 'task_started' && m.ambient !== true) {
+                    const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
+                    this.foreground.delete(m.task_id);
+                    this.background.delete(m.task_id);
+                    if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
+                    if (agent || m.is_backgrounded === true) {
+                        this.children.set(m.task_id, m.run_id);
+                        this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
+                        if (m.is_backgrounded === true && !this.nested.has(m.task_id)) this.background.add(m.task_id);
+                    } else {
+                        this.children.delete(m.task_id);
+                        this.foreground.set(m.task_id, m.run_id);
                     }
+                } else if (m.subtype === 'task_updated' && m.patch.is_backgrounded === true) {
+                    // A foreground task moved to the background: it now outlives the turn.
+                    if (this.foreground.has(m.task_id) && (!m.run_id || this.foreground.get(m.task_id) === m.run_id)) {
+                        this.children.set(m.task_id, this.foreground.get(m.task_id));
+                        this.described.set(m.task_id, 'c' + m.task_id);
+                        this.foreground.delete(m.task_id);
+                    }
+                    if (this.children.has(m.task_id) && (!m.run_id || this.children.get(m.task_id) === m.run_id)
+                        && !this.nested.has(m.task_id)) {
+                        this.background.add(m.task_id);
+                    }
+                } else if (m.subtype === 'task_notification') {
+                    if (this.foreground.get(m.task_id) === m.run_id || !m.run_id) this.foreground.delete(m.task_id);
+                    if ((!m.run_id || this.children.get(m.task_id) === m.run_id) && this.children.delete(m.task_id)) {
+                        const said = this.described.get(m.task_id) ?? 'a';
+                        const name = said.length > 1 ? said.slice(1) : m.task_id;
+                        this.finished.push(`${name}: ${oneLine(m.summary) || m.status}`);
+                        if (said.startsWith('c')) this.commands++;
+                        this.described.delete(m.task_id);
+                        // Its end reaches the AI: in the request running now, the next one, or a turn Claude begins
+                        // for it. A stopped task's does not (recorded: no turn follows a stopped shell).
+                        if (this.background.delete(m.task_id) && m.status !== 'stopped') this.queued = true;
+                    }
+                    if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) this.nested.delete(m.task_id);
                 }
+                // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
+                this.syncBusy();
                 if (this.children.size !== before) this.write({kind: 'child-agents', count: this.children.size});
                 if (m.subtype === 'init' && m.apiKeySource !== 'none') {
                     this.write({ kind: 'credential', billing: 'api-key', ...(this.plan === '' ? {} : { plan: this.plan }) });
@@ -1538,6 +1668,9 @@ export class Driver {
         this.restore(t.changes);
         t.changes = {};
         this.open = undefined;
+        // Work of Claude's own that outlives the turn is said before the turn's end, so the server never shows the AI
+        // waiting for input in between.
+        this.syncBusy();
         const done: DriverMessage = { kind: 'done', turn: t.turn, outcome };
         if (this.cost !== undefined) {
             done.session_cost_usd = this.cost;
