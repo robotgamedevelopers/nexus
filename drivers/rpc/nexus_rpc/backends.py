@@ -302,6 +302,34 @@ class CodexAgents:
         return len(self.running)
 
 
+
+class MuseAgents:
+    """The child agents a Muse turn runs (models/RpcChildAgents.tla).
+
+    Muse puts each on the spawning session's transcript as an item of kind "subagent" (or "reminderChild", a
+    reminder agent running its own model turns), with item/started, item/updated and item/completed each carrying the
+    whole item (its MSP schema, muse schema generate-json-schema). An item counts while its status is "inProgress";
+    any other status, or its item/completed, ends it. An end Muse never reports leaves it counted until the turn
+    ends, when the driver reaps the host and every agent with it (Turn.run then reports zero). The nexus profile
+    gives the model no tool that starts one (chat_command: --preset empty, run.toolset=[], run.reminder_roster=[]),
+    so this counts only what a wider toolset would start."""
+
+    KINDS = {"subagent", "reminderChild"}
+    METHODS = {"item/started", "item/updated", "item/completed"}
+
+    def __init__(self):
+        self.running = set()
+
+    def update(self, method, params):
+        """Takes one notification on the turn's session; returns the number of agents running."""
+        item = params.get("item")
+        if method in self.METHODS and isinstance(item, dict) and item.get("kind") in self.KINDS:
+            key = item.get("itemId")
+            if isinstance(key, str):
+                live = method != "item/completed" and item.get("status", "inProgress") == "inProgress"
+                (self.running.add if live else self.running.discard)(key)
+        return len(self.running)
+
 async def codex(rpc, turn):
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
@@ -631,6 +659,7 @@ async def muse(rpc, turn):
         "method": "turn/interrupt",
         "params": {"commandId": uuid7(), "sessionId": sid, "turnId": tid},
     }
+    agents = MuseAgents()
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -638,6 +667,7 @@ async def muse(rpc, turn):
             continue
         if params.get("sessionId") != sid:
             continue
+        turn.child_agents(agents.update(method, params))
         if method == "item/completed":
             item = params["item"]
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":

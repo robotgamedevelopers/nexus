@@ -261,6 +261,40 @@ class Protocol(unittest.TestCase):
             kinds = [e["kind"] for e in events]
             self.assertLess(kinds.index("child-agents", kinds.index("child-agents") + 1), kinds.index("done"))
 
+    def test_codex_recorded_agents_follow_the_app_server(self):
+        # Codex 0.167.2's own notifications, recorded from its app server against a scripted Responses API
+        # (fixtures/codex-0.167.2-*.json): two agents spawned and waited for; one left running as the turn ends; one
+        # running when the parent is interrupted. The parent's own end is the fake's; the driver reaps the app
+        # server there and writes zero before the done.
+        for name, counts in (("two-wait", [1, 2, 1, 0]), ("leave", [1, 0]), ("stop", [1, 0])):
+            notifications = json.loads((HERE / "fixtures" / f"codex-0.167.2-{name}.json").read_text())["notifications"]
+            with self.subTest(name=name), self.driver("codex") as (p, home):
+                (home / "codex-events.json").write_text(json.dumps(
+                    [{"method": method, "params": params} for method, params in notifications]))
+                events = self.reply(p, 1)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], counts)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+
+    def test_muse_reports_its_subagents(self):
+        # Muse's subagent and reminder-agent items on the turn's session: two start, one is updated as it runs and
+        # ends, one never reports its end and ends with the host. A tool call and another session's subagent do not
+        # count.
+        def item(method, kind, key, status, session="provider-session"):
+            return {"method": method, "params": {"sessionId": session, "viewCursor": "c", "item": {
+                "itemId": key, "turnId": "t", "kind": kind, "status": status}}}
+        script = [item("item/started", "subagent", "a", "inProgress"),
+                  item("item/started", "reminderChild", "r", "inProgress"),
+                  item("item/started", "toolCall", "x", "inProgress"),
+                  item("item/started", "subagent", "z", "inProgress", session="other"),
+                  item("item/updated", "subagent", "a", "inProgress"),
+                  item("item/completed", "subagent", "a", "completed")]
+        with self.driver("muse") as (p, home):
+            (home / "muse-events.json").write_text(json.dumps(script))
+            events = self.reply(p, 1)
+            self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 1, 0])
+            self.assertEqual(events[-2], {"kind": "child-agents", "count": 0})
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
             (home / "temporary-auth-error").touch()
@@ -634,6 +668,65 @@ class CodexAgentCount(unittest.TestCase):
             ("item/completed", {"threadId": self.ROOT, "item": {"type": "subAgentActivity", "kind": "renamed",
                                                                  "agentThreadId": "b"}}),
             ("item/completed", {"threadId": self.ROOT, "item": {"type": "collabAgentToolCall", "agentsStates": []}}),
+        ]), [1, 1, 1, 1, 1, 1])
+
+
+class RecordedCodexAgents(unittest.TestCase):
+    """backends.CodexAgents over Codex 0.167.2's own notifications (fixtures/codex-0.167.2-*.json), up to the
+    parent's end, where the driver reaps the app server: the count it reaches equals the agents Codex ran."""
+
+    def changes(self, name):
+        notifications = json.loads((HERE / "fixtures" / f"codex-0.167.2-{name}.json").read_text())["notifications"]
+        agents = backends.CodexAgents("provider-session")
+        seen = [0]
+        for method, params in notifications:
+            n = agents.update(method, params)
+            if n != seen[-1]:
+                seen.append(n)
+        return seen[1:]
+
+    def test_two_agents_spawned_and_waited_for(self):
+        self.assertEqual(self.changes("two-wait"), [1, 2, 1, 0])
+
+    def test_an_agent_left_running_as_the_turn_ends(self):
+        # Codex goes on running it; the driver's reaping ends it, and Turn.run writes the zero.
+        self.assertEqual(self.changes("leave"), [1])
+
+    def test_an_agent_running_when_the_parent_is_interrupted(self):
+        self.assertEqual(self.changes("stop"), [1])
+
+
+class MuseAgentCount(unittest.TestCase):
+    """backends.MuseAgents over Muse's transcript items (its MSP schema: item kinds subagent and reminderChild)."""
+
+    @staticmethod
+    def item(method, key, status="inProgress", kind="subagent"):
+        return method, {"sessionId": "s", "viewCursor": "c", "item": {"itemId": key, "kind": kind, "status": status}}
+
+    def counts(self, notifications):
+        agents = backends.MuseAgents()
+        return [agents.update(method, params) for method, params in notifications]
+
+    def test_items_start_and_end(self):
+        self.assertEqual(self.counts([
+            self.item("item/started", "a"), self.item("item/started", "b", kind="reminderChild"),
+            self.item("item/updated", "a"), self.item("item/completed", "a", "completed"),
+            self.item("item/completed", "b", "cancelled"),
+        ]), [1, 2, 2, 1, 0])
+
+    def test_a_terminal_update_ends_it_and_a_late_one_changes_nothing(self):
+        self.assertEqual(self.counts([
+            self.item("item/started", "a"), self.item("item/updated", "a", "failed"),
+            self.item("item/completed", "a", "failed"), self.item("item/completed", "b", "completed"),
+        ]), [1, 0, 0, 0])
+
+    def test_other_kinds_and_malformed_items_change_nothing(self):
+        self.assertEqual(self.counts([
+            self.item("item/started", "a"), self.item("item/started", "t", kind="toolCall"),
+            self.item("item/started", "w", kind="workflow"),
+            ("item/started", {"sessionId": "s", "item": {"kind": "subagent", "status": "inProgress"}}),
+            ("item/started", {"sessionId": "s", "item": "text"}),
+            ("item/delta", {"sessionId": "s", "item": {"itemId": "b", "kind": "subagent"}}),
         ]), [1, 1, 1, 1, 1, 1])
 
 
