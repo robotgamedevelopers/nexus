@@ -3386,7 +3386,7 @@ int takeQueueShot(const char* dir) {
     const auto done = sup.message(nexus::driver::Done{1, nexus::driver::Outcome::Stopped, std::nullopt, std::nullopt}, 1005);
     for (std::size_t i = 0; i < done.taken; ++i) h.model.take_queued(0);
     h.model.append(0, Entry{EntryKind::Person, sup.openPrompt()});
-    std::printf("stopped turn's done: %zu queued prompt(s) taken; turn %llu open with \"%s\"; %zu queued in the window\n",
+    std::printf("stopped turn's done: %zu queued prompt(s) taken; turn %llu open with %s; %zu queued in the window\n",
         done.taken, static_cast<unsigned long long>(sup.state().openTurn), shown(sup.openPrompt()).c_str(),
         h.active().queue.size());
     if (!draw("take-queue-after.png")) return 1;
