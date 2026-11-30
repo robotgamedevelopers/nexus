@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -146,6 +149,30 @@ func sandboxCommand(raw []byte) (command, error) {
 	return command{}, errors.New("action: run, check, probe or help")
 }
 
+// goCacheMark is the first line of the README the go command writes into every build cache it opens.
+const goCacheMark = "This directory holds cached build artifacts from the Go build system.\n"
+
+// goBuildCache is `dir`, cleaned, when it is a Go build cache: an absolute path holding the go command's README. The
+// cleaner removes old files there as the server's login, so no other directory that login can write is taken.
+func goBuildCache(dir string) (string, error) {
+	refused := fmt.Errorf("cache: %q is not a Go build cache (an absolute path holding the README the go command "+
+		"writes there); give the directory `go env GOCACHE` prints", dir)
+	if !filepath.IsAbs(dir) {
+		return "", refused
+	}
+	dir = filepath.Clean(dir)
+	f, err := os.Open(filepath.Join(dir, "README"))
+	if err != nil {
+		return "", refused
+	}
+	defer f.Close()
+	head := make([]byte, len(goCacheMark))
+	if _, err := io.ReadFull(f, head); err != nil || string(head) != goCacheMark {
+		return "", refused
+	}
+	return dir, nil
+}
+
 // nexus_go_cache_clean → nova-go-cache-clean, whose settings are its environment (DISK_CLEAN_*, DISK_WARN_PCT).
 type cacheArgs struct {
 	Action         string `json:"action"`
@@ -169,7 +196,11 @@ func cacheCommand(raw []byte) (command, error) {
 	if err := clean("cache", a.Cache); err != nil {
 		return command{}, err
 	}
-	env := []string{"DISK_CLEAN_CACHE=" + a.Cache}
+	cache, err := goBuildCache(a.Cache)
+	if err != nil {
+		return command{}, err
+	}
+	env := []string{"DISK_CLEAN_CACHE=" + cache}
 	if a.Action == "dry-run" {
 		env = append(env, "DISK_CLEAN_DRY=1")
 	}
