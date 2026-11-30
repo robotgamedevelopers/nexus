@@ -75,6 +75,7 @@ def receive(stream, server):
     try:
         try:
             os.mkdir("incoming", 0o700, dir_fd=root)
+            os.fsync(root)      # the new incoming/ named durably in the working directory
         except FileExistsError:
             pass
         incoming = os.open("incoming", flags, dir_fd=root)
@@ -100,6 +101,10 @@ def receive(stream, server):
                     out.flush()
                     os.fsync(out.fileno())
                 os.rename(temp, name, src_dir_fd=dest, dst_dir_fd=dest)
+                # The path is returned only once it survives a power loss: the file's name in its folder, and the
+                # folder's in incoming/, each synced.
+                os.fsync(dest)
+                os.fsync(incoming)
             finally:
                 try:
                     os.unlink(temp, dir_fd=dest)
