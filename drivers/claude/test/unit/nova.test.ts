@@ -4,7 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { callNova, novaArgv, type NovaName, type NovaRun } from '../../src/nova.js';
+import { type spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+
+import { callNova, kNovaKeep, kNovaLinesQueued, novaArgv, runNovaOn, type NovaName, type NovaRun } from '../../src/nova.js';
 import { line, started } from './host.js';
 
 const kHelper = '/srv/nexus/bin/nexus-nova', kWall = '/srv/nexus/bin/nexus-sandbox';
@@ -79,4 +82,46 @@ void test('nexus_fleet tells the helper the admin mark and the AI\'s grants from
     driver.feed(line({kind: 'server', features: [], nova: kHelper}));
     assert.deepEqual(host.harness.start.nova?.(), {helper: kHelper});
     assert.deepEqual(novaArgv({helper: kHelper}, 'nexus_fleet'), [kHelper, 'mcp-call', 'fleet']);
+});
+
+/** A child process in memory: what runNovaOn reads from it is what the test emits on its streams. */
+function fakeChild() {
+    const child = Object.assign(new EventEmitter(), {
+        pid: 1,
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        stdin: Object.assign(new EventEmitter(), {end: () => undefined}),
+    });
+    return {child, start: (() => child) as unknown as typeof spawn};
+}
+
+void test('a flood of output lines holds a bounded number waiting to stream; the result still has the output\'s end', async () => {
+    const {child, start} = fakeChild();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const streamed: string[] = [];
+    const run = runNovaOn(start)(['/bin/nexus-nova'], '{}', async (text) => { streamed.push(text); await held; });
+    const lines = 50000;
+    for (let i = 0; i < lines; i += 1000) {
+        child.stdout.emit('data', Buffer.from(Array.from({length: 1000}, (_, j) => `line ${i + j}`).join('\n') + '\n'));
+    }
+    child.emit('close', 0, null);
+    release();
+    const {code, text} = await run;
+    assert.equal(code, 0);
+    assert.ok(streamed.length <= kNovaLinesQueued + 1, `${streamed.length} lines streamed, past the bound`);
+    assert.equal(streamed[0], 'line 0');
+    assert.match(streamed.at(-1) ?? '', /^\[\d+ lines not streamed: the result holds the output's end\]$/);
+    assert.ok(text.endsWith(`line ${lines - 1}\n`));
+});
+
+void test('output with no line end streams in pieces, never held whole', async () => {
+    const {child, start} = fakeChild();
+    const streamed: string[] = [];
+    const run = runNovaOn(start)(['/bin/nexus-nova'], '{}', (text) => { streamed.push(text); return Promise.resolve(); });
+    for (let i = 0; i < 64; i++) child.stderr.emit('data', Buffer.from('x'.repeat(16384)));
+    child.emit('close', 0, null);
+    await run;
+    assert.ok(streamed.length >= 2 && streamed.every(s => s.length <= kNovaKeep), `${streamed.length} pieces`);
+    assert.equal(streamed.join('').length, 64 * 16384);
 });
