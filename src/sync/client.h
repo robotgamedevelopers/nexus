@@ -42,6 +42,11 @@ bool linkLost(LinkPhase phase, std::uint64_t heardMsAgo);
 // shows; otherwise the session's activity in the newest state the window applied (Mirror::activity).
 CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mirror, std::size_t tabId);
 
+// cursorOf, from the activity the window holds for the session (nullptr: no state has held it). A link quiet for less
+// than kQuietMs keeps the activity it last heard (a working AI stays blue through mosh's 3 s heartbeat gap); from
+// kQuietMs on, or with no state held, it is Lost, drawn hollow (cursor.h CursorLook::Outline), never the idle grey.
+CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity);
+
 // Every byte an ASCII space, tab, newline, vertical tab, form feed or carriage return (the empty text too): the rule
 // Model::send uses (model.cpp blank).
 bool blankText(const std::string& text);

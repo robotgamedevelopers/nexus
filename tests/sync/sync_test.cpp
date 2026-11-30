@@ -2185,24 +2185,31 @@ void mirror_drops_open_with_the_session() {
     CHECK(!mirror.apply(m, Sessions()));      // nothing left to drop
 }
 
-// The state cursor from the server's state only: grey whenever the link is lost or no state has held the session, so
-// never blue on stale state; otherwise the session's activity.
+// The state cursor from the server's state only: Lost (the hollow outline, never the idle grey) whenever the link is
+// lost or no state has held the session, so never blue or grey on stale state; otherwise the session's activity, which
+// a link quiet for less than kQuietMs keeps (a working AI stays blue through a heartbeat's gap).
 void cursor_from_the_servers_state() {
     Model m(ais2());
     Mirror mirror;
     const std::size_t id = m.tab(0).id;
     CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Lost);     // no session yet
+    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Outline);
     SessionView v = tailFor("ada", {}, {}, Tail{});
-    for (Activity a : {Activity::Busy, Activity::Idle, Activity::Down}) {
+    for (Activity a : {Activity::Busy, Activity::Working, Activity::Idle, Activity::Down}) {
         v.activity = a;
         mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)}));
         const CursorState want = a == Activity::Busy ? CursorState::Busy
+            : a == Activity::Working ? CursorState::Working
             : a == Activity::Idle ? CursorState::Idle : CursorState::Down;
         CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == want);
+        for (std::uint64_t quiet = 1000; quiet < kQuietMs; quiet += 1000)
+            CHECK(cursorOf(LinkPhase::Connected, quiet, mirror, id) == want);
         CHECK(cursorOf(LinkPhase::Connected, kQuietMs - 1, mirror, id) == want);
         CHECK(cursorOf(LinkPhase::Connected, kQuietMs, mirror, id) == CursorState::Lost);
         CHECK(cursorOf(LinkPhase::Connecting, 0, mirror, id) == CursorState::Lost);
         CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);
+        for (std::uint64_t quiet : {kQuietMs, kQuietMs * 10})
+            CHECK(cursorLook(cursorOf(LinkPhase::Connected, quiet, mirror, id)) == CursorLook::Outline);
     }
     CHECK(!linkLost(LinkPhase::Connected, kQuietMs - 1));
     CHECK(linkLost(LinkPhase::Connected, kQuietMs));
