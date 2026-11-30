@@ -294,13 +294,17 @@ def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
 
 def shell_command(wall, root, scratch, command, setup=None):
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
-    env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "en_US.UTF-8",
-           **setup["env"]}
+    # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set: the scratch directory, which the wall writes.
+    env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "TMPPREFIX": str(Path(scratch) / "zsh"),
+           "LANG": "en_US.UTF-8", **setup["env"]}
     argv = [str(wall)]
     for read in setup["reads"]:
         argv += ["--read", str(read)]
     argv += ["--write", str(root), "--write", str(scratch)]
-    for name in ["TMPDIR", *setup["env"]]:
+    # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
+    for write in setup.get("writes", []):
+        argv += ["--write", str(write)]
+    for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
 
@@ -334,11 +338,15 @@ async def shell(wall, root, scratch, command, setup=None):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, git_grant=None):
     root = workspace_root(cwd, keep_out) if cwd else None
     if root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this Nexus server")
     setup = await asyncio.to_thread(room_setup, keep_out, home, routes) if root else None
+    if setup and git_grant:
+        # The AI's own GitHub repository through the driver (git_grant.py): its git pushes and fetches there with no
+        # key in the wall. A work route's own GitHub settings, when there are any, come after and win.
+        setup = {**setup, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)

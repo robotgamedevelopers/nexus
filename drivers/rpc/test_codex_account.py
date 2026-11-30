@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -164,6 +165,11 @@ class Accounts(unittest.TestCase):
         (self.home / ".codex").mkdir()
         cache = self.root / "cache"
         cache.mkdir()
+        # This test's tree lives in the login's temporary directory, which the profile writes (mktemp needs it):
+        # without it here, so "unlisted" is outside every writable directory.
+        patch = mock.patch("nexus_rpc.codex_account.user_temp_dir", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
         for limited in (False, True):
             env = process_env("codex", self.home)
             command = chat_command(BINARY, self.home, self.cwd, keep_out=[keep_out], limited=limited, write_dirs=[str(cache)])
@@ -197,6 +203,30 @@ class Accounts(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0)
             self.assertTrue((self.cwd / "ok").is_file())
+
+    @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
+    def test_real_sandbox_commits_in_home_with_a_tmpdir_and_no_stray_socket(self):
+        # Measured 2026-11-29: before, .git/index.lock and mktemp were refused, and an enabled network reached any
+        # unix socket, the server's control socket included.
+        (self.home / ".codex").mkdir()
+        (self.cwd / ".git/hooks").mkdir(parents=True)
+        stray = self.root / "stray.sock"
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(stray))
+        listener.listen()
+        self.addCleanup(listener.close)
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        for limited in (False, True):
+            opts = chat_command(BINARY, self.home, self.cwd, limited=limited, tmp_dir=str(tmp))[3:]
+            env = process_env("codex", self.home)
+            for script, success in (("touch .git/index.lock && rm .git/index.lock", True),
+                                    ("touch .git/hooks/pre-commit", False), ("mktemp", True),
+                                    (f"/usr/bin/nc -U {stray} </dev/null", False)):
+                with self.subTest(limited=limited, script=script):
+                    res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],
+                                         cwd=self.cwd, env=env, capture_output=True, timeout=20)
+                    self.assertEqual(res.returncode == 0, success, res.stderr)
 
     @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
     def test_real_app_server_selects_profile_for_new_and_resumed_threads(self):

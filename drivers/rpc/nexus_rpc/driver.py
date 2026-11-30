@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack
@@ -300,6 +301,15 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository through
+                # the driver (git_grant): its key never enters the sandbox.
+                options["tmp_dir"] = resources.enter_context(tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
+            grant = None
+            if getattr(self, "git_remote", None) and self.harness in ("codex", "antigravity"):
+                from .git_grant import GitGrant
+                grant = await resources.enter_async_context(GitGrant(self.git_remote))
+                if self.harness == "codex":
+                    options["git_grant"] = grant
             project = (self.harness == "antigravity" and self.limit and self.project_root
                        and Path(self.cwd).resolve() == Path(self.project_root).resolve())
             native = getattr(self, "native_bus", False)
@@ -316,7 +326,8 @@ class Turn:
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None),
                     inbox=self.inbox if self.harness in STEERS else None,
-                    routes=getattr(self, "work_routes", None) if project else None))
+                    routes=getattr(self, "work_routes", None) if project else None,
+                    git_grant=grant if project else None))
                 self.project_socket = socket
                 self.project_enabled = bool(project)
                 if self.harness != "muse":
@@ -577,6 +588,7 @@ def main():
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
     parser.add_argument("--bus-sender")
+    parser.add_argument("--git-remote", help="The AI's GitHub repository, git@<ssh alias>:<owner>/<repo>.git")
     parser.add_argument("--resume")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -593,6 +605,11 @@ def main():
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         if args.write_dir and args.harness != "codex":
             raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
+        if args.git_remote:
+            if args.harness not in ("codex", "antigravity"):
+                raise Failure("This harness does not take a GitHub repository grant.", "other")
+            from .git_grant import parse_remote
+            parse_remote(args.git_remote)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         for excluded in args.keep_out:

@@ -203,7 +203,9 @@ def cli():
             if identity["bus_owner"] == "nexus-server" and (args.harness in ("claude", "codex") or project_bus):
                 extra.extend(["--bus-sender", args.ai + "@" + identity["bus_listener"]])
             if not identity["no_sandbox"] and (identity["readable_dirs"] or identity["github_ssh_alias"]):
-                if args.harness != "claude":
+                # Codex and Antigravity take the GitHub grant (drivers/rpc/nexus_rpc/git_grant.py); read-only
+                # directories are Claude's.
+                if args.harness != "claude" and (identity["readable_dirs"] or args.harness not in ("codex", "antigravity")):
                     raise ValueError("this harness does not implement read-only directory and GitHub grants")
                 for path in identity["readable_dirs"]:
                     extra.extend(["--read-dir", path])

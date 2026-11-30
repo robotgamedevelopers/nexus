@@ -107,13 +107,21 @@ class RoomEnvironment(unittest.TestCase):
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--env", "TMPDIR", "--env", "GH_CONFIG_DIR",
+                                "--write", "/scratch", "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
-                               "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"})
+                               "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
+                               "GIT_CONFIG_COUNT": "0"})
         argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
         self.assertEqual(env["PATH"], SYSTEM_PATH)
         self.assertNotIn("--read", argv)
+
+    def test_shell_command_writes_the_github_grant_directory(self):
+        # The wall reaches a unix socket only inside a --write: the grant's sockets (git_grant.py).
+        setup = {"path": "/usr/bin", "reads": [], "env": {"GIT_CONFIG_COUNT": "1"}, "writes": [Path("/private/tmp/nexus-git-x")]}
+        argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
+        self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", "/private/tmp/nexus-git-x"])
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
 
 
 class RealWall(unittest.IsolatedAsyncioTestCase):
