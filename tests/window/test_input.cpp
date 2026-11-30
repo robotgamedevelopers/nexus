@@ -3895,6 +3895,11 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Loading);
     CHECK(loader.jobs.size() == 2);
     loader.run(host, 1);                      // the upload
+    // While it uploads, the sending bubble already shows the image and not its "[shot.png (N bytes) #N]" line
+    // (Glenn, 2026-11-29). Plant: draw the person's lines as they were (View sentPictures keeps the line).
+    h.frame();
+    CHECK(!anyTextHas(allTexts(h), "bytes)") && !anyTextHas(allTexts(h), "[shot.png") && anyTextHas(allTexts(h), "hello"));
+    CHECK(h.view.sentPictures.size() == 1);
     host.finishUpload();
     CHECK(uploaded == std::vector<std::string>{"shot.png"});
     CHECK(!link.sent.empty() && link.sent.back().session == 17 && link.sent.back().text == "incoming/u1/shot.png\nhello");
@@ -3904,6 +3909,32 @@ void sendCarriesTheLoadingOnesOver() {
     h.frame();
     const auto shown = h.view.sentPictures.find({h.active().id, "incoming/u1/shot.png"});
     CHECK(shown != h.view.sentPictures.end() && shown->second.picture.source != nullptr);
+    {
+        // The bubble holds the image first, then the text, and no line naming the file, its size or its path. Plant:
+        // draw the image after the text, or leave the line in.
+        const auto texts = allTexts(h);
+        CHECK(!anyTextHas(texts, "bytes)") && !anyTextHas(texts, "shot.png") && !anyTextHas(texts, "incoming/"));
+        const auto entry = h.entries().back();
+        std::vector<PrLayoutNode> textNodes;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
+                const auto t = prLayoutNodeText(h.tree, n);
+                if (std::string(t.data, t.size).find("hello") != std::string::npos) textNodes.push_back(n);
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                walk(c);
+        };
+        walk(entry);
+        CHECK(textNodes.size() == 1);
+        if (textNodes.size() == 1)
+            CHECK(h.bounds(textNodes[0]).top - h.bounds(entry).top >= 32);
+        // Still frames: the bubble does not move from one frame to the next.
+        const auto before = h.bounds(entry);
+        for (int i = 0; i < 20; ++i) h.frame();
+        const auto after = h.bounds(h.entries().back());
+        CHECK(before.top == after.top && before.bottom == after.bottom && before.left == after.left && before.right == after.right);
+        CHECK(!anyTextHas(allTexts(h), "bytes)"));
+    }
     // notes.txt finishes its load in the next message's strip, and goes with the next send, alone.
     loader.run(host, 0);
     list = host.attachments().of(h.active().id);

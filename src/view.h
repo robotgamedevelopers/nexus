@@ -276,10 +276,13 @@ struct View {
         Picture picture;
         std::uint64_t order = 0;
     };
-    static constexpr std::size_t kMaxSentPictures = 16;
+    static constexpr std::size_t kMaxSentPictures = 32;
     std::map<std::pair<std::size_t, std::string>, SentPicture> sentPictures;
     std::uint64_t sentPictureCount = 0;
     void keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes);
+    // A sending bubble ended: its pictures held by marker (one per line of its text) are let go; those held by the
+    // sent path stay.
+    void forgetSending(std::size_t tab, const std::string& text);
     void dropImage(const ImageRef& ref);
     ~View();
     struct TableFrame {
