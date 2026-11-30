@@ -721,8 +721,13 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             effect(Effect::What::Error, std::move(text), open);
             turnErrored_ = true;
             // A usage or model limit is no broken session: the account's own paths (rotation, the person's choice)
-            // go on from it. A missing login is: owed, it recovers once the account signs in.
-            turnErrorRecovers_ = e->code != ErrorCode::UsageLimit && e->code != ErrorCode::ModelLimit;
+            // go on from it. A missing login is: owed, it recovers once the account signs in. Nor is a rate limit or
+            // an overload (ErrorCode::RateLimit): the harness has already retried it as its provider asks, so nexus
+            // retries nothing on top of that; the log has the one line, the cursor is red, and the person's next
+            // prompt is the next turn (the owner, 2026-11-30: "without attempting to circumvent any limits or try to
+            // put any additional load onto anthropic's services").
+            turnErrorRecovers_ = e->code != ErrorCode::UsageLimit && e->code != ErrorCode::ModelLimit &&
+                e->code != ErrorCode::RateLimit;
             problem(std::string(errorCodeName(e->code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next

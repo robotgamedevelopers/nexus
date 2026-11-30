@@ -20,6 +20,9 @@ NoKeepsOwedWork == FALSE
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE
 
+\* For the witness of a rate limit owed a recovery (`OwesThrottle <- YesOwesThrottle`: WSupThrottleRecovers.cfg).
+YesOwesThrottle == TRUE
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

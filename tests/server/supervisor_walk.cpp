@@ -531,8 +531,12 @@ private:
             if (r < 12) {
                 return say(Credential{Billing::Subscription, "max"}, rng);
             }
-            if (r < 14) {
+            if (r < 13) {
                 return say(Error{"it failed", "try again", open, ErrorCode::Harness}, rng);
+            }
+            if (r < 14) {
+                // A rate limit or an overload: shown down, and owed no recovery (Supervisor.tla thr).
+                return say(Error{"too many requests", "wait", open, ErrorCode::RateLimit}, rng);
             }
             if (r < 15) {
                 return say(Error{"not signed in", "sign in", open, ErrorCode::NoCredential}, rng);
@@ -596,7 +600,8 @@ private:
         } else if (const Error* e2 = std::get_if<Error>(&m)) {
             kind = "error";
             t = e2->turn.value_or(0);
-            v = e2->code == ErrorCode::NoCredential ? "no-credential" : "";
+            v = e2->code == ErrorCode::NoCredential ? "no-credential" :
+                e2->code == ErrorCode::RateLimit ? "rate-limit" : "";
         }
         return take("message", kind, t, v, sup_->message(m, now_));
     }

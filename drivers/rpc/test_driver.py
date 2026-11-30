@@ -622,12 +622,12 @@ class Protocol(unittest.TestCase):
         cases = {
             "codex": (
                 ({"codexErrorInfo": "usageLimitExceeded"}, "usage-limit"),
-                ({"codexErrorInfo": "rateLimitExceeded", "message": "Usage limit reached"}, "harness"),
+                ({"codexErrorInfo": "rateLimitExceeded", "message": "Usage limit reached"}, "rate-limit"),
                 ({"codexErrorInfo": "sessionBudgetExceeded"}, "harness"),
             ),
             "grok": (
                 ({"kind": "usage_pool_exhausted"}, "usage-limit"),
-                ({"kind": "global_rate_limit"}, "harness"),
+                ({"kind": "global_rate_limit"}, "rate-limit"),
                 ({"kind": "concurrency_limit"}, "harness"),
             ),
             "antigravity": (

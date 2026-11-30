@@ -30,6 +30,31 @@ def grok_quota_kind(fields):
     return kind in ("usage_limit_reached", "usage_pool_exhausted") if isinstance(kind, str) else None
 
 
+def rate_limit(provider):
+    return Failure(f"The {provider} provider throttled the turn or was overloaded, after its program's own retries.",
+                   "rate-limit")
+
+
+# HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
+# retries (docs/driver-protocol.md rate-limit).
+THROTTLE_STATUSES = {429, 503, 529}
+
+
+def turn_throttle(error):
+    """Whether a provider's turn failure is a throttle or an overload, from its typed fields only."""
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in THROTTLE_STATUSES:
+        return True
+    data = error.get("data", error)
+    fields = data if isinstance(data, dict) else {}
+    info = fields.get("codexErrorInfo")
+    if info in ("rateLimitExceeded", "serverOverloaded") or fields.get("kind") == "global_rate_limit":
+        return True
+    return isinstance(info, dict) and any(
+        isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
+
+
 def turn_quota(provider, error):
     """Classify a provider's turn failure, never content from the transcript."""
     if not isinstance(error, dict) or error.get("code") in (401, 403):
@@ -540,6 +565,8 @@ async def codex_prompt(rpc, turn):
             completed = params["turn"]
             if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
                 raise usage_limit()
+            if completed["status"] == "failed" and turn_throttle(completed.get("error") or failure_notice):
+                raise rate_limit("codex")
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
             return
