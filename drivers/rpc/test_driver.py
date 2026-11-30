@@ -584,6 +584,34 @@ class Protocol(unittest.TestCase):
                         self.assertEqual(events[-1]["outcome"], "error")
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
 
+    def test_out_of_credits_resets_at_only_as_the_harness_said(self):
+        # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"".
+        # Codex says when a used-up window resets; no other harness the driver runs says it, so their usage limit
+        # carries no reset time, and none is ever made up.
+        limits = {"method": "account/rateLimits/updated", "params": {"rateLimits": {
+            "primary": {"windowDurationMins": 300, "usedPercent": 100, "resetsAt": 1796090400},
+            "secondary": {"windowDurationMins": 10080, "usedPercent": 64, "resetsAt": 1796500000}}}}
+        failed = {"method": "turn/completed", "params": {"threadId": "provider-session", "turn": {"id": "t",
+                  "status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}}}}
+        cases = (([limits, failed], 1796090400), ([failed], None))
+        for events, resets in cases:
+            with self.subTest(resets=resets), self.driver("codex") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps({"events": events,
+                                                                      "response": {"result": {"turn": {"id": "t"}}}}))
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-1]["outcome"], "error")
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+        for provider, detail in (("grok", {"kind": "usage_pool_exhausted"}),
+                                 ("antigravity", {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}),
+                                 ("muse", {"quota": {"limitKind": "tierLimit"}})):
+            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+                error = {"code": -32000, "data": detail}
+                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": error}}))
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                self.assertNotIn("resets_at", reply[-2])
+
     def test_acp_transcript_and_success_message_cannot_request_rotation(self):
         for provider in ("antigravity", "grok"):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):

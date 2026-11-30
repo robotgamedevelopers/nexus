@@ -477,3 +477,13 @@ Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models
   `account_email_end` (written as 0 when only the detail is set); a store reader from before it reads the email
   offset and counts the rest as skipped.
 
+
+### Out of credits
+
+Appended within format 6 (`schema/Nexus.schema`, `src/server/credits.h`, `models/OutOfCredits.tla`):
+
+- `SessionChange.out_of_credits` (`bool`) and `SessionChange.credits_reset_at` (`uint64`): the session's AI is out of
+  credits, and when its harness said they come back, in Unix seconds (0: it did not say; sent only while out). Absent
+  reads not out: an older server never says it, and its window shows no bubble. An older window skips both and shows
+  the red cursor alone. The server holds them in memory only, like the activity, and the store never writes them; a
+  state file carries them as a link's state does.

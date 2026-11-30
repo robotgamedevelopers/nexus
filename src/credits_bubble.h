@@ -1,0 +1,38 @@
+// The "Out of credits" bubble (Glenn, 2026-11-30: "It is important to show a dark red bubble "Out of credits" with bold
+// white text when an AI is out of credits.", "This is a regular output bubble, align left.", "but you can outline it
+// thin with a nice red outline if you want.", and of the reset line "This part should not be bold."). While the
+// server says an AI is out of credits (sync/sessions.h Credits, server/credits.h), its tab shows one such bubble under
+// the transcript, in the place and shape of a notice's bubble, on the AI's left edge, whatever hide mode hides; it is
+// never a transcript entry, so it never stacks, and it goes when the credits come back (models/OutOfCredits.tla).
+// view.cpp draws it. Pure: the time is an argument.
+
+#pragma once
+
+#include "cursor.h"
+
+#include <cstdint>
+#include <ctime>
+#include <string>
+#include <string_view>
+
+namespace nexus {
+
+// Its first line, bold white.
+inline constexpr std::string_view kOutOfCredits = "Out of credits";
+
+// Its fill, dark red: white text on it is 9.9:1 (WCAG AAA; sRGB #831a18).
+constexpr Oklch kCreditsFill{0.40f, 0.14f, 27};
+// Its outline, a brighter red, the down cursor's (sRGB #ea3d38), drawn inside the bubble's own rounded edge.
+constexpr Oklch kCreditsOutline{0.62f, 0.21f, 27};
+// The outline's width, in points before zoom.
+constexpr float kCreditsOutlinePoints = 1.0f;
+
+// The second line, regular weight, white: "Resets at <date and time>" in the local time `local`, short and readable,
+// as "Resets at Mon 1 Dec, 4:00 AM".
+std::string resetsAtLine(const std::tm& local);
+
+// The second line for a reset at `resetAt`, Unix seconds, in this machine's time zone; empty when the harness gave no
+// reset time (0), so none is ever made up.
+std::string resetsAtLine(std::uint64_t resetAt);
+
+} // namespace nexus

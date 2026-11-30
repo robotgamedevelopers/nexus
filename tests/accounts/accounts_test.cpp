@@ -411,10 +411,14 @@ void hubReloadAndRotate() {
     CHECK(hub.apply(act(4, sync::ActionKind::SetAccount, "", "", sync::kAutoAccountTarget, 1), &why, "w"));
     CHECK(store.find(1)->info.autoAccount);
 
-    // Rotation: the next signed-in link after the current one; none signed in, a notice and no move.
+    // Rotation: the next signed-in link after the current one; none signed in, no move, and no notice: the AI is out
+    // of credits, which the window's one "Out of credits" bubble says (Glenn, 2026-11-30: "once this is up, i don't
+    // want to see additional reports or text about being out of credits"); why goes to the server log.
+    const std::size_t before = store.find(1)->transcript.size();
     CHECK(!hub.rotate(1, &why));
     CHECK(store.find(1)->info.account == "work");
-    CHECK(has({lastNotice(store, 1)}, "has no other signed-in account"));
+    CHECK(store.find(1)->transcript.size() == before);
+    CHECK(has({why}, "has no other signed-in account"));
     hub.probeSignInWith([](const accounts::Account& a) { return a.email == "subscriber@example.test"; });
     hub.reportSignedIn("cx", true);
     hub.reportSignedIn("home", true);

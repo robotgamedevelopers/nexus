@@ -364,6 +364,7 @@ interface Turn {
     held: string;               // a high surrogate held back from the last delta, to go with the next
     streamed: Set<string>;      // ids of the API messages whose text arrived as stream events
     rejectedLimit?: 'model-limit' | 'usage-limit' | 'harness';
+    rejectedResetsAt?: number;  // when the rejected window resets, Unix seconds, as the rate limit event said
     failure?: Failure;
     // It runs a turn Claude began itself with background agents' results (Driver.held): for the wake it opened for,
     // that turn is all of it; a send that crossed the wake has its own prompt pushed once that turn ends.
@@ -704,8 +705,9 @@ export class Driver {
         }
     }
 
-    private error(cause: string, fix: string, code: ErrorCode, turn?: number): void {
-        const m: DriverMessage = { kind: 'error', cause: cut(whole(cause), 4000), fix, code };
+    private error(cause: string, fix: string, code: ErrorCode, turn?: number, resetsAt?: number): void {
+        const m: DriverMessage = { kind: 'error', cause: cut(whole(cause), 4000), fix, code,
+            ...(resetsAt === undefined ? {} : { resets_at: resetsAt }) };
         this.write(turn === undefined ? m : { ...m, turn });
     }
 
@@ -1555,6 +1557,10 @@ export class Driver {
                     if (window === 'seven_day_fable') turn.rejectedLimit = 'model-limit';
                     else if (window === 'five_hour' || window === 'seven_day') turn.rejectedLimit = 'usage-limit';
                     else if (window) turn.rejectedLimit = 'harness';
+                    // When the credits come back, only as Claude says it: the window's own reset time, or none.
+                    const resets = info.resetsAt;
+                    if (typeof resets === 'number' && Number.isSafeInteger(resets) && resets > 0) turn.rejectedResetsAt = resets;
+                    else delete turn.rejectedResetsAt;
                 }
                 if (info.isUsingOverage === true || info.overageInUse === true) {
                     this.refuseCredential('Claude began drawing on paid extra usage (overage) beyond the subscription; nexus runs Claude only on the subscription\'s included usage',
@@ -1684,6 +1690,7 @@ export class Driver {
             delete t.own;
             delete t.failure;
             delete t.rejectedLimit;
+            delete t.rejectedResetsAt;
             this.closeText(t);
             t.pushed = false;
             t.taken = false;
@@ -1738,7 +1745,9 @@ export class Driver {
             this.refuseCredential(f.cause, f.fix);
             return;
         }
-        this.error(f.cause, f.fix, f.code, t.turn);
+        // An out-of-credits limit says when the credits come back, if Claude said it (docs/driver-protocol.md resets_at).
+        this.error(f.cause, f.fix, f.code, t.turn,
+            f.code === 'usage-limit' && t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined);
         this.finish(t, 'error', r);
     }
 

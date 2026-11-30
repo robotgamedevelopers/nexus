@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -18,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "credits_bubble.h"
 #include "fake_mosh.h"
 #include "model.h"
 #include "sync/actions.h"
@@ -2298,6 +2300,80 @@ void cursor_from_the_servers_state() {
     CHECK(linkLost(LinkPhase::Connected, kQuietMs));
 }
 
+// Out of credits (Glenn, 2026-11-30; server/credits.h, models/OutOfCredits.tla): the server's hub holds it in memory and
+// sends it with the session, never as a transcript entry; it crosses the link and a state file whole; the window's
+// mirror holds it, so the tab shows one bubble however often it is sent, and none once it is not; the cursor is red at
+// rest while out and pulses red while a turn checks, then is as before once the credits are back.
+void out_of_credits_reaches_the_window() {
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada"});
+    const SessionId ada = sid("ada");
+    const std::size_t entries = hub.state().find(ada)->entries.size();
+    CHECK(hub.state().find(ada)->credits == Credits{});
+    CHECK(hub.setCredits(ada, Credits{true, 1796090400}));
+    CHECK(!hub.setCredits(ada, Credits{true, 1796090400}));       // the same: no change, nothing more
+    CHECK(hub.state().find(ada)->credits == (Credits{true, 1796090400}));
+    CHECK(hub.state().find(ada)->entries.size() == entries);      // never an entry
+    CHECK(!hub.setCredits(99, Credits{true, 0}));                 // a session the store does not hold has none
+    // Over the link and in a state file, whole; not out, no reset time travels.
+    Sessions read;
+    std::string why;
+    CHECK(readStateFile(stateFile(hub.state()), &read, &why) && read == hub.state());
+    CHECK(read.find(ada)->credits == (Credits{true, 1796090400}));
+    // The window: one state, out, whatever arrives again; the transcript untouched; the cursor red, then pulsing red
+    // while a turn runs.
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t id = m.tab(0).id;
+    SessionView v = tailFor("ada", {entry(EntryKind::Person, "go")}, {}, Tail{});
+    v.credits = Credits{true, 1796090400};
+    v.activity = Activity::Down;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    const std::size_t shown = m.tab(0).transcript.size();
+    for (int i = 0; i < 3; ++i) mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)}));
+    CHECK(m.tab(0).transcript.size() == shown);
+    CHECK(mirror.credits(id) == (Credits{true, 1796090400}));
+    CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Down);
+    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Red);
+    for (Activity a : {Activity::Busy, Activity::Working}) {
+        v.activity = a;
+        CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+        CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::CreditsCheck);
+        CHECK(cursorLook(CursorState::CreditsCheck) == CursorLook::RedPulse);
+        CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);    // lost stays lost
+    }
+    v.activity = Activity::Idle;      // an older server's idle while out: still red
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Down);
+    // The credits back: the bubble goes, and the cursor is as before.
+    v.credits = Credits{};
+    v.activity = Activity::Busy;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    CHECK(!mirror.credits(id).out);
+    CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Busy);
+    CHECK(hub.setCredits(ada, Credits{}));
+    CHECK(hub.state().find(ada)->credits == Credits{});
+    // The reset line: in local time, short, and none without a reset time.
+    std::tm local{};
+    local.tm_year = 126;
+    local.tm_mon = 11;
+    local.tm_mday = 1;
+    local.tm_wday = 2;
+    local.tm_hour = 4;
+    local.tm_min = 5;
+    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:05 AM");
+    local.tm_hour = 16;
+    local.tm_min = 30;
+    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:30 PM");
+    local.tm_hour = 0;
+    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 AM");
+    local.tm_hour = 12;
+    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 PM");
+    CHECK(resetsAtLine(std::uint64_t(0)).empty());
+    CHECK(resetsAtLine(std::uint64_t(1796090400)).rfind("Resets at ", 0) == 0);
+}
+
 void sessions_tail_carries_open_apart() {
     std::vector<EntryRef> t;
     for (int i = 0; i < 5; ++i) {
@@ -3381,6 +3457,7 @@ const Case kCases[] = {
     {"format4_read_fuzz", format4_read_fuzz},
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
+    {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
 };
 

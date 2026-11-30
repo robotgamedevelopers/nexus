@@ -47,6 +47,10 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 // kQuietMs on, or with no state held, it is Lost, drawn hollow (cursor.h CursorLook::Outline), never the idle grey.
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity);
 
+// The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): a turn running while out is the check,
+// pulsing red (CreditsCheck); idle while out is red (Down). Lost stays Lost, and with credits nothing changes.
+CursorState withCredits(CursorState state, const Credits& credits);
+
 // Every byte an ASCII space, tab, newline, vertical tab, form feed or carriage return (the empty text too): the rule
 // Model::send uses (model.cpp blank).
 bool blankText(const std::string& text);

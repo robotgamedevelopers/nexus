@@ -433,6 +433,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     }
     open_.erase(id);
     activity_.erase(id);
+    credits_.erase(id);
     busHistory_.erase(id);
     askTimes_.erase(id);
     for (auto& [account, sessions] : switchOnSignIn_) sessions.erase(id);
@@ -2422,18 +2423,14 @@ bool Hub::rotate(SessionId id, std::string* why, const std::vector<std::string>&
     std::string policyReason;
     const auto next = nextSubscription(id, exhausted, policyReason);
     if (next.empty()) {
-        const std::string notice = !policyReason.empty() ? "Account policy: " + policyReason + ". See docs/policy.md." :
-            "The account " + was + " reached its usage limit, and " + info.aiName +
-            " has no other signed-in account available for this turn. Link another account to " + info.aiName + " in "
-            "ais.json, or sign in one it has (docs/accounts.md).";
-        std::string failed;
-        if (!store_.commit(id, {SessionChange{entry(EntryKind::Notice, notice), {}}}, std::string(), 0, &failed)) {
-            return refuse(failed);
-        }
-        refresh(id);
+        // Out of credits: the window's one "Out of credits" bubble says it, and nothing more goes in the transcript
+        // (Glenn, 2026-11-30: "once this is up, i don't want to see additional reports or text about being out of
+        // credits, just keep the cursor red."). Why, and what to do, go to the server log (Drivers).
         if (noEligible) *noEligible = true;
-        return refuse("session " + std::to_string(id) + ": " +
-            (policyReason.empty() ? info.aiName + " has no other signed-in account" : policyReason));
+        return refuse("session " + std::to_string(id) + ": " + (!policyReason.empty() ? "account policy: " +
+            policyReason + " (docs/policy.md)" : "the account " + was + " reached its usage limit, and " + info.aiName +
+            " has no other signed-in account available for this turn; link another account to " + info.aiName +
+            " in ais.json, or sign in one it has (docs/accounts.md)"));
     }
     info.account = next;
     info.harness = harnessOf(next, info.harness);
@@ -2619,6 +2616,25 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     return true;
 }
 
+bool Hub::setCredits(SessionId id, Credits credits) {
+    if (store_.find(id) == nullptr) {
+        return false;
+    }
+    if (!credits.out) credits = {};
+    auto it = credits_.find(id);
+    const Credits was = it == credits_.end() ? Credits{} : it->second;
+    if (was == credits) {
+        return false;
+    }
+    if (credits.out) {
+        credits_[id] = credits;
+    } else {
+        credits_.erase(it);
+    }
+    refresh(id);
+    return true;
+}
+
 // Compute the same offer for display and acceptance. An account can sign out or a fork
 // can change its policy between those two calls.
 void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo& info) {
@@ -2728,6 +2744,8 @@ void Hub::refresh(SessionId id) {
     auto activity = activity_.find(id);
     view.activity = activity == activity_.end() ? Activity::Idle : activity->second.first;
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
+    auto credits = credits_.find(id);
+    view.credits = credits == credits_.end() ? Credits{} : credits->second;
     view.attention = attention_.mark(id);
     auto fresh = std::make_shared<const SessionView>(std::move(view));
     std::vector<SessionRef> sessions = state_.sessions();

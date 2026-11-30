@@ -239,6 +239,9 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_header_line PROPERTIES LABELS functional TIMEOUT 30)
     # The state cursor: Lost is the hollow outline in idle's place, never the idle square, and no change of state flickers.
     add_test(NAME window_functional_cursor_states COMMAND nexus_input_tests --cursor-states)
+    # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
+    add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
+    set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
     # Session isolation: an error shows on the tab of the session it was written for, never on the tab that shows.
     add_test(NAME window_functional_problem_tab COMMAND nexus_input_tests --problem-tab)

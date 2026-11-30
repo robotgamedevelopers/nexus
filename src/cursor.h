@@ -16,6 +16,7 @@ enum class CursorState : std::uint8_t {
     Idle,   // waiting for the person: steady dark blue
     Down,   // the AI is down (its driver crashed, keeps failing to start, or has no login): steady red
     Lost,   // the window has lost the server: a hollow outline, never blue and never the idle square (stale)
+    CreditsCheck, // out of credits, and a turn runs to check whether they are back: pulsing red (credits_bubble.h)
 };
 
 // How the window draws each state (view.cpp; docs/policy.md "The state cursor"; models/GreyCursor.tla LookOf). Grey,
@@ -27,6 +28,8 @@ enum class CursorLook : std::uint8_t {
     Pulse,      // the pulsing strip, one cell per active agent: working
     Red,        // a solid red cell, steady: broken
     Outline,    // a hollow cell, a kLostOutlinePoints stroke in the prompt's grey, steady, where Grey stands: unknown
+    RedPulse,   // the red cell breathing: out of credits, checking whether they are back (Glenn, 2026-11-30: "pulse
+                // the red cursor while you are working, and stop. red.")
 };
 
 // The look of `state`.

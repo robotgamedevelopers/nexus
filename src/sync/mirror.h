@@ -56,6 +56,8 @@ public:
     // the session says: null until a state has held it, or when the last state applied did not.
     std::uint32_t activeAgents(std::size_t id) const;
     const Activity* activity(std::size_t id) const;
+    // Whether that AI is out of credits, as the last state applied that held the session says: not, until one has.
+    Credits credits(std::size_t id) const;
 
     // Forgets the tab (by Tab::id) whose AI left the server's list (sync/client.h applyAIs): the session it
     // showed and what it showed of it. Ids are never reused, so an AI that comes back has a new tab, which starts
@@ -78,6 +80,7 @@ private:
         bool missingHistory = false;
         bool held = false;              // the last state applied held the session
         Activity activity = Activity::Idle;
+        Credits credits{};
         std::optional<std::vector<std::string>> busSenders;
         std::vector<BusSlot> bus;
         std::size_t visibleBus = 0;

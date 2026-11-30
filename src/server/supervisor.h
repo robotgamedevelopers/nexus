@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "server/credits.h"
 #include "model.h"
 #include "sync/hub.h"
 
@@ -178,6 +179,10 @@ struct Effect {
 
 // The kind of transcript entry an effect is.
 EntryKind entryKind(Effect::What what);
+
+// Whether an effect becomes a transcript entry (Drivers::changes): every one but a failure the person is not told
+// there (server/driver_messages.h MessageShown Quiet or Broken: a usage limit among them) and a turn cut short.
+bool shownInTranscript(const Effect& e);
 
 struct Output {
     std::vector<Effect> effects;
@@ -364,6 +369,11 @@ public:
     // one name for what is shown.
     sync::Activity shownActivity() const;
 
+    // Whether the AI is out of credits (server/credits.h, models/OutOfCredits.tla): the window's one "Out of credits"
+    // bubble while it is. Out at rotationExhausted after a usage limit; back when a turn is answered with no error.
+    // While out, shownActivity is Down when idle; a turn that runs is the check (the window pulses the cursor red).
+    const sync::Credits& credits() const { return credits_.shown(); }
+
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has
     // settled, and which kinds the driver alive named.
@@ -446,6 +456,7 @@ private:
     bool held_ = false;
     bool noCredential_ = false;
     bool turnErrored_ = false;          // the last turn opened has had an error reported for it; a new turn clears it
+    Credits credits_;                   // out of credits (server/credits.h); in memory only
     bool crashed_ = false;              // the last driver failed (abandoned), and none has said hello since
     bool down_ = false;
     std::string lastFailure_;           // why the last driver ended, for the notice that holds starts back

@@ -14,6 +14,7 @@ constexpr Oklch kBusyDim{0.66f, 0.10f, 235};
 constexpr Oklch kBusyBright{0.86f, 0.10f, 235};
 constexpr Oklch kIdle{0.50f, 0.15f, 262};
 constexpr Oklch kDown{0.62f, 0.21f, 27};
+constexpr Oklch kDownDim{0.42f, 0.15f, 27};     // the red pulse's dimmest: the out-of-credits check breathes up to kDown
 constexpr Oklch kLost{0.42f, 0, 0};
 
 constexpr double kPi = 3.14159265358979323846;
@@ -34,6 +35,7 @@ CursorLook cursorLook(CursorState state) {
         case CursorState::Idle: return CursorLook::Grey;
         case CursorState::Down: return CursorLook::Red;
         case CursorState::Lost: return CursorLook::Outline;
+        case CursorState::CreditsCheck: return CursorLook::RedPulse;
         case CursorState::None: break;
     }
     return CursorLook::None;
@@ -52,6 +54,10 @@ Oklch cursorColor(CursorState state, int level) {
             return kDown;
         case CursorState::Lost:
             return kLost;
+        case CursorState::CreditsCheck: {
+            const float f = static_cast<float>(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
+            return Oklch{kDownDim.l + (kDown.l - kDownDim.l) * f, kDownDim.c + (kDown.c - kDownDim.c) * f, kDown.h};
+        }
         case CursorState::None:
             break;
     }

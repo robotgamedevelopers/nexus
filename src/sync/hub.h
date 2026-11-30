@@ -330,6 +330,11 @@ public:
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
     bool setActivity(SessionId id, Activity activity, std::uint32_t agents = 0);
 
+    // Whether the AI of session `id` is out of credits now (sync/sessions.h Credits, server/credits.h), as its
+    // supervisor works it out: in memory only, not out until set. A session the store does not hold has none (false).
+    // Returns true when the state changed.
+    bool setCredits(SessionId id, Credits credits);
+
     // Attention (sync/attention.h, models/Attention.tla): which sessions want the person. An AI's closed reply marks
     // a driver's error in plain words (an entry with a detail) marks its session NeedsYou, when no window views
     // it (commit); a turn's end (setActivity, from running to Idle) marks it NeedsYou when the AI's last text asks the
@@ -607,6 +612,7 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    std::map<SessionId, Credits> credits_;      // each session out of credits, and when they reset
     AttentionDesk attention_;                       // the marks and what each window views, in memory only
     std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)
     std::function<std::uint64_t()> attentionClock_;

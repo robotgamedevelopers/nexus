@@ -108,6 +108,16 @@ struct ServerAI {
 // the store: a server that starts again works it out afresh. The window's state cursor shows it (sync/client.h).
 enum class Activity : std::uint8_t { Idle = 0, Busy = 1, Down = 2, Working = 3 };
 
+// Whether the AI of a session is out of credits (server/credits.h, models/OutOfCredits.tla): its harness reported its
+// account's usage limit and no other account could take the work. The window shows one "Out of credits" bubble under
+// the transcript while `out`, never a transcript entry, and none once it is not (Glenn, 2026-11-30). `resetAt`: when
+// the harness said the credits come back, Unix seconds; 0 when it did not say. In memory only, like the activity.
+struct Credits {
+    bool out = false;
+    std::uint64_t resetAt = 0;
+    bool operator==(const Credits&) const = default;
+};
+
 struct SessionView {
     SessionId id = 0;
     SessionInfo info;
@@ -116,6 +126,7 @@ struct SessionView {
     std::vector<EntryRef> entries;      // the transcript's tail, oldest first, through its newest entry
     std::vector<std::string> queue;     // prompts queued for later, oldest first
     std::uint32_t activeAgents = 0;
+    Credits credits{};                  // out of credits, and when they reset (server's alone)
     // Visible bus senders, sorted and unique. An older server supplies no roster.
     std::optional<std::vector<std::string>> busSenders{};
     AttentionMark attention{};          // whether it wants the person (sync/attention.h); the server's alone

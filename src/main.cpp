@@ -50,10 +50,11 @@
 // layer's functional test writes them from the fake driver: tests/server/drivers_functional.cpp, case window), as the
 // window shows it once the server is heard; --lost draws it as the window does once it has lost the server. It draws
 // from the file alone: no home, no config, no saved tab order, and no sprint board; the AI tabs are the state's
-// AIs (sync/client.h aisOf: its list, or the AIs of its sessions in order of session id).
+// AIs (sync/client.h aisOf: its list, or the AIs of its sessions in order of session id). It draws every entry, as
+// hide mode off does; --hide-mode draws it with hide mode on, as a window starts by default.
 //
 // Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--screenshot PATH.png [--backdrop] [--locked]
-//              [--state FILE [--lost]]] [--bench FRAMES] [--print-window-config] [--server HOST]
+//              [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]
 //              [--server-command WORDS]
 
 #include "pr/png.h"
@@ -1254,6 +1255,7 @@ int main(int argc, char** argv) {
     const char* serverCommand = nullptr;
     const char* state = nullptr;
     bool lost = false;
+    bool hideShot = false;
     bool lockedShot = false;
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
@@ -1266,6 +1268,8 @@ int main(int argc, char** argv) {
             state = argv[++i];
         } else if (std::strcmp(argv[i], "--lost") == 0) {
             lost = true;
+        } else if (std::strcmp(argv[i], "--hide-mode") == 0) {
+            hideShot = true;
         } else if (std::strcmp(argv[i], "--locked") == 0) {
             lockedShot = true;
         } else if (std::strcmp(argv[i], "--windowed") == 0) {
@@ -1329,7 +1333,7 @@ int main(int argc, char** argv) {
     }
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--state FILE [--lost]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+            "[--backdrop] [--locked] [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
@@ -1343,8 +1347,9 @@ int main(int argc, char** argv) {
             "only, never the live window\n");
         return 2;
     }
-    if ((state != nullptr && (shot == nullptr || server != nullptr)) || (lost && state == nullptr)) {
-        std::fprintf(stderr, "nexus: --state draws a screenshot only, without --server; --lost needs --state\n");
+    if ((state != nullptr && (shot == nullptr || server != nullptr)) || ((lost || hideShot) && state == nullptr)) {
+        std::fprintf(stderr, "nexus: --state draws a screenshot only, without --server; --lost and --hide-mode need "
+            "--state\n");
         return 2;
     }
 #if !NEXUS_LIVE_LINK
@@ -1864,6 +1869,7 @@ int main(int argc, char** argv) {
     if (fromState) {
         a.host.showState(held, lost);
         a.statePages = false;
+        a.view.hideMode = hideShot;
     }
 #endif
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.
