@@ -697,8 +697,9 @@ bool open(void* context, PrStudioWindow* window) {
     const auto lockedNow = [&a] { return a.lock && !a.lock->drawsContent(); };
     const auto logLine = [](const std::string& line) { std::fprintf(stderr, "nexus: %s\n", line.c_str()); };
     const auto openExternal = [&a](const std::string& url) {
-        // A requested browser/sign-in handoff deliberately releases focus before launching another app.
-        if (a.overlay) carryOut(a, OverlayAct::Hide, true);
+        // A requested browser/sign-in handoff deliberately releases focus before launching another app; a link the
+        // opener drops (not http or https, url_opener.h webLink) hides nothing.
+        if (a.overlay && webLink(url)) carryOut(a, OverlayAct::Hide, true);
         a.urls->open(url);
     };
     board.open = openUnlessLocked(openExternal, lockedNow, logLine);

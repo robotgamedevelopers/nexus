@@ -31,6 +31,7 @@
 
 #include "build_parts.h"
 #include "style.h"
+#include "url_opener.h"
 
 namespace nexus {
 
@@ -928,13 +929,17 @@ void PraxBoard::windowOpened(void* context, PrHtmlPage* page) {
     prDomEventTargetAddEventListener(target, click, &listener, &options);
 }
 
-// The window's thread opens it (frame).
+// The window's thread opens it (frame). Prax asks only on the person's recent interaction with the page, which the ask
+// uses up (html_page.h openWindow); a web address alone (url_opener.h webLink) is taken.
 void PraxBoard::openWindow(void* context, PrHtmlPage*, PrStringView url) {
-    static_cast<PraxBoard*>(context)->opens_.emplace_back(url.data != nullptr ? url.data : "", url.size);
+    const std::string_view address(url.data != nullptr ? url.data : "", url.size);
+    if (webLink(address)) static_cast<PraxBoard*>(context)->opens_.emplace_back(address);
 }
 
 // A click the page has not canceled, on a link (the nearest a or area with an href on its path, which its activation
-// follows) that would leave the board: canceled, and the link opens in the browser.
+// follows) that would leave the board: canceled, and the link opens in the browser. Only a click the person made (a
+// trusted event: not a script's click() or dispatchEvent) on a web address (webLink) opens it; any other click that
+// would leave the board is canceled and opens nothing.
 void PraxBoard::linkClicked(void* context, PrDomEvent* event) {
     PraxBoard& b = *static_cast<PraxBoard*>(context);
     if (prDomEventDefaultPrevented(event)) {
@@ -956,7 +961,7 @@ void PraxBoard::linkClicked(void* context, PrDomEvent* event) {
             std::string_view();
         if (linkLeavesBoard(href, b.pageUrl(), targetName)) {
             prDomEventPreventDefault(event);
-            b.opens_.push_back(href);
+            if (prDomEventIsTrusted(event) && webLink(href)) b.opens_.push_back(href);
         }
         return;
     }

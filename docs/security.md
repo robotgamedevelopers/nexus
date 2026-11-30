@@ -25,6 +25,13 @@ hands back a UDP port and session key; mosh then carries the link encrypted and 
 (AES-128-OCB). The server authenticates the machine and account that can connect over SSH. It does not depend on a
 client-side unlock claim. Provider credentials and SSH authentication are unchanged by the client access decision.
 
+## Links the window opens
+
+The window hands a link to the system only when it is an `http://` or `https://` address (`webLink` in
+`src/url_opener.h`), whether it comes from chat, sign-in or a dashboard; any other scheme is dropped. A dashboard
+page opens a link only on the person's own click: a click a script makes opens nothing. The dashboard page starts at
+an address checked as a dashboard tab's is (`sync::boardAddress`).
+
 ## Retained lock fixtures
 
 `--screenshot` draws a state file or the demo, never the live window. `--locked` additionally draws the historical

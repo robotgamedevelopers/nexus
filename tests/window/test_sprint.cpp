@@ -8,6 +8,8 @@
 
 #include "sprint.h"
 #include "style.h"
+#include "sync/dashboards.h"
+#include "url_opener.h"
 
 namespace {
 
@@ -128,6 +130,34 @@ void linksLeaveForAnotherDocument() {
     CHECK(!linkLeavesBoard("http://studio.local:7300/#a", "http://studio.local:7300/#b", "_top"));
 }
 
+// Only a web address is ever handed to the system (url_opener.h webLink): http:// or https://, the scheme in any case,
+// with something after it; every other scheme is not. Plant: let webLink take any scheme.
+void onlyWebLinksOpen() {
+    CHECK(webLink("https://github.com/mas-bandwidth/nova-sprint"));
+    CHECK(webLink("http://studio.local:7300/cards/12"));
+    CHECK(webLink("HTTPS://Example.test/"));
+    CHECK(!webLink("https://"));
+    CHECK(!webLink("file:///tmp/notes.txt"));
+    CHECK(!webLink("mailto:someone@example.test"));
+    CHECK(!webLink("nexus-test:open"));
+    CHECK(!webLink("javascript:void(0)"));
+    CHECK(!webLink("//example.test/"));
+    CHECK(!webLink(" https://example.test/"));
+    CHECK(!webLink(""));
+}
+
+// The page starts at the first dashboard a tab would take (sync::boardAddress, dashboardProblem), never at one a tab
+// refuses. Plant: take the list's first address unchecked (frame_host.cpp pollLink before).
+void theBoardStartsAtAShownDashboard() {
+    using sync::Dashboard;
+    CHECK(sync::boardAddress({}).empty());
+    CHECK(sync::boardAddress({Dashboard{"Sprint", "http://100.64.0.10:8080/"}}) == "http://100.64.0.10:8080/");
+    CHECK(sync::boardAddress({Dashboard{"Odd", "file:///tmp/board.html"}, Dashboard{"Sprint", "https://board.test/"}}) ==
+          "https://board.test/");
+    CHECK(sync::boardAddress({Dashboard{"Odd", "nexus-test:open"}}).empty());
+    CHECK(sync::boardAddress({Dashboard{"", "https://board.test/"}}).empty());
+}
+
 } // namespace
 
 int main() {
@@ -136,6 +166,8 @@ int main() {
     styleLeavesThePageBackgroundAlone();
     styleStretchesTheOpenCostBreakdown();
     linksLeaveForAnotherDocument();
+    onlyWebLinksOpen();
+    theBoardStartsAtAShownDashboard();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

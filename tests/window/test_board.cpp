@@ -125,6 +125,19 @@ constexpr const char* kLinksPage = R"HTML(<!doctype html>
 <script>document.getElementById("kept").addEventListener("click", function (e) { e.preventDefault(); });</script>
 </body></html>)HTML";
 
+// Links whose schemes are not the web's, and a web link the page's own script clicks as the page loads (a script's
+// click is not the person's).
+constexpr const char* kSchemesPage = R"HTML(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>schemes</title>
+<style>html, body { margin: 0; } a { display: block; height: 40px; }</style></head>
+<body><a id="file" href="file:///tmp/notes.txt">file</a>
+<a id="custom" href="nexus-test:open">custom</a>
+<a id="custom-blank" href="nexus-test:open" target="_blank">custom, new tab</a>
+<a id="web" href="https://github.test/web">web</a>
+<a id="web-blank" href="https://github.test/blank" target="_blank">web, new tab</a>
+<script>document.getElementById("web").click(); document.getElementById("web-blank").click();</script>
+</body></html>)HTML";
+
 // The served board's header and footer in their shape (nova-sprint's index.html): the logo tile and the wordmark in the
 // brand's h1, the live clock on the right, the footer's link to the repository; and a link to another repository.
 // Its "friends" section ids and labels are nova-sprint's own, so the word stays in this page only.
@@ -982,6 +995,29 @@ void heldUnderTheCardKeepsThePage() {
     CHECK(h.board->shownPaint() != nullptr && h.board->shownPaint() != before);
 }
 
+// The page can open only web addresses, and only on the person's click (url_opener.h webLink, board.cpp linkClicked
+// and openWindow): the clicks the page's script makes as it loads open nothing; the person's clicks on links of other
+// schemes open nothing and leave the board where it is; the person's click on a web link still opens the browser.
+// Plant: drop the trusted-event check (the load opens two links), or webLink (the file and custom links open).
+void onlyThePersonsClickOnAWebLinkOpens() {
+    Harness h;
+    h.server.page = kSchemesPage;
+    h.frames(10);
+    CHECK(h.board->settled());
+    if (!h.opened.empty()) std::fprintf(stderr, "  opened on load: %s\n", h.opened.front().c_str());
+    CHECK(h.opened.empty());
+    h.click("file");
+    h.click("custom");
+    h.click("custom-blank");
+    CHECK(h.opened.empty());
+    CHECK(h.board->documentUrl() == kUrl && h.server.pages == 1);
+    h.click("web");
+    CHECK((h.opened == std::vector<std::string>{"https://github.test/web"}));
+    h.click("web-blank");
+    CHECK(h.opened.size() == 2 && h.opened.back() == "https://github.test/blank");
+    CHECK(h.board->documentUrl() == kUrl);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1006,6 +1042,7 @@ int main(int argc, char** argv) {
     theCostBreakdownFillsTheFirstScreen();
     keysAndTheWheelScrollSmoothly();
     linksThatLeaveTheBoardOpenInTheBrowser();
+    onlyThePersonsClickOnAWebLinkOpens();
     theRepositoryLinkIsHidden();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
