@@ -45,6 +45,17 @@ bool swapBackBinary(const std::string& serverDir, const std::string& from, const
     return true;
 }
 
+bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
+                     const std::string& binary, std::string* why) {
+    std::string again;
+    if (!swapTarget(serverDir, runningBuild, hash, &again, why)) return false;
+    if (again != binary) {
+        *why = "build " + hash + "'s binary is no longer " + binary;
+        return false;
+    }
+    return true;
+}
+
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
                 std::string* binary, std::string* why) {
     if (!builds::isHash(hash)) {

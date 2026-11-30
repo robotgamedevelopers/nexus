@@ -230,6 +230,17 @@ void testTarget() {
     CHECK(contains(why, "names no placed build"));
     CHECK(!swapBackBinary(serverDir, absent, serverDir + "/builds/" + absent + "/bin/nexus-server", &why));
     CHECK(contains(why, "does not check"));
+
+    // swapTargetStill: checked again at the swap point, the target still is one, by the same binary; a build changed
+    // since the request (its program rewritten in place) is no target any more.
+    const std::string goodBin = serverDir + "/builds/" + good + "/bin/nexus-server";
+    CHECK(swapTargetStill(serverDir, "", good, goodBin, &why));
+    CHECK(!swapTargetStill(serverDir, "", good, "/bin/sh", &why));
+    CHECK(contains(why, "is no longer"));
+    fs::permissions(goodBin, fs::perms::owner_write, fs::perm_options::add);
+    writeFile(goodBin, "#!/bin/sh\necho changed\n", true);
+    CHECK(!swapTargetStill(serverDir, "", good, goodBin, &why));
+    CHECK(contains(why, "cannot be swapped to"));
     removeAll(work);
 }
 
