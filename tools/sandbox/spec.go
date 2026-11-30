@@ -36,6 +36,7 @@ type wall struct {
 	linkSpellings []string // the caller's spelling where it differs from the resolved path
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
+	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
 	netPorts      []uint16 // --net-allow, loopback only
 	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
 	command       string
@@ -46,7 +47,7 @@ type wall struct {
 // nothing.
 func build(s spec, goos string) (*wall, []refusal) {
 	var bad []refusal
-	w := &wall{netDeny: s.netDeny, gpu: s.gpu}
+	w := &wall{netDeny: s.netDeny, gpu: s.gpu, noUnix: s.outer != nil}
 	if s.gpu && goos != "darwin" {
 		bad = append(bad, refuse("bad_gpu", "--gpu is macOS only; on Linux grant the device directory itself, e.g. --write /dev/dri"))
 	}

@@ -15,6 +15,10 @@ import (
 
 const runFlags = `  --read <dir>          readable and executable, recursively. Repeatable.
   --write <dir>         readable, writable and executable, recursively. Repeatable.
+                        macOS: a unix socket inside it is reachable, unless the
+                        environment names an outer wall (NEXUS_WALL_READ and
+                        NEXUS_WALL_WRITE, which every grant must then resolve inside):
+                        then no unix socket is, as on Linux.
   --net-deny            the network is closed, or the wall refuses to start. Linux: no
                         socket but netlink-route (no TCP, UDP or raw); DNS works only
                         from /etc/hosts. macOS: no outbound IP and no DNS socket.

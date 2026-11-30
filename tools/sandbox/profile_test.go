@@ -117,3 +117,27 @@ func TestAncestors(t *testing.T) {
 	assert.Equal(t, []string{"/a", "/a/b"}, ancestors("/a/b/c", "/a/b/"))
 	assert.Empty(t, ancestors("/a"), `"/" is granted elsewhere`)
 }
+
+// A caller that names an outer wall (an AI's nexus_sandbox grants, through nexus-nova) gets no unix socket at all,
+// even inside a --write, as on Linux: its grants may hold another session's sockets, the ssh agent's or tmux's. A
+// caller that names none (project_shell, which reaches its own GitHub grant's sockets so) keeps the reach inside its
+// --writes.
+func TestDarwinNoUnixSocketUnderAnOuterWall(t *testing.T) {
+	t.Parallel()
+	job, _ := dirs(t)
+	profile := func(env []string) string {
+		w, _, bad := parseAndBuild([]string{"--write", job, "--", "/bin/sh"}, env)
+		require.Empty(t, bad)
+		text, _, err := darwinProfile(w)
+		require.NoError(t, err)
+		return text
+	}
+	walled := profile([]string{"HOME=/nowhere", "NEXUS_WALL_READ=" + job, "NEXUS_WALL_WRITE=" + job})
+	assert.Contains(t, lines(walled), `(allow file-read* file-write* (subpath (param "WRITE0")))`)
+	for _, l := range lines(walled) {
+		assert.NotContains(t, l, "network-outbound (subpath", "no unix socket inside a --write under an outer wall")
+		assert.NotContains(t, l, "unix-socket")
+	}
+	assert.Contains(t, lines(profile([]string{"HOME=/nowhere"})), `(allow network-outbound (subpath (param "WRITE0")))`,
+		"without an outer wall a socket inside a --write is reachable")
+}
