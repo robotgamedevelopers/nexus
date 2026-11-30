@@ -63,6 +63,35 @@ void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::
     }
 }
 
+// Whether the log past byte `from` holds only records the snapshot stands for, ending with the snapshot's own last
+// record (number `snap`), whole, at the log's very end: the log a compaction was replacing when it stopped, damaged
+// inside records the snapshot holds. `whole`: the whole records found past `from` (numbered past `prev`).
+bool covered_by_snapshot(const Bytes& log, std::uint64_t from, std::uint64_t prev, std::uint64_t snap,
+                         std::uint64_t& whole) {
+    whole = 0;
+    std::uint64_t last_seq = 0, last_end = 0;
+    for (std::uint64_t at = from; log.size() - at >= Journal::kRecordHeader; ++at) {
+        const std::uint8_t* p = log.data() + at;
+        const std::uint32_t n = get_u32(p);
+        if (n == 0 || n > log.size() - at - Journal::kRecordHeader)
+            continue;
+        const std::uint64_t seq = get_u64(p + 8);
+        if (seq <= prev || seq - prev > log.size())
+            continue;
+        std::uint32_t crc = crc32c(std::span<const std::uint8_t>(p, 4));
+        crc = crc32c(std::span<const std::uint8_t>(p + 8, 8 + std::size_t(n)), crc);
+        if (crc != get_u32(p + 4))
+            continue;
+        if (seq > snap)
+            return false;   // a record the snapshot does not hold
+        ++whole;
+        last_seq = seq;
+        last_end = at + Journal::kRecordHeader + n;
+        at = last_end - 1;
+    }
+    return last_seq == snap && last_end == log.size();
+}
+
 // A side file's name no file in the directory has: log.cut.<last>, then .1, .2, ... (one a crash left half written
 // keeps its name, and is not written over).
 std::string aside_name(const std::vector<std::string>& names, std::uint64_t last) {
@@ -178,6 +207,20 @@ Status Journal::open(Recovery& out) {
         spans.pop_back();
         prev = spans.empty() ? 0 : spans.back().second;
     }
+    // Covered: the log ends before the snapshot's number only because it is damaged inside records the snapshot holds.
+    // It is the log a compaction was replacing when it stopped (the snapshot named, log.new not yet renamed over it):
+    // past the damage it still holds the snapshot's own last record, whole, at its very end, and nothing the snapshot
+    // does not hold. Nothing is lost, so the store opens from the snapshot: the old log is kept aside, then emptied
+    // (Journal.tla Recover, CoveredLog; BROKEN refusecovered: refused as a log that ends early).
+    bool covered = false;
+    std::uint64_t covered_whole = 0;
+    if (!spans.empty() && prev < snap_seq && cut < log.size() && fault_ != Fault::RefuseCovered &&
+        covered_by_snapshot(log, cut, prev, snap_seq, covered_whole)) {
+        covered = true;
+        spans.clear();
+        prev = 0;
+        cut = 0;
+    }
     // The decision: the last record is the log's last whole one, or the snapshot's when the log holds nothing after it.
     // It goes to the observer before it is checked, so that a trace shows a faulty decision even when the checks below
     // then refuse the disk it leaves.
@@ -215,7 +258,11 @@ Status Journal::open(Recovery& out) {
     if (cut < log.size() && fault_ != Fault::NoTruncate) {
         std::uint64_t whole = 0, upto = 0;
         whole_after(log, cut, last, whole, upto);
-        if (whole > 0 && fault_ != Fault::NoKeepAside) {
+        if (covered) {
+            whole = covered_whole;
+            upto = snap_seq;
+        }
+        if ((whole > 0 && fault_ != Fault::NoKeepAside) || covered) {
             const std::string name = aside_name(names, last);
             const std::string at = dir_ + "/" + name;
             if (!(s = fs_.write_new(at, std::span<const std::uint8_t>(log.data() + cut, log.size() - cut))).is_ok() ||
@@ -228,6 +275,7 @@ Status Journal::open(Recovery& out) {
             out.aside = name;
             out.aside_records = whole;
             out.aside_last = upto;
+            out.from_snapshot = covered;
         }
     }
 

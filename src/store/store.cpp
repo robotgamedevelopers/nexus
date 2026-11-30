@@ -356,6 +356,7 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
         report->aside = rec.aside;
         report->aside_records = rec.aside_records;
         report->aside_last = rec.aside_last;
+        report->from_snapshot = rec.from_snapshot;
         report->migrated = s->migrated_;
         report->skipped = s->skipped_;
     }
