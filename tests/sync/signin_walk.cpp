@@ -4,7 +4,7 @@
 // time is the walk's counter, the login files a map behind the hub's SecretKeeper, and `claude setup-token`, the browser
 // and the person are the walk's.
 //
-//   signin_walk <seed> <steps> [--faulty-claim | --faulty-callback | --faulty-stray] <out.tla>
+//   signin_walk <seed> <steps> [--faulty-claim | --faulty-callback | --faulty-stray | --faulty-stray-replay] <out.tla>
 //
 // The pieces are the real ones, wired as the server and the windows wire them: the hub's signInWith hooks (start, stop,
 // replay, takers), apply (each window's action encoded by Actions in the state format and parsed back), signInUrl,
@@ -33,7 +33,12 @@
 //   --faulty-claim     a takeover claim starts a second process (SignInDesk::injectClaimFault)
 //   --faulty-callback  the server replays a callback whatever its flow's state (SignInDesk::injectCallbackFault); the
 //                      walk delivers each callback twice, as a resent action, so the second is replayed too
-//   --faulty-stray     the window's gate takes any GET (CallbackGate::injectStrayFault)
+//   --faulty-stray     the window's gate takes any GET (CallbackGate::injectStrayFault): a hostile gate. The trace
+//                      says so (TraceHostile), and SignInTrace takes its stray steps as SignIn's StrayForwards, so
+//                      that SignInTraceHostile.cfg, without the gate's own rule, checks the server's check of the
+//                      callback's state (SignInDesk::callback) against that gate: it must pass
+//   --faulty-stray-replay  that gate, and a server that replays a callback whatever its state
+//                      (SignInDesk::injectCallbackFault, with no resend): SignInTraceHostile.cfg must reject it
 
 #include <algorithm>
 #include <cstdint>
@@ -245,7 +250,7 @@ struct Walk {
         if (faulty == "claim") {
             hub->injectSignInClaimFault();
         }
-        if (faulty == "callback") {
+        if (faulty == "callback" || faulty == "stray-replay") {
             hub->injectSignInCallbackFault();
         }
         if (hooks) {
@@ -278,6 +283,9 @@ struct Walk {
             const bool code = !sync::queryValue(query.bytes(), "code").empty();
             if (state != stateOf(id) || target.state != stateOf(id)) {
                 badcb.insert(id);
+                if (faulty == "stray-replay") {
+                    ++faults;
+                }
             }
             if (cbs[id] > 1 && faulty == "callback") {
                 ++faults;
@@ -549,12 +557,15 @@ int main(int argc, char** argv) {
             faulty = "callback";
         } else if (std::strcmp(argv[i], "--faulty-stray") == 0) {
             faulty = "stray";
+        } else if (std::strcmp(argv[i], "--faulty-stray-replay") == 0) {
+            faulty = "stray-replay";
         } else {
             args.emplace_back(argv[i]);
         }
     }
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: signin_walk <seed> <steps> [--faulty-claim | --faulty-callback | --faulty-stray] "
+        std::fprintf(stderr, "usage: signin_walk <seed> <steps> [--faulty-claim | --faulty-callback | --faulty-stray | "
+                             "--faulty-stray-replay] "
                              "<out.tla>\n");
         return 2;
     }
@@ -647,7 +658,7 @@ int main(int argc, char** argv) {
                 if (s.gate) {
                     c.gate = std::make_unique<sync::CallbackGate>(s.target);
                     c.gateFlow = s.id;
-                    if (faulty == "stray") {
+                    if (faulty == "stray" || faulty == "stray-replay") {
                         c.gate->injectStrayFault();
                     }
                 }
@@ -731,7 +742,9 @@ int main(int argc, char** argv) {
                 w.send(c, std::move(action), "callback", sync::queryValue(query.bytes(), "state") == stateOf(i), true);
                 c.opener.gateClosed();
                 Walk::settleGate(c);
-                ++w.faults;
+                if (w.faulty == "stray") {
+                    ++w.faults;
+                }
             }
             fields = "c |-> " + q(c.name);
         } else if (choice < 545) {
@@ -773,7 +786,7 @@ int main(int argc, char** argv) {
             }
             // A callback is delivered again, as a window resends an action it has no acknowledgement for, under a
             // number of its own: the server replays it once all the same.
-            if (m.kind == "callback") {
+            if (m.kind == "callback" && w.faulty != "stray-replay") {
                 sync::Action again = actions[0];
                 again.num = 1;
                 w.hub->apply(again, &why, m.client + "-again");
@@ -1016,6 +1029,7 @@ int main(int argc, char** argv) {
         << "TraceMaxRestarts == " << kMaxRestarts << "\n"
         << "TraceMaxFailures == " << kMaxFailures << "\n"
         << "TraceMaxLosses == " << kMaxLosses << "\n"
+        << "TraceHostile == " << (faulty == "stray" || faulty == "stray-replay" ? "TRUE" : "FALSE") << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) {
         out << "  " << records[i] << (i + 1 < records.size() ? ",\n" : "\n");

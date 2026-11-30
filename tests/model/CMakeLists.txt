@@ -842,12 +842,17 @@ endforeach()
 # MCSignInTwo.cfg, one window on each machine, its safety: 250,670 states, 4 s, and its liveness nightly as
 # MCSignInTwoLive.cfg, 45 s; MCSignInGate.cfg, one window on another machine with two flows, its safety: 327,571
 # states, 5 s), and its reversed witnesses, each rejected by the rule it breaks (WSignInStrayHostile.cfg passes: a gate
-# that sends anything up is still met by the server's own check). MCSignIn.cfg (two flows, a restart, a lost login) is
+# that sends anything up is still met by the server's own check; WSignInNoMatchCheck.cfg, the same gate met by a server
+# that checks all but the callback's state, is rejected). MCSignInRestartLoss.cfg, one remote window, two logins and two
+# flows, a lost login and a restart, its safety: 139,216 states, 2 s; with the disk failing once and its liveness,
+# nightly as MCSignInRestartLossLive.cfg: 450,544 states, 3 min. MCSignIn.cfg (two flows, a restart, a lost login) is
 # a bench run, not a test: an earlier form of the model was past 14 million states in 30 minutes on four workers,
 # unfinished. Bound to the code by trace checks: tests/sync's signin_walk, tlc_signin_trace_*.
 tlc_test(tlc_signin_spec_one MCSignIn MCSignInOne.cfg pass)
 tlc_test(tlc_signin_spec_two MCSignIn MCSignInTwo.cfg pass WORKERS 8 SHARD)
 tlc_test(tlc_signin_spec_two_live MCSignIn MCSignInTwoLive.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_signin_spec_restart_loss MCSignIn MCSignInRestartLoss.cfg pass WORKERS 4)
+tlc_test(tlc_signin_spec_restart_loss_live MCSignIn MCSignInRestartLossLive.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_signin_spec_gate MCSignIn MCSignInGate.cfg pass WORKERS 8 SHARD)
 tlc_test(tlc_signin_witness_gate_taken WSignInGateTaken WSignInGateTaken.cfg invariant PROPERTY GateForEveryPage)
 tlc_test(tlc_signin_witness_late_dropped WSignInLateDropped WSignInLateDropped.cfg invariant PROPERTY EveryPrintTaken)
@@ -857,6 +862,8 @@ tlc_test(tlc_signin_witness_stray_forwards WSignInStrayForwards WSignInStrayForw
          PROPERTY GateForwardsOnlyMatching)
 tlc_test(tlc_signin_witness_stray_hostile WSignInStrayForwards WSignInStrayHostile.cfg pass WORKERS 8)
 tlc_test(tlc_signin_witness_replay_any WSignInStrayForwards WSignInReplayAny.cfg invariant
+         PROPERTY CallbackOnlyMatching)
+tlc_test(tlc_signin_witness_no_match_check WSignInStrayForwards WSignInNoMatchCheck.cfg invariant
          PROPERTY CallbackOnlyMatching)
 tlc_test(tlc_signin_witness_drop_token WSignInDropToken WSignInDropToken.cfg invariant PROPERTY TokenNeverDropped)
 tlc_test(tlc_signin_witness_ask_kept WSignInAskKept WSignInAskKept.cfg invariant PROPERTY NoAskWhenSignedIn)

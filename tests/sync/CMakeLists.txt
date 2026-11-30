@@ -301,6 +301,13 @@ tlc_test(tlc_signin_trace_faulty_callback_rejected SignInTrace SignInTrace.cfg i
          PROPERTY CodeOneCallbackPerFlow SIGNWALK SEED 1 STEPS 6000 FAULTY callback CAP 80)
 tlc_test(tlc_signin_trace_faulty_stray_rejected SignInTrace SignInTrace.cfg invariant
          PROPERTY CodeGateForwardsOnlyMatching SIGNWALK SEED 1 STEPS 6000 FAULTY stray CAP 80)
+# The same hostile gate checked without the gate's own rules (SignInTraceHostile.cfg): the server's check of the
+# callback's state (SignInDesk::callback) holds CallbackOnlyMatching on its own, and with that check gone too (the walk's
+# stray-replay) the trace is rejected by it.
+tlc_test(tlc_signin_trace_hostile_seed_1 SignInTrace SignInTraceHostile.cfg pass SIGNWALK SEED 1 STEPS 6000
+         FAULTY stray CAP 80)
+tlc_test(tlc_signin_trace_faulty_stray_replay_rejected SignInTrace SignInTraceHostile.cfg invariant
+         PROPERTY CodeCallbackOnlyMatching SIGNWALK SEED 1 STEPS 6000 FAULTY stray-replay CAP 80)
 
 # Trace binding of sign-in by a pasted code (models/SignInPasteTrace.tla): the desk's random walks (signin_paste_walk),
 # each a behaviour of SignInPaste.tla with every safety property, no log line or notice holding a code or the URL. The

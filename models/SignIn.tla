@@ -208,20 +208,26 @@ OpenedCorrect(m) ==
          /\ log' = {[id |-> m.id, event |-> "waiting"]}
     ELSE /\ log' = {[id |-> m.id, event |-> "late"]} /\ UNCHANGED flow
 
+\* A callback replayed to flow m.id's listener, whatever rule let it through: the flow has its callback, the process
+\* its code or its decline, and a replay whose state was not the URL's is recorded in badcb, here and nowhere else, so
+\* that CallbackOnlyMatching judges every replay by its own message (src/sync/signin.cpp SignInDesk::callback).
+Replay(m) ==
+    LET i == m.id
+        a == flow[i].acct
+    IN /\ flow' = [flow EXCEPT ![i].st = "callback-forwarded", ![i].denied = ~m.ok]
+       /\ cbs' = [cbs EXCEPT ![i] = @ + 1]
+       /\ badcb' = IF m.match THEN badcb ELSE badcb \cup {i}
+       /\ proc' = IF proc[a].id = i /\ proc[a].st = "url"
+                  THEN [proc EXCEPT ![a].st = IF m.ok THEN "got-code" ELSE "got-denied"]
+                  ELSE proc
+       /\ log' = {[id |-> i, event |-> "forwarded"]}
+
 \* A callback the window's gate sent up: replayed to the listener once, from the window that holds the flow, and only
 \* with the state of the URL it opened; any other is dropped.
 CallbackCorrect(m) ==
-    LET i == m.id
-        a == flow[i].acct
-    IN IF flow[i].st = "waiting" /\ flow[i].opener = m.c /\ m.match
-       THEN /\ flow' = [flow EXCEPT ![i].st = "callback-forwarded", ![i].denied = ~m.ok]
-            /\ cbs' = [cbs EXCEPT ![i] = @ + 1]
-            /\ proc' = IF proc[a].id = i /\ proc[a].st = "url"
-                       THEN [proc EXCEPT ![a].st = IF m.ok THEN "got-code" ELSE "got-denied"]
-                       ELSE proc
-            /\ log' = {[id |-> i, event |-> "forwarded"]}
-            /\ UNCHANGED badcb
-       ELSE /\ log' = {[id |-> i, event |-> "late"]} /\ UNCHANGED <<flow, cbs, proc, badcb>>
+    IF flow[m.id].st = "waiting" /\ flow[m.id].opener = m.c /\ m.match
+    THEN Replay(m)
+    ELSE /\ log' = {[id |-> m.id, event |-> "late"]} /\ UNCHANGED <<flow, cbs, proc, badcb>>
 
 \* The server takes a window's message. C(m) is its handling of a claim, O(m) of an opened, B(m) of a callback.
 ReceiveWith(C(_), O(_), B(_), m) ==
@@ -413,6 +419,12 @@ Cancel(c, i) == c \in Remote /\ gate[c] = i /\ Redirect(c, i, FALSE)
 StrayWith(S(_), c) == gate[c] # 0 /\ S(c) /\ UNCHANGED <<conn, armed, view, claimed, opened, browser>> /\
                       UNCHANGED srv /\ UNCHANGED store /\ Quiet
 StrayCorrect(c) == UNCHANGED <<up, gate>>
+\* A hostile gate (or a hostile page on the loopback): it sends up the first request it gets, whatever its path or
+\* state, as the flow's callback. Not the window's behaviour (GateForwardsOnlyMatching); the server must still replay
+\* only the matching callback (WSignInStrayHostile.cfg, SignInTraceHostile.cfg).
+StrayForwards(c) ==
+    /\ up' = up \cup {[kind |-> "callback", id |-> gate[c], c |-> c, match |-> FALSE, ok |-> TRUE]}
+    /\ gate' = [gate EXCEPT ![c] = 0]
 Stray(c) == StrayWith(StrayCorrect, c)
 
 \* A window loses its link or quits: its gate closes. The server sees the link end and lets go of the flows the
