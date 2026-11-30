@@ -286,6 +286,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
   nexus-nova passes each grant resolved and the wall itself to nova-sandbox, which checks every grant again on the
   resolution it builds the wall from (on Linux, on the descriptor each rule is added by): a directory a link replaced
   after the first check is refused, never granted.
+  For a limited AI (`--limit cwd`) the server narrows both variables to that session's own wall (`policy::limitedWall`): its
+  own directory, its `--write-dir`s and the temporary directories to write, those, its `--read-dir`s and the read-only
+  roots to read, so its nexus_sandbox grants never reach another AI's directory. A run starts in its first granted
+  directory, a write before a read: the driver's own working directory is the server's, which no grant may name.
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`

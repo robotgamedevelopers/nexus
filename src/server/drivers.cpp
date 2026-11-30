@@ -471,7 +471,7 @@ std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
 }
 
-std::vector<std::string> Drivers::wallEnv() const {
+std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
     policy::WallContext context;
     context.home = options_.home;
     std::string problem;
@@ -491,6 +491,7 @@ std::vector<std::string> Drivers::wallEnv() const {
     if (hub_ != nullptr) wall = hub_->processWall(context, why);
     else why = "no hub is attached";
     if (!why.empty()) std::fprintf(stderr, "nexus-server: the process wall is empty (nothing is granted): %s\n", why.c_str());
+    wall = policy::limitedWall(wall, argv, context.temp);
     return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write)};
 }
@@ -1335,7 +1336,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(), &proc->in, &proc->out, &why);
+            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;

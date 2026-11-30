@@ -82,6 +82,12 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 // anywhere but its server's builds and harness directories. Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
     std::vector<std::string>* dropped = nullptr);
+// The wall of a driver started limited to its directory (`--limit cwd` in `argv`): writable, its own directory (`--cwd`),
+// its `--write-dir`s and the temporary directories (`temp`); readable, those, its `--read-dir`s and the read-only part
+// of `wall`; each only as far as `wall` already grants it. Never another AI's directory or the AIs' work root, which
+// `wall` grants every driver. Any other driver's wall is `wall` itself.
+ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
+    const std::vector<std::string>& temp);
 // The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";

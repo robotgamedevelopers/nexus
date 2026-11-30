@@ -92,10 +92,11 @@ func resolve(program string, self string, env []string) (string, error) {
 }
 
 // runner starts one command, its output to out, and returns its exit status. Tests give a fake.
-type runner func(ctx context.Context, path string, args, env []string, out io.Writer) (int, error)
+type runner func(ctx context.Context, path, dir string, args, env []string, out io.Writer) (int, error)
 
-func execRunner(ctx context.Context, path string, args, env []string, out io.Writer) (int, error) {
+func execRunner(ctx context.Context, path, dir string, args, env []string, out io.Writer) (int, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = dir
 	cmd.Args[0] = filepath.Base(path)
 	cmd.Env = env
 	cmd.Stdin = nil
@@ -175,6 +176,9 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		// own final resolution: a link swapped in after this check is refused there, never granted.
 		cmd.Args = resolvedGrants(cmd.Args)
 		cmd.Env = append(cmd.Env, wallEnv(env)...)
+		// The command runs in the first directory it is granted, writable first: the driver's own working directory is the
+		// server's (~/.nexus/server for a service), which no grant may name, so nova-sandbox would refuse every run there.
+		cmd.Dir = grantedDir(cmd.Args)
 	} else if tool == "fleet" {
 		if err := fleetAllowed(cmd, context); err != nil {
 			return refuse(err)
@@ -187,7 +191,7 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 			return refuse(err)
 		}
 	}
-	code, err := run(ctx, path, cmd.Args, commandEnv(env, cmd.Env), out)
+	code, err := run(ctx, path, cmd.Dir, cmd.Args, commandEnv(env, cmd.Env), out)
 	if err != nil {
 		return refuse(fmt.Errorf("could not run %s: %v", cmd.Program, err))
 	}

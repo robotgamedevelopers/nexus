@@ -74,6 +74,33 @@ int main() {
     check(!covers(wall.read, "/Volumes/nova"), "read leaves out the rest of the volume", "/Volumes/nova");
     check(!covers(wall.read, "/Users"), "read leaves out /Users", "/Users");
 
+    // A driver started limited to its directory gets its own directory and the temporary ones to write, never another
+    // AI's directory or the work root above them; its configured directories as far as the wall grants them.
+    const std::string emma = home + "/NexusWorkspaces/emma";
+    const ProcessWall limited = limitedWall(wall, {"driver", "--account", "a", "--cwd", emma, "--limit", "cwd",
+        "--keep-out", home + "/NexusWorkspaces/emma/k", "--write-dir", home + "/NexusWorkspaces/shared",
+        "--write-dir", home + "/Music", "--read-dir", "/opt/homebrew/share", "--read-dir", home + "/Documents"},
+        context.temp);
+    check(limited.write == std::vector<std::string>{emma, home + "/NexusWorkspaces/shared", "/var/folders/ab/cd/T",
+        "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd", "/tmp", "/private/tmp"},
+        "a limited driver writes its directory, its write directories inside the wall and the temporary ones",
+        text(limited.write));
+    for (const std::string& other : std::vector<std::string>{"/Volumes/nova/ai/johnny", home + "/NexusWorkspaces"}) {
+        check(!covers(limited.write, other), "a limited driver's write leaves out", other);
+        check(!covers(limited.read, other), "a limited driver's read leaves out", other);
+    }
+    check(covers(limited.read, "/usr/lib") && covers(limited.read, "/opt/homebrew/share") &&
+        covers(limited.read, emma + "/src") && !covers(limited.read, home + "/Documents"),
+        "a limited driver reads the system roots, its read directories inside the wall and what it writes",
+        text(limited.read));
+    check(limited.harness == wall.harness, "the harness state is the harness's own, limited or not");
+    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp).write == wall.write &&
+        limitedWall(wall, {"driver", "--cwd", emma, "--no-sandbox"}, context.temp).read == wall.read,
+        "a driver that is not limited gets the whole wall");
+    check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp).write ==
+        std::vector<std::string>{"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd",
+        "/tmp", "/private/tmp"}, "a limited directory outside the wall is not made writable");
+
     // The floor, whatever a policy answers.
     std::vector<std::string> dropped;
     const auto kept = wallFloor({"/", "/Users", home, home + "/", home + "/.ssh", home + "/.ssh/keys", home + "/.nexus",

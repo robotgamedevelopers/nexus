@@ -16,14 +16,15 @@ import (
 
 type ran struct {
 	path string
+	dir  string
 	args []string
 	env  []string
 }
 
 // fake answers each run with the given output and exit, and records what it was asked to run.
 func fake(output string, code int, got *ran) runner {
-	return func(_ context.Context, path string, args, env []string, out io.Writer) (int, error) {
-		*got = ran{path, args, env}
+	return func(_ context.Context, path, dir string, args, env []string, out io.Writer) (int, error) {
+		*got = ran{path, dir, args, env}
 		io.WriteString(out, output)
 		return code, nil
 	}
@@ -99,7 +100,7 @@ var fleetChanges = []string{
 
 func TestFleetChangesNeedTheAdminOrACapability(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-fleet")}
-	never := func(context.Context, string, []string, []string, io.Writer) (int, error) {
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
 		t.Fatal("ran a refused fleet call")
 		return 0, nil
 	}
@@ -139,7 +140,7 @@ func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
 
 func TestFleetGrantIsTheOperatorsFileOnly(t *testing.T) {
 	env := []string{"PATH=" + bin(t, "nova-fleet")}
-	never := func(context.Context, string, []string, []string, io.Writer) (int, error) {
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
 		t.Fatal("ran a fleet call the grants file does not allow")
 		return 0, nil
 	}
@@ -371,7 +372,7 @@ func TestResolveSkipsTheStandInsAndPrefersThePinnedBuild(t *testing.T) {
 }
 
 func TestRefusalsAreOneLineAndExitTwo(t *testing.T) {
-	never := func(context.Context, string, []string, []string, io.Writer) (int, error) {
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
 		t.Fatal("ran a refused call")
 		return 0, nil
 	}
@@ -402,5 +403,24 @@ func TestRefusalsAreOneLineAndExitTwo(t *testing.T) {
 	}
 	if code, out := call(t, "fleet", nil, `{"action":"plays"}`, []string{"PATH=/nonexistent"}, never); code != 2 || !strings.Contains(out, "no nova-fleet on this host") {
 		t.Errorf("missing nova-fleet: exit %d %q", code, out)
+	}
+}
+
+// A run starts in the first directory it is granted (a write before a read), never in the driver's own working
+// directory, which is the server's (~/.nexus/server for a service) and which no grant may name: nova-sandbox refuses
+// a run whose working directory is outside its grants, so before this every run there was refused.
+func TestSandboxRunsInItsFirstGrantedDirectory(t *testing.T) {
+	wall := []string{"/srv/nexus/bin/nexus-sandbox"}
+	env := []string{"NEXUS_WALL_READ=/usr:/w:/r", "NEXUS_WALL_WRITE=/w"}
+	for raw, want := range map[string]string{
+		`{"action":"run","read":["/r"],"write":["/w/sub"],"argv":["/usr/bin/make"]}`: "/w/sub",
+		`{"action":"run","read":["/r","/usr"],"argv":["/usr/bin/make"]}`:             "/r",
+		`{"action":"run","argv":["/usr/bin/true"]}`:                                  "",
+		`{"action":"check"}`: "",
+	} {
+		var got ran
+		if code, out := call(t, "sandbox", wall, raw, env, fake("", 0, &got)); code != 0 || got.dir != want {
+			t.Errorf("%s: exit %d %q, ran in %q, want %q", raw, code, out, got.dir, want)
+		}
 	}
 }

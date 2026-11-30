@@ -88,6 +88,23 @@ func resolvedGrants(args []string) []string {
 	return out
 }
 
+// grantedDir is the first --write in nova-sandbox's arguments, else the first --read, else "".
+func grantedDir(args []string) string {
+	var read string
+	for i := 0; i+1 < len(args) && args[i] != "--"; i++ {
+		switch args[i] {
+		case "--write":
+			return args[i+1]
+		case "--read":
+			if read == "" {
+				read = args[i+1]
+			}
+			i++
+		}
+	}
+	return read
+}
+
 // wallEnv is the wall's two variables as this helper was given them, for nova-sandbox to check its grants against.
 func wallEnv(env []string) []string {
 	var out []string
