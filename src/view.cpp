@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
@@ -685,8 +686,41 @@ PrLayoutStyleIndex style(PrUi* ui, const Look& look, Part p, bool flushTop = fal
     return pr::uiStyle(ui, look, BoxRecipe{p, s, flushTop}, DecorationRecipe{p, s, flushTop}, FlexRecipe{p, s});
 }
 
-// The state cursor's fill: its state's OKLCH colour (cursor.h) at a breath level, in sRGB for the layout. One record
-// per state and level (kBreathLevels for the busy one), so the breathe makes a bounded set of records.
+// The state cursor's colour: its state's OKLCH colour (cursor.h) at a breath level, in sRGB for the layout. Its fill, and
+// the glow around it.
+PrColor cursorFill(const Look& look, CursorState state, int level) {
+    Oklch c{};
+    const auto& s = look.ui;
+    switch (state) {
+        case CursorState::Busy: {
+            const float f = float(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
+            c = {std::lerp(s.cursor_busy_dim_lightness, s.cursor_busy_bright_lightness, f),
+                 std::lerp(s.cursor_busy_dim_chroma, s.cursor_busy_bright_chroma, f),
+                 std::lerp(s.cursor_busy_dim_hue, s.cursor_busy_bright_hue, f)};
+            break;
+        }
+        case CursorState::Working: c = {s.cursor_working_lightness, s.cursor_working_chroma, s.cursor_working_hue}; break;
+        case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
+        case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
+        case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
+        case CursorState::CreditsCheck: {
+            // Out of credits, checking: the down red breathes, from a dimmer red up to itself (cursor.cpp kDownDim).
+            const float f = float(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
+            c = {std::lerp(s.cursor_down_lightness - 0.20f, s.cursor_down_lightness, f),
+                 std::lerp(std::max(0.f, s.cursor_down_chroma - 0.06f), s.cursor_down_chroma, f), s.cursor_down_hue};
+            break;
+        }
+        case CursorState::None: break;
+    }
+    const double in[3] = {c.l, c.c, c.h};
+    double out[3] = {};
+    prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
+    auto channel = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
+    return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1};
+}
+
+// The state cursor's fill at a breath level. One record per state and level (kBreathLevels for the busy one), so the
+// breathe makes a bounded set of records.
 struct CursorRecipe {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
     unsigned char state;
@@ -694,40 +728,40 @@ struct CursorRecipe {
     int16_t steps;
 
     void make(const Look& look, PrLayoutDecorationStyle& d) const {
-        Oklch c{};
-        const auto& s = look.ui;
-        switch (CursorState(state)) {
-            case CursorState::Busy: {
-                const float f = float(std::clamp(int(level), 0, kBreathLevels - 1)) / (kBreathLevels - 1);
-                c = {std::lerp(s.cursor_busy_dim_lightness, s.cursor_busy_bright_lightness, f),
-                     std::lerp(s.cursor_busy_dim_chroma, s.cursor_busy_bright_chroma, f),
-                     std::lerp(s.cursor_busy_dim_hue, s.cursor_busy_bright_hue, f)};
-                break;
-            }
-            case CursorState::Working: c = {s.cursor_working_lightness, s.cursor_working_chroma, s.cursor_working_hue}; break;
-            case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
-            case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
-            case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
-            case CursorState::CreditsCheck: {
-                // Out of credits, checking: the down red breathes, from a dimmer red up to itself (cursor.cpp kDownDim).
-                const float f = float(std::clamp(int(level), 0, kBreathLevels - 1)) / (kBreathLevels - 1);
-                c = {std::lerp(s.cursor_down_lightness - 0.20f, s.cursor_down_lightness, f),
-                     std::lerp(std::max(0.f, s.cursor_down_chroma - 0.06f), s.cursor_down_chroma, f), s.cursor_down_hue};
-                break;
-            }
-            case CursorState::None: break;
-        }
-        const double in[3] = {c.l, c.c, c.h};
-        double out[3] = {};
-        prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
-        auto channel = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
-        d.background = prColor16FromColor(PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1});
+        d.background = prColor16FromColor(cursorFill(look, CursorState(state), level));
         radius(d, look.prompt.caretRadius * look.ui.scale(steps));
     }
 };
 
+// One lamp of the scanner, an incandescent lamp as KITT's was (Glenn, 2026-11-30: "Give it the 80s knight rider
+// vibe"): `body` is its colour, the scanner's ink at its light (its rim, and the glow around it); `core` is its middle,
+// where the filament burns toward white. Its brightness goes with the square of its light and its white with the cube,
+// so a lamp the head leaves cools as a bulb does, not down a straight ramp: its white core goes first, then its colour
+// falls fast and dies away into the dark housing (an unlit lamp, the ink at ui_style scanner_dim_gain).
+// ui_style scanner_core is how near white the head burns, 0 to 1. Both are in extended sRGB: on a display with
+// headroom the head's linear light goes up to the scanner's peak.
+struct ScannerLamp {
+    PrColor body, core;
+};
 
-// Quantize light, not position, so adjacent lamps crossfade and the style cache stays bounded.
+ScannerLamp scannerLamp(const Look& look, uint8_t level, uint16_t peak, uint8_t activity) {
+    const auto off = rgb(look.prompt.fill);
+    const auto on = rgb(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill));
+    const double light = level / 255.0;
+    const double gain = std::lerp(double(look.ui.scanner_dim_gain), peak / 64.0, light * light);
+    const double hot = std::clamp(double(look.ui.scanner_core), 0.0, 1.0) * light * light * light;
+    auto channel = [&](float a, float b, double white) {
+        if (activity == 0) return a;
+        const auto idle = prColorTransferDecodeDouble(PrColorTransfer_Srgb, a);
+        const auto lit = std::lerp(prColorTransferDecodeDouble(PrColorTransfer_Srgb, b), 1.0, white) * gain;
+        return float(prColorTransferEncodeDouble(PrColorTransfer_Srgb, std::lerp(idle, lit, activity / 255.0)));
+    };
+    return {{channel(off.r, on.r, 0), channel(off.g, on.g, 0), channel(off.b, on.b, 0), 1},
+            {channel(off.r, on.r, hot), channel(off.g, on.g, hot), channel(off.b, on.b, hot), 1}};
+}
+
+// Quantize light, not position, so adjacent lamps crossfade and the style cache stays bounded. The lamp's fill is its
+// core; its rim and its glow are shadows (Builder::glowAround).
 struct ScannerLight {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
     uint8_t level;
@@ -736,16 +770,7 @@ struct ScannerLight {
     uint8_t activity;
 
     void make(const Look& look, PrLayoutDecorationStyle& d) const {
-        const auto off = rgb(look.prompt.fill);
-        const auto on = rgb(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill));
-        const double gain = std::lerp(double(look.ui.scanner_dim_gain), peak / 64.0, level / 255.0);
-        auto channel = [&](float a, float b) {
-            if (activity == 0) return a;
-            const auto idle = prColorTransferDecodeDouble(PrColorTransfer_Srgb, a);
-            const auto lit = prColorTransferDecodeDouble(PrColorTransfer_Srgb, b) * gain;
-            return float(prColorTransferEncodeDouble(PrColorTransfer_Srgb, std::lerp(idle, lit, activity / 255.0)));
-        };
-        d.background = prColor16FromColor({channel(off.r,on.r), channel(off.g,on.g), channel(off.b,on.b), 1});
+        d.background = prColor16FromColor(scannerLamp(look, level, peak, activity).core);
         radius(d, look.prompt.caretRadius * look.ui.scale(steps));
     }
 };
@@ -935,6 +960,47 @@ struct Builder {
         // Quantize the linear-light gain to bound the number of interned paint records.
         const double gain = std::round(128 * (1 + lift * std::min(1.0f, (display.headroom - 1) * 4))) / 128;
         return linearGain(fill, gain);
+    }
+
+    // The shadows of a soft glow (Glenn, 2026-11-30: "Can you add some glow around the cursor, and the knight rider
+    // bar"), written to `out` (room for two), and how many: box shadows in the light's own colour, a tight halo and a
+    // wider bloom, `strength` (0 to 1) of the light reaching out about `reach` px, Gaussian. An outer box shadow paints
+    // outside its node's border box and beneath its fill, and takes no room, so no edge of the node or of anything else
+    // moves. The strength is quantized to 1/64, so the paint records stay bounded.
+    static uint32_t glowShadows(PrLayoutShadow* out, PrColor color, double strength, float reach) {
+        const double alpha = std::round(std::clamp(strength, 0.0, 1.0) * 64) / 64;
+        if (alpha <= 0 || reach <= 0) return 0;
+        out[0] = PrLayoutShadow{.blur = reach * 0.45f, .color = prColor16FromColor(faded(color, float(alpha * 0.7)))};
+        out[1] = PrLayoutShadow{.blur = reach * 1.1f, .color = prColor16FromColor(faded(color, float(alpha * 0.55)))};
+        return 2;
+    }
+
+    // A soft glow around `node` (glowShadows). `rim`, when given, is an inset shadow painted inside the node over its
+    // fill (a lamp's coloured rim round its white core). `stack`, when not negative, puts the node in its parent's
+    // stacking order at that level, so a brighter lamp's glow lies over a dimmer neighbour and never under it.
+    void glowAround(PrLayoutNode node, PrColor color, double strength, float reach, const PrLayoutShadow* rim = nullptr,
+            int stack = -1) {
+        PrLayoutShadow list[3]{};
+        uint32_t count = glowShadows(list, color, strength, reach);
+        if (rim) list[count++] = *rim;
+        if (!count && stack < 0) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
+        auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
+        decoration.shadows = prLayoutShadowIntern(tree, list, count);
+        decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
+        if (stack >= 0) {
+            auto& boxGroup = record.groups[PrLayoutGroup_Box];
+            auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+            if (box.position == PrLayoutPosition_Static) box.position = PrLayoutPosition_Relative;
+            box.zIndexed = 1;
+            boxGroup = prLayoutBoxStyleIntern(tree, &box);
+            auto& effectGroup = record.groups[PrLayoutGroup_Effect];
+            auto effect = prLayoutEffectStyleRecord(tree, effectGroup);
+            effect.zIndex = stack;
+            effectGroup = prLayoutEffectStyleIntern(tree, &effect);
+        }
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
     void selectorAction(const std::string& action) {
@@ -3365,19 +3431,28 @@ struct Builder {
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
                 (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
+            // The lamps' glow reaches past their boxes (Builder::glowAround) and takes no room: the row is a stacking context
+            // of its own, so a lamp's stacking level orders it among its neighbours alone and the bubbles' stays above.
+            const float glowRoom = std::ceil(std::max(look.ui.scanner_glow_radius, look.ui.cursor_glow_radius) * k() * 1.5f);
             if (pending || lastIsPerson) {
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
                 auto& group = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, group);
                 box.position = PrLayoutPosition_Absolute;
-                box.inset[PrRectSide_Left] = px(panelInset);
+                // Its left edge stands out by the glow's room and its padding takes it back, so the lamps stand where
+                // they did and the cut below leaves the first lamp's glow whole.
+                box.inset[PrRectSide_Left] = px(panelInset - glowRoom);
+                box.padding[PrRectSide_Left] = px(glowRoom);
                 box.inset[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
                 box.margin[PrRectSide_Bottom] = px(0);
                 box.inset[PrRectSide_Bottom] = px(below);
-                box.overflowX = PrLayoutOverflow_Hidden;
+                // Cut across only, never up or down, so the glow above and below the lamps stays.
+                box.overflowX = PrLayoutOverflow_Clip;
+                box.overflowY = PrLayoutOverflow_Visible;
                 group = prLayoutBoxStyleIntern(tree, &box);
                 prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
             }
+            glowAround(row, {}, 0, 0, nullptr, 0);
             const auto& settings = look.transcriptStyle;
             const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
             // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile.
@@ -3440,8 +3515,10 @@ struct Builder {
                     ? (reduced ? 1.0 : std::lerp(double(settings.scannerPulseFloor), 1.0, sweep)) * std::exp(-0.5 * distance * distance)
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
+                const auto level = uint8_t(std::lround(light * 255)), lit = uint8_t(std::lround(activity * 255));
+                const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
-                    ScannerLight{uint8_t(std::lround(light * 255)), steps, uint16_t(std::lround(gain * 64)), uint8_t(std::lround(activity * 255))});
+                    ScannerLight{level, steps, peak, lit});
                 const auto cell = prUiElement(ui, row, 0, record, 0);
                 if (i) {
                     PrKitPlace place{};
@@ -3449,16 +3526,32 @@ struct Builder {
                     place.margin.left = (scanner.spread * (cellWidth + settings.scannerGap) - cellWidth) * k();
                     prKitPlace(kit, cell, place);
                 }
+                // Its glow (ui_style scanner_glow_radius, scanner_glow_strength), which cools with the lamp: the square
+                // of its light, so the head blooms and the tail's glow goes before its colour does; an unlit lamp has
+                // none. As the strip settles to the stopped cell, the glow becomes the cursor's (cursor_glow_*).
+                const auto lamp = scannerLamp(look, level, peak, lit);
+                const double l = level / 255.0, a = lit / 255.0;
+                const double strength = std::lerp(double(look.ui.cursor_glow_strength), look.ui.scanner_glow_strength * l * l, a);
+                const float reach = std::lerp(look.ui.cursor_glow_radius, look.ui.scanner_glow_radius, float(a)) * k();
+                // The rim: the lamp's colour inside its edge, round the core burning toward white.
+                const auto body = prColor16FromColor(lamp.body), core = prColor16FromColor(lamp.core);
+                const PrLayoutShadow rim{.blur = cellWidth * k() * 0.55f, .spread = cellWidth * k() * 0.06f, .color = body,
+                    .inset = true};
+                const bool hot = std::memcmp(&body, &core, sizeof body) != 0;
+                glowAround(cell, lamp.body, strength, reach, hot ? &rim : nullptr, level >> 5);
             }
             if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
-        } else if (drawn == CursorLook::Red) {
-            prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
-        } else if (drawn == CursorLook::RedPulse) {
-            // Out of credits, checking whether they are back: the red cell breathes while the turn runs (reduced
-            // motion: steady at its full red), then stops, red (credits_bubble.h).
-            const bool animate = idleAnimation(view.lastInput);
-            view.breathing = animate;
-            prUiElement(ui, column, 0, cursorStyle(ui, look, state, animate ? breathLevel(view.time) : kBreathLevels - 1), 0);
+        } else if (drawn == CursorLook::Red || drawn == CursorLook::RedPulse) {
+            // Broken: a steady red cell. Out of credits and checking whether they are back: the red cell breathes while
+            // the turn runs (reduced motion: steady at its full red), then stops, red (credits_bubble.h). Its glow
+            // (ui_style cursor_glow_radius, cursor_glow_strength) breathes with it, from half at its dimmest.
+            const bool animate = drawn == CursorLook::RedPulse && idleAnimation(view.lastInput);
+            if (drawn == CursorLook::RedPulse) view.breathing = animate;
+            const int level = drawn == CursorLook::Red ? 0 : animate ? breathLevel(view.time) : kBreathLevels - 1;
+            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, level), 0);
+            const double bright = drawn == CursorLook::Red ? 1.0 : 0.5 + 0.5 * level / (kBreathLevels - 1);
+            glowAround(cell, cursorFill(look, state, level), look.ui.cursor_glow_strength * bright,
+                look.ui.cursor_glow_radius * k());
         }
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
@@ -3792,6 +3885,14 @@ struct Builder {
         auto decoration = prLayoutDecorationStyleDefault();
         decoration.background = prColor16FromColor(promptPulse(true, 1.0));
         radius(decoration, look.prompt.caretRadius * k());
+        // Its glow (ui_style cursor_glow_radius, cursor_glow_strength; glowShadows) breathes with its pulse,
+        // from half at the pulse's floor to whole at its peak; reduced motion holds the pulse, and the glow with it.
+        const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.caretPeak);
+        const double pulse = std::clamp((promptPulseGain(true, 1.0) - look.ui.caret_floor) / std::max(1e-3, peak - look.ui.caret_floor), 0.0, 1.0);
+        PrLayoutShadow shadows[2]{};
+        const uint32_t shadowCount = glowShadows(shadows, promptPulse(true, 1.0),
+            look.ui.cursor_glow_strength * (0.5 + 0.5 * pulse), look.ui.cursor_glow_radius * k());
+        decoration.shadows = prLayoutShadowIntern(tree, shadows, shadowCount);
         auto hit = prLayoutColorStyleDefault();
         hit.pointerEvents = PrLayoutPointerEvents_None;
         auto record = prLayoutStyleDefault();

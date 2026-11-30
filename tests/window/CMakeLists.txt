@@ -243,6 +243,10 @@ if(NEXUS_WINDOW)
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
+    # The glow round the cursors and the scanner's lamps: scaled by each lamp's light, drawn, moving nothing, every
+    # setting read.
+    add_test(NAME window_functional_glow COMMAND nexus_input_tests --glow)
+    set_tests_properties(window_functional_glow PROPERTIES LABELS functional TIMEOUT 30)
     # Session isolation: an error shows on the tab of the session it was written for, never on the tab that shows.
     add_test(NAME window_functional_problem_tab COMMAND nexus_input_tests --problem-tab)
     set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
