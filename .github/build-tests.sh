@@ -6,7 +6,8 @@
 #   bash .github/build-tests.sh <build-dir> <ctest selection...>   e.g. -L '^model$' -R '^tlc_link_' -E '^tlc_link_tabs$'
 #   bash .github/build-tests.sh --list <build-dir> <ctest selection...>   prints the targets, one a line, builds nothing
 #   bash .github/build-tests.sh --pack <tar> <build-dir> <ctest selection...>   puts the files those targets made (paths
-#                                         relative to the build directory, from target-files.txt) in <tar>, builds nothing
+#                                         relative to the build directory, from target-files.txt) in <tar> (zstd when it
+#                                         ends .tar.zst), builds nothing
 #
 # Builds with $JOBS parallel jobs (all cores when unset). Fails when the selection names no test, when a selected test
 # has no line in test-targets.txt (a configure from before it, or a test registered outside the wrapper), or when the
@@ -69,7 +70,10 @@ if [ "$mode" = pack ]; then
     rel="$rel ${real#"$abs"/}"
   done
   # shellcheck disable=SC2086 # one word per path
-  tar -C "$abs" -cf "$tar" $rel
+  case "$tar" in
+    *.tar.zst) tar -C "$abs" -cf - $rel | zstd -q -T0 -3 -f -o "$tar" ;;  # what an artifact carries: quick to pack and send
+    *) tar -C "$abs" -cf "$tar" $rel ;;
+  esac
   echo "packed $(echo $rel | wc -w | tr -d ' ') programs into $tar ($(du -h "$tar" | cut -f1))"
   exit 0
 fi

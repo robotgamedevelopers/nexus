@@ -16,7 +16,8 @@
 # supervisor-signin-2 31, supervisor-ai-1 24, supervisor-ai-2 25, link-ensure 42, link-one-window 16, link-tabs 29,
 # link-two-windows 27, accounts 46, journal-spec 24, placement-spec 50, handover-spec 12, supervision-spec 12,
 # takeover-spec 11, claude-driver 25, claude-secrets 25, secrets-spec 13, tailscale-spec 14, tailscale-keys 17,
-# tailscale-certs 15, window-ais 18, strip-shared 42, signin-two 15, signin-gate 19, loop-pass-spec 22.
+# tailscale-certs 15, window-ais 18, strip-shared 42, signin-two 15, signin-gate 19, loop-pass-spec 22; and supervisor-recover, in that nightly's supervisor-rest (82 s with the rest),
+# past 100 s alone on a pull request's runner.
 # The five supervisor instances' temporal property (Settles), in two halves, each half in a shard of its own;
 # their invariants and action properties (`_rest`, seconds each) run in supervisor-rest
 # (tests/server/CMakeLists.txt says why).
@@ -30,7 +31,12 @@ supervisor-signin-1  nightly  ^tlc_supervisor_signin_temporal_1$             -  
 supervisor-signin-2  nightly  ^tlc_supervisor_signin_temporal_2$             -    -
 supervisor-ai-1      nightly  ^tlc_supervisor_ai_temporal_1$                 -    -
 supervisor-ai-2      nightly  ^tlc_supervisor_ai_temporal_2$                 -    -
-supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_(switch_|place_|signin_|ai_)?temporal_[0-9]+$
+# The large recovery instance (MCSupervisorRecoverOne.cfg, CAP 900): past 100 s on a pull request's shared runner
+# (PR #350), so nightly, in a shard of its own.
+supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    -
+# The AI, limit and steering instances with their witnesses and walks (about 150 s of TLC between them).
+supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|limit|steering)           -    ^tlc_supervisor_ai_temporal_[0-9]+$
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
 link-tabs            nightly  ^tlc_link_tabs$                                -    -
@@ -122,4 +128,8 @@ client-lock          pr       ^tlc_client_lock_                              -  
 session-life         pr       ^tlc_session_life_                             -    -
 # The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
 # new family adds its prefix there.
-window               pr       -                                              -    ^tlc_(supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_)
+# The install traces (128 tests, about 115 s of TLC), then the window's traces, take-queue, steering and queue checks
+# (about 210 s), each a shard of their own: together with the rest they ran 95 s in one job (PR #350).
+window-install       pr       ^tlc_install_                                  -    -
+window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_)

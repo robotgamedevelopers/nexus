@@ -127,12 +127,13 @@ jobs:
           start=$(date +%s)
           bash .github/build-tests.sh "$NEXUS_BUILD" -L '^model$'
           echo "built in $(( $(date +%s) - start )) s"
-          ccache --show-log-stats || true
-          bash .github/build-tests.sh --pack "$RUNNER_TEMP/model-programs.tar" "$NEXUS_BUILD" -L '^model$'
+          ccache --show-stats
+          bash .github/build-tests.sh --pack "$RUNNER_TEMP/model-programs.tar.zst" "$NEXUS_BUILD" -L '^model$'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: model-programs
-          path: ${{ runner.temp }}/model-programs.tar
+          path: ${{ runner.temp }}/model-programs.tar.zst
+          compression-level: 0  # zstd already; zip would spend half a minute on 100 MB
           retention-days: 1
           if-no-files-found: error
           overwrite: true
@@ -252,7 +253,7 @@ jobs:
           SKIP: ${{ matrix.skip }}
         run: |
           set -euo pipefail
-          tar -C build -xf "$RUNNER_TEMP/model-programs/model-programs.tar"
+          zstd -q -dc "$RUNNER_TEMP/model-programs/model-programs.tar.zst" | tar -C build -xf -
           select=(-L '^model$')
           if [ -n "$RUN" ]; then select+=(-R "$RUN"); fi
           if [ -n "$SKIP" ]; then select+=(-E "$SKIP"); fi
