@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "driver/protocol.h"
+#include "policy/host.h"
 #include "server/home.h"
 #include "server/login_life.h"
 #include "sync/signin.h"
@@ -451,6 +452,11 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
         return notReady("cwd", s.name + " has no directory to work in.",
                         "Give " + s.name + " an instance in ais.json with \"dir\": \"" + defaultHome(home, s.name) +
                         "\" and run `nexus-server config reload`.");
+    }
+    if (const std::string refused = policy::workDirRefusal(probeArgv(s), home); !refused.empty()) {
+        return notReady("cwd", s.name + " cannot start: " + refused + ".",
+                        "Give " + s.name + " a directory of its own: an instance in ais.json with \"dir\": \"" +
+                        defaultHome(home, s.name) + "\" (nexus-server makes it), then `nexus-server config reload`.");
     }
     if (s.limited && (s.cwd == "/" || s.cwd == home || under(home + "/.nexus", s.cwd) || under(s.cwd, home + "/.nexus") ||
                       under(s.cwd, home + "/.ssh"))) {

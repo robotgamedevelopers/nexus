@@ -126,6 +126,18 @@ int main() {
     check(adminKeptOut(wall, {"driver", "--cwd", emma}, {home, "/", "/tmp/admin"}, context.temp, home).write ==
         wall.write, "no admin directory is taken as the home directory or above it, and the temporary ones stay");
 
+    // Every AI but the admin works in a directory of its own: one whose directory is the home directory, or a folder
+    // that holds it, is not started, however the path is written; the admin is.
+    for (const std::string& dir : {home, home + "/", std::string("/Users"), std::string("/"), home + "/x/..",
+             home + "/./"}) {
+        const std::string why = workDirRefusal({"driver", "--cwd", dir}, home);
+        check(why.find("directory of its own") != std::string::npos, "an AI working in the home directory or above it is refused", dir);
+        check(!workDirRefusal({"driver", "--cwd", dir, "--limit", "cwd"}, home).empty(), "limited or not", dir);
+        check(workDirRefusal({"driver", "--cwd", dir, "--no-sandbox"}, home).empty(), "the admin is not refused", dir);
+    }
+    for (const std::string& dir : {emma, home + "/Music", std::string("/Users/uu"), std::string("/Volumes/nova/ai/johnny")})
+        check(workDirRefusal({"driver", "--cwd", dir}, home).empty(), "an AI in a directory of its own starts", dir);
+
     // The floor, whatever a policy answers.
     std::vector<std::string> dropped;
     const auto kept = wallFloor({"/", "/Users", home, home + "/", home + "/.ssh", home + "/.ssh/keys", home + "/.nexus",

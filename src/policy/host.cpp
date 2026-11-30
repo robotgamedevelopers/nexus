@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string_view>
 
@@ -519,6 +520,28 @@ ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>&
     for (const auto& k : keepOuts)
         if (plain(k)) add(out.deny, k);
     return out;
+}
+
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home) {
+    std::string cwd;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "--no-sandbox") return {};
+        if (argv[i] == "--cwd" && i + 1 < argv.size()) cwd = argv[i + 1];
+    }
+    if (cwd.empty() || cwd[0] != '/' || home.empty() || home[0] != '/') return {};
+    // As the file system has it: a link, a trailing slash or a .. part does not hide the home directory.
+    auto real = [](const std::string& path) {
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
+        if (ec) p = std::filesystem::path(path).lexically_normal();
+        std::string s = p.string();
+        while (s.size() > 1 && s.back() == '/') s.pop_back();
+        return s;
+    };
+    if (!under(real(home), real(cwd))) return {};
+    return "its directory, " + cwd + ", is the home directory or holds it, and an AI that is not the admin works in a "
+        "directory of its own: give it one (an instance in ais.json with its own \"dir\", such as " + home +
+        "/NexusWorkspaces/<name>) and start it again";
 }
 
 ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,
