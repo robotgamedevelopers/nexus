@@ -733,6 +733,11 @@ Transfer an existing inbox by stopping its current hook before changing the regi
 the matching server and server policy runtime first. A grant with only `bus_listener` keeps the
 existing macOS Claude driver listener. Upgrading Nexus alone does not move that inbox. To move it
 back, remove `bus_owner`, wait for the server to release the inbox, then relaunch the previous hook.
+When the server stops, is handed over or swaps to a new build, it asks each of its hooks to release its inbox (the
+hook deletes its presence key in Redis and exits) and waits for each to exit before it ends its services, the bus's
+Redis among them, or execs the new build, so the next server's hook takes the inbox at once. A hook that has not exited
+5 s after being asked is killed, and the server log says so: its inbox then stays held until the key's 30 s TTL
+(`models/BusRelease.tla`).
 To revoke a native grant, remove both fields or disable the AI.
 
 The server refreshes idle grants from its AI-driver profiles every 30 seconds. A registry read

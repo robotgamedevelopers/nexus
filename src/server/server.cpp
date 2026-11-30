@@ -777,7 +777,10 @@ void Server::swapNow() {
     listen_ = -1;
     unlinkOwnSocket();
     // The bus listeners ended (their hooks end; delivery retries through nova-bus, as at any stop), and each window
-    // told its session ended, so it makes one with the new image at once.
+    // told its session ended, so it makes one with the new image at once. The services, the bus's Redis among them,
+    // go on into the new image, so each hook releases its inbox and is waited for before the exec, and the new image's
+    // hook claims it at once (models/BusRelease.tla ExitServer, a swap).
+    bus_->listeners.release();
     bus_.reset();
     shutDownLinks();
     for (Link& s : links_) {
@@ -2148,7 +2151,11 @@ int Server::run() {
             "the server next starts\n");
         status = 1;
     }
-    services_->stop();
+    // The bus hooks released and waited for before the services end: the bus's Redis may be one of them, and a hook
+    // asked to release after its Redis has gone leaves its presence key for the next server's hook to wait out
+    // (endBusThenServices, models/BusRelease.tla).
+    if (bus_) endBusThenServices(bus_->listeners, [this] { services_->stop(); });
+    else services_->stop();
     // On a clean stop or drain, each window is told the session ended (mosh's shutdown), so it makes a session with
     // the next server at once rather than after kQuietMs of silence (sync/redial.h). Skipped when the store failed: a
     // failed pass broke out before ticking its links so unflushed actions stay unacknowledged. Bounded: a window that

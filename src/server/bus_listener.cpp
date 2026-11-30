@@ -40,6 +40,11 @@ Clock::duration refusedRetry(int refusals) {
     return std::min<Clock::duration>(wait, kRefusedRetryCap);
 }
 constexpr auto kDeliveryTimeout = 8s; // nova-bus's --exec deadline
+// How long a hook asked to release its inbox (SIGTERM) is waited for before it is killed. nova-bus's own bound on a
+// clean exit is its read (readBlock, 1 s), an --exec helper's end (WaitDelay, 1 s) and the release of its presence key
+// (cleanupTimeout, 2 s): 4 s. The wait used to be 2.5 s, short of that, so a hook releasing over a slow Redis was
+// killed with its key still set, and the next server's hook waited out the key's 30 s (models/BusRelease.tla Kill).
+constexpr auto kReleaseWait = 5s;
 // Any byte can occupy two bytes after TSV escaping; allow four separators and a final newline.
 constexpr std::size_t kMaxFrame = 2 * (kBusAttachmentBytes + 2 * driver::kMaxLineBytes + 2 * 64) + 5;
 
@@ -175,7 +180,7 @@ std::string quote(std::string_view s) {
 } // namespace
 
 struct BusListeners::Hook {
-    std::string address, directory, path;
+    std::string name, address, directory, path;
     Frame frame;
     int listenFd = -1, output = -1, connection = -1;
     pid_t pid = -1;
@@ -186,7 +191,7 @@ struct BusListeners::Hook {
     Clock::time_point retryAt{}, deadline{};
     std::string lastFailure, statusPrefix;
 
-    explicit Hook(std::string redis) : address(std::move(redis)) {}
+    Hook(std::string inbox, std::string redis) : name(std::move(inbox)), address(std::move(redis)) {}
     ~Hook() { stop(); }
 
     void disconnect() {
@@ -206,11 +211,13 @@ struct BusListeners::Hook {
         directory.clear();
     }
 
-    void retire() {
+    // Asked to release (models/BusRelease.tla Term): the socket revoked at once, then SIGTERM, on which nova-bus
+    // releases its presence key and exits 0. The hook is waited for until it has exited (reapStopped), and killed only
+    // past the wait.
+    void retire(Clock::duration wait) {
         closeInbox();
-        // Revoke the socket at once, then let nova-bus release its 30s presence key.
         if (pid > 0) ::kill(-pid, SIGTERM);
-        deadline = Clock::now() + 2500ms; // the hook bounds Redis release to 2s
+        deadline = Clock::now() + wait;
     }
 
     void stop() {
@@ -389,8 +396,10 @@ struct BusListeners::Hook {
 };
 
 BusListeners::BusListeners(std::string home, std::string self, std::function<void(const std::string&)> report)
-    : home_(std::move(home)), self_(std::move(self)), report_(std::move(report)) {}
-BusListeners::~BusListeners() {
+    : home_(std::move(home)), self_(std::move(self)), report_(std::move(report)), releaseWait_(kReleaseWait) {}
+BusListeners::~BusListeners() { release(); }
+
+void BusListeners::release() {
     configure({});
     while (!stopping_.empty()) {
         reapStopped();
@@ -398,9 +407,21 @@ BusListeners::~BusListeners() {
     }
 }
 
+void endBusThenServices(BusListeners& bus, const std::function<void()>& stopServices) {
+    bus.release();
+    stopServices();
+}
+
 void BusListeners::reapStopped() {
-    std::erase_if(stopping_, [](const auto& hook) {
-        return !hook->started() || Clock::now() >= hook->deadline;
+    std::erase_if(stopping_, [this](const auto& hook) {
+        if (!hook->started()) return true;
+        if (Clock::now() < hook->deadline) return false;
+        // Past the wait: the hook is killed (its destructor), and Redis keeps its presence key until the key's TTL.
+        if (report_) report_("message bus for " + hook->name + ": the hook did not exit within " +
+                             std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(releaseWait_).count()) +
+                             " ms of being asked to release its inbox, so it was killed; the next hook for it may wait "
+                             "up to 30 s for its presence to lapse");
+        return true;
     });
 }
 
@@ -408,7 +429,7 @@ void BusListeners::configure(const std::map<std::string, std::string>& addresses
     for (auto it = hooks_.begin(); it != hooks_.end();) {
         const auto wanted = addresses.find(it->first);
         if (wanted != addresses.end() && wanted->second == it->second->address) { ++it; continue; }
-        it->second->retire();
+        it->second->retire(releaseWait_);
         stopping_.push_back(std::move(it->second));
         it = hooks_.erase(it);
     }
@@ -418,7 +439,7 @@ void BusListeners::configure(const std::map<std::string, std::string>& addresses
             if (report_) report_("invalid message bus grant; use an inbox name and a loopback Redis port");
             continue;
         }
-        hooks_.emplace(name, std::make_unique<Hook>(address));
+        hooks_.emplace(name, std::make_unique<Hook>(name, address));
     }
 }
 

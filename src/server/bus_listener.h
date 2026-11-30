@@ -2,6 +2,7 @@
 // can deliver on its private Unix socket. A hook acknowledges after flushed() replies.
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -36,6 +37,13 @@ public:
     bool serve(const Accept& accept);
     // Called after the batch's durable flush. A refused or disconnected helper retries through nova-bus.
     void flushed();
+    // Every hook asked to release its inbox (SIGTERM: nova-bus deletes its presence key in Redis and exits 0), then
+    // waited for until each has exited, or killed past the release wait (reported). The listeners hold no hook after.
+    // The server's stop calls it before the services end, the bus's Redis among them (endBusThenServices), and a swap
+    // before its exec, so the next server's hook claims each inbox at once (models/BusRelease.tla).
+    void release();
+    // A test seam: the release wait (5 s unless set).
+    void setReleaseWait(std::chrono::steady_clock::duration wait) { releaseWait_ = wait; }
 
 private:
     struct Hook;
@@ -43,8 +51,15 @@ private:
     std::function<void(const std::string&)> report_;
     std::map<std::string, std::unique_ptr<Hook>> hooks_;
     std::vector<std::unique_ptr<Hook>> stopping_;
+    std::chrono::steady_clock::duration releaseWait_;
     void reapStopped();
 };
+
+// The end of a server's bus, in its order (models/BusRelease.tla): every hook released and waited for (release), and
+// only then stopServices, which ends the server's services. The bus's Redis may be one of them (on the studio it is):
+// a hook asked to release after its Redis has gone cannot delete its presence key, which then outlives the server by
+// its 30 s TTL, and the next server's hook waits that out (studio, 2026-11-30: "another hook holds this inbox").
+void endBusThenServices(BusListeners& bus, const std::function<void()>& stopServices);
 
 // Mode of the server executable invoked by nova-bus hook --exec, with the escaped message line on stdin.
 int busDeliver(const std::string& socketPath);

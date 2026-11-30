@@ -1,5 +1,6 @@
 """Deliver and replay peer messages on a real Nexus server before connecting a window."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -35,6 +36,21 @@ def wire(message_id, sender, reply_to, subject, body):
     return "\t".join(escape(field) for field in (message_id, sender, reply_to or "-", subject, body)) + "\n"
 
 
+def services(home, state):
+    # The bus's Redis as one of the server's own services, as on the studio: it ends when the server stops.
+    executable(home / "fake-redis", """\
+printf '%s\\n' "$$" > "$HOME/redis.pid"
+trap 'rm -f "$HOME/redis.pid"; exit 0' TERM
+while :; do sleep 0.05; done
+""")
+    manifest = {"version": 1, "services": [{
+        "name": "bus-redis", "owner": "nexus-server", "enabled": True, "argv": [str(home / "fake-redis")],
+        "cwd": str(home), "env": {"HOME": str(home), "PATH": "/usr/bin:/bin"}, "log": str(home / "redis.log"),
+        "every": 0}]}
+    (state / "services.json").write_text(json.dumps(manifest))
+    (state / "services.json").chmod(0o600)  # the server reads it only when writable by its user alone
+
+
 def prepare(home, driver, messages):
     state = home / ".nexus/server"
     tools = home / ".local/bin"
@@ -43,6 +59,7 @@ def prepare(home, driver, messages):
         directory.mkdir(mode=0o700, parents=True)
     # The historic drivers file is upgraded to the normal committed AI registry at first start.
     (state / "config").write_text("machine testbench\n")
+    services(home, state)
     (home / "fake-driver").symlink_to(driver)
     (state / "drivers").write_text(
         f"driver codex {home}/policy -I -m nexus_policy ai-driver {home}/profile "
@@ -92,6 +109,8 @@ while [ "$#" -gt 0 ]; do
     esac
     shift 2
 done
+# Asked to release (SIGTERM), nova-bus deletes its presence key in Redis: possible only while Redis runs.
+trap 'if [ -f "$HOME/redis.pid" ]; then echo released; else echo lost; fi >> "$HOME/presence"; exit 0' TERM
 : > "$HOME/hook-ready"
 while [ ! -f "$HOME/deliver" ]; do sleep 0.05; done
 for record in "$HOME"/message-*.tsv; do
@@ -105,7 +124,7 @@ for record in "$HOME"/message-*.tsv; do
     printf '%s\n' "$id" >> "$HOME/handled"
     printf '%s\n' "$id" >> "$HOME/acknowledged"
 done
-exec sleep 60
+while :; do sleep 0.05; done
 """)
     (home / "driver-script").write_text(
         'emit {"kind":"hello","protocol":1,"harness":"codex","features":["limit"]}\n'
@@ -235,8 +254,14 @@ def exercise(home, binary, driver, probe):
                         **env, "NEXUS_STATE_FORMAT": "5", "NEXUS_ASK_RUNNING": "1"})
                     subprocess.run([probe, "bob", home / "short.expected", home / "large.expected", home / "unknown.fragment"],
                                    env=env, input=connect, timeout=12, check=True)
+                assert (home / "redis.pid").exists(), "the bus's Redis service did not start"
                 subprocess.run([binary, "stop"], env=env, stdout=subprocess.DEVNULL, timeout=6, check=True)
-                assert server.wait(timeout=6) == 0
+                assert server.wait(timeout=12) == 0
+                # Every hook released its inbox while the bus's Redis still ran: the stop ends the hooks before its
+                # services, so the next server's hook claims the inbox at once (models/BusRelease.tla).
+                presence = read(home / "presence").splitlines()
+                assert presence and set(presence) == {"released"}, presence
+                assert not (home / "redis.pid").exists(), "the bus's Redis outlived the server's stop"
             finally:
                 gate.unlink(missing_ok=True)
                 if server.poll() is None:
