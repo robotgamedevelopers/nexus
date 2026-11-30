@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	gvlog "gvisor.dev/gvisor/pkg/log"
 	"tailscale.com/envknob"
@@ -93,6 +94,36 @@ func nts_test_log_libraries(text *C.char) {
 	log.Printf("go log: %s", line)
 	gvlog.Warningf("gvisor warning: %s", line)
 	gvlog.Infof("gvisor info: %s", line)
+}
+
+var (
+	delayMu sync.Mutex
+	delayAt string
+	delayMs int
+)
+
+// testDelay sleeps for the time nts_test_inject_delay gave where.
+func testDelay(where string) {
+	delayMu.Lock()
+	at, ms := delayAt, delayMs
+	delayMu.Unlock()
+	if at != "" && at == where {
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+	}
+}
+
+// nts_test_inject_delay makes the step named where ("target": a dial's or a send's finding of its peer) take ms
+// milliseconds longer on every later call, until it is called again with NULL.
+//
+//export nts_test_inject_delay
+func nts_test_inject_delay(where *C.char, ms C.int) {
+	delayMu.Lock()
+	defer delayMu.Unlock()
+	if where == nil {
+		delayAt, delayMs = "", 0
+		return
+	}
+	delayAt, delayMs = C.GoString(where), int(ms)
 }
 
 // nts_test_net_calls is how many calls into tsnet that send (a dial, a datagram sent) the shim has made in this

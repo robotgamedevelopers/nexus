@@ -44,8 +44,9 @@
 // Threads. Every call may be made from any thread, and calls on different handles run concurrently. On one
 // connection, one nts_read and one nts_write may run at once (a second of the same kind at the same time is refused
 // as busy); on one listener one nts_accept, on one UDP socket one nts_recv_from and one nts_send_to. A call that waits
-// takes a timeout in milliseconds; a negative one waits without limit, and closing the handle (or its node) from
-// another thread ends the wait with an error. A timeout of 0:
+// takes a timeout in milliseconds, one deadline for the whole call (a dial's or a send's finding of its peer counts
+// against it); a negative one waits without limit, and closing the handle (or its node) from another thread ends the
+// wait with an error. A timeout of 0:
 //   - nts_status_wait: no wait; NTS_TIMEOUT at once unless the generation is already past after;
 //   - nts_peers, nts_peer_find, nts_whois_addr: answered from the node's own state in this process, with no limit (as
 //     a negative one; these never wait on the network);
