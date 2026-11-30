@@ -1337,7 +1337,13 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 if (accounts::isName(binding->info.account) && binding->info.account == t.sup.account())
                     info.fleetScope = std::to_string(id) + "." + binding->info.account;
             }
-            if (!info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            if (binding && accounts::isName(binding->info.aiName) && !options_.sprintServices.empty() &&
+                ::access(options_.sprint.c_str(), X_OK) == 0) {
+                info.toolPrincipal = binding->info.aiName;
+                info.sprint = options_.sprint;
+                info.sprintServices = options_.sprintServices;
+            }
+            if (!info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }

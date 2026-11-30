@@ -227,6 +227,10 @@ struct ServerEncoder {
             w.str("reserveContext", m.reserveContext);
         }
         if (!m.roadmap.empty()) w.str("roadmap", m.roadmap);
+        if (!m.sprint.empty() && !m.sprintServices.empty()) {
+            w.str("sprint", m.sprint);
+            w.str("sprintServices", m.sprintServices);
+        }
     }
     void operator()(const BusResult& m) {
         w.str("kind", "bus-result").str("nonce", m.nonce).str("receipt", m.receipt).str("error", m.error);
@@ -624,7 +628,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     }
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
-            f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false)}, f);
+            f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false),
+            f.str("sprint", false), f.str("sprintServices", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};

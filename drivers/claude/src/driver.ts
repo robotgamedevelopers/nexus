@@ -44,6 +44,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { roadmapTool } from './roadmap.js';
+import { sprintTool, type SprintContext } from './sprint.js';
 import { nativeBusStatus, type BusStatus, busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
@@ -91,6 +92,7 @@ export interface HarnessStart {
     cairn?: () => SessionToolContext | undefined;
     vault?: () => VaultContext | undefined;
     fleetConfig?: () => ReserveContext | undefined;
+    sprint?: () => SprintContext | undefined;
     reserve?: () => ReserveContext | undefined;
     toolkit?: () => string | undefined;
     roadmap?: () => string | undefined;
@@ -410,7 +412,7 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -422,6 +424,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(cairn ? [cairnTool(cairn)] : []),
             ...(queryBus ? [nativeBusStatus(queryBus)] : []),
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
+            ...(sprint ? [sprintTool(sprint)] : []),
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
@@ -472,6 +475,7 @@ export class Driver {
     private cairn: SessionToolContext | undefined;
     private vault: VaultContext | undefined;
     private fleetConfig: ConfigContext | undefined;
+    private sprint: SprintContext | undefined;
     private toolkit: string | undefined;
     private roadmap: string | undefined;
     private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
@@ -680,6 +684,7 @@ export class Driver {
         start.cairn = () => this.cairn;
         start.vault = () => this.vault;
         start.fleetConfig = () => this.fleetConfig;
+        start.sprint = () => this.sprint;
         start.toolkit = () => this.toolkit;
         start.roadmap = () => this.roadmap;
         start.supportsNativeMail = () => this.nativeBus;
@@ -949,6 +954,7 @@ export class Driver {
                     this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
                     this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext, project: this.args.cwd} : undefined;
+                    this.sprint = m.sprint && m.sprintServices && m.toolPrincipal ? {helper: m.sprint, principal: m.toolPrincipal, services: m.sprintServices} : undefined;
                     this.toolkit = m.toolkit;
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');

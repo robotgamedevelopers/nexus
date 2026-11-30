@@ -19,6 +19,8 @@ void test('a command run through a helper gets its own wait, and secrets exec sa
     assert.equal(helperWait('/srv/nexus-secrets', 'registry'), 615);
     assert.equal(helperWait('/srv/nexus-reserve', 'run'), 10815);
     assert.equal(helperWait('/srv/nexus-secrets', 'names'), 15);
+    assert.equal(helperWait('/srv/nexus-sprint', 'take'), 615);
+    assert.equal(helperWait('/srv/nexus-sprint', 'stream add'), 615);
     assert.equal(helperWait('/srv/nexus-cairn', 'exec'), 15);
     assert.match(kVaultDescription, /no value ever comes back/u);
 });

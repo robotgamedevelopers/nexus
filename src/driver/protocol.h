@@ -82,6 +82,8 @@ struct ServerInfo {
     std::string fleetConfig{};
     std::string fleetStore{};
     std::string fleetScope{};
+    std::string sprint{};
+    std::string sprintServices{};
     bool operator==(const ServerInfo&) const = default;
 };
 

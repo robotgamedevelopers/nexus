@@ -46,6 +46,14 @@ The server advertises its bundled toolkit and sandbox using absolute `toolkit` a
 
 The optional `toolPrincipal` is the AI name resolved by the server for this session. The reserve helper checks the operator's `<server-dir>/tool-grants` on each `set`. Put one exact `<ai> reserve.set` pair on a line in this owner-only regular file (mode 0600). A new install grants nobody this capability. Removing a line revokes it for running sessions. Catalog discovery grants no authority.
 
+The optional `sprint` and `sprintServices` fields bind `nexus_sprint` to the server's sprint, with `toolPrincipal`: the
+absolute path of `nexus-sprint` (`tools/sprint`) and of the server's `services.json`. The helper runs `nova-sprint <verb>
+<args> --as <toolPrincipal>` on the host the way the enabled service that runs `nova-sprint run` does (its nova-secrets
+exec prefix, its environment and its directory), so the AI's sandbox holds no bus or store credential. It refuses an
+`--as` of the AI's own, nova-sprint's internal modes and the service verbs (run, worker, dash), returns nova-sprint's
+output with its exit status, and when nova-sprint refuses with "hook in first" for this AI (its bus hook, which the
+server keeps, has started again) runs that hook and the verb once more, saying so.
+
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
 before starting work through the usual project tools. A `held` result includes the lease

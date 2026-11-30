@@ -361,12 +361,13 @@ class Turn:
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
             broker = ({"ai": (getattr(self, "bus_sender", None) or "").split("@")[0], "home": self.cwd}
                       if self.harness == "codex" or project else None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker:
+            sprint = getattr(self, "sprint", None)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint:
                 from .project_tools import project_tools
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
-                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin,
+                    toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint,
                     inbox=self.inbox if self.harness in STEERS else None,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker))
@@ -609,6 +610,13 @@ async def serve(args):
                     args.reserve += (principal, args.cwd)
                 if args.vault and args.cwd:
                     args.vault += (args.cwd,)  # where nexus_secrets exec runs a command (tools/secrets/store_exec.go)
+                sprint, services = msg.get("sprint"), msg.get("sprintServices")
+                if sprint is None and services is None:
+                    args.sprint = None
+                elif principal and all(isinstance(p, str) and os.path.isabs(p) for p in (sprint, services)):
+                    args.sprint = (sprint, principal, services)
+                else:
+                    raise ValueError("Invalid sprint binding")
                 for name in ("toolkit", "sandbox"):
                     path = msg.get(name)
                     if path is not None and (not isinstance(path, str) or not os.path.isabs(path)):

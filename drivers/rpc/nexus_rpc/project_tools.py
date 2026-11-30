@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, reserve_tool, roadmap_tool, toolkit
+from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
 from .account_runtime import nova_stand_ins
 from .antigravity_account import _AGENT
 
@@ -379,7 +379,7 @@ async def shell(wall, root, scratch, command, setup=None):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False, git_grant=None, broker=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, inbox=None, admin=False, git_grant=None, broker=None, sprint=None):
     root = (Path(cwd).resolve(strict=True) if admin else workspace_root(cwd, keep_out)) if cwd else None
     if admin:
         wall = None
@@ -432,6 +432,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                                 result["tools"].append(reserve_tool.TOOL)
                             if fleet_config:
                                 result["tools"].append(config_tool.TOOL)
+                            if sprint:
+                                result["tools"].append(sprint_tool.TOOL)
                             if vault:
                                 result["tools"] += [vault_tool.TOOL, registry_tool.TOOL]
                             if cairn:
@@ -451,6 +453,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                         elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
                             result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
+                        elif method == "tools/call" and sprint and params.get("name") == sprint_tool.NAME:
+                            result = await asyncio.to_thread(sprint_tool.call, sprint, params.get("arguments", {}))
                         elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
                             result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
                         elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
