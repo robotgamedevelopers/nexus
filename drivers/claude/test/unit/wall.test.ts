@@ -13,7 +13,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, kClaudeSandboxProtects, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -715,4 +715,30 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
     // Run by hand, with no wall named and not limited, the session's own Claude state stays writable as before.
     const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin' });
     assert.ok(!free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
+});
+
+// Git outside the sandbox (Claude's own git status at a session's start, the person's) reads the config of the
+// repository a .git file names, and runs what it says. A command must not plant one at the top of the AI's directory,
+// and git takes no command from a repository's files: no file-system monitor, no look inside a submodule's working tree.
+void test('no tool writes a .git file at the top of the AI\'s directory; git takes no command from the repository', () => {
+    const home = mkdtempSync(join(scratch, 'home-'));
+    const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
+        token: 'not-a-token' };
+    const linked = realpathSync(mkdtempSync(join(scratch, 'linked-')));
+    writeFileSync(join(linked, '.git'), 'gitdir: /elsewhere/.git/worktrees/linked\n');
+    const checkout = realpathSync(mkdtempSync(join(scratch, 'checkout-')));
+    mkdirSync(join(checkout, '.git'));
+    for (const limited of [false, true]) {
+        const withFile = wallOptions(account, home, linked, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, limited);
+        assert.ok(withFile.sandbox.filesystem?.denyWrite?.includes(join(linked, '.git')), `limited ${String(limited)}: a .git file`);
+        // A .git directory stays writable: git writes in it at every commit.
+        const withDir = wallOptions(account, home, checkout, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, limited);
+        assert.ok(!withDir.sandbox.filesystem?.denyWrite?.includes(join(checkout, '.git')), `limited ${String(limited)}: a .git directory`);
+    }
+    // After the git settings a grant gives, in order.
+    const env = hardenedGitEnv({ PATH: '/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.x.insteadOf', GIT_CONFIG_VALUE_0: 'y' });
+    assert.deepEqual(env, { PATH: '/bin', GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'url.x.insteadOf', GIT_CONFIG_VALUE_0: 'y',
+        GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_2: 'dirty' });
+    assert.equal(hardenedGitEnv({})['GIT_CONFIG_COUNT'], String(kGitHardening.length));
+    assert.throws(() => hardenedGitEnv({ GIT_CONFIG_COUNT: '-1' }), /Invalid Git config count/);
 });

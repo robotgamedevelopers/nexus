@@ -720,6 +720,14 @@ What it costs:
   command can make a directory the person's own git later reads as a repository and runs what its config names
   (above, git init and clone). Not a read by any of the AI's tools: it needs the person to run git in that directory.
   On macOS Claude applies the git deny rules to the shell too; it does not see a `.git` file pointing elsewhere.
+  Closed for the git nexus itself starts: no tool writes a `.git` file at the top of the AI's directory (one there,
+  as a linked worktree has, stays as it is; where there is none, on macOS only), so the repository Claude's own git
+  status reads at a session's start is the one it was; and Claude's process, and every git command the AI runs, takes
+  `core.fsmonitor=false` and `diff.ignoreSubmodules=dirty` over the repository's own config (`wall.ts`
+  `kGitHardening`), so that git runs no monitor command and does not look inside a submodule's working tree, where a
+  planted git directory could name a program. Its cost: the AI's `git status` and `git diff` show a submodule whose
+  commit moved, never changes inside its working tree. Still open: the person's own git, or another program's, run in
+  a directory the AI wrote.
 - *Linux and WSL2:* the planted-git-directory route through the shell stays open: closing it there needs root. Whether
   the Linux sandbox applies the name rules above to shell commands is not measured; nothing here relies on it.
 - *WSL2: the Windows host.* The proxy refuses this machine's own addresses; the Windows host, at WSL2's gateway address

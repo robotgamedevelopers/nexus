@@ -27,7 +27,7 @@ import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, t
 import { harnessEnv, scrub } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
-import { kDriverDir, wallOptions, spawnWithToken } from './wall.js';
+import { hardenedGitEnv, kDriverDir, wallOptions, spawnWithToken } from './wall.js';
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
@@ -109,6 +109,8 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         childEnv['GIT_CONFIG_KEY_0'] = 'url.git@' + routes.githubAlias + ':' + routes.repository + '.git.insteadOf';
         childEnv['GIT_CONFIG_VALUE_0'] = 'git@github.com:' + routes.repository + '.git';
     }
+    // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
+    if (wall) childEnv = hardenedGitEnv(childEnv);
     const instructions = [start.startupContext];
     if (start.busListener && wall?.sandbox.network) {
         const [ai, address] = start.busListener.split('@');

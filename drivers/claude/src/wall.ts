@@ -471,6 +471,28 @@ export function wallDenyRules(wall: Wall, limit?: Pick<Limit, 'ssh'>): string[] 
     return rules;
 }
 
+/**
+ * What git that Claude runs outside the sandbox (its own git status and log at the start of a session) and every git
+ * command an AI runs takes, over anything a repository's own files say: no file-system monitor command, and no look
+ * inside a submodule's working tree (whose git directory a command could have planted, with a config that names a
+ * program to run). A submodule whose checked-out commit moved still shows; changes inside its working tree do not.
+ */
+export const kGitHardening = [['core.fsmonitor', 'false'], ['diff.ignoreSubmodules', 'dirty']] as const;
+
+/** `env` with kGitHardening added after the git settings it already gives (GIT_CONFIG_COUNT and its pairs). */
+export function hardenedGitEnv(env: Readonly<Record<string, string>>): Record<string, string> {
+    const first = Number(env['GIT_CONFIG_COUNT'] ?? 0);
+    if (!Number.isSafeInteger(first) || first < 0) {
+        throw new Error('Invalid Git config count');
+    }
+    const out: Record<string, string> = { ...env, GIT_CONFIG_COUNT: String(first + kGitHardening.length) };
+    kGitHardening.forEach(([key, value], i) => {
+        out[`GIT_CONFIG_KEY_${String(first + i)}`] = key;
+        out[`GIT_CONFIG_VALUE_${String(first + i)}`] = value;
+    });
+    return out;
+}
+
 /** Settings hooks run outside the sandbox: off, flag settings (the SDK's own hooks, the wall's among them, still run). */
 export const kNoSettingsHooks = { disableAllHooks: true } as const;
 
@@ -810,6 +832,21 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // directories, which are never in ~/.nexus.
     if (limit) {
         wall.config.push(...bothForms(`${home}/.nexus`));
+    }
+    // A .git file at the top of its directory names where git finds the repository, and git outside the sandbox
+    // (Claude's own at the start of a session, the launcher's, the person's) reads that repository's config: no tool
+    // writes one there. A .git directory stays as it is (git writes in it at every commit). Where there is none, only
+    // on macOS: on Linux a denied path that is not there is held open in a way that fails git (kClaudeSandboxProtects).
+    const dotGit = `${realCwd}/.git`;
+    const dotGitKind = (() => {
+        try {
+            return lstatSync(dotGit).isDirectory() ? 'directory' : 'other';
+        } catch {
+            return 'none';
+        }
+    })();
+    if (dotGitKind === 'other' || (dotGitKind === 'none' && process.platform === 'darwin')) {
+        wall.config.push(...bothForms(dotGit));
     }
     if (limit && wide) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
