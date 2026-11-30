@@ -175,14 +175,18 @@ Status Journal::open(Recovery& out) {
     durable_ = last_;
     out.cut_bytes = log.size() - cut;
 
-    // Truncate, then sync it: the next record starts at a clean end.
+    // Truncate, then sync it: the next record starts at a clean end. Synced with no cut too: what was read may be bytes
+    // a process wrote and never synced (it ended first), which are trusted only once they are durable.
     if (cut < log.size() && fault_ != Fault::NoTruncate) {
-        if (!(s = fs_.truncate(path("log"), cut)).is_ok() || !(s = fs_.sync(path("log"))).is_ok())
+        if (!(s = fs_.truncate(path("log"), cut)).is_ok())
             return fail(s);
         log_bytes_ = cut;
     } else {
         log_bytes_ = log.size();
     }
+    if (fault_ != Fault::NoOpenSync && !(s = fs_.sync(path("log"))).is_ok())
+        return fail(s);
+    durable_bytes_ = log_bytes_;
     // The log, open from here on: every batch is written and flushed through it.
     if (!(s = fs_.open_append(path("log"), log_)).is_ok()) {
         return fail(s);
@@ -217,16 +221,31 @@ Status Journal::sync() {
     // AppendRec, once per record since the last sync: the batch at the end of the log in one write, not yet durable.
     if (!unwritten_.empty()) {
         if (!(s = log_->append(unwritten_)).is_ok()) {
-            return fail(s);
+            return fail_unsynced(s);
         }
         unwritten_.clear();
     }
     // SyncFile("log"): every record appended so far is durable.
     if (fault_ != Fault::NoSync && !(s = log_->sync()).is_ok()) {
-        return fail(s);
+        return fail_unsynced(s);
     }
     durable_ = last_;
+    durable_bytes_ = log_bytes_;
     return Status::ok();
+}
+
+// SyncFail, then TruncAfterFail: a batch whose write or flush failed is cut off the log, back to its durable length,
+// before the journal refuses. A failed flush may leave its bytes readable in the page cache that never reach the disk
+// (Linux marks them clean): a process started next would read them as records and build on them. The cut is tried
+// once; if it fails too, the message says so.
+Status Journal::fail_unsynced(Status s) {
+    failed_ = true;
+    if (fault_ == Fault::NoFailCut)
+        return s;
+    if (Status t = fs_.truncate(path("log"), durable_bytes_); !t.is_ok())
+        return Status::failed(s.message() + "; cutting the log back to its last durable byte failed too (" +
+                              t.message() + "), so restart the server only once the disk works");
+    return s;
 }
 
 Status Journal::compact(std::span<const std::uint8_t> snapshot) {
@@ -256,6 +275,7 @@ Status Journal::compact(std::span<const std::uint8_t> snapshot) {
         return fail(s);
     }
     log_bytes_ = 0;
+    durable_bytes_ = 0;
     return Status::ok();
 }
 

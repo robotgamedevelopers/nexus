@@ -244,6 +244,14 @@ public:
     Status private_dir(const std::string& dir) override;                                      // make_dir
 
     void fail_at(std::uint64_t k);       // 0: never
+    // An I/O error, not a crash: the k-th mutating call from now, if it is a sync (a file's, or an AppendFile's), fails
+    // and the process goes on. The bytes it was to make durable stay readable, as a page cache keeps them, and never
+    // reach the disk (Linux marks those pages clean after a failed fsync): a later sync writes them damaged, a crash
+    // keeps them damaged, and a truncate below them drops them. 0: never.
+    void fail_sync_at(std::uint64_t k);
+    // The process ends with no crash (killed, or exiting after a failure): its AppendFiles and locks go, and the files
+    // and directories stay exactly as they are, durable or not, as the kernel keeps them for the next process.
+    void exit();
     bool crashed() const { return dead_; }
     std::uint64_t calls() const { return calls_; }  // mutating calls made (or failed) so far
 
@@ -267,6 +275,8 @@ private:
     struct File {
         Bytes data;
         Bytes dur;
+        std::uint64_t lost_from = 0;    // [lost_from, lost_to): bytes a failed sync left readable that never reach
+        std::uint64_t lost_to = 0;      // the disk (fail_sync_at)
     };
     struct Dir {
         bool present = true;
@@ -282,6 +292,7 @@ private:
         std::uint64_t shared = 0;
     };
     Status step(const char* what, const std::string& path);
+    Status synced(File& f, Status s);   // a sync's step done: its effect on f, as fail_sync_at says
     File* file(const std::string& path);
     const File* file(const std::string& path) const;
     int new_file();
@@ -295,6 +306,8 @@ private:
     std::uint64_t epoch_ = 0;       // crashes so far: an AppendFile from an earlier epoch refuses
     std::uint64_t calls_ = 0;
     std::uint64_t fail_at_ = 0;
+    std::uint64_t fail_sync_at_ = 0;
+    bool sync_failed_ = false;      // the call step() just failed was fail_sync_at's
     bool dead_ = false;
 };
 

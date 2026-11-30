@@ -3,6 +3,7 @@
 #include "store/fs.h"
 
 #include <algorithm>
+#include <string_view>
 
 namespace nexus::store {
 
@@ -50,14 +51,53 @@ std::map<std::string, int> apply_kept(const std::map<std::string, int>& dur, con
 } // namespace
 
 Status MemFs::step(const char* what, const std::string& path) {
+    sync_failed_ = false;
     if (dead_)
         return Status::failed(std::string("memfs: ") + what + " " + path + " after an injected crash");
     ++calls_;
+    if (fail_sync_at_ != 0 && calls_ == fail_sync_at_ && std::string_view(what) == "sync") {
+        fail_sync_at_ = 0;
+        sync_failed_ = true;
+        return Status::failed(std::string("memfs: injected I/O error on sync ") + path);
+    }
     if (fail_at_ != 0 && calls_ == fail_at_) {
         dead_ = true;
         return Status::failed(std::string("memfs: injected crash before ") + what + " " + path);
     }
     return Status::ok();
+}
+
+// A sync's effect, once its step is taken: the bytes made durable, except those a failed sync lost, which reach the
+// disk damaged; or, when the step was fail_sync_at's, nothing durable and the bytes since the last sync lost.
+Status MemFs::synced(File& f, Status s) {
+    if (!s.is_ok()) {
+        if (sync_failed_) {
+            const std::uint64_t from = common_prefix(f.data, f.dur);
+            if (from < f.data.size()) {
+                f.lost_from = f.lost_to > f.lost_from ? std::min(f.lost_from, from) : from;
+                f.lost_to = f.data.size();
+            }
+        }
+        return s;
+    }
+    f.dur = f.data;
+    for (std::uint64_t i = f.lost_from; i < std::min<std::uint64_t>(f.lost_to, f.dur.size()); ++i)
+        f.dur[i] ^= 0xA5;
+    return s;
+}
+
+void MemFs::fail_sync_at(std::uint64_t k) {
+    fail_sync_at_ = k == 0 ? 0 : calls_ + k;
+}
+
+void MemFs::exit() {
+    dead_ = false;
+    fail_at_ = 0;
+    fail_sync_at_ = 0;
+    ++epoch_;
+    opened_.clear();
+    locks_.clear();
+    collect();
 }
 
 MemFs::File* MemFs::file(const std::string& path) {
@@ -138,11 +178,9 @@ public:
     }
     Status sync() override {
         Status s = alive("sync");
-        if (!s.is_ok())
+        if (!s.is_ok() && !fs_.sync_failed_)
             return s;
-        File& f = fs_.files_[std::size_t(ino_)];
-        f.dur = f.data;
-        return Status::ok();
+        return fs_.synced(fs_.files_[std::size_t(ino_)], s);
     }
 
 private:
@@ -163,7 +201,7 @@ private:
 
 MemFs::MemFs(const MemFs& other)
     : dirs_(other.dirs_), files_(other.files_), live_(other.live_), epoch_(other.epoch_), calls_(other.calls_),
-      fail_at_(other.fail_at_), dead_(other.dead_) {}
+      fail_at_(other.fail_at_), fail_sync_at_(other.fail_sync_at_), dead_(other.dead_) {}
 
 LockStep next_lock_step(bool exclusive_free, bool shared_free, std::uint64_t waited_ms, std::uint64_t reader_wait_ms) {
     if (exclusive_free) {
@@ -368,18 +406,20 @@ Status MemFs::truncate(const std::string& path, std::uint64_t size) {
     if (f == nullptr)
         return Status::not_found("memfs: no file " + path);
     f->data.resize(size, 0);
+    f->lost_to = std::min(f->lost_to, size);
+    if (f->lost_to <= f->lost_from)
+        f->lost_from = f->lost_to = 0;
     return Status::ok();
 }
 
 Status MemFs::sync(const std::string& path) {
     Status s = step("sync", path);
-    if (!s.is_ok())
+    if (!s.is_ok() && !sync_failed_)
         return s;
     File* f = file(path);
     if (f == nullptr)
         return Status::not_found("memfs: no file " + path);
-    f->dur = f->data;
-    return Status::ok();
+    return synced(*f, s);
 }
 
 Status MemFs::sync_dir(const std::string& dir) {
@@ -536,6 +576,10 @@ void MemFs::crash(const CrashPlan& plan) {
                 continue;
             done[std::size_t(ino)] = true;
             File& f = files_[std::size_t(ino)];
+            // What a failed sync lost was never going to reach the disk: the crash keeps it damaged, if at all.
+            for (std::uint64_t i = f.lost_from; i < std::min<std::uint64_t>(f.lost_to, f.data.size()); ++i)
+                f.data[i] ^= 0xA5;
+            f.lost_from = f.lost_to = 0;
             auto fate = plan.files.find(path + "/" + n);
             if (fate == plan.files.end() || fate->second.revert) {
                 f.data = f.dur;
