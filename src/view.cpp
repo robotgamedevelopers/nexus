@@ -2351,6 +2351,11 @@ struct Builder {
                 body.wrap = PrKitWrap_Wrap;
                 const auto text = prKitText(kit, cell, {}, body);
                 if (wholeWords[c]) breakOnlyLongWords(text);
+                // A double-click in a cell quotes only that cell (Glenn, 2026-11-30: "When I click on text in a cell of a
+                // table, I want just that cell.").
+                std::string cellText;
+                for (const auto& run : source.runs) cellText += run.text;
+                view.selection.quoteAs(text, std::move(cellText));
                 for (const auto& run : source.runs) {
                     // The header row is drawn heavier, each run keeping its own look: body text strong, code strong mono.
                     const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
@@ -2881,12 +2886,10 @@ struct Builder {
                 break;
         }
         // A run of tool lines is one compact work group: only its latest work_lines lines, each one line cut at the
-        // last whole character that fits, with no mark. The group takes its own presses (FrameHost leaves them to it,
-        // ahead of the selection), and a click on it opens the popup with every line whole (workPopup).
-        PrLayoutNode tools = element(column, Part::Tools, PrUiFlag_Pressable, key);
+        // last whole character that fits, with no mark. A double-click on any of them quotes the whole group, every
+        // line (ChatSelection::quoteAs; Glenn, 2026-11-30: "You double click on text in output window, it quotes it.").
+        PrLayoutNode tools = element(column, Part::Tools, 0, key);
         view.workNodes.push_back(tools);
-        prUiSetCursor(ui, tools, PrAppCursor_Hand);
-        if (prUiClicked(ui, tools, 0)) openWork(tab, items.first[i]);
         if (look.transcriptStyle.toolChevron) {
             const auto& settings = look.transcriptStyle;
             const auto chevron = prKitPathIcon(kit, tools,
@@ -2909,8 +2912,13 @@ struct Builder {
         const float room = std::max(0.f, (items.width - panelPadding) * look.transcriptStyle.replyWidth / 100 -
             2 * look.transcriptStyle.captionPaddingX * k() - chevron - 2);
         const std::uint32_t shown = std::min(items.count[i], workLines());
+        std::string whole;
+        for (std::uint32_t t = 0; t < items.count[i]; ++t) {
+            if (t) whole += '\n';
+            whole += workLabel(tab.transcript[items.first[i] + t].text);
+        }
         for (std::uint32_t t = items.count[i] - shown; t < items.count[i]; ++t)
-            workLine(tools, tab.transcript[items.first[i] + t].text, line, room);
+            view.selection.quoteAs(workLine(tools, tab.transcript[items.first[i] + t].text, line, room), whole);
         return tools;
     }
 
@@ -2919,25 +2927,31 @@ struct Builder {
         return std::uint32_t(std::clamp(look.transcriptStyle.workLines, 1.f, 20.f));
     }
 
-    // One tool line of a work group under `parent`, as the transcript shows it: its tool's prompt or compact label, in
-    // its tool's ink, and its links. With `room`, cut to fit it at the last whole character, with no mark; with none,
-    // whole (the popup, which wraps it).
-    PrLayoutNode workLine(PrLayoutNode parent, std::string_view summary, PrKitTextStyle line, std::optional<float> room) {
+    // What a tool line shows, uncut: its tool's compact label, or its tool's prompt and its text.
+    std::string workLabel(std::string_view summary) const {
         const auto separator = summary.find(": ");
         const auto& prompts = look.transcriptStyle.toolPrompts;
         const auto tool = summary.substr(0, separator);
         const auto prompt = prompts.find(tool);
-        const bool customPrompt = separator != summary.npos && prompt != prompts.end();
-        const bool readPath = tool == "Read" && separator != summary.npos;
-        auto shown = summary;
-        if (customPrompt) shown.remove_prefix(separator + 2);
         const auto& previews = look.transcriptStyle.toolPreviews;
         const auto format = previews.find(tool);
-        const auto full = room && format != previews.end() && separator != summary.npos
-            ? compactToolLabel(format->second, summary.substr(separator + 2))
-            : customPrompt && (room || !prompt->second.empty()) ? prompt->second + std::string(shown)
-            : std::string(summary);    // whole in the popup: the tool's name stays where its prompt is empty
-        const auto preview = room ? ellipsize(full, *room, [&](std::string_view text) { return menuTextWidth(text, PrKitTextRole_Mono); }, "") : full;
+        if (format != previews.end() && separator != summary.npos)
+            return compactToolLabel(format->second, summary.substr(separator + 2));
+        if (separator != summary.npos && prompt != prompts.end())
+            return prompt->second + std::string(summary.substr(separator + 2));
+        return std::string(summary);
+    }
+
+    // One tool line of a work group under `parent`, as the transcript shows it: its tool's prompt or compact label, in
+    // its tool's ink, and its links, cut to fit `room` at the last whole character, with no mark.
+    PrLayoutNode workLine(PrLayoutNode parent, std::string_view summary, PrKitTextStyle line, float room) {
+        const auto separator = summary.find(": ");
+        const auto& prompts = look.transcriptStyle.toolPrompts;
+        const auto tool = summary.substr(0, separator);
+        const bool customPrompt = separator != summary.npos && prompts.find(tool) != prompts.end();
+        const bool readPath = tool == "Read" && separator != summary.npos;
+        const auto full = workLabel(summary);
+        const auto preview = ellipsize(full, room, [&](std::string_view text) { return menuTextWidth(text, PrKitTextRole_Mono); }, "");
         const auto node = toolLine(parent, full, preview, line);
         const auto& style = look.transcriptStyle;
         const auto toolInk = style.toolInks.find(tool);
@@ -2946,16 +2960,6 @@ struct Builder {
             style.commandInk.value_or(customPrompt ? style.ink : style.statusInk));
         view.selection.paragraph(node, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
         return node;
-    }
-
-    // Opens the work popup on the group whose first entry is `first` in `tab`'s transcript.
-    void openWork(const Tab& tab, std::uint32_t first) {
-        view.work.tab = tab.id;
-        view.work.generation = tab.transcriptGeneration;
-        view.work.first = first;
-        view.work.shown = false;
-        view.work.fresh = true;
-        prUiRequestFrame(ui);
     }
 
     // A tool line: `preview`, which is `full` or `full` cut to fit (ellipsize). Its links are the
@@ -4162,81 +4166,6 @@ struct Builder {
 
     // The /account, /login and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
     // signed-in accounts, the current one checked, and look.words.sign_in_another; /login all linked accounts; /logout asks to confirm, naming the email. Closing one changes nothing.
-    // The work popup (View::WorkPopup): Prax's modal, centred over the window and work_popup_percent of its width and
-    // height, holding every line of the group whole, in its ink, wrapped, in one scrolling box in the work group's fill.
-    // The lines grow with the group while it shows. Escape or a press outside closes it (Prax's modal); so does a
-    // change of tab (closeWork). It holds the selection while it shows: a drag selects its text, Command-C copies it,
-    // and a double-click quotes a line into the prompt (FrameHost).
-    void workPopup(PrLayoutNode window) {
-        auto& work = view.work;
-        if (!work.open()) {
-            if (work.shown) {
-                prKitSetOpen(kit, window, false);
-                work.shown = false;
-            }
-            work.content = kPrLayoutNodeNone;
-            return;
-        }
-        const Tab& tab = model.tab(model.active());
-        const auto& items = itemsOf(tab);
-        const auto at = std::lower_bound(items.first.begin(), items.first.end(), work.first);
-        if (at == items.first.end() || *at != work.first || tab.transcript[work.first].kind != EntryKind::Tool) {
-            closeWork();    // hide mode left the group out: nothing to show
-            return workPopup(window);
-        }
-        const auto count = items.count[std::size_t(at - items.first.begin())];
-        const bool fresh = !work.shown;
-        if (fresh) {
-            prKitSetOpen(kit, window, true);
-            work.shown = true;
-        }
-        const PrLayoutNode body = prKitModal(kit, window, {.key = prHashString(sv("work-popup"), 0)}, {});
-        dimDialogBackdrop(body);
-        if (body == kPrLayoutNodeNone) {
-            if (!fresh) {   // Escape or a press outside closed it
-                work.shown = false;
-                closeWork();
-                work.content = kPrLayoutNodeNone;
-            }
-            return;
-        }
-        const float share = std::clamp(look.transcriptStyle.workPopupPercent, 20.f, 100.f) / 100;
-        const float pad = look.transcriptStyle.captionPaddingX * k();
-        PrKitBoxStyle scrolling{};
-        scrolling.overflow = PrKitOverflow_Scroll;
-        const float padY = look.transcriptStyle.captionPaddingY * k() * 2;
-        scrolling.padding = prKitEdgesXY(padY, pad);   // inside the share: the box with its padding is the share
-        scrolling.gap = look.transcriptStyle.toolGap * k();
-        scrolling.place.width = prKitPx(std::max(0.f, view.extent.x * share - 2 * pad));
-        scrolling.place.height = prKitPx(std::max(0.f, view.extent.y * share - 2 * padY));
-        const auto content = prKitBox(kit, body, {}, scrolling);
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, content));
-        auto& group = record.groups[PrLayoutGroup_Decoration];
-        auto decoration = prLayoutDecorationStyleRecord(tree, group);
-        decoration.background = prColor16FromColor(rgb(look.transcriptStyle.fill));
-        radius(decoration, look.transcriptStyle.radius * k());
-        group = prLayoutDecorationStyleIntern(tree, &decoration);
-        prLayoutTreeFrameSetStyle(tree, content, prLayoutStyleIntern(tree, &record));
-        prUiSetFlags(ui, content, PrUiFlag_Focusable | PrUiFlag_Scrollable);
-        prKitModalAutofocus(kit, content);
-        popupShown("work", content);
-        work.content = content;
-        // The selection is the popup's while it shows (beginSelection): the transcript's paragraphs under the modal
-        // are left out, so a press in the popup finds only its own lines.
-        view.selection.begin(tree, View::WorkPopup::kSelection);
-        PrKitTextStyle line = textStyle(PrKitTextRole_Mono, kStatusTone);
-        line.wrap = PrKitWrap_Wrap;
-        for (std::uint32_t t = 0; t < count; ++t)
-            workLine(content, tab.transcript[work.first + t].text, line, std::nullopt);
-    }
-
-    // Closes the work popup; its modal closes at the next workPopup.
-    void closeWork() {
-        view.work.tab = View::WorkPopup::kNone;
-        view.work.fresh = false;
-        prUiRequestFrame(ui);
-    }
-
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -4352,12 +4281,8 @@ struct Builder {
         }
         PrLayoutNode window = element(parent, Part::Window);
         view.tableFrames.clear();
-        // While the work popup shows, the selection is the popup's, under a key of its own (workPopup).
-        if (view.work.open())
-            view.selection.begin(tree, View::WorkPopup::kSelection);
-        else
-            view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX,
-                model.tab_count() ? model.tab(model.active()).transcriptGeneration : 0);
+        view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX,
+            model.tab_count() ? model.tab(model.active()).transcriptGeneration : 0);
         view.workNodes.clear();
         view.energyAnimating = false;
         view.breathing = false;     // until an AI's transcript draws a busy cursor this round
@@ -4372,13 +4297,7 @@ struct Builder {
         // Meta for every other key. Inside the overlay nexus takes its keys (AGENTS.md).
         asking = view.secrets ? view.secrets->showing() : nullptr;
         updateApplication();
-        // The work popup goes with its tab or its transcript (another tab shows, or the transcript was replaced).
-        if (view.work.open() && (!model.tab_count() || model.tab(model.active()).id != view.work.tab ||
-                model.tab(model.active()).transcriptGeneration != view.work.generation || asking != nullptr))
-            closeWork();
-        // While the work popup shows, the keys are its modal's: Escape closes it and hides nothing, and the prompt
-        // under it takes nothing.
-        pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty() || view.work.open();
+        pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         captureShortcuts(keys);
         pickerInput = pickerInput || view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         serviceTerminals();
@@ -4428,8 +4347,7 @@ struct Builder {
         page(window, composing);
         accountDropMenu(window);
         accountDialog(window);
-        workPopup(window);
-        const bool dialog =view.accountMenu != kPrLayoutNodeNone || asking != nullptr;
+        const bool dialog = view.accountMenu != kPrLayoutNodeNone || asking != nullptr;
         if (dialog && !view.dialogVisible) view.chirp(view.windowApp.surface.dialogChirp);
         if (!dialog) view.energyAccount.clear();
         view.dialogVisible = dialog;

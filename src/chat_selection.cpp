@@ -53,6 +53,7 @@ void ChatSelection::begin(PrLayoutTree* tree, size_t tab, uint64_t generation) {
     blocks_.clear();
     paragraphs_.clear();
     links_.clear();
+    quoteAs_.clear();
 }
 
 void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id) {
@@ -78,6 +79,10 @@ void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Bl
         h.start = it->first; h.end = it->last; h.background = ink;
         prLayoutTreeFrameSetHighlights(tree_, node, &h, 1);
     });
+}
+
+void ChatSelection::quoteAs(PrLayoutNode node, std::string text) {
+    quoteAs_.emplace_back(node, std::move(text));
 }
 
 PrLayoutNode ChatSelection::visible(Block id) const {
@@ -168,12 +173,6 @@ std::string ChatSelection::linkAt(PrVec2 point, PrLayoutNode leaf) const {
     return {};
 }
 
-bool ChatSelection::onLink(PrVec2 point) const {
-    for (const auto& link : links_)
-        if (!linkAt(point, link.leaf).empty()) return true;
-    return false;
-}
-
 bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
                           const std::function<void(const std::string&)>& open) {
     if (paragraphs_.empty()) return false;
@@ -244,13 +243,19 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         pressedAt_ = pos;
         pressedLink_ = linkAt(pos, hit.node);
         // A double-click on a paragraph asks for it whole as a quote (takeQuote; Glenn, 2026-11-29): an AI's block by
-        // its place, which the view reads as its Markdown source; any other paragraph (a notice, a bus message, a tool
-        // line, the person's text) by the text it shows. Nothing stays selected.
+        // its place, which the view reads as its Markdown source; a work group's line by every line of its group, and a
+        // table's cell by its own text (quoteAs); any other paragraph (a notice, a bus message, the person's text) by the
+        // text it shows. Nothing stays selected.
         if (e.pointer.clicks == 2 && nearestLine == 0 && nearestColumn == 0 && hit.node) {
             clear();
             Quote quote;
             for (const auto& [block, root] : blocks_) if (root == hitParagraph) { quote.block = block; break; }
-            if (!quote.block)
+            // The innermost node from the glyph out to its paragraph that quotes as text of its own (quoteAs) wins.
+            for (auto n = hit.node; n != kPrLayoutNodeNone && quote.text.empty();
+                    n = n == hitParagraph ? kPrLayoutNodeNone : prLayoutNodeParent(tree_, n))
+                for (const auto& [node, text] : quoteAs_) if (node == n) { quote.text = text; break; }
+            if (!quote.text.empty()) quote.block.reset();
+            if (!quote.block && quote.text.empty())
                 textNodes(tree_, hitParagraph, [&](PrLayoutNode leaf) {
                     const auto text = prLayoutNodeText(tree_, leaf);
                     quote.text.append(text.data, text.size);

@@ -35,7 +35,7 @@ window_functional_notch                    pr       NEXUS_WINDOW
 window_functional_edges                    pr       NEXUS_WINDOW        # one left edge for the AI, one right edge for the person
 window_functional_header_line              pr       NEXUS_WINDOW        # one uniform separator line under the header
 window_functional_cursor_states            pr       NEXUS_WINDOW        # Lost is a hollow outline, never the idle grey; no flicker
-window_functional_work_groups              pr       NEXUS_WINDOW        # work groups: latest three lines, popup on a click, no flicker
+window_functional_work_groups              pr       NEXUS_WINDOW        # work groups: latest three lines, a double-click quotes every line, no popup
 window_functional_no_ais                   pr       NEXUS_WINDOW        # no AIs: the notice alone, in the whole window's middle
 window_functional_problem_tab              pr       NEXUS_WINDOW        # an error shows on its own session's tab only
 window_functional_ui_config                pr       NEXUS_WINDOW

@@ -44,8 +44,10 @@ public:
     PrLayoutNode visible(Block id) const;
     void paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id = {});
     void link(PrLayoutNode leaf, const std::string& url);
-    // Whether `point` (viewport px) is on the glyphs of a link the last round declared.
-    bool onLink(PrVec2 point) const;
+    // A double-click on `node` (a paragraph declared this round, or a node inside one) quotes `text` in place of its
+    // paragraph: a work group's line quotes the whole group, every line, the ones it no longer shows too; a table's
+    // cell quotes only itself.
+    void quoteAs(PrLayoutNode node, std::string text);
     // What a double-click on a paragraph asked to quote, given once: an AI's block (read by its place) or the text shown.
     struct Quote { std::optional<Block> block; std::string text; };
     std::optional<Quote> takeQuote();
@@ -64,6 +66,7 @@ private:
     std::vector<std::pair<Block, PrLayoutNode>> blocks_;
     std::optional<Block> origin_, tip_;
     std::vector<PrLayoutNode> paragraphs_;
+    std::vector<std::pair<PrLayoutNode, std::string>> quoteAs_;
     std::vector<Range> ranges_;
     PrLayoutTextPosition anchor_{};
     bool dragging_ = false;
