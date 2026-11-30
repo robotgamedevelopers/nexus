@@ -34,7 +34,9 @@
 | Low findings of the 2026-11-30 code audit (tools, walls, drivers, server core) left for later: each needs a design, a model change or another repository, not a small fix; the list is the task's note | ❌ |
 | Client hot reload, closed against its own user: the window loads the copy of the client module it verified, with the system checking the signature as it maps it (library validation), not only before (EDGE-5 in the 2026-11-30 audit; what macOS refuses and the design are in the task) (later) | ❌ |
 | Client and Tailscale depth: the low findings of the 2026-11-30 audit that were verified and not fixed, the iOS and Windows ones among them (one task each) (later) | ❌ |
-| complete | 34% |
+| Journal: tell damage to the log's last record from a torn tail. Today open cuts the log where its run of whole records ends and keeps any whole record past that point in a side file (log.cut.<n>), but when the damage hits the very last record nothing whole follows it, and the checksum cannot tell a synced record a disk damaged from bytes a crash tore before their sync. A trailer written after each batch and synced with it (its last record number and length) would make damage before the last trailer a disk fault rather than a tail. This is a change to the log's on-disk format, so it follows docs/builds.md's formats rule (the build before must still read the store and roll back), with Journal.tla and its trace walk extended beside it (later) | ❌ |
+| Store growth: how the store grows over a long life. Transcripts are kept whole, and each compaction rewrites the whole history into one snapshot, so the snapshot and the cost of every compaction grow with everything ever said. A design decision first: what is kept, what may be summarised or moved out of the snapshot (for example older transcript entries in files of their own, read on demand), and what the window needs at once; then the format, under docs/builds.md's formats rule, and the journal's model (later) | ❌ |
+| complete | 32% |
 
 [Source data](roadmap.sexp)
 
