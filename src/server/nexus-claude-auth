@@ -21,8 +21,6 @@ STORE = "verified-claude.json"
 LOCK = "verified-claude.lock"
 # Ask the native client for a renewal while the old access token still has time left.
 REFRESH_MARGIN = 5 * 60 * 1000
-# A grant good for this long yet is given without waiting while another caller renews it.
-BUSY_MARGIN = 60 * 1000
 
 
 class Refusal(Exception):
@@ -77,8 +75,7 @@ def validate(grant):
 
 
 @contextlib.contextmanager
-def locked_account(path, wait=True):
-    # With wait false, a slot another caller holds yields None at once instead of waiting for it.
+def locked_account(path):
     # Same-user 0700 account directories sit beneath the server's credential wall. Refuse links, case aliases and
     # unexpected owners. The runner creates the account directory, never the access command.
     if not path.is_absolute() or path.name not in os.listdir(path.parent):
@@ -91,11 +88,7 @@ def locked_account(path, wait=True):
         fd = os.open(LOCK, os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK, 0o600, dir_fd=dfd)
         try:
             private_file(fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-            except BlockingIOError:
-                yield None
-                return
+            fcntl.flock(fd, fcntl.LOCK_EX)
             yield dfd
         finally:
             os.close(fd)
@@ -323,15 +316,6 @@ def main():
     if args.email is not None or args.operation == "access":
         address(args.email)
     os.umask(0o077)
-    if args.operation != "enroll":
-        with locked_account(account, wait=False) as dfd:
-            if dfd is None:
-                # Another caller holds the slot, renewing the grant: one still good for a while is given at once, so
-                # that no caller's own deadline runs out waiting behind that renewal. The store is replaced whole.
-                held = stored_grant(account, args.email)
-                if held["expiresAt"] > time.time() * 1000 + BUSY_MARGIN:
-                    give(args.operation, held)
-                    return
     with locked_account(account) as dfd:
         if args.operation == "enroll":
             # The runner reaps the process group and removes .signin after a crash or cancellation.
@@ -347,7 +331,10 @@ def main():
         store = read_store(account, args.email)
         grant = validate(store.get("credential"))
         now = time.time() * 1000
-        if grant["expiresAt"] <= now + REFRESH_MARGIN:
+        # Only access renews, for a driver, which then starts Claude again on the new token. A renewal ends the access
+        # token it replaces, and a running Claude holds only that token (it has no refresh grant of its own), so a
+        # renewal for a usage reading would end the turn that Claude is running.
+        if args.operation == "access" and grant["expiresAt"] <= now + REFRESH_MARGIN:
             grant = refresh_and_save(args.claude, account, dfd, store)
         if grant["expiresAt"] <= time.time() * 1000:
             raise Refusal(13)
@@ -364,10 +351,6 @@ def read_store(account, email):
     if address(store.get("email")) != address(email):
         raise Refusal(11)
     return store
-
-
-def stored_grant(account, email):
-    return validate(read_store(account, email).get("credential"))
 
 
 def give(operation, grant):

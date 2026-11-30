@@ -152,25 +152,35 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.call("access").stdout,b"rotated-access\n")
         self.assertEqual(json.loads(self.path.read_text())["credential"]["refreshToken"],"rotated-refresh")
 
-    def test_a_good_grant_is_given_without_waiting_for_a_renewal(self):
-        # Another caller holds the slot while it renews (here, this test holds its lock): a caller whose grant is in
-        # its renewal window but still good gets it at once, instead of waiting past its own deadline.
-        import fcntl
+    def test_usage_never_renews_the_login(self):
+        # A renewal ends the access token it replaces (the login service revokes it), and a running Claude holds only
+        # that token, on a descriptor, with no refresh grant of its own. Reading usage near the token's end therefore
+        # must not renew: only access does, for the driver, which then starts Claude again on the new token. The
+        # usage query is replaced here, in this process, so that nothing reaches the network.
+        import contextlib, io, runpy
         self.assertEqual(self.call("enroll").returncode,0)
         data = json.loads(self.path.read_text())
-        data["credential"]["expiresAt"] = int(time.time()*1000) + 180000
+        data["credential"]["expiresAt"] = int(time.time()*1000) + 120000    # in the renewal window, still good
         self.path.write_text(json.dumps(data))
-        with open(self.account / "verified-claude.lock", "a+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                self.assertEqual(self.call("access", timeout=10).stdout, b"fake-access\n")
-            except subprocess.TimeoutExpired:
-                self.fail("access waited behind another caller's renewal")
-            # An expired grant still waits for the renewal: it is never given.
-            data["credential"]["expiresAt"] = 1
-            self.path.write_text(json.dumps(data))
-            with self.assertRaises(subprocess.TimeoutExpired):
-                self.call("access", timeout=2)
+        before = self.path.read_bytes()
+        cli = self.root / "match"
+        cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
+        cli.chmod(0o700)
+        helper = runpy.run_path(str(HELPER))["main"].__globals__
+        read = []
+        helper["subscription_usage"] = lambda bearer: read.append(bearer) or (1, 2, 3)
+        argv, mask = sys.argv, os.umask(0o077)
+        sys.argv = [str(HELPER), "usage", "--claude", str(cli), "--account-dir", str(self.account), "--email", EMAIL]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                helper["main"]()
+        finally:
+            sys.argv = argv
+            os.umask(mask)
+        self.assertEqual(self.path.read_bytes(), before, "reading usage renewed the login")
+        self.assertEqual((read, out.getvalue()), (["fake-access"], "1 2 3\n"))
+        # The driver's access renews it.
+        self.assertEqual(self.call("access").stdout, b"rotated-access\n")
 
     def test_can_recover_native_refresh_after_interruption(self):
         self.assertEqual(self.call("enroll").returncode,0)
