@@ -1080,3 +1080,13 @@ foreach(fault stack said stays)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
+
+# The swap's pure pieces (src/server/swap_record.h, docs/builds.md "The swap"): the record's codec and refusals, the
+# driver reader's state, the supervisor's snapshot and adoption (replay equivalence), the services' slots.
+add_executable(swap_record_test swap_record_test.cpp)
+target_link_libraries(swap_record_test PRIVATE nexus_services)
+target_compile_options(swap_record_test PRIVATE ${warnings})
+foreach(group codec refusals reader supervisor services)
+    add_test(NAME swap_unit_${group} COMMAND swap_record_test ${group})
+    set_tests_properties(swap_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()

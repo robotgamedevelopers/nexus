@@ -44,6 +44,13 @@ public:
 
     bool out() const { return shown_.out; }
     const sync::Credits& shown() const { return shown_; }
+    std::uint64_t reported() const { return reported_; }
+
+    // A swap carries the credits across the exec: the new image takes them back as the old one held them.
+    void restore(const sync::Credits& shown, std::uint64_t reported) {
+        shown_ = shown;
+        reported_ = reported;
+    }
 
 private:
     sync::Credits shown_{};

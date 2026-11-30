@@ -1,5 +1,6 @@
 #pragma once
 #include "server/service_manifest.h"
+#include "server/swap_record.h"
 
 #include <cstdint>
 #include <functional>
@@ -24,6 +25,11 @@ public:
     int waitMs(std::uint64_t nowMs) const;
     std::string status() const;
     void stop();
+    // The swap (docs/builds.md, "The swap"): every slot as it is, for the swap record; and, in the image swapped to,
+    // the slots taken back as they were, before any configure() or tick(): each helper goes on holding its service, and
+    // none is started again. adopt() replaces whatever slots this holds (none, in a new image).
+    std::vector<SwapService> snapshot() const;
+    void adopt(const std::vector<SwapService>& slots);
 
 private:
     struct Slot {

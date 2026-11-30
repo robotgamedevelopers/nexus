@@ -161,6 +161,7 @@ struct Command {
     Kind kind = Kind::Start;
     std::vector<std::string> argv;      // Start: the program and its arguments
     std::string line;                   // Write: one protocol line, its newline included
+    bool operator==(const Command&) const = default;
 };
 
 // An entry to append to the session: the person's prompt; the AI's text; a line for a tool the AI used; an
@@ -175,6 +176,7 @@ struct Effect {
     // for the server's own report of a driver that failed, and its cause. Empty: not a failure.
     std::string problemCode{};
     std::string problemCause{};
+    bool operator==(const Effect&) const = default;
 };
 
 // The kind of transcript entry an effect is.
@@ -198,6 +200,7 @@ struct Output {
     std::string account;
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
+    bool operator==(const Output&) const = default;
 };
 
 class Supervisor {
@@ -381,6 +384,7 @@ public:
         std::uint64_t id = 0;
         bool followUp = false;
         std::string text;
+        bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
     const driver::Queue& reported() const { return reported_; }
@@ -397,7 +401,69 @@ public:
         return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0 || harnessBusy_;
     }
 
+    // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): everything this supervisor holds in
+    // memory but its Config (which the adopting server builds again from the session, as Drivers::config does) and the
+    // output of an event in progress (none between events). Carried in the swap record, so that the new image goes
+    // on from exactly here.
+    struct Snapshot {
+        sync::DriverState state;
+        std::vector<std::string> queue;
+        Phase phase = Phase::None;
+        Stage stage = Stage::None;
+        std::optional<Millis> deadline;
+        std::string openPrompt;
+        std::string gathered;
+        std::uint32_t childAgents = 0;
+        bool harnessBusy = false;
+        bool wakeNext = false;
+        std::optional<std::string> joinNext;
+        bool finished = false;
+        int failed = 0;
+        bool held = false;
+        bool noCredential = false;
+        bool turnErrored = false;
+        bool crashed = false;
+        bool down = false;
+        std::string lastFailure;
+        std::string lastCause;
+        std::string lastFix;
+        std::string limitRefusal;
+        std::string driverEmail;
+        std::string driverAccount;
+        std::string driverCwd;
+        bool driverLimited = false;
+        std::vector<std::string> driverKeepsOut;
+        std::string driverModel;
+        std::string driverEffort;
+        bool driverAdmin = false;
+        bool retiring = false;
+        bool driverSteers = false;
+        bool driverFollowsUp = false;
+        bool driverSettles = false;
+        std::uint64_t nextWritten = 1;
+        std::vector<Written> written;
+        driver::Queue reported;
+        std::set<std::uint64_t> everReported;
+        bool settled = false;
+        sync::Credits creditsShown{};
+        std::uint64_t creditsReported = 0;
+        bool turnErrorRecovers = false;
+        int recoveries = 0;
+        Millis forgetAt = 0;
+        bool owed = false;
+        bool owedWork = false;
+        Millis recoverAt = 0;
+        bool operator==(const Snapshot&) const = default;
+    };
+    Snapshot snapshot() const;
+    // The supervisor a swapped-to image adopts: `snapshot` as the image before it left it, under `config`. Unlike the
+    // constructor it is no start: an open turn is not cut, kInterruptedPrompt is not written, nothing is taken from the
+    // queue and no command or effect is made (Handover.tla PromptOnce, NothingAsPerson, SwapKeepsWork). The next
+    // event goes on from here as it would have in the image before.
+    static Supervisor adopt(Config config, Snapshot snapshot);
+
 private:
+    Supervisor() = default;
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
     void receive(const driver::DriverMessage& message, Millis now);
@@ -435,6 +501,8 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
+    // Every field below but config_ and out_ is in Snapshot: one added here goes there too, and into snapshot(), adopt()
+    // and the swap record (server/swap_record.cpp), or a swap loses it.
     Config config_;
     sync::DriverState state_;
     std::vector<std::string> queue_;    // the session's queue, as the store holds it once the output is committed

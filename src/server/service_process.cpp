@@ -510,6 +510,32 @@ std::string ServiceProcesses::status() const {
     return result;
 }
 
+std::vector<SwapService> ServiceProcesses::snapshot() const {
+    std::vector<SwapService> out;
+    for (const auto& [name, slot] : slots_) {
+        out.push_back(SwapService{name, slot.desired, slot.helper, slot.control, slot.next, slot.started, slot.dueWall,
+            slot.claim, slot.failures, slot.running, slot.stopping});
+    }
+    return out;
+}
+
+void ServiceProcesses::adopt(const std::vector<SwapService>& slots) {
+    slots_.clear();
+    for (const SwapService& s : slots) {
+        Slot& slot = slots_[s.name];
+        slot.desired = s.desired;
+        slot.helper = s.helper;
+        slot.control = s.control;
+        slot.next = s.next;
+        slot.started = s.started;
+        slot.dueWall = s.dueWall;
+        slot.claim = s.claim;
+        slot.failures = s.failures;
+        slot.running = s.running;
+        slot.stopping = s.stopping;
+    }
+}
+
 void ServiceProcesses::stop() {
     for (auto& [name, slot] : slots_) { (void)name; end(slot); }
     const auto endAt = Clock::now() + grace * 2 + std::chrono::seconds(1);
