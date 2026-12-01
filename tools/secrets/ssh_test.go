@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -260,4 +261,52 @@ func TestTheVaultTakesAnSshCallOnlyWithItsArguments(t *testing.T) {
 		assert.EqualError(t, err, want, raw)
 		assert.Empty(t, out.String())
 	}
+}
+
+// A script that sshes to its bench (calibration/bench.sh) runs whole on that bench with ssh_here: its ssh to the bench,
+// by any spelling of the name, is a local command with its standard input, options dropped and its exit kept; ssh to
+// another machine, or to a login shell, is refused in one line. The bench's login shell is played here by /bin/sh.
+func TestSshHereRunsABenchScriptsOwnSshOnTheBench(t *testing.T) {
+	argv, _, err := sshArgv(sshRequest{Action: "run", Host: "hetzner2", SSHHere: true, Command: "x"}, "", "", testFleet, studioIsHere)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/usr/bin/ssh", "-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes",
+		"-oForwardAgent=no", "--", "hetzner2"}, argv[:7])
+	onBench := func(command, stdin string) (int, string) {
+		cmd := exec.Command("/bin/sh", "-c", sshHereCommand("hetzner2", command))
+		cmd.Dir = t.TempDir()
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cmd.Dir, "TMPDIR=" + cmd.Dir}
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode(), string(out)
+		}
+		require.NoError(t, err)
+		return 0, string(out)
+	}
+	for _, c := range []struct {
+		command, stdin, out string
+		code                int
+	}{
+		{`ssh -o BatchMode=yes nova@hetzner2.tailbd3740.ts.net "set -eu; echo 'it ran'; exit 3"`, "", "it ran\n", 3},
+		{`printf 'a tar\n' | ssh -T -oBatchMode=yes hetzner2 cat`, "", "a tar\n", 0},
+		{`ssh hetzner2 cat`, "from stdin\n", "from stdin\n", 0},
+		{`ssh -p 22 -l nova hetzner2 echo two words`, "", "two words\n", 0},
+	} {
+		code, out := onBench(c.command, c.stdin)
+		assert.Equal(t, c.code, code, c.command)
+		assert.Equal(t, c.out, out, c.command)
+	}
+	code, out := onBench(`ssh -o BatchMode=yes nova@mini-m5 true`, "")
+	assert.Equal(t, 255, code)
+	assert.Contains(t, out, "reaches only hetzner2 itself; reach mini-m5 with nexus_ssh")
+	code, out = onBench(`ssh hetzner2`, "")
+	assert.Equal(t, 255, code)
+	assert.Contains(t, out, "never a login shell")
+	// Without ssh_here the command goes as it is; a copy takes no ssh_here.
+	plain, _, err := sshArgv(sshRequest{Action: "run", Host: "hetzner2", Command: "ssh hetzner2 true"}, "", "", testFleet, studioIsHere)
+	require.NoError(t, err)
+	assert.Equal(t, "ssh hetzner2 true", plain[len(plain)-1])
+	_, _, err = sshArgv(sshRequest{Action: "copy_to", Host: "hetzner2", SSHHere: true, Path: "f", Remote: "/tmp/f"}, "", "", testFleet, studioIsHere)
+	assert.EqualError(t, err, "ssh_here is for run only.")
 }

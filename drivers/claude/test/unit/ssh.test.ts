@@ -37,6 +37,8 @@ void test('a Claude AI with a vault binding is served nexus_ssh beside nexus_reg
     assert.ok(names.includes('nexus_registry'));
     assert.ok(!(await listed()).includes('nexus_ssh'), 'no vault binding, no fleet to name: no tool');
     assert.match(kSshDescription, /fleet machine by its ssh name \(run\)/u);
+    // How bench work is done is in the tool itself: a directory as a tar, long work detached, a script with ssh_here.
+    for (const said of [/tar czf/u, /nohup sh -c/u, /tail -n 50/u, /calibration\/bench\.sh/u, /ssh_here/u]) assert.match(kSshDescription, said);
 });
 
 void test('a call goes to the vault helper as its ssh action, with the store and the home from the driver, never the AI', async () => {
@@ -46,7 +48,7 @@ void test('a call goes to the vault helper as its ssh action, with the store and
         return Promise.resolve({isError: false, content: [{type: 'text' as const, text: 'Exit 0\nup'}]});
     };
     const ssh = sshTool(() => kVault, call);
-    const run = {action: 'run', host: 'hetzner2', command: 'uptime'} as SshArgs;
+    const run = {action: 'run', host: 'hetzner2', command: 'calibration/bench.sh gate hetzner2 go 1 /tmp/c', ssh_here: true} as SshArgs;
     assert.deepEqual(await ssh.handler(run, {}), {isError: false, content: [{type: 'text', text: 'Exit 0\nup'}]});
     const copy = {action: 'copy_from', host: 'mini-m5', path: 'got.txt', remote: '/tmp/r'} as SshArgs;
     await ssh.handler(copy, {});

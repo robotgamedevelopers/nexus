@@ -37,6 +37,7 @@ type sshRequest struct {
 	Command string `json:"command"`
 	Path    string `json:"path"`
 	Remote  string `json:"remote"`
+	SSHHere bool   `json:"ssh_here"`
 }
 
 const (
@@ -227,7 +228,14 @@ func sshArgv(q sshRequest, home, cwd string, machines []fleetMachine, local func
 		if strings.TrimSpace(q.Command) == "" {
 			return nil, nil, errors.New("Give the command to run.")
 		}
-		return append(append([]string{"/usr/bin/ssh"}, sshOptions...), "--", host, q.Command), nil, nil
+		command := q.Command
+		if q.SSHHere {
+			command = sshHereCommand(host, command)
+		}
+		return append(append([]string{"/usr/bin/ssh"}, sshOptions...), "--", host, command), nil, nil
+	}
+	if q.SSHHere {
+		return nil, nil, errors.New("ssh_here is for run only.")
 	}
 	if q.Remote == "" || strings.HasPrefix(q.Remote, "-") || strings.Contains(q.Remote, "\n") {
 		return nil, nil, errors.New("Give the path on the machine.")
@@ -460,4 +468,49 @@ func writeIntoHome(home, path, source string) error {
 	defer data.Close()
 	_, err = io.Copy(sink, data)
 	return err
+}
+
+// sshHereShim is the ssh a run with ssh_here puts first on the PATH, on the bench: a script written to be started on
+// one machine and to ssh to the bench (calibration/bench.sh) runs whole on the bench, its ssh to that bench a local
+// sh -c of the same command line with the same standard input, its exit the command's. ssh to any other machine is
+// refused in one line (exit 255, ssh's own status for a failed connection): that goes through nexus_ssh itself. No key
+// is used or needed: nothing connects anywhere.
+const sshHereShim = `#!/bin/sh
+here=$NEXUS_SSH_HERE
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; break ;;
+    -[BbcDEeFIiJLlmOoPpQRSWw]) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+dest=${1-}
+[ -n "$dest" ] && shift
+name=${dest#*@}
+if [ "$name" != "$here" ] && [ "${name%%.*}" != "$here" ]; then
+  echo "ssh: inside nexus_ssh run with ssh_here, ssh reaches only $here itself; reach ${name:-another machine} with nexus_ssh" >&2
+  exit 255
+fi
+if [ $# -eq 0 ]; then
+  echo "ssh: inside nexus_ssh run with ssh_here, ssh runs a command, never a login shell" >&2
+  exit 255
+fi
+exec /bin/sh -c "$*"
+`
+
+// sshHereWrap is the bench's side of a run with ssh_here: a private directory with sshHereShim as ssh, first on the
+// PATH for the command, removed when the command ends. $1 is the bench's name, $2 the command and $3 the shim.
+const sshHereWrap = `d=$(mktemp -d) || exit 255
+trap 'rm -rf "$d"' EXIT
+printf '%s' "$3" > "$d/ssh" && chmod 700 "$d/ssh" || exit 255
+PATH="$d:$PATH" NEXUS_SSH_HERE="$1"
+export PATH NEXUS_SSH_HERE
+/bin/sh -c "$2"`
+
+// sshHereCommand is the remote command for a run with ssh_here: sshHereWrap with the bench's name, the AI's command and
+// the shim as its arguments, each quoted for the remote shell, so nothing in them is read as shell syntax there.
+func sshHereCommand(host, command string) string {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	return "/bin/sh -c " + quote(sshHereWrap) + " nexus-ssh-here " + quote(host) + " " + quote(command) + " " + quote(sshHereShim)
 }
