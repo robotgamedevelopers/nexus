@@ -1044,6 +1044,18 @@ def check_commit(args, provider):
                            "own checkout.", fix, path=git, errno="EPERM")
 
 
+def check_tools():
+    """Every tool this driver lists has a schema every harness takes (nexus_rpc.tool_check): one a harness refuses ends
+    every session before its first turn (Emma, 2026-12-01)."""
+    from . import tool_check
+    found = tool_check.problems(tool_check.every_tool())
+    if found:
+        raise CheckFailure("tools", "This driver lists a tool its harness refuses, so no session can start: " +
+                           "; ".join(found) + ".",
+                           "Install a build whose drivers pass this check (nexus-server install rolls back to the "
+                           "build before when its drivers fail it), or fix the tool's schema.")
+
+
 def check_session(args, provider):
     """For a harness that can start a session without a model turn (Muse: session/start), the session a turn's start
     makes, started and left: the account's login, the workspace and the harness's own settings are then all accepted,
@@ -1185,6 +1197,7 @@ def main():
             check_cwd(args.cwd)
             check_harness(args, provider, supports_limit)
             check_commit(args, provider)
+            check_tools()
             # The provider only when the server asks: once per event that could change the answer, never on its
             # recheck's clock (src/server/ai_readiness.h; the owner, 2026-11-30).
             if args.check_provider:
