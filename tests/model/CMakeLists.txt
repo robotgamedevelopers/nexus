@@ -970,6 +970,8 @@ tlc_test(tlc_signin_paste_witness_unasked WSignInPasteUnasked witnesses/WSignInP
 tlc_test(tlc_window_account_picker_spec AccountPicker AccountPicker.cfg pass)
 tlc_test(tlc_window_account_picker_preview_rejected AccountPicker witnesses/WPickerPreviewSends.cfg invariant PROPERTY OnlyConfirmationSends)
 tlc_test(tlc_window_account_picker_stale_rejected AccountPicker witnesses/WPickerStaleSession.cfg invariant PROPERTY LiveBinding)
+# The sign-in card highlights the account a sign-in runs for, never the session's old one (Glenn, 2026-12-01).
+tlc_test(tlc_window_account_picker_old_focus_rejected AccountPicker witnesses/WPickerOldFocus.cfg action PROPERTY FocusOnSignIn)
 # A conversation's login switch (models/LoginSwitch.tla): it moves only once the new sign-in succeeds, and no driver
 # runs on a deleted login; its reversed witnesses, the move-first picker and a sign-out that leaves the driver.
 tlc_test(tlc_login_switch_spec LoginSwitch LoginSwitch.cfg pass)

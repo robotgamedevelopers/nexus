@@ -994,7 +994,8 @@ std::optional<AccountPicker> FrameHost::previewAccounts(int direction) const {
     const auto tab = model->tab(model->active()).id;
     const auto* session = accountState_.find(mirror.session(tab));
     if (!session || accountSelections_.contains(session->id)) return std::nullopt;
-    return AccountPicker::open(tab, *session, *roster, direction, view->windowApp.centeredAccounts);
+    return AccountPicker::open(tab, *session, *roster, direction, view->windowApp.centeredAccounts,
+                               signingIn(session->id));
 }
 
 const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {

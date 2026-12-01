@@ -48,7 +48,8 @@ struct Trace {
         out << "[op |-> " << std::quoted(op) << ", tab |-> " << tab << ", session |-> " << session
             << ", current |-> " << std::quoted(current) << ", account |-> " << std::quoted(account)
             << ", direction |-> " << direction
-            << ", id |-> " << std::quoted(id) << ", ready |-> " << (ready ? "TRUE" : "FALSE") << ", options |-> ";
+            << ", id |-> " << std::quoted(id) << ", ready |-> " << (ready ? "TRUE" : "FALSE")
+            << ", signing |-> " << std::quoted(host.signingIn(session)) << ", options |-> ";
         auto observed = roster;
         if (offersAutomatic) observed.insert(observed.begin(), sync::AccountChoice{sync::kAutoAccountTarget});
         options(out, observed);
@@ -74,21 +75,25 @@ struct Trace {
     }
 
     // Supply server observations, independently of the state that the picker kept from the previous snapshot.
+    // `signedOut`: the accounts that need signing in (a Claude AI then, which signs in in the browser); `offered`: the
+    // account whose sign-in the server opened for this window.
     void publish(std::string names, const std::string& active, std::size_t activeTab = 1,
-                 sync::SessionId firstSession = 1, bool modal = false, bool capable = false, bool automatic = false) {
+                 sync::SessionId firstSession = 1, bool modal = false, bool capable = false, bool automatic = false,
+                 const std::string& signedOut = "", const std::string& offered = "") {
         tab = activeTab;
         session = tab == 1 ? firstSession : 2;
         account = active;
         offersAutomatic = capable && names.size() > 1;
         current = offersAutomatic && automatic ? sync::kAutoAccountTarget : active;
         roster.clear();
-        for (char name : names) roster.push_back({std::string(1, name)});
+        for (char name : names)
+            roster.push_back({std::string(1, name), "", signedOut.find(name) != std::string::npos});
         if (model.tab_count() > tab) model.select_tab(tab);
         std::vector<sync::SessionRef> sessions;
         for (std::size_t i = 1; i <= 2; ++i) {
             auto entry = std::make_shared<sync::SessionView>();
             entry->id = i == 1 ? firstSession : 2;
-            entry->info = {i == 1 ? "one" : "two", "codex", active, "", ""};
+            entry->info = {i == 1 ? "one" : "two", signedOut.empty() ? "codex" : "claude", active, "", ""};
             entry->info.autoAccount = automatic;
             sessions.push_back(entry);
         }
@@ -99,6 +104,9 @@ struct Trace {
         one.canAutoAccount = two.canAutoAccount = capable;
         link.state.sessions.setAIs({one, two});
         link.state.sessions.setDashboards({{"sprint", "http://dashboard.test/"}});   // the model's, from the server
+        if (!offered.empty())
+            link.state.sessions.setOffers({sync::SignInOffer{.id = 9, .account = offered, .provider = "claude",
+                                                             .opener = host.signIn.opener.token()}});
         link.state.sessions.setNextAction(link.sent.size() + 1);
         if (modal) {
             sync::SecretRequest ask;
@@ -126,6 +134,12 @@ struct Trace {
         view.pickerCommand(key);
         if (key == "cancel" || key == "confirm") record(key);
         else record(wasOpen ? "step" : "open", key == "next" ? 1 : key == "previous" ? -1 : 0, "", ready);
+    }
+
+    // Enter on the sign-in card: sign in to `id` (FrameHost::startLogin). The preview closes and no switch is sent.
+    void signIn(const std::string& id) {
+        view.accountAction("sign_in:" + id);
+        record("signin", 0, id);
     }
 
     void row(const std::string& id) {
@@ -163,6 +177,15 @@ struct Trace {
         record("lost");
         command("confirm"); command("next", false);
         publish("", "", 2, 3); command("open");
+        // A sign-in runs for b while the session is on a: the card highlights b, and the arrows step from b
+        // (Glenn, 2026-12-01). Then it is replaced by one for a, and the card follows.
+        publish("ab", "a", 1, 1, false, false, false, "ab");
+        command("open"); command("cancel");
+        signIn("b"); publish("ab", "a", 1, 1, false, false, false, "ab", "b");
+        command("open"); command("next"); command("cancel");
+        command("previous"); command("cancel");
+        signIn("a"); publish("ab", "a", 1, 1, false, false, false, "ab", "a");
+        command("open");
         out << "\n>>\n====\n";
     }
 };
