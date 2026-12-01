@@ -50,13 +50,19 @@ type harness struct {
 	extraKey    string // the fake sops seals to this key too, as a hostile config would make it
 	sopsMissing bool
 	noAgeKeygen bool
-	failGit     bool            // git fails at everything but naming its identity (git var)
-	failCommit  bool            // git commit exits 1
-	keyPub      string          // what the fake age-keygen -y prints
-	notRepo     bool            // git rev-parse fails
-	top         string          // what git rev-parse --show-toplevel prints; the directory asked about when ""
-	noIdent     bool            // git has no commit identity: git commit and git var GIT_COMMITTER_IDENT exit 128
-	heads       map[string]bool // the directories a git commit succeeded in: git rev-parse --verify HEAD
+	failGit     bool              // git fails at everything but naming its identity (git var)
+	failCommit  bool              // git commit exits 1
+	keyPub      string            // what the fake age-keygen -y prints
+	notRepo     bool              // git rev-parse fails
+	top         string            // what git rev-parse --show-toplevel prints; the directory asked about when ""
+	noIdent     bool              // git has no commit identity: git commit and git var GIT_COMMITTER_IDENT exit 128
+	heads       map[string]bool   // the directories a git commit succeeded in: git rev-parse --verify HEAD
+	pubOf       map[string]string // a key file's public half, for age-keygen -y and the key sops opens with; else keyPub
+	renames     int               // the renames done; failRename fails the one after this many
+	failRename  int               // 0: none fails
+	status      string            // what git status --porcelain prints
+	failEncFile string            // the fake sops fails to seal this file (--filename-override)
+	failDecFile string            // the fake sops fails to open a file whose name starts so
 }
 
 const pubA = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqa"
@@ -103,10 +109,10 @@ func sealed(values map[string]string, recipients ...string) []byte {
 	return []byte(b.String())
 }
 
-// opens is whether the key opens a fake seat file: one that lists no recipients (seed) opens with any key.
-func (h *harness) opens(data []byte) bool {
+// opens is whether the key file opens a fake seat file: one that lists no recipients (seed) opens with any key.
+func (h *harness) opens(data []byte, key string) bool {
 	rs, _ := recipientsOf(data)
-	return len(rs) == 0 || slices.Contains(rs, h.keyPub)
+	return len(rs) == 0 || slices.Contains(rs, cmp.Or(h.pubOf[key], h.keyPub))
 }
 
 // ruleKeys is the age list of the rule the fake sops applies to file, as the real one reads .sops.yaml in dir.
@@ -145,14 +151,14 @@ func (h *harness) run(stdin io.Reader, env []string, dir, name string, args ...s
 	h.calls = append(h.calls, c)
 	switch {
 	case name == "sops" && args[0] == "-d":
-		if h.failDec {
+		if h.failDec || h.failDecFile != "" && strings.HasPrefix(args[len(args)-1], h.failDecFile) {
 			if h.decExit != 0 {
 				return nil, exitErr(h.decExit)
 			}
 			return nil, exitErr(128)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, args[len(args)-1]))
-		if err != nil || !h.opens(data) {
+		if err != nil || !h.opens(data, envMap(env)["SOPS_AGE_KEY_FILE"]) {
 			return nil, exitErr(128)
 		}
 		_, hx, ok := strings.Cut(string(data), "#fake ")
@@ -161,7 +167,7 @@ func (h *harness) run(stdin io.Reader, env []string, dir, name string, args ...s
 		}
 		return hex.DecodeString(strings.TrimSpace(hx))
 	case name == "sops" && (args[0] == "-e" || args[0] == "--config"):
-		if h.failEnc {
+		if h.failEnc || h.failEncFile != "" && slices.Contains(args, h.failEncFile) {
 			return nil, exitErr(1)
 		}
 		var v map[string]string
@@ -176,8 +182,10 @@ func (h *harness) run(stdin io.Reader, env []string, dir, name string, args ...s
 			keys = append(keys, h.extraKey)
 		}
 		return sealed(v, keys...), nil
-	case name == "age-keygen" && args[0] == "-o":
-		return nil, os.WriteFile(args[1], []byte("AGE-SECRET-KEY-FAKE\n"), 0o644)
+	case name == "age-keygen" && slices.Equal(args[:2], []string{"-pq", "-o"}): // a key nova-secrets makes is post-quantum
+		return nil, os.WriteFile(args[2], []byte("AGE-SECRET-KEY-PQ-FAKE\n"), 0o644)
+	case name == "age-keygen" && args[0] == "-y" && h.pubOf[args[1]] != "":
+		return []byte(h.pubOf[args[1]] + "\n"), nil
 	case name == "age-keygen" && args[0] == "-y" && filepath.Base(args[1]) == "recovery.key":
 		if _, err := os.Stat(args[1]); err == nil {
 			if _, err := os.ReadFile(args[1]); err != nil {
@@ -212,6 +220,8 @@ func (h *harness) run(stdin io.Reader, env []string, dir, name string, args ...s
 				return nil, exitErr(128)
 			}
 		}
+	case name == "git" && args[0] == "status":
+		return []byte(h.status), nil
 	case name == "git" && (h.failGit && args[0] != "var" || h.failCommit && args[0] == "commit"):
 		return nil, exitErr(1)
 	case name == "git":
@@ -232,6 +242,13 @@ func (h *harness) main(args ...string) int {
 				return "", errors.New("not found")
 			}
 			return "/bin/" + name, nil
+		},
+		rename: func(oldpath, newpath string) error {
+			h.calls = append(h.calls, call{name: "rename", args: []string{oldpath, newpath}})
+			if h.renames++; h.failRename == h.renames {
+				return errors.New("disk full")
+			}
+			return os.Rename(oldpath, newpath)
 		},
 	}
 	return t.main(args)
@@ -1310,7 +1327,7 @@ func TestRefusalsSayWhatToRunNext(t *testing.T) {
 	assert.Equal(t, 2, h.main("seat", "add", "bo", pubA, "--store", h.store))
 	assert.Contains(t, h.stderr.String(), ".sops.yaml already has a seat with that key; run: nova-secrets seat list --store "+h.store+"\n")
 	assert.Equal(t, 2, h.main("seat", "add", "bo", pubRec, "--store", h.store))
-	assert.Contains(t, h.stderr.String(), "that key is the recovery key, not a seat's; make the seat a key of its own: run: age-keygen -o /home/ada/.config/nova-secrets/bo.key\n")
+	assert.Contains(t, h.stderr.String(), "that key is the recovery key, not a seat's; make the seat a key of its own: run: age-keygen -pq=false -o /home/ada/.config/nova-secrets/bo.key\n")
 }
 
 // A seat file that cannot be read says so, with the read error, not that it does not parse.

@@ -89,7 +89,7 @@ func lockedSlot(root, ai, account string, write bool, input io.Reader, fn func(t
 		}
 		return "", errors.New("unknown vault dependency")
 	}
-	t := tool{stdin: input, stdout: io.Discard, stderr: io.Discard, lookPath: fixed,
+	t := tool{stdin: input, stdout: io.Discard, stderr: io.Discard, lookPath: fixed, rename: renameSynced,
 		environ: []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "NOVA_SECRETS_SEAT=owner",
 			"GIT_AUTHOR_NAME=Nexus", "GIT_AUTHOR_EMAIL=nexus@localhost", "GIT_COMMITTER_NAME=Nexus", "GIT_COMMITTER_EMAIL=nexus@localhost",
 			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",

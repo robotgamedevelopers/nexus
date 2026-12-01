@@ -60,7 +60,7 @@ func TestARealStore(t *testing.T) {
 
 	keygen := func(name string) string {
 		key := filepath.Join(keys, name+".key")
-		out, err := exec.Command(ageKeygen, "-o", key).CombinedOutput()
+		out, err := exec.Command(ageKeygen, "-pq=false", "-o", key).CombinedOutput() // a classic store, under age 1.3 and 1.4 alike
 		require.NoError(t, err, "age-keygen -o: %s", out)
 		pub, err := exec.Command(ageKeygen, "-y", key).Output()
 		require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestARealStore(t *testing.T) {
 	ada := filepath.Join(keys, "ada.key")
 	adaPub := keygen("ada")
 	pins := filepath.Join(dir, "pins")
-	assert.Contains(t, run("", 0, "init", "--store", store, "--recovery", recPub, "--pins", pins), "SECRETS INIT OK store="+store+"\nnext: age-keygen -o "+dir+"/.config/nova-secrets/")
+	assert.Contains(t, run("", 0, "init", "--store", store, "--recovery", recPub, "--pins", pins), "SECRETS INIT OK store="+store+"\nnext: age-keygen -pq=false -o "+dir+"/.config/nova-secrets/")
 	assert.Contains(t, run("", 2, "init", "--store", store, "--recovery", recPub), "store "+store+" exists; use: nova-secrets seat add")
 	git("log", "--oneline")
 	assert.Contains(t, run("", 2, "init", "--store", filepath.Join(store, "sub"), "--recovery", recPub), "is inside the git work tree")
@@ -163,7 +163,7 @@ func TestARealFleet(t *testing.T) {
 	}
 	keygen := func(name string) (string, string) {
 		key := filepath.Join(keys, name+".key")
-		out, err := exec.Command(ageKeygen, "-o", key).CombinedOutput()
+		out, err := exec.Command(ageKeygen, "-pq=false", "-o", key).CombinedOutput() // a classic store, under age 1.3 and 1.4 alike
 		require.NoError(t, err, "age-keygen -o: %s", out)
 		pub, err := exec.Command(ageKeygen, "-y", key).Output()
 		require.NoError(t, err)
