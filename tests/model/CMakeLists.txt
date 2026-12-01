@@ -978,6 +978,23 @@ tlc_test(tlc_window_account_picker_stale_rejected AccountPicker witnesses/WPicke
 # The sign-in card highlights the account a sign-in runs for, never the session's old one (Glenn, 2026-12-01).
 tlc_test(tlc_window_account_picker_old_focus_rejected AccountPicker witnesses/WPickerOldFocus.cfg action PROPERTY FocusOnSignIn)
 tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pass)
+# The window's account state for a conversation (models/WindowLogin.tla, src/frame_host.cpp startLogin, settleLogin,
+# activateSignIn, switchAccount and pollLink): a switch only to an account the server says is signed in, one in flight,
+# a pending sign-in always on a live flow, nothing held over a lost link, and no switch waited for once every action is
+# answered or cut. The spec per commit (three actions, two flows; four and three in the nightly's
+# window-login-full shard), and a reversed witness per rule: the window before 2026-12-01 twice (a
+# reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
+# one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in. Bound to FrameHost by
+# tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
+tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
+tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
+foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
+            "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing")
+    list(GET row 0 name)
+    list(GET row 1 cfg)
+    list(GET row 2 property)
+    tlc_test(tlc_window_login_witness_${name} WindowLogin witnesses/WLogin${cfg}.cfg invariant PROPERTY ${property})
+endforeach()
 # A conversation's login switch (models/LoginSwitch.tla): it moves only once the new sign-in succeeds, and no driver
 # runs on a deleted login; its reversed witnesses, the move-first picker and a sign-out that leaves the driver.
 tlc_test(tlc_login_switch_spec LoginSwitch LoginSwitch.cfg pass)
