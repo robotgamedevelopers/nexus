@@ -66,6 +66,7 @@
 #include <cerrno>
 
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2424,7 +2425,24 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
     for (const std::string& d : {stage, stage + "/bin", stage + "/drivers"}) {
         if (::mkdir(d.c_str(), 0755) != 0 && errno != EEXIST) return {};
     }
-    if (runCommand(Command{"/bin/cp", {binary, stage + "/bin/nexus-server"}, "cp"}, 30).code != 0) return {};
+    // On macOS the program is Nexus.app's executable, and a build signed with a team identity binds the bundle's
+    // Info.plist and resources: a bare copy of the executable fails its signature and the kernel kills it at exec (the
+    // studio, 2026-12-01: every install test's server SIGKILLed, an empty server log). So the stage holds the bundle
+    // whole with bin/nexus-server a link into it, as docs/builds.md "Staging a build of the one program" stages one.
+    // Elsewhere (Linux) the program is copied as it is.
+    char resolved[PATH_MAX];
+    if (::realpath(binary.c_str(), resolved) == nullptr) return {};
+    const std::string program = resolved;
+    const std::string inBundle = ".app/Contents/MacOS/";
+    const std::size_t at = program.rfind(inBundle);
+    if (at != std::string::npos) {
+        const std::string bundle = program.substr(0, at + 4);
+        const std::string exe = program.substr(at + inBundle.size());
+        if (runCommand(Command{"/usr/bin/ditto", {bundle, stage + "/Nexus.app"}, "ditto"}, 60).code != 0) return {};
+        if (::symlink(("../Nexus.app/Contents/MacOS/" + exe).c_str(), (stage + "/bin/nexus-server").c_str()) != 0) return {};
+    } else if (runCommand(Command{"/bin/cp", {program, stage + "/bin/nexus-server"}, "cp"}, 30).code != 0) {
+        return {};
+    }
     const CommandResult formats = runCommand(Command{binary, {"builds", "formats"}, "builds formats"}, 30);
     if (formats.end != CommandResult::End::Exited || formats.code != 0 ||
         formats.out.find("format server-swap ") == std::string::npos) {
