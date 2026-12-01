@@ -135,11 +135,15 @@ runs:
         "PRAX_SOURCE=$prax" >> $env:GITHUB_ENV
         # Prax's dependencies as another pin fetched and patched them in this build directory: with Prax's source at
         # another pin's directory, FetchContent runs each patch step again (QuickJS's, from Prax's patches/quickjs), which
-        # fails on a source already patched ("patch does not apply", run 46690620968). They are fetched afresh instead.
+        # fails on a source already patched ("patch does not apply", run 46690620968). They are fetched afresh instead:
+        # their sources and FetchContent's record of each step (CMakeFiles\fc-stamp, fc-tmp), which would otherwise skip
+        # the download and patch a source that is gone (run 46692952675).
         $pinFile = "$env:NEXUS_BUILD\.nexus-prax-pin"
         $built = if (Test-Path $pinFile) { (Get-Content -Raw $pinFile).Trim() } else { '' }
         if ($built -ne $pin) {
-          if (Test-Path "$env:NEXUS_BUILD\_deps") { Remove-Item -Recurse -Force "$env:NEXUS_BUILD\_deps" }
+          foreach ($dir in @('_deps', 'CMakeFiles\fc-stamp', 'CMakeFiles\fc-tmp')) {
+            if (Test-Path "$env:NEXUS_BUILD\$dir") { Remove-Item -Recurse -Force "$env:NEXUS_BUILD\$dir" }
+          }
           New-Item -ItemType Directory -Force -Path $env:NEXUS_BUILD | Out-Null
           Set-Content -NoNewline -Path $pinFile -Value $pin
         }
