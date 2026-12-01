@@ -220,6 +220,9 @@ public:
     virtual void sent(SessionId id, bool committed) = 0;
     // Session `id` is now `info` (its account, model or effort changed), durable: from its next turn on.
     virtual void configured(SessionId id, const SessionInfo& info) = 0;
+    // A person's /model or /effort took, in the server's log (Glenn, 2026-11-30: "the server log has no model-change
+    // line"): `line` reads as the confirmation does, "model: <id>, effort <level>".
+    virtual void settingChanged(SessionId id, const std::string& line) { (void)id; (void)line; }
     // Session `id` was just made, durable: what the responder shows of it from the start (its activity).
     virtual void made(SessionId id) { (void)id; }
     // The login of `account` just arrived (the secret dialog stored it): it counts as signed in from now, without a

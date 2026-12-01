@@ -370,7 +370,7 @@ to `false` to hide those transcript entries in the client. Their history stays a
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32
 nonempty strings of at most 256 bytes). It never hides user messages, AI replies or tools. The shipped profile hides
 routine authentication and account-switch history, including expired sign-in attempts. Visible app responses use
-left-aligned dark bubbles with white text and the shared Markdown renderer, including `/help`, `/info` and setting confirmations.
+left-aligned dark bubbles with white text and the shared Markdown renderer, including `/help`, `/info`.
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the
 hidden history. In `transcript_style`, `"tool_prompts": {"Bash": "$ "}` displays Bash activity as a selectable monospace command. Each key matches the tool name exactly. With both `tool_previews` and `tool_prompts` empty, entries use their original tool labels. Apply the client policy to see the changes in a running window.
 
@@ -418,7 +418,7 @@ AI's transcript shows only what that AI wrote as prose and what the person wrote
 
 An answer to the person's own command shows in hide mode, as the person's own messages do (Glenn, 2026-11-30: "while i
 was stuck in out of credits, /info didn't work": the answer to `/info` was hidden as a notice). The server marks it
-(`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort`, a setting changed, `/goal`'s status,
+(`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort` alone (their lists) and their refusals, `/goal`'s status,
 "Context compacted", and why a command or prompt of the person's was not taken.
 
 The working strip and the prompt stay. With it off, every entry shows as it always has, under `show_tools`,
@@ -692,6 +692,12 @@ names, and the server's `server/conversation.star` `_command` answers its server
 | `/close` | window | no | asks, then closes | asks, then closes |
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
+
+A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
+the harness's list), a full id, and an optional effort as a second word. One that takes, a change or a no-op, prints
+nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stuff printing"); the server logs it
+("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
+in one line that lists the choices, and nothing changes.
 
 `/compact` asks the model for nothing: it releases the provider session and starts the next turn from Nexus's own
 bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so

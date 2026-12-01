@@ -3236,9 +3236,12 @@ void hideModeKeepsOnlyProseKinds() {
 void commandAnswersShowInHideMode() {
     CHECK(hideModeKeeps(EntryKind::Notice, true, true));
     CHECK(!hideModeKeeps(EntryKind::Notice, false, true));
-    for (const bool hide : {true, false}) {
+    // Busy too (Glenn, 2026-11-30: "Rowan was busy. Typing "/info" did nothing."): the answer shows mid-turn.
+    for (const bool hide : {true, false})
+    for (const CursorState state : {CursorState::Idle, CursorState::Busy}) {
         Harness h;
         h.view.hideMode = hide;
+        h.view.cursor = [state](std::size_t) { return state; };
         h.model.append(0, Entry{EntryKind::AI, "The bench is up."});
         h.model.append(0, Entry{EntryKind::Notice, "The agent you started finished."});
         Entry info{EntryKind::Notice, "**Session info**\n\n- **AI:** ada"};

@@ -1037,11 +1037,8 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
             changes.push_back(SessionChange{switchNotice(info.account), {}});
         }
     }
-    if (announce && refused.empty()) {
-        const auto setting = action.kind == ActionKind::SetModel ? "model" : action.kind == ActionKind::SetEffort ? "effort" : "account";
-        changes.push_back({answer(policy::noticeText(application_, bundlePath_(), "setting",
-            {{"setting", setting}, {"value", action.text}, {"effort", effort ? *effort : ""}})), {}});
-    }
+    // A typed /model or /effort that takes prints nothing in the transcript, a change or a no-op (Glenn, 2026-11-30: "I
+    // don't want the model change stuff printing"); it goes in the server's log below. A refusal still answers, above.
     std::string failed;
     if ((!changes.empty() || !client.empty()) &&
             !store_.commit(changes.empty() ? 0 : action.session, changes, client, action.num, &failed)) {
@@ -1060,6 +1057,9 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     if (action.kind == ActionKind::SetAccount && signsIn(info.account)) {
         needSignIn(info.account);
     }
+    if (announce && responder_ != nullptr && action.kind != ActionKind::SetAccount)
+        responder_->settingChanged(action.session, "model: " + (info.model.empty() ? std::string("default") : info.model) +
+            ", effort " + (info.effort.empty() ? std::string("default") : info.effort));
     if (changes.empty()) {
         return true;    // already so
     }
