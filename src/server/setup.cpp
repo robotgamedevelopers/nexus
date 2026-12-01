@@ -342,7 +342,9 @@ std::string windowUnit(const std::string& program, const std::string& home, cons
     if (!home.empty()) out += "Environment=\"HOME=" + unitQuoted(home) + "\"\n";
     if (!path.empty()) out += "Environment=\"PATH=" + unitQuoted(path) + "\"\n";
     out += "ExecStart=\"" + unitQuoted(program) + "\"\n";
-    out += "Restart=on-failure\n";
+    // Always: a window whose compositor dropped it ends with status 0 (Prax delivers a quit), and the person has no
+    // other way to get it back. The session's end stops the unit (PartOf), which no restart follows.
+    out += "Restart=always\n";
     out += "RestartSec=2\n\n";
     out += "[Install]\n";
     out += "WantedBy=graphical-session.target\n";

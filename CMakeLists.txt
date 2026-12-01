@@ -101,8 +101,13 @@ endif()
 
 include(FetchContent)
 FetchContent_Declare(prax
-    URL https://codeload.github.com/pdoane/prax/tar.gz/ccc5fbb73d671ef5a249e26fc311a457329ee64b
-    URL_HASH SHA256=df7d34b70fc98d1c8da901d23fcaf8963b4ec44392b30ea13ceceb4d18511d8d
+    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes of its Wayland backend that the Linux
+    # window needs, from the fork robotgamedevelopers/prax (branch nexus-linux, offered to Prax as pull requests): a
+    # window without the system's decoration hides its libdecor frame after its first configure (sway dropped the
+    # connection before), and a surface has no buffer when it takes its role again (mutter dropped the connection on
+    # the second show of an overlay that hid from inside a frame). Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/e525be6fb631fb6a5a0708e635a709999c48101d
+    URL_HASH SHA256=2006f0ea76550319101ab7806e945bd7ec057b2d6762c4a7f66c1b2183cee784
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
