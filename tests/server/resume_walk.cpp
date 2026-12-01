@@ -350,9 +350,14 @@ private:
                 serve();
                 sup = drivers_->supervisor(ids_[k]);
             }
-            if (sup != nullptr && sup->phase() == Phase::Starting) {
+            // A driver started under a limit a reload has changed since is ended at its hello and another started
+            // under the new one (Supervisor::retire): it says hello in turn.
+            for (int tries = 0; tries < 2 && sup != nullptr && sup->phase() == Phase::Starting; ++tries) {
                 say(k, driver::Hello{1, "claude", {"limit"}});
-                say(k, driver::Credential{driver::Billing::Subscription, "max"});
+                if (drivers_->supervisor(ids_[k])->phase() == Phase::Working) {
+                    say(k, driver::Credential{driver::Billing::Subscription, "max"});
+                }
+                sup = drivers_->supervisor(ids_[k]);
             }
             if (!obs(k).turn) fail("a begin that opened no turn in session " + kNames[k]);
         } else if (op == "spawn" || op == "agentsdone") {
