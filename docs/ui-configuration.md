@@ -4,13 +4,43 @@ Edit `policy/rules/config.json` and the Starlark modules in your fork. This is t
 change the profile and keep the change in git. The client renders the validated result of `client/window.star`;
 `server/conversation.star` owns command presentation. No settings screen or C++ edit is needed for these choices.
 
+## Changing the UI live
+
+A change of how nexus looks is one policy edit and one command, live in the running window at its next frame: no
+build, no deploy, no relaunch, no server restart.
+
+1. Edit the look in the checkout: a setting in `policy/rules/config.json` (`ui_style`, `ui_colors`, `prompt_style`,
+   `transcript_style`, `tab_style`, `message_card`, `sounds`, ...), or a rule in `policy/rules/client/window.star`.
+   For example, the scanner's motion between its keyframes: `"transcript_style": {"scanner_motion": "linear"}`
+   (the shipped `"ease"` slows into each end; `"linear"` crosses at constant speed and turns at once).
+2. On the machine whose window should change (the client's machine, not the server's), run
+   `build/nexus-policy apply client policy/rules`. It compiles the client entry point, every module it loads and
+   `config.json`, and only when that succeeds replaces `~/.nexus/client/policy.bundle.json` atomically.
+3. That is all. The window's policy reader looks at the bundle four times a second on a thread of its own, compiles
+   a changed one there, and the window adopts it at the next frame boundary, between two frames, so no frame is
+   drawn half old and half new (`policy::Host::refresh`, `WindowApplication::update`).
+4. A bad edit is refused and the last good settings stay. A bundle that does not compile is never adopted, and the
+   log says `nexus: client policy: <why>` once. A bundle that compiles but whose window answer the native validator
+   refuses (an unknown key, a colour that is not `#RRGGBB`, a number out of range, `scanner_motion: "wobbly"`) is
+   refused whole: the program in use before it comes back, and one line, `The client policy edit was refused: <why>.
+   The last good settings stay; fix client/window.star or config.json and apply again.`, goes to the client log;
+   the transcript stays clear, since the window still renders. Fix the edit and apply again; the fix is adopted at
+   once.
+5. Keep the change: commit it and land it through a pull request the same day (`AGENTS.md`, "Changing how nexus
+   looks and behaves"), so every person and every release gets it.
+
+A few settings are read once, when the window opens, and take effect on the next launch: `overlay_blur`,
+`overlay_accessory`, the initial `window_width` and `window_height`, and the overlay hotkey. Everything else (type,
+colours, sizes, copy, clock, keys, scroll tuning, curves and their motion, glow, sounds) changes live.
+`live_policy_unit` tests the path: an edit adopted at the next update, a bad one refused with the last good kept.
+
 ## Applying a profile
 
 Build `nexus-policy`, then run `nexus-policy apply client policy/rules <client-home>` (and `apply server` to the
 server home for command output changes). Apply to a staging directory to prepare an update without changing a live
 session. The client watches its bundle and adopts valid appearance changes at a frame boundary, rebuilding cached
 fonts and geometry. Native validation rejects invalid keys, types, colors and unsafe numeric values. A bad window
-result reports its cause and uses the packaged profile. Keep a previous bundle to restore a customization.
+result reports its cause and keeps the last good profile (the packaged profile when there was none). Keep a previous bundle to restore a customization.
 
 OS window creation options (`overlay_blur`, `overlay_accessory`, initial `window_width` and `window_height`) take
 effect on the next launch. The overlay hotkey is also registered at launch. Typography, colors, copy, clock, keys,

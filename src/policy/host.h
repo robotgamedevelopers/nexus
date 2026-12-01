@@ -22,6 +22,12 @@ public:
     // The window starts its bundle reader before opening and adopts a ready program at frame boundaries.
     void watch(const std::string& path);
     uint64_t refresh();
+    // Adopt the bundle at path now, as the watcher would at its next read (for a caller with no watcher: tests, no
+    // thread and no time). The new generation, or 0 and why when it does not compile (the program in use stays).
+    uint64_t adopt(const std::string& path, std::string& why);
+    // Go back to the program in use before the last one adopted, when the window finds the new one's answer invalid:
+    // a bad edit is refused whole and the last good program stays. False when there is none to go back to.
+    bool reject();
 
     // Returns a JSON value, or an empty string and an actionable error on failure.
     std::string decide(const std::string& bundlePath, const char* event, const std::string& context, std::string& why);

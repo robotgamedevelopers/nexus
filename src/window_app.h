@@ -43,8 +43,10 @@ struct TabStyle {
     bool operator==(const TabStyle&) const = default;
 };
 
+
 struct PromptStyle {
     MotionCurve caretCurve;
+    Motion caretMotion = Motion::Ease;  // how the caret's brightness moves between caretCurve's keyframes (caret_motion)
     unsigned fill = 0x303030, border = 0x3a3a3a, ink = 0xf3f3f3, selection = 0x3d5a80;
     float width = style::kPromptPercent, radius = style::kPromptRadius, paddingX = style::kPromptPadX;
     float height = style::kPromptHeight, gap = style::kPromptGap, maxLines = style::kPromptMaxLines;
@@ -210,6 +212,9 @@ public:
     MessageCardStyle messageCard;
     TranscriptStyle transcriptStyle;
     float overlayOpacity = style::kOverlayOpacity;
+    // Why the last client policy edit was refused (its answer invalid; the last good policy stays in use), until an
+    // edit is adopted. Said in the client log, never in the transcript: the window still renders.
+    std::string refused;
 
 private:
     std::string lastContext_;

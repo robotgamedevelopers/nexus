@@ -18,6 +18,16 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME stock_window_unit COMMAND nexus_stock_window_tests)
         set_tests_properties(stock_window_unit PROPERTIES LABELS unit)
 
+        # A client policy edit reaches the running window at its next update, and a bad one is refused with the last
+        # good policy kept (live_policy_test.cpp). No thread of its own, no clock, no network; its bundles are files in
+        # its own working directory.
+        add_executable(nexus_live_policy_tests live_policy_test.cpp)
+        target_compile_options(nexus_live_policy_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_live_policy_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
+        add_test(NAME live_policy_unit COMMAND nexus_live_policy_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
+        set_tests_properties(live_policy_unit PROPERTIES LABELS unit)
+
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
         # account switching on the arrows, output selection on Shift+arrows, /select. Pure logic.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
