@@ -786,6 +786,8 @@ void aFreshPrimaryConversationHasItsSignInCard() {
     chat->info.account = "other";
     publish();
     CHECK(!w.view.previewAccounts(0).has_value());
+}
+
 // A sign-in that reopened a flow this window held ends with that flow (models/WindowLogin.tla FlowLive, witness
 // WLoginReopen). Before, the flow ending unsigned left it pending for good: "Signing in to" highlighted, and once the
 // account was signed in some other way, the conversation was switched to it long after the person had given up.
