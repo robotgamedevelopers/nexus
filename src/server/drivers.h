@@ -148,6 +148,9 @@ public:
         // The time now in milliseconds since 1970 (Config::wallMs), for a usage limit's reset time: empty, nothing is
         // held for one. The server's system clock.
         std::function<std::uint64_t()> wall{};
+        // The build this server runs (builds::BuildHold::hash; empty for a server run from no placed build): named in
+        // the log line of a driver adopted from an older build and retired at idle (Supervisor::retireStale).
+        std::string build{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -254,8 +257,10 @@ public:
     // NothingAsPerson, SwapKeepsWork): the windows are shown each session's open text and activity as they were. Every
     // other session is shown idle or down, as start() shows one with nothing to run, and nothing is started for it.
     // False, with why, for a session the store does not hold or a reader state that does not restore; nothing is
-    // adopted then.
-    bool adopt(const std::vector<SwapSession>& sessions, std::string* why);
+    // adopted then. `from` is the build swapped from (SwapRecord::from). Each driver adopted runs that older build's
+    // code and helpers (Supervisor::adoptedFromSwap), and is retired at its next idle point, so the next prompt starts
+    // one of this build (Supervisor::retireStale; retireStale below); one idle now is retired here.
+    bool adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from = {});
 
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs
@@ -349,6 +354,12 @@ private:
         driver::AskSecret ask;
     };
     std::vector<Ask> asks_;
+    std::string swappedFrom_;   // the build the swap adopted the drivers from (adopt), for the stale drivers' log
+    // A stale driver retired, if it is at an idle point and does not wait for the answer to a secret it asked for
+    // (an ask read and not yet given to the hub, or a request the hub holds open for the session): its sign-in is
+    // never cut. Appended to `out`.
+    void retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const;
+    bool waitsForSecret(sync::SessionId id) const;
     struct SendMail {
         sync::SessionId session;
         pid_t pid;

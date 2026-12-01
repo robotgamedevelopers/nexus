@@ -139,7 +139,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held
-              credits_kept credits_switch credits_cursor)
+              credits_kept credits_switch credits_cursor stale_build)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1326,11 +1326,13 @@ foreach(faulty held:2 stop:5)
 endforeach()
 
 # The drivers' side of the swap (src/server/drivers.h swappable, swapSessions, adopt): a turn cut mid-line and adopted
-# by a new Drivers over the same store and driver, in memory, then held equal to a run with no swap.
+# by a new Drivers over the same store and driver, in memory, then held equal to a run with no swap to its done; and
+# a driver of the build before retired at its next idle point, the next prompt starting one of the new build, told the
+# new build's helpers (stale_idle, stale_working).
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay newconfig)
+foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

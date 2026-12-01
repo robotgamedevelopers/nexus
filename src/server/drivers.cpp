@@ -85,6 +85,7 @@ void append(Output& into, Output from) {
         into.usageLimit = true;
         into.account = from.account;
     }
+    into.staleRetired = into.staleRetired || from.staleRetired;
     into.taken += from.taken;
 }
 
@@ -778,6 +779,8 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     // Into the turn that runs when its driver takes a message there (its hello named steer): the person, or another
     // AI over the bus, reaches the AI at its next tool boundary instead of after the whole turn (models/Steering.tla
     // Steer; models/TurnStop.tla Steer, Accept). Otherwise, or when the turn cannot take it, it waits as the next prompt.
+    // A driver adopted from an older build, idle, is retired first: this prompt starts one of this build.
+    retireStale(id, sup, pendingOut_, now);
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
     auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now, person);
     if (busRefusal) {
@@ -807,6 +810,7 @@ std::vector<sync::SessionChange> Drivers::queue(sync::SessionId id, const std::s
         return out;     // no driver to give it to, or its AI not in ais.json: it stays queued until then
     }
     Supervisor& sup = pending(id, r, now);
+    retireStale(id, sup, pendingOut_, now);   // a stale driver idle: the queued prompt starts one of this build
     append(pendingOut_, sup.queued(prompt, now));
     for (sync::SessionChange& c : changes(pendingOut_, sup)) {
         out.push_back(std::move(c));
@@ -1178,7 +1182,7 @@ std::vector<SwapSession> Drivers::swapSessions() const {
     return out;
 }
 
-bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why) {
+bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from) {
     std::map<sync::SessionId, Slot> slots;
     for (const SwapSession& s : sessions) {
         if (store_.find(s.id) == nullptr) {
@@ -1206,6 +1210,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why) 
         slots.emplace(s.id, std::move(slot));
     }
     slots_ = std::move(slots);
+    swappedFrom_ = std::move(from);
     started_ = true;
     for (sync::SessionId id : store_.ids()) {
         auto it = slots_.find(id);
@@ -1238,6 +1243,23 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why) 
             "longer in ais.json: it is stopped");
         if (!run(id, std::move(out), now, false)) {
             *why = "the store failed while session " + std::to_string(id) + "'s adopted turn was stopped";
+            return false;
+        }
+    }
+    // Each driver adopted runs the build swapped from: marked, and one at an idle point now retired, quietly, so the next
+    // prompt starts one of this build (Supervisor::adoptedFromSwap, retireStale; Supervisor.tla Adopt, RetireStale).
+    for (auto& [id, t] : slots_) {
+        t.sup.adoptedFromSwap();
+        if (!t.proc) {
+            continue;
+        }
+        Output out;
+        retireStale(id, t.sup, out, now);
+        if (out == Output{}) {
+            continue;
+        }
+        if (!run(id, std::move(out), now, false)) {
+            *why = "the store failed while session " + std::to_string(id) + "'s driver from the build before was retired";
             return false;
         }
     }
@@ -1367,6 +1389,12 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         if (o.credential) {
             log(id, "the driver's credential: " + std::string(driver::billingName(o.credential->billing)) +
                 (o.credential->plan.empty() ? std::string() : " (" + o.credential->plan + ")"));
+        }
+        if (o.staleRetired) {
+            const Slot& r = slots_.at(id);
+            log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
+                " retired at idle: it runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) +
+                ", the server " + (options_.build.empty() ? std::string("(none)") : options_.build));
         }
         if (o.sessionCostUsd) {
             char cost[64];
@@ -1729,6 +1757,7 @@ bool Drivers::serve(Millis now, bool* changed) {
             append(out, t.sup.closed(t.proc->broken, now));
         }
         append(out, t.sup.tick(now));
+        retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.
         if (hub_ && out.usageLimit) hub_->reportQuota(out.account, 0, 100);
         if (t.sup.awaitingRotation()) {
@@ -1846,6 +1875,19 @@ bool Drivers::serve(Millis now, bool* changed) {
         }
     }
     return hub_ == nullptr || !hub_->failed();
+}
+
+bool Drivers::waitsForSecret(sync::SessionId id) const {
+    if (hub_ != nullptr && hub_->secrets().waiting(id)) {
+        return true;
+    }
+    return std::any_of(asks_.begin(), asks_.end(), [id](const Ask& a) { return a.id == id; });
+}
+
+void Drivers::retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const {
+    if (sup.staleQuiet() && !waitsForSecret(id)) {
+        append(out, sup.retireStale(now));
+    }
 }
 
 bool parseSessionNumber(const std::string& digits, sync::SessionId* id) {

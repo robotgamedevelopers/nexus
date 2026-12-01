@@ -207,6 +207,7 @@ struct Output {
     std::string account;
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
+    bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
     bool operator==(const Output&) const = default;
 };
 
@@ -486,6 +487,25 @@ public:
     // through the person's stop, as a reload's change would stop it; anything else is left exactly as it was
     // (nothing written, nothing advanced). Supervisor.tla NeverWeaker, RemoveAI.
     Output adopted(Millis now);
+    // The swap left this supervisor's driver, if one is alive, running the build before (docs/builds.md, "The swap";
+    // models/Supervisor.tla Adopt): a driver loads its code and tool schemas once, at its start, and is told the helper
+    // paths (into its build's folder) only after its hello, so it keeps the older build's for as long as it lives.
+    // Drivers::adopt calls this for each adopted slot, after adopted(). Nothing is written or changed but the mark; a
+    // driver this image starts clears it, as does the driver's exit.
+    void adoptedFromSwap() { staleBuild_ = alive(); }
+    bool staleBuild() const { return staleBuild_; }
+    // Whether a stale driver is at an idle point where it can be retired with no work cut (Supervisor.tla StaleQuiet):
+    // idle, no turn open, nothing waiting to be written, no continuation owed, no child agent and no work of its
+    // harness's own running (Claude's and Codex's sub-agents run on while the session is idle: they are left to end),
+    // and the server not stopping.
+    bool staleQuiet() const;
+    // A stale driver at an idle point is ended quietly, as a change of account ends one: its input closed, never
+    // counted as a failed start, nothing in the transcript, the AI shown idle while it ends (a prompt that waits for it
+    // shows busy). The next prompt starts a driver of this image's build, which resumes the same harness session and
+    // is told this build's helper paths at its hello. Output::staleRetired says it was. Nothing otherwise. Drivers
+    // calls it when the driver does not wait for a secret it asked for (Drivers::serve, preparePrompt, adopt).
+    // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
+    Output retireStale(Millis now);
 
 private:
     Supervisor() = default;
@@ -529,8 +549,9 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_ and out_ is in Snapshot: one added here goes there too, and into snapshot(), adopt()
-    // and the swap record (server/swap_record.cpp), or a swap loses it.
+    // Every field below but config_, out_ and staleBuild_ is in Snapshot: one added here goes there too, and into
+    // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. staleBuild_ is not carried:
+    // every swap sets it again for the driver alive (adoptedFromSwap), whatever the image before held.
     Config config_;
     sync::DriverState state_;
     std::vector<std::string> queue_;    // the session's queue, as the store holds it once the output is committed
@@ -572,6 +593,7 @@ private:
     std::string driverEffort_;
     bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)
     bool retiring_ = false;             // it is being ended for a change of account or place (or a setting put back)
+    bool staleBuild_ = false;           // the driver alive runs the build before a swap (adoptedFromSwap)
     bool driverSteers_ = false;         // the alive driver's hello named steer, follow-up, settled
     bool driverFollowsUp_ = false;
     bool driverSettles_ = false;
