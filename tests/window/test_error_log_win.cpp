@@ -2,6 +2,9 @@
 // program can open and read while the window still holds it. A file in the test's working directory; no time, no
 // sockets, nothing outside the test. Failures go to stdout, since the test moves its own stderr.
 
+// platform.h first: it reaches Prax's pr/surface.h, whose members named near and far windows.h defines away.
+#include "platform.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,8 +15,6 @@
 
 #include <cstdio>
 #include <string>
-
-#include "platform.h"
 
 namespace {
 
