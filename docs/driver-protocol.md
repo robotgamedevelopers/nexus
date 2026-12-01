@@ -59,12 +59,14 @@ verb nova-sprint adds needs no change in Nexus. The driver adds to the helper's 
 (a driver started with `--no-sandbox`) and the AI's own directory (its `--cwd`): a host file an argument names (a
 brief, a policy file, a dump, a backup directory, a local stream repository, or any argument starting with `/`, `~` or
 `file:`) must be inside that directory, its links resolved and a relative path taken from it, unless the AI is the
-admin. It returns nova-sprint's output with its exit status, and when nova-sprint refuses with "hook in first" for
-this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so;
-it hooks the AI in as a worker only for a verb whose `nova-sprint help` says a worker runs it, never for a
-coordinator's verb, and never for the work board's verbs (`work add`, `work done` and the rest), which need no sprint
-hook and take no file. A coordinator's verb refused that way for a worker's row is refused in words that ask for no
-hook (the server keeps every AI's hook), and `identity` with no flags is read from `show`'s snapshot, which needs none.
+admin. It returns nova-sprint's output with its exit status. It runs only the verb the AI asked for and never acts as
+the AI without the AI asking: no sprint hook, no seat, no role (`models/SprintHook.tla`, `OnlyTheAIHooks`). When
+nova-sprint refuses with "hook in first" for this AI (it unhooked, or its bus hook, which the server keeps, has started
+again), the refusal is returned with the call that fixes it, `nexus_sprint {"action":"hook","args":["--role","<role>"]}`
+with the role nova-sprint has for the row, for the AI to make if it means to act; an unhook stays until the AI's own
+hook. A coordinator's verb refused that way for a worker's row is refused in words that name no worker's hook (its
+`nova-sprint help` says `who: coordinator`); the work board's verbs (`work add`, `work done` and the rest) need no
+sprint hook and take no file; and `identity` with no flags is read from `show`'s snapshot, which needs none.
 `show` with no record and `queue` return a summary of at most 16 KB unless the call says `full: true`; the verbs run as
 nova-sprint has them either way. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
