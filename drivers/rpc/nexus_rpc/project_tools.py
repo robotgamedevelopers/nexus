@@ -265,8 +265,30 @@ def with_memory(setup, memory):
     return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
 
 
-def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):
-    """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
+def extra_dirs(dirs, keep_out=(), account=None):
+    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each as its real path, for
+    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, or that is or
+    overlaps the home itself, a protected directory of the login (PROTECTED), the account or a kept-out directory."""
+    home = Path.home().resolve()
+    guarded = [(home / p).resolve() for p in PROTECTED] + [Path(p).resolve() for p in keep_out]
+    if account:
+        guarded.append(Path(account).resolve())
+    out = []
+    for item in dirs:
+        if not os.path.isabs(item) or not Path(item).is_dir():
+            raise ValueError(f"The extra directory {item} must be an existing absolute directory.")
+        path = Path(item).resolve(strict=True)
+        if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
+            raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
+                             "name a directory of its own in ais.json.")
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir, write_dirs=(),
+               read_dirs=()):
+    """The shell's PATH, its read and write grants and its extra environment, worked out once per driver."""
     path = path or login_path()
     # Inside Nexus the nova-* commands that have a nexus tool answer with its name (policy/nova_steer.py).
     stand_ins = nova_stand_ins()
@@ -278,13 +300,16 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     if account:
         protected.append(Path(account))
     reads = toolchain_reads(path, protected)
+    # ais.json's writable_dirs and readable_dirs, for every harness whose AI works in this shell.
+    writes = extra_dirs(write_dirs, keep_out, account)
+    reads += [r for r in extra_dirs(read_dirs, keep_out, account) if r not in reads and r not in writes]
     env = {}
     github = github_route(routes)
     if github:
         reads += [r for r in github["reads"] if r not in reads]
         env.update(github["env"])
     # nova-reserve's machine directory, written by the shell (shell_command); None when this machine has none.
-    return {"path": path, "reads": reads, "env": env, "reserve": reserve()}
+    return {"path": path, "reads": reads, "env": env, "reserve": reserve(), "writes": writes}
 
 
 # What ssh, scp and sftp say in the wall (ssh_stand_ins): the wall holds no ssh key, by design (Glenn, 2026-11-29:
@@ -600,7 +625,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=()):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -616,13 +641,15 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     elif root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this nexus server")
     setup = (({"path": await asyncio.to_thread(login_path), "reads": [], "env": {}} if admin else
-              await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
+              await asyncio.to_thread(room_setup, keep_out, home, routes, write_dirs=write_dirs, read_dirs=read_dirs))
+              if root else None)
     if setup and git_grant and not admin:
         # The AI's own GitHub repository through the driver (git_grant.py): its git pushes and fetches there with no
         # key in the wall. A work route's own GitHub settings, when there are any, come after and win. The login's
         # helper directory, which every URL names (git_grant.GitGrant._helper), is read and never written.
         reads = [*setup["reads"], *([git_grant.helper] if git_grant.helper else [])]
-        setup = {**setup, "reads": reads, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
+        setup = {**setup, "reads": reads, "writes": [*setup.get("writes", []), git_grant.directory],
+                 "env": {**git_grant.env, **setup["env"]}}
     if setup and not admin:
         setup = with_memory(setup, memory)
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.

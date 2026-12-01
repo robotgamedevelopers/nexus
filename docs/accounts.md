@@ -846,11 +846,11 @@ a client's config, the server only relays the change to the client that asked, a
 
 ### Writable project directories
 
-For registry-managed AIs, nova-config stores additional read/write directories in the AI’s `startup.writable_dirs` list. Omit the list or use `[]` for the working directory alone. Each extra entry names an existing absolute directory on the server. Changes apply on the next driver launch, including resumed conversations. Claude and Codex enforce the grants. Conversation-only harnesses reject extra directories. Harness state and temporary files retain their existing rules.
+For registry-managed AIs, nova-config stores additional read/write directories in the AI’s `startup.writable_dirs` list. Omit the list or use `[]` for the working directory alone. Each extra entry names an existing absolute directory on the server. Changes apply on the next driver launch, including resumed conversations. Every harness takes them, as every AI in Nexus is set up the same: Claude's wall and Codex's sandbox profile enforce the grants, and a Grok, Muse or Antigravity AI gets them in its project shell's wall (`--write`). A directory that is or overlaps the home directory, a protected one (`~/.ssh`, `~/.nexus`, `~/.config` and the rest), the account's own or a kept-out one is refused at the start, naming it. The AI is told the extra directories it may write and read. Harness state and temporary files retain their existing rules.
 
 The RPC driver accepts `personal_chatgpt_accounts` in the server's `profile/config.json` as a list of named Codex accounts. For each listed account, configure an email in the account registry. Enrollment checks the email and personal subscription before replacing a saved login. Each turn also checks the account reported by the harness.
 
-In nova-config, a Claude AI can also have `startup.readable_dirs` for read-only workshop directories.
+In nova-config, any AI can also have `startup.readable_dirs` for read-only workshop directories: the launcher passes each as `--read-dir` to every harness's driver, which grants it read-only as it grants `writable_dirs` (a Grok, Muse or Antigravity AI's project shell as `--read`).
 Use the real directory path. On macOS, `startup.github_ssh_alias` grants fetch and push for the AI's
 `startup.repository` GitHub URL. Configure the checkout's origin as
 `git@<alias>:<owner>/<repo>.git`. The driver opens separate Unix sockets for Git's upload-pack and
@@ -1030,6 +1030,7 @@ PATH folder points to (`sdk/bin/go` grants `sdk/go1.26.10`), and `/opt` when a P
 it, so that Homebrew links such as `go` resolve. It never reads `~/.nexus`, `~/.ssh`, `~/.config`,
 `~/.codex`, `~/.claude`, `~/.gemini`, `~/.grok`, `~/.local/share`, `~/Library`, a kept-out directory or
 the account's home. To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
+It also writes each of the AI's `writable_dirs` and reads each of its `readable_dirs` (its driver's `--write-dir` and `--read-dir`, by real path), the same for every harness whose AI works in this shell.
 
 The shell reaches the fleet over ssh as a Claude session does, with the same config and keys, but it
 never reads `~/.ssh`. At launch the driver reads the `Host` aliases in `~/.ssh/config` and the files it

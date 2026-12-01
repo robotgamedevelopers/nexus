@@ -76,7 +76,7 @@ class RoomEnvironment(unittest.TestCase):
             self.assertEqual(setup["path"], f"{sdk}/bin:/usr/bin")
             self.assertEqual(setup["reads"], [sdk / "bin", sdk / "dotnet1", sdk / "go1", gh])
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
-            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None})
+            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None, "writes": []})
 
     def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
         from nexus_rpc.account_runtime import process_env
@@ -194,6 +194,31 @@ class RoomEnvironment(unittest.TestCase):
             self.assertIsNone(nova_reserve_dir(str(real / "var/nova-reserve")))
             self.assertIsNone(nova_reserve_dir(str(real / "var/absent")))
             self.assertIsNone(nova_reserve_dir(str(real / "absent/nova-reserve")))
+
+    def test_extra_directories_are_the_walls_writes_and_reads(self):
+        # ais.json's writable_dirs and readable_dirs, for every harness that works in this shell (the Nexus parity
+        # audit, 2026-11-30: Grok, Muse and Antigravity were refused them).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home, cache, docs = root / "home", root / "cache", root / "docs"
+            for d in (home / ".ssh", cache, docs):
+                d.mkdir(parents=True)
+            (root / "docs-link").symlink_to(docs)
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                setup = room_setup([], None, None, path="/usr/bin", write_dirs=[str(cache)],
+                                   read_dirs=[str(root / "docs-link")])
+                self.assertEqual(setup["writes"], [cache])
+                self.assertEqual(setup["reads"], [docs])
+                argv, _ = shell_command("/wall", "/root", "/scratch", "ls", setup)
+                self.assertEqual(argv[:8], ["/wall", "--read", str(docs), "--write", "/root", "--write", "/scratch",
+                                            "--write"])
+                self.assertEqual(argv[8], str(cache))
+                # The home itself, a protected directory, the account, a keep-out, a relative or missing path: refused.
+                for bad, keep in ((str(home), []), (str(root), []), (str(home / ".ssh"), []), (str(cache), [str(cache)]),
+                                  ("cache", []), (str(root / "missing"), [])):
+                    for key in ("write_dirs", "read_dirs"):
+                        with self.subTest(bad=bad, key=key), self.assertRaises(ValueError):
+                            room_setup(keep, None, None, path="/usr/bin", **{key: [bad]})
 
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
         # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.

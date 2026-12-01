@@ -692,6 +692,8 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                if getattr(self, "read_dir", []):
+                    options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
                     # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository
                     # through the driver (git_grant): its key never enters the sandbox.
@@ -718,6 +720,9 @@ class Turn:
                     GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
                 if self.harness == "codex":
                     options["git_grant"] = grant
+            if (project or self.harness == "codex") and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):
+                # Where the AI's commands run (Codex's own sandbox, every other harness's project shell).
+                self.instructions += extra_dirs_line(self.write_dir, self.read_dir)
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
             fleet_config = getattr(self, "fleet_config", None)
@@ -747,7 +752,8 @@ class Turn:
                     memory=getattr(self, "memory_dir", None) if project else None,
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
                     instructions=self.instructions if self.harness == "antigravity" else None,
-                    ask_secret=asker.ask if asker else None))
+                    ask_secret=asker.ask if asker else None,
+                    write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", [])))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -944,6 +950,16 @@ async def asked_to_end(proc):
         return True
     except (OSError, TimeoutError):
         return False
+
+
+def extra_dirs_line(write_dirs, read_dirs):
+    """One line telling the AI the directories beyond its own that it may write and read (ais.json)."""
+    parts = []
+    if write_dirs:
+        parts.append("write " + ", ".join(write_dirs))
+    if read_dirs:
+        parts.append("read " + ", ".join(read_dirs))
+    return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
 
 
 def broker_binding(harness, project, ai, cwd, vault):
@@ -1249,7 +1265,7 @@ def check_commit(args, provider):
     if probe is None or args.no_sandbox:   # the admin runs with no sandbox: nothing keeps it out of its .git
         return
     command = probe(args.binary, args.account_home, args.cwd, keep_out=args.keep_out, limited=bool(args.limit),
-                    write_dirs=args.write_dir)
+                    write_dirs=args.write_dir, read_dirs=args.read_dir)
     if command is None:
         return
     name = NAMES[args.harness]
@@ -1348,6 +1364,7 @@ def main():
     parser.add_argument("--project-root", help="The project root of a limited workspace (default: the workspace itself); the project tools need it to be the workspace")
     parser.add_argument("--limit", choices=["cwd"])
     parser.add_argument("--write-dir", action="append", default=[])
+    parser.add_argument("--read-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
@@ -1374,14 +1391,17 @@ def main():
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
-        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir):
+        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         step = "limit"
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         step = "arguments"
-        if args.write_dir and args.harness != "codex":
-            raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
+        # ais.json's writable_dirs and readable_dirs, for every harness: Codex's own sandbox profile takes them, and
+        # every other harness's AI works through the project shell, whose wall grants them (project_tools.extra_dirs).
+        for extra in [*args.write_dir, *args.read_dir]:
+            if not Path(extra).is_absolute() or Path(extra).resolve() == Path("/"):
+                raise ValueError("Invalid extra directory.")
         if args.git_alias:
             from .git_grant import parse_alias
             parse_alias(args.git_alias)

@@ -246,11 +246,10 @@ def cli():
                            and option("--project-root") and option("--project-root") == option("--cwd"))
             if identity["bus_owner"] == "nexus-server" and (args.harness in ("claude", "codex") or project_bus):
                 extra.extend(["--bus-sender", args.ai + "@" + identity["bus_listener"]])
-            if not admin and identity["readable_dirs"]:
-                if args.harness != "claude":
-                    raise ValueError("this harness does not implement read-only directory grants")
-                for path in identity["readable_dirs"]:
-                    extra.extend(["--read-dir", path])
+            # Every harness takes readable_dirs, as it takes writable_dirs: Claude's wall, Codex's sandbox profile, and
+            # the project shell's wall for every other harness (drivers/rpc project_tools.extra_dirs).
+            for path in ([] if admin else identity["readable_dirs"]):
+                extra.extend(["--read-dir", path])
             # Every sandboxed AI whose home is a GitHub repository gets that repository through its driver
             # (git_grant): the driver runs ssh to it outside the sandbox, so no key or token is in the AI's reach.
             # github_ssh_alias is the AI's own login when it has one (an ssh alias whose key is its own); without
