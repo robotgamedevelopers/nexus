@@ -74,12 +74,13 @@ Asks == 1..MaxAsk
 Ids == (0..MaxTurn) \cup (0..MaxAsk)
 Stages == {"none", "waiting", "applying", "pushed", "taken"}
 Failures == {None, "harness", "no-credential", "rate-limit", "usage-limit", "model-limit"}
-Windows == {None, "harness", "usage-limit", "model-limit"}
+Windows == {None, "rate-limit", "usage-limit", "model-limit"}
 NoChanges == [f \in Fields |-> None]
 Changes == [Fields -> Values \cup {None}]
 Settled == [Fields -> Values \cup {Start}]
 Kinds == {"text", "text-end", "tool", "ask-secret", "bus-send", "wake", "done-ok", "done-stopped", "done-error",
-          "error-harness", "error-no-credential", "error-session-not-found", "error-usage-limit", "error-model-limit"}
+          "error-harness", "error-no-credential", "error-session-not-found", "error-usage-limit", "error-model-limit",
+          "error-rate-limit"}
 
 VARIABLES phase, resume, open, stage, stopping, textOpen, failure, intFor, pending, carry, inUse, last,
           secrets, asking, asks, bus, own, woke, sent, dones, wrote, want, turnWant, act
@@ -504,8 +505,9 @@ ResultError(window) ==
     ELSE IF window # None /\ failure \in {None, "rate-limit", "usage-limit"}
          THEN CASE window = "model-limit" -> "error-model-limit"
                 [] window = "usage-limit" -> "error-usage-limit"
-                [] OTHER -> "error-harness"
-    ELSE IF failure = "usage-limit" THEN "error-usage-limit" ELSE "error-harness"
+                [] OTHER -> "error-rate-limit"
+    ELSE IF failure = "usage-limit" THEN "error-usage-limit"
+    ELSE IF failure = "rate-limit" THEN "error-rate-limit" ELSE "error-harness"
 
 ResultWindow(kind, window, refuse, lost) ==
     /\ Running

@@ -592,7 +592,7 @@ void test('the usage limit fails the turn with its cause; the driver goes on', a
 });
 
 void test('a reported Fable cap is a model choice; a transient throttle stays an ordinary error', async () => {
-    for (const [message, code] of [['Fable limit reached', 'model-limit'], ['Too many requests', 'harness']] as const) {
+    for (const [message, code] of [['Fable limit reached', 'model-limit'], ['Too many requests', 'rate-limit']] as const) {
         const { host, driver } = await started();
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
         await settle();
@@ -628,9 +628,20 @@ void test('"switch to another model" is a model limit, whatever window the rejec
     assert.equal(errorOf(host.take()).code, 'usage-limit');
 });
 
+void test('an overloaded provider is a throttle, not a failure to recover from', async () => {
+    // Owner, 2026-11-30: "I would like you to avoid doing things like refreshing the token twice or anything else like that."
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Overloaded' }], 'server_error'),
+        result(S, { isError: true, result: 'Overloaded', cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).code, 'rate-limit');
+});
+
 void test('the rejected subscription window scopes a failed turn, even when it follows the assistant error', async () => {
     for (const [window, code] of [['five_hour', 'usage-limit'], ['seven_day_fable', 'model-limit'],
-        ['seven_day_opus', 'harness']] as const) {
+        ['seven_day_opus', 'rate-limit']] as const) {
         const { host, driver } = await started();
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
         await settle();

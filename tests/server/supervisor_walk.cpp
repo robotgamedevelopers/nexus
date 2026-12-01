@@ -633,8 +633,12 @@ private:
             if (r < 12) {
                 return say(Credential{Billing::Subscription, "max"}, rng);
             }
-            if (r < 14) {
+            if (r < 13) {
                 return say(Error{"it failed", "try again", open, ErrorCode::Harness}, rng);
+            }
+            if (r < 14) {
+                // A rate limit or an overload: shown down, and owed no recovery (Supervisor.tla thr).
+                return say(Error{"too many requests", "wait", open, ErrorCode::RateLimit}, rng);
             }
             if (r < 15) {
                 return say(Error{"not signed in", "sign in", open, ErrorCode::NoCredential}, rng);
@@ -720,7 +724,8 @@ private:
             kind = limit ? "limit" : "error";
             t = e2->turn.value_or(0);
             v = limit ? (e2->code == ErrorCode::UsageLimit ? "usage" : "model")
-                : e2->code == ErrorCode::NoCredential ? "no-credential" : "";
+                : e2->code == ErrorCode::NoCredential ? "no-credential"
+                : e2->code == ErrorCode::RateLimit ? "rate-limit" : "";
         } else if (const ChildAgents* a = std::get_if<ChildAgents>(&m)) {
             kind = "agents";
             v = a->count != 0 ? "1" : "0";
