@@ -897,7 +897,9 @@ one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no san
    an unknown tool; `muse_account.py`, tested in `test_harness_tools.py`). What it reads, writes or runs in a project
    goes through the project shell, whose wall is the OS's and grants none of them. So a limited Muse is held to its
    directory by the OS for its commands and by its harness's own flags for its process. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
-   shell's ssh view and GitHub route follow once ssh and git go through the server's tools.
+   shell's GitHub route follow once ssh and git go through the server's tools. The project shell's ssh view went on
+   2026-12-01: its `ssh`, `scp` and `sftp` are stand-ins that name `nexus_ssh` (`project_tools.ssh_stand_ins`), and it
+   links nothing of `~/.ssh`.
 2. **Network** (next): only the harness's own model API and the package registries and build needs measured for it;
    github.com and the fleet's hosts only through the server's tools.
 3. **Files** (next): writes only in the AI's own home and its temporary directory.
