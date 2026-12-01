@@ -236,7 +236,9 @@
             if [ -n "$wd" ]; then
               while IFS= read -r l; do case "$l" in [A-Za-z_]*=*) kv+=("$l") ;; esac; done < <("${run[@]}" cat "$wd/.env" 2>/dev/null)
             fi
-            out=$("${run[@]}" /usr/bin/env -i "${kv[@]}" HOME="$home" USER="$login" LANG=C.UTF-8 bash -c {{ audit_job_probe | quote }} </dev/null 2>&1)
+            # the runner's environment (its tokens too) goes to the probe on stdin, NUL-separated: an argument of
+            # sudo, env or bash is readable by every user in ps
+            out=$(printf '%s\0' "${kv[@]}" | "${run[@]}" /usr/bin/env -i LANG=C.UTF-8 bash -c {{ audit_job_loader | quote }} audit-job {{ audit_job_probe | quote }} "$home" "$login" 2>&1)
             # a probe that never answered (sudo refused, bash missing) is a gap of its own, never a pass
             if ! printf '%s\n' "$out" | grep -qE '^(OK|MISSING) '; then
               out="MISSING run $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-300)"
@@ -250,6 +252,13 @@
       check_mode: false
       when: nova_audit_job | default(true) | bool
       vars:
+        # bash -c <loader> audit-job <probe> <home> <login>, with the runner's environment as NUL-separated NAME=value
+        # pairs on stdin: exports each, then HOME, USER and LANG over them, and runs the probe with stdin closed
+        audit_job_loader: |
+          while IFS= read -r -d '' audit_pair; do export -- "$audit_pair" 2>/dev/null; done
+          unset -v audit_pair
+          export HOME="$2" USER="$3" LANG=C.UTF-8
+          exec bash -c "$1" </dev/null
         audit_job_probe: |
           set -u
           w=$(mktemp -d "${TMPDIR:-/tmp}/fleet-audit-job.XXXXXX" 2>&1) || { echo "MISSING tmpdir mktemp in ${TMPDIR:-/tmp}: $w"; exit 0; }

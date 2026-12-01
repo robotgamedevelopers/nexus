@@ -12,6 +12,16 @@ import zipfile
 REV = "07c6fed583b731a8b2c285d771136d761da68002"
 COLLECTIONS_SHA = "a9d06a68d73a06eb4651ac7ea0c3b0ad18ddffbdb4feb745855dea70e8891e75"
 PREFIX = "cmd/nova-fleet/"
+# The uv that installs requirements.lock. A version uv reports of itself guards
+# against a drifted uv, not a hostile one; the packages it installs are held by
+# the lock's hashes (--require-hashes).
+UV_VERSION = "0.13.10"
+# The CPython the controller ships. --python-root is an extracted tree, not the
+# distribution's archive, so there is no archive digest to check here, and a
+# per-platform digest of bin/python3.13 can only be read from each downloaded
+# distribution. The archive is checked where it is downloaded; here the
+# interpreter is checked by implementation and version, which it reports itself.
+PYTHON_VERSION = "CPython 3.13.18"
 
 def replace_pinned(path, old, new):
     source = path.read_text()
@@ -44,9 +54,24 @@ def bind_nexus_helpers(plays):
                 "{{ nexus_guard_binary | quote }} pre-push {{ nova_push_guard_rules | quote }}")
 
 
+def check_uv(uv):
+    reported = subprocess.run([uv, "--version"], check=True, capture_output=True, text=True).stdout.split()
+    if reported[:2] != ["uv", UV_VERSION]:
+        raise ValueError(f"expected uv {UV_VERSION}, got {' '.join(reported[:2]) or 'no version'}")
+
+
+def check_python(python):
+    reported = subprocess.check_output([python, "-IB", "-c",
+                                        "import platform; print(platform.python_implementation(), platform.python_version())"],
+                                       text=True).strip()
+    if reported != PYTHON_VERSION:
+        raise ValueError(f"expected standalone {PYTHON_VERSION}, got {reported}")
+
+
 def stage(args):
     if hashlib.sha256(args.collections.read_bytes()).hexdigest() != COLLECTIONS_SHA:
         raise ValueError("expected the pinned ansible 14.6.0 wheel")
+    check_uv(args.uv)
     dest_dir = args.stage/"drivers"
     dest_dir.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.stage) as temp:
@@ -55,9 +80,7 @@ def stage(args):
         python_root = base/"python"
         shutil.copytree(args.python_root.resolve(), python_root, symlinks=True)
         python = python_root/"bin/python3.13"
-        version = subprocess.check_output([python,"-IB","-c","import platform; print(platform.python_version())"],text=True).strip()
-        if version != "3.13.18":
-            raise ValueError("expected standalone CPython 3.13.18")
+        check_python(python)
         subprocess.run([args.uv,"pip","install","--no-config","--python",python,"--target",python_root/"lib/python3.13/site-packages","--only-binary",":all:","--require-hashes","--no-deps","-r",Path(__file__).with_name("requirements.lock")],check=True)
         with zipfile.ZipFile(args.collections) as archive:
             for member in archive.namelist():
