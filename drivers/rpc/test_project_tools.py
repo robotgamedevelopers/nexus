@@ -166,11 +166,32 @@ class RoomEnvironment(unittest.TestCase):
 
 
 class RealWall(unittest.IsolatedAsyncioTestCase):
+    """project_shell under the wall this server packages (tools/sandbox, built here as test_process_wall builds it):
+    the wall an AI's shell runs in, never the login's own nova-sandbox, whose flags can differ (--write-files)."""
+
+    
+    def setUpClass(cls):
+        import shutil
+        import subprocess
+        found = shutil.which("go") or str(Path.home() / "sdk/bin/go")
+        if not os.access(found, os.X_OK):
+            raise AssertionError("the real wall's tests need Go (on the PATH or ~/sdk/bin/go)")
+        cls.built = Path(tempfile.mkdtemp(prefix=".real-wall-", dir=os.getcwd())).resolve()
+        env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-buildvcs=false"}
+        subprocess.run([found, "build", "-trimpath", "-o", str(cls.built / "nexus-sandbox"), "."],
+                       cwd=Path(__file__).resolve().parents[2] / "tools" / "sandbox", env=env, check=True, timeout=300)
+        cls.wall = cls.built / "nexus-sandbox"
+
+    
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.built, ignore_errors=True)
+
     async def test_linked_toolchain_on_the_path_runs_inside_the_wall(self):
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = self.wall
         with tempfile.TemporaryDirectory() as tmp:
             home, sdk = _layout(tmp)
             root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
@@ -188,7 +209,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = self.wall
         with tempfile.TemporaryDirectory() as tmp:
             ssh_dir, view, root, scratch = (Path(tmp).resolve() / name for name in ("ssh", "view", "project", "s"))
             for folder in (ssh_dir, view, root, scratch):
