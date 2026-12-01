@@ -484,6 +484,13 @@ if(NEXUS_WINDOW)
         add_test(NAME window_functional_url_opener_${case} COMMAND nexus_url_opener_tests ${case})
         set_tests_properties(window_functional_url_opener_${case} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # Linux: the window runs xdg-open itself (url_opener.h runOpener): its exit says whether a browser took the link,
+    # and nothing a handler prints reaches the window's stderr. Real processes and time: functional.
+    if(UNIX AND NOT APPLE)
+        add_test(NAME window_functional_url_opener_opener COMMAND nexus_url_opener_tests opener
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(window_functional_url_opener_opener PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
 
     # `nexus --state` against a fixture state (fixtures/busy.state, written by tests/server's ais_functional_window
     # from the fake driver), with HOME an empty directory: it draws from the file alone (state_screenshot.cmake).
