@@ -3941,7 +3941,11 @@ struct Builder {
         // scannerClock), at the scanner's peak; reduced motion holds it lit, as it holds the blue pip.
         const bool animate = idleAnimation(view.lastInput);
         view.energyAnimating |= animate;
-        const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
+        // Its own speed, transcript_style.cursor_speed times the scanner's (Glenn, 2026-11-30: "make the orange cursor
+        // flash 95% the current speed. This way it naturally does not repeat at the same rate as the knight rider").
+        PipPulse cursor = pipPulse();
+        cursor.seconds /= look.transcriptStyle.cursorSpeed;
+        const double light = animate ? cursor.opposite(scannerClock()) : 1.0;
         const auto level = uint8_t(std::lround(light * 255));
         const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
         const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
