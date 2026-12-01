@@ -430,7 +430,7 @@ if(NEXUS_SERVER_PARTS)
 
     # Supervision (src/server/supervision.h, docs/builds.md): keeps the current placed build serving across boots,
     # drain handovers (exit 75), intentional stops (exit 0), and post-start crashes, and generates OS unit files.
-    add_library(nexus_supervision STATIC src/server/supervision.cpp)
+    add_library(nexus_supervision STATIC src/server/supervision.cpp src/server/log_stamp.cpp)
     target_include_directories(nexus_supervision PUBLIC src)
     target_compile_options(nexus_supervision PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervision PUBLIC nexus_handover nexus_builds nexus_store)

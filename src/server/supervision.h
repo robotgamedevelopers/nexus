@@ -147,6 +147,9 @@ struct Options {
     // rb_lock, rollback, rb_unlock, unlock) and with "idle" when supervise ends.
     std::function<void(const std::string& step)> hook;
     std::function<std::uint64_t()> now_ms;
+    // Milliseconds since 1970 in UTC, for the time at the start of each line the supervisor writes to server.log
+    // (server/log_stamp.h); unset: the system's clock.
+    std::function<std::int64_t()> wall_ms;
     std::function<void(std::uint64_t)> sleep_ms;
     std::function<bool()> stop_requested;
     std::uint32_t max_crashes_before_rollback = kDefaultMaxCrashesBeforeRollback;
