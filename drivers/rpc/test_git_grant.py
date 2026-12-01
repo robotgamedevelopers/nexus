@@ -136,7 +136,11 @@ class Grant(unittest.TestCase):
         pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))}
         base = "url.ext::/bin/sh /private/var/tmp/nexus-git-x/git-connect /private/var/tmp/nexus-git-x %S .insteadOf"
         self.assertIn(("protocol.ext.allow", "user"), pairs)
-        for url in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
+        # Every way git spells a GitHub URL goes to the grant, never to ssh in the wall, which has no key and cannot
+        # read ~/.ssh/known_hosts (Johnny, 2026-12-01: "hostkeys_foreach failed for ~/.ssh/known_hosts").
+        for url in ("git@github.com:", "https://github.com/", "ssh://git@github.com/", "github.com:",
+                    "ssh://github.com/", "git://github.com/", "http://github.com/", "git+ssh://git@github.com/",
+                    "ssh+git://git@github.com/"):
             self.assertIn((base, url), pairs)
 
 
@@ -664,7 +668,9 @@ class GrantFunctional(unittest.TestCase):
             async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as grant:
                 env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null"}
                 for args in (["push", "-q", "git@github.com:o/r.git", "main"],
-                             ["fetch", "-q", "https://github.com/o/r", "main"]):
+                             ["fetch", "-q", "https://github.com/o/r", "main"],
+                             ["fetch", "-q", "github.com:o/r.git", "main"],
+                             ["fetch", "-q", "ssh://github.com/o/r", "main"]):
                     proc = await asyncio.create_subprocess_exec(*git, *args, env=env, stderr=asyncio.subprocess.PIPE)
                     _, err = await asyncio.wait_for(proc.communicate(), 30)
                     self.assertEqual(proc.returncode, 0, err)
@@ -676,7 +682,7 @@ class GrantFunctional(unittest.TestCase):
         asyncio.run(run())
         head = subprocess.run(["git", "-C", str(bare), "rev-parse", "main"], capture_output=True, text=True).stdout
         self.assertEqual(head, subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout)
-        self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack", "git-upload-pack"])
+        self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
 
 class GrantDirectory(unittest.TestCase):
