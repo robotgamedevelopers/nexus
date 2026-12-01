@@ -72,7 +72,10 @@ the words and hand them on.
 Each AI has a seeded conversation, played through the server before any client connects: a short reply, a long reply
 that wraps, markdown with headings, lists and a quote, a code block with long lines, a turn with tool lines, a turn
 stopped part way (the mock sends the stop), a turn that ends in an error, a turn cut short by the driver's exit, and a
-last short reply, so that every AI is idle with its driver running when a client connects. A new prompt gets the next
+last short reply, so that every AI is idle with its driver running when a client connects. The error and the cut are
+not in the transcript: each goes to the server log and leaves the session broken, and its recovery sends the AI the
+server's "The session was interrupted. Please continue", which the AI answers in a short reply of its own (AGENTS.md,
+"A failure of an AI's session is never a transcript item" and "Each numbered turn"). A new prompt gets the next
 of three scripted replies, round and round: a short answer, a list after a tool line, and code. The text is in
 `tests/mock/mock.cpp`; each AI's script is in `<dir>/scripts/<name>.script`, and the fake driver's steps are at the top
 of `tests/driver/fake_driver.cpp` (`prompt`, `stream`, `pause` and `option cycle` were added for the mock).

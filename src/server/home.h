@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,8 +33,12 @@ namespace nexus::server {
 // The keys the server's config takes: machine, the name this machine has in the fleet, which an AI's instance
 // here names (accounts/registry.h; by default the short form of its host name); and claude, the absolute path of the
 // `claude` program in-app sign-in runs; and bus-launcher, the absolute path of a local authenticated bus wrapper;
-// and bus-names, bare or prefixed, the names this server's AIs go by on the message bus (kPrefixedBusNamesDefault).
-inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher", "bus-names"};
+// and bus-names, bare or prefixed, the names this server's AIs go by on the message bus (kPrefixedBusNamesDefault);
+// and retire-at-idle, the harnesses whose drivers, adopted from an older build by a swap, are retired at their next
+// idle point (server/drivers.h kRetireAtIdleHarnesses by default; `none` for no harness), each one whose driver
+// reports every kind of live work its harness runs between turns.
+inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher", "bus-names",
+                                                         "retire-at-idle"};
 
 // The bus-names default: bare (each AI on the message bus by its own name, as before), until nova-tools after v2.0.93
 // and nova-sprint after v2.0.64 are on the fleet; then a later change makes it prefixed, nexus/<name> (owner,
@@ -50,6 +55,7 @@ struct ServerSettings {
     std::string claude;
     std::string busLauncher;
     bool prefixedBusNames = kPrefixedBusNamesDefault;
+    std::optional<std::vector<std::string>> retireAtIdle;   // not given: the default harnesses
     std::vector<sync::Dashboard> dashboards;
 };
 

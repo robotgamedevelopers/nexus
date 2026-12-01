@@ -222,7 +222,7 @@ Init ==
             mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0,
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
             lerr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
-            stale |-> FALSE, ad |-> 0, sr |-> FALSE]
+            stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -334,7 +334,7 @@ StartDriverWith(D(_), x) ==
          ClearAgents([y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
                    !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account,
                    !.told = IF y.unconf THEN Default ELSE y.setting,
-                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim, !.stale = FALSE])
+                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim, !.stale = FALSE, !.hidden = FALSE])
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
 
@@ -382,7 +382,7 @@ ExitedWith(x) ==
         f == IF count THEN y.failed + 1 ELSE y.failed
         z == ClearAgents([y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
-                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.stale = FALSE])
+                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.stale = FALSE, !.hidden = FALSE])
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
@@ -616,7 +616,8 @@ Restarted(x) ==
     ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
               !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
-              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE]))
+              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
+              !.reports = TRUE, !.hold = FALSE]))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -774,12 +775,22 @@ ForgetRecoveries ==
 \* the helper paths it was told at its hello) for as long as it lives. Adopt marks it stale and changes nothing else
 \* (models/handover/Handover.tla SwapKeepsWork); a driver starting is never adopted (Drivers::swappable), and none
 \* while the server stops. ad counts the adoptions (MaxAdopts bounds them, for TLC).
-Adopt ==
+\* Adopting, the server reads two things about the driver (Drivers::adopt, Supervisor::adoptedFromSwap): reports,
+\* whether its harness's driver reports every kind of live work the harness runs between turns as child agents or busy
+\* (Drivers::harnessReportsWork: the rpc driver's harnesses, whose process lives on between turns only while it says
+\* busy; never Claude, whose Monitor watchers and session schedules it does not report), and hold, ais.json's
+\* retire_at_idle false for its AI. HarnessKinds and HoldChoices are {TRUE} and {FALSE} but where an instance
+\* overrides them (MCSupervisorStale.cfg: both values of each).
+HarnessKinds == {TRUE}
+HoldChoices == {FALSE}
+AdoptWith(R, H) ==
     /\ s.ad < MaxAdopts
     /\ s.procs > 0 /\ s.phase \notin {"none", "starting"}
     /\ ~s.down
     /\ Keep
-    /\ s' = [Fresh EXCEPT !.stale = TRUE, !.ad = @ + 1]
+    /\ \E r \in R, h \in H : s' = [Fresh EXCEPT !.stale = TRUE, !.ad = @ + 1,
+                                         !.reports = IF s.stale THEN @ ELSE r, !.hold = h]
+Adopt == AdoptWith(HarnessKinds, HoldChoices)
 
 \* A stale driver is retired at its next idle point (Supervisor::retireStale): idle, no turn open, nothing waiting to be
 \* written, no continuation owed, no child agent and no work of its harness's own running, the server not stopping.
@@ -794,12 +805,30 @@ StaleQuiet(x) ==
     /\ RetiresStale
     /\ x.stale /\ x.phase = "idle" /\ x.open = 0 /\ x.waiting = <<>> /\ x.cont = 0
     /\ ~x.agents /\ ~x.busy /\ ~x.down
+    /\ x.reports /\ ~x.hold
 StaleEnd(x) == [QuietEnd(x) EXCEPT !.retiring = TRUE, !.sr = TRUE]
 RetireStaleWith(Q(_), En(_)) ==
     /\ Q(s)
     /\ Keep
     /\ s' = Advance(En(Fresh))
 RetireStale == RetireStaleWith(StaleQuiet, StaleEnd)
+
+\* Work a driver's harness runs that its driver does not report (a Claude Monitor watcher or session schedule; a
+\* Codex code-mode cell inside a kept app server is reported, as the kept server's busy): only a harness that does not
+\* report all its work (~reports) has any. hidden is the environment's: it starts when the harness starts it, and is
+\* taken to run until the process ends (Exited, the start of another), which is the most a retirement could cut. Only
+\* a stale driver's is modelled: a driver of the server's own build is never retired at idle.
+HiddenWork ==
+    /\ s.stale /\ s.procs > 0 /\ ~s.reports /\ ~s.hidden
+    /\ Keep
+    /\ s' = [Fresh EXCEPT !.hidden = TRUE]
+\* The operator changes the AI's retire_at_idle in ais.json and reloads (Supervisor::setRetireAtIdle), where an
+\* instance lets the hold change (HoldChoices = BOOLEAN).
+SetHoldWith(ok) ==
+    /\ ok /\ s.stale
+    /\ Keep
+    /\ s' = [Fresh EXCEPT !.hold = ~@]
+SetHold == SetHoldWith(HoldChoices = BOOLEAN)
 
 \* Every step but the change of limit, with Rf and Ab for the removal and the return: the removal's witness gives its
 \* own removal through this.
@@ -826,6 +855,8 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ ForgetRecoveries
     \/ Adopt
     \/ RetireStale
+    \/ HiddenWork
+    \/ SetHold
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -918,6 +949,8 @@ TypeOK ==
     /\ s.cont # 0 => s.open = 0 \/ s.prompt = s.cont
     /\ s.stale \in BOOLEAN /\ s.sr \in BOOLEAN /\ s.ad \in 0 .. MaxAdopts
     /\ s.stale => s.procs = 1
+    /\ s.reports \in BOOLEAN /\ s.hold \in BOOLEAN /\ s.hidden \in BOOLEAN
+    /\ s.hidden => s.procs = 1 /\ ~s.reports
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -1261,14 +1294,17 @@ RecoveryOnlyForWork ==
 \* A driver adopted from an older build.
 
 \* Retiring a stale driver never cuts work: the step that retires one (sr) leaves no turn open and cuts none, ends no
-\* child agent or harness work, and marks nothing crashed (so it never shows red or owes a recovery).
+\* child agent or harness work, reported or not (hidden), and marks nothing crashed (so it never shows red or owes a
+\* recovery).
 StaleRetireNeverCutsWork ==
     s.sr => /\ s.open = 0
-            /\ ~s.agents /\ ~s.busy
+            /\ ~s.agents /\ ~s.busy /\ ~s.hidden
             /\ ~s.crashed
             /\ \A i \in 1 .. Len(s.fx) : s.fx[i].k # "X"
 
 \* A stale driver is eventually gone (its replacement, when one starts, is of the server's build), unless child agents
-\* or its harness's own work keep it: those run on until they end, and it is retired at the idle point after them.
-StaleEventuallyFresh == s.stale ~> (~s.stale \/ s.agents \/ s.busy)
+\* or its harness's own work keep it: those run on until they end, and it is retired at the idle point after them. A
+\* driver whose harness does not report all its work, or whose AI is held (retire_at_idle false), is kept until it
+\* ends of itself (its next natural restart).
+StaleEventuallyFresh == s.stale ~> (~s.stale \/ s.agents \/ s.busy \/ ~s.reports \/ s.hold)
 =============================================================================

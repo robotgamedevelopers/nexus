@@ -150,9 +150,24 @@ void fiveAndSignIn(const std::string& mock, const std::string& dir) {
         } else {
             CHECK(count(*v, EntryKind::AI, "# Design: the journal's second generation") == 1);
             CHECK(count(*v, EntryKind::AI, "Deploying to the bench now.") == 1);
-            CHECK(count(*v, EntryKind::Notice, "a scripted error") == 1);
             CHECK(count(*v, EntryKind::AI, "three restarts of the server") == 1);
-            CHECK(count(*v, EntryKind::Notice, "cut short") == 1);
+            // The session broke at the error and again at the cut, each while its AI worked, so each recovery sent the
+            // server's prompt: the AI's reply shows, the prompt never as the person's (AGENTS.md "Each numbered turn":
+            // a system prompt).
+            CHECK(count(*v, EntryKind::AI, mock::interruptedReplyText()) == 2);
+            CHECK(count(*v, EntryKind::Person, mock::kInterruptedPrompt) == 0);
+        }
+        // The scripted error and the cut are failures of the AI's session, never transcript items: each goes to the
+        // server log with its cause, and the state cursor is red until a turn is answered (AGENTS.md, "A failure of
+        // an AI's session is never a transcript item"; Glenn, 2026-11-29).
+        CHECK(count(*v, EntryKind::Notice, "a scripted error") == 0);
+        CHECK(count(*v, EntryKind::Notice, "cut short") == 0);
+        {
+            const std::string log = readFile(dir + "/server/server.log");
+            CHECK(log.find(five[i] + "'s driver reports: the bench refused the connection (a scripted error") !=
+                std::string::npos);
+            CHECK(log.find("turn cut short: The reply was cut short. Whether " + five[i] + " got the prompt") !=
+                std::string::npos);
         }
         CHECK(v->total() >= 2 * seed.size());
         std::printf("mock_e2e: %s holds %llu entries, %zu of them sent\n", five[i].c_str(),

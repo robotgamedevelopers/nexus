@@ -641,9 +641,9 @@ void testBusy() {
 // ---- stale build: a driver adopted from an older build by a swap ----
 
 // The supervisor a newer image adopts from `s` (Supervisor::snapshot, adopt), its driver marked as running the build before.
-Supervisor swapped(const Supervisor& s) {
+Supervisor swapped(const Supervisor& s, bool reportsWork = true, bool held = false) {
     Supervisor a = Supervisor::adopt(config(), s.snapshot());
-    a.adoptedFromSwap();
+    a.adoptedFromSwap(reportsWork, held);
     return a;
 }
 
@@ -734,6 +734,52 @@ void testStaleBuild() {
         Supervisor s = swapped(working());
         s.exited("exited with status 1", kStart + 2);
         CHECK(!s.staleBuild() && !s.staleQuiet());
+    }
+}
+
+// A stale driver whose harness does not report all its live work between turns (Claude's Monitor watchers and session
+// schedules) is never retired at idle: it waits for its next natural restart (Supervisor.tla StaleQuiet reports,
+// witnesses/WSupStaleHiddenCut). One whose AI is held (ais.json retire_at_idle false) is kept while held, and retired
+// at the next idle point once the hold is lifted. staleKept says why each is kept.
+void testStaleKept() {
+    using sync::Activity;
+    Supervisor idle = working();
+    idle.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(idle.staleKept().empty());                    // not stale: nothing to say
+    // A harness that does not report: idle, no agents, not busy, and still never retired.
+    {
+        Supervisor s = swapped(idle, false, false);
+        CHECK(s.staleBuild() && s.phase() == Phase::Idle && !s.staleQuiet());
+        CHECK(s.retireStale(kStart + 3) == Output{} && s.phase() == Phase::Idle);
+        CHECK(s.staleKept() == "its harness runs work between turns its driver does not report");
+        s.setRetireAtIdle(true);                        // no hold changes that
+        CHECK(!s.staleQuiet() && s.retireStale(kStart + 4) == Output{});
+        // Swapped again: still stale, still kept.
+        Supervisor t = swapped(s, false, false);
+        CHECK(t.staleBuild() && !t.staleQuiet());
+    }
+    // Held: kept while held; the hold lifted, retired at once.
+    {
+        Supervisor s = swapped(idle, true, true);
+        CHECK(s.staleBuild() && !s.staleQuiet() && s.retireStale(kStart + 3) == Output{});
+        CHECK(s.staleKept() == "its AI says retire_at_idle false in ais.json");
+        s.setRetireAtIdle(true);
+        CHECK(s.staleQuiet() && s.staleKept().empty());
+        const Output o = s.retireStale(kStart + 4);
+        CHECK(o.staleRetired && ended(s, o));
+    }
+    // The other reasons, in order.
+    {
+        Supervisor s = swapped(working());
+        CHECK(s.staleKept() == "a turn is open");
+        Supervisor a = working();
+        a.message(ChildAgents{2}, kStart + 2);
+        a.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(swapped(a).staleKept() == "2 child agents or background programs run");
+        Supervisor b = working();
+        b.message(Busy{true}, kStart + 2);
+        b.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(swapped(b).staleKept() == "its harness works with no turn open (busy)");
     }
 }
 
@@ -3177,6 +3223,7 @@ const Group kGroups[] = {
     {"wake", testWake},
     {"busy", testBusy},
     {"stale_build", testStaleBuild},
+    {"stale_kept", testStaleKept},
     {"signin", testSignIn},
     {"steering", testSteering},
 };

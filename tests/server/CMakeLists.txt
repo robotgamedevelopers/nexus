@@ -139,7 +139,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held
-              credits_kept credits_switch credits_cursor stale_build)
+              credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -432,11 +432,19 @@ tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAs
          PROPERTY NoSystemPromptAsPerson)
 
 # A driver adopted from an older build by a swap is retired at its next idle point, never cutting work, and always in
-# the end unless child agents or its harness's own work run on (Supervisor.tla Adopt, RetireStale,
-# StaleRetireNeverCutsWork, StaleEventuallyFresh; MCSupervisorStale.cfg: 5,275 distinct states, 21 s on four workers
-# of the macbook, most of it the liveness check, in a shard of its own), and its reversed witnesses: a retirement that
-# cuts the turn or the agents it finds, and the code before, which never retired one.
+# the end unless child agents or its harness's own work run on, its harness does not report all its work, or its AI is
+# held (Supervisor.tla Adopt, RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh; MCSupervisorStale.cfg, a
+# harness that reports all its work: 5,275 distinct states, 21 s on four workers of the macbook, most of it the
+# liveness check; MCSupervisorStaleHidden.cfg, both kinds of harness, the safety properties:
+# 10,223, 4 s; MCSupervisorStaleHold.cfg, the hold set and lifted, without the agent reports: 2,615, 10 s), and its
+# reversed witnesses: a retirement that cuts the turn or the agents it finds; one that trusts a harness that does not
+# report all its work, and cuts what it hides (WSupStaleHiddenCut); and the code before, which never retired one. The
+# three instances run in the nightly (.github/model-shards.txt); the witnesses and traces every pull request.
 tlc_test(tlc_supervisor_stale MCSupervisor MCSupervisorStale.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_supervisor_stale_hidden MCSupervisor MCSupervisorStaleHidden.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_supervisor_stale_hold MCSupervisor MCSupervisorStaleHold.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_supervisor_witness_stale_hidden_cut WSupStaleHiddenCut WSupStaleHiddenCut.cfg invariant
+         PROPERTY StaleRetireNeverCutsWork)
 tlc_test(tlc_supervisor_witness_stale_cuts_turn WSupStaleCutsTurn WSupStaleCutsTurn.cfg invariant
          PROPERTY StaleRetireNeverCutsWork)
 tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupStaleNeverRetired.cfg liveness
@@ -499,9 +507,11 @@ foreach(seed 3 12 13)
     tlc_test(tlc_supervisor_trace_reports_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK REPORTS
              SEED ${seed} STEPS 1000)
 endforeach()
-# With swaps among the steps: the driver adopted alive, then retired at its idle point (Adopt, RetireStale). Seeds 1,
-# 4 and 6 retire two, two and three stale drivers; reports seed 6 retires one with agents and the harness's work about.
-foreach(seed 1 4 6)
+# With swaps among the steps: the driver adopted alive, its harness reporting all its work or not and its AI held or
+# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 5
+# and 12 retire one, one and two stale drivers, keep drivers of a harness that does not report across later swaps, and
+# flip the hold; reports seed 6 retires one with agents and the harness's work about.
+foreach(seed 1 5 12)
     tlc_test(tlc_supervisor_trace_swaps_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS
              SEED ${seed} STEPS 600)
 endforeach()
@@ -1359,7 +1369,7 @@ endforeach()
 add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
-foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working)
+foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working stale_kept_claude stale_held)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

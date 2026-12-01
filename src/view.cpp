@@ -976,6 +976,37 @@ struct Builder {
         return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
     }
 
+    // Off macOS Command is Alt (style.h), and Prax's text area takes select-all, copy, cut, undo and redo on Super or
+    // Control only, reading Alt as a word step (pr/text_edit_command.h, prTextEditCommandFromKey). So in the prompt
+    // Command-A, the copy and cut keys (ui_keys), Command-Z and Command-Shift-Z are captured and handed to the area as
+    // the same keys with Control in place of Command, which it reads, in their place in the order of events (the next
+    // frame takes them). Paste is nexus's own (view.paste), and so are the copy and cut of a selection that holds a
+    // quote (`quoteSelected`, above).
+    void commandEditsAsControl(PrLayoutNode box, bool quoteSelected) {
+        if (pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+                prUiTextEditIsComposing(ui, view.prompt)) return;
+        const auto& keys = view.windowApp.surface.keys;
+        const std::string_view chords[] = {"Command+A", quoteSelected ? std::string_view{} : std::string_view{keys.copy},
+            quoteSelected ? std::string_view{} : std::string_view{keys.cut}, "Command+Z", "Command+Shift+Z"};
+        for (const std::string_view chord : chords) {
+            PrAppKey key{};
+            PrAppModifierFlags modifiers{};
+            if (chord.empty() || !uiChord(chord, key, modifiers) || (modifiers & style::kCommand) == 0) continue;
+            if (!prUiKeyCaptured(ui, box, key, modifiers)) continue;
+            const auto control = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Control);
+            const PrAppEventKind kinds[] = {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)};
+            for (const PrAppEventKind kind : kinds) {
+                PrAppEvent e{};
+                e.kind = kind;
+                e.time = view.time;
+                e.modifiers = control;
+                e.keyboard.key = key;
+                prUiPushEvent(ui, kPrUiViewportMain, &e);
+            }
+            prUiRequestFrame(ui);
+        }
+    }
+
     bool idleAnimation(double since) const {
         const auto& settings = look.transcriptStyle;
         return settings.idleAnimations && !prUiUserPreferences(ui).reducedMotion &&
@@ -2824,9 +2855,12 @@ struct Builder {
             select(plainLabel(label(parent, source, body)));
             return;
         }
-        // Desktop tables share the reply column. Mobile keeps its edge-to-edge table layout.
-        const bool wideTables = !NEXUS_PROCESSES && speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
-            [](const auto& p) { return !p.tableRows.empty(); });
+        // Desktop tables share the reply column. Mobile (iOS, the build with no processes) keeps its edge-to-edge table
+        // layout. Decided by `if constexpr`, so the desktop build has no condition that is always false (MSVC C4127).
+        bool wideTables = false;
+        if constexpr (!NEXUS_PROCESSES)
+            wideTables = speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
+                [](const auto& p) { return !p.tableRows.empty(); });
         if (wideTables) {
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
             auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
@@ -3428,7 +3462,7 @@ struct Builder {
                 }
                 other.changed = working ? view.time : -100;
                 other.busy = working;
-                other.spread = working ? 1 : 0;
+                other.spread = working ? 1.0f : 0.0f;
                 if (!working) other.count = 1;
             }
             other.time = view.time;
@@ -4260,11 +4294,13 @@ struct Builder {
         // A copy or a cut of a selection that holds a quote is the draft's Markdown, the quote's `> ` lines whole; the
         // cut takes the quote whole. Any other selection the area copies and cuts itself.
         const auto& shown = promptShownOf(view, model.tab(active).draft);
+        bool quoteSelected = false;
         if (!pickerInput && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
                 !prUiTextEditIsComposing(ui, view.prompt)) {
             const auto at = prUiTextEditSelection(ui, view.prompt);
             const std::size_t from = std::min(at.anchor, at.caret), to = std::max(at.anchor, at.caret);
-            if (shown.holdsQuote(from, to)) {
+            quoteSelected = shown.holdsQuote(from, to);
+            if (quoteSelected) {
                 const auto& keys = view.windowApp.surface.keys;
                 const bool copy = uiKey(box, keys.copy);
                 const bool cut = !copy && uiKey(box, keys.cut);
@@ -4277,6 +4313,7 @@ struct Builder {
                 }
             }
         }
+        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandEditsAsControl(box, quoteSelected);
         view.promptRows = promptRows();
 
         PrKitTextArea area{};
@@ -5530,7 +5567,7 @@ struct Builder {
     PrLayoutNode helpLabel(PrLayoutNode parent, std::string_view text, float size, float weight, PrColor color,
                            bool wrap) {
         auto appearance = textStyle(PrKitTextRole_Body, kChatTone);
-        appearance.wrap = wrap ? PrKitWrap_Wrap : PrKitWrap_Nowrap;
+        appearance.wrap = PrKitWrap(wrap ? PrKitWrap_Wrap : PrKitWrap_Nowrap);
         appearance.preserve = false;
         const auto node = label(parent, text, appearance);
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
@@ -5708,7 +5745,7 @@ struct Builder {
         layer.gradient = prLayoutGradientDefault();
         layer.gradient.space = PrColorSpace_Srgb;
         const bool across = side == PrRectSide_Left || side == PrRectSide_Right;
-        layer.gradient.angle = across ? 90 : 180;      // to the right, or down
+        layer.gradient.angle = across ? 90.0f : 180.0f;     // to the right, or down
         layer.gradient.stopCount = 2;
         layer.gradient.stops = stops;
         layer.repeatX = layer.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
@@ -5728,7 +5765,7 @@ struct Builder {
         const PrTextureSource* source = view.help.banner.get();
         const PrColor16 solid = prColor16FromColor(background);
         PrColor16 clear = solid;
-        clear.a = 0;
+        clear.a = prFloat16FromFloat(0.0f);
         // Each fade's stops, from its side inward: the sheet's colour, then nothing.
         const PrLayoutColorStop in[2] = {{.position = prLayoutLengthPercent(0), .color = solid},
                                          {.position = prLayoutLengthPercent(100), .color = clear}};

@@ -491,13 +491,26 @@ public:
     // models/Supervisor.tla Adopt): a driver loads its code and tool schemas once, at its start, and is told the helper
     // paths (into its build's folder) only after its hello, so it keeps the older build's for as long as it lives.
     // Drivers::adopt calls this for each adopted slot, after adopted(). Nothing is written or changed but the mark; a
-    // driver this image starts clears it, as does the driver's exit.
-    void adoptedFromSwap() { staleBuild_ = alive(); }
+    // driver this image starts clears it, as does the driver's exit. reportsWork is whether the driver's harness reports
+    // every kind of live work it runs between turns as child agents or busy (Drivers::harnessReportsWork; Supervisor.tla
+    // reports): one that does not is never retired, and waits for its next natural restart. held is the AI's hold
+    // (ais.json retire_at_idle false; Supervisor.tla hold), which setRetireAtIdle changes later.
+    void adoptedFromSwap(bool reportsWork, bool held) {
+        staleBuild_ = alive();
+        staleReportsWork_ = reportsWork;
+        staleHeld_ = held;
+    }
+    void setRetireAtIdle(bool on) { staleHeld_ = !on; }
     bool staleBuild() const { return staleBuild_; }
+    bool staleReportsWork() const { return staleReportsWork_; }
+    bool staleHeld() const { return staleHeld_; }
+    // Why a stale driver is not retired now, in a few words for `nexus-server stale`: empty when it is not stale, or
+    // when staleQuiet holds (it is retired at once).
+    std::string staleKept() const;
     // Whether a stale driver is at an idle point where it can be retired with no work cut (Supervisor.tla StaleQuiet):
     // idle, no turn open, nothing waiting to be written, no continuation owed, no child agent and no work of its
     // harness's own running (Claude's and Codex's sub-agents run on while the session is idle: they are left to end),
-    // and the server not stopping.
+    // and the server not stopping; and only when its harness reports all its live work and its AI is not held.
     bool staleQuiet() const;
     // A stale driver at an idle point is ended quietly, as a change of account ends one: its input closed, never
     // counted as a failed start, nothing in the transcript, the AI shown idle while it ends (a prompt that waits for it
@@ -549,9 +562,9 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_ and staleBuild_ is in Snapshot: one added here goes there too, and into
-    // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. staleBuild_ is not carried:
-    // every swap sets it again for the driver alive (adoptedFromSwap), whatever the image before held.
+    // Every field below but config_, out_ and the stale* marks is in Snapshot: one added here goes there too, and into
+    // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
+    // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
     Config config_;
     sync::DriverState state_;
     std::vector<std::string> queue_;    // the session's queue, as the store holds it once the output is committed
@@ -594,6 +607,8 @@ private:
     bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)
     bool retiring_ = false;             // it is being ended for a change of account or place (or a setting put back)
     bool staleBuild_ = false;           // the driver alive runs the build before a swap (adoptedFromSwap)
+    bool staleReportsWork_ = true;      // its harness reports all its live work (adoptedFromSwap; Supervisor.tla Init)
+    bool staleHeld_ = false;            // its AI says retire_at_idle false (adoptedFromSwap, setRetireAtIdle)
     bool driverSteers_ = false;         // the alive driver's hello named steer, follow-up, settled
     bool driverFollowsUp_ = false;
     bool driverSettles_ = false;

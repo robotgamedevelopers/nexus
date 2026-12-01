@@ -141,11 +141,15 @@ pid_t spawnDriver(const std::vector<std::string>& argv, const std::vector<std::s
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_adddup2(&files, toChild[0], 0);
     posix_spawn_file_actions_adddup2(&files, fromChild[1], 1);
-    // The build's hold, as descriptor 3 (a dup shares the lock): held by the driver for as long as it lives.
-    if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
+    // The build's hold, as descriptor 3 (a dup shares the lock): held by the driver for as long as it lives. A hold
+    // that is descriptor 3 already is inherited as it is: on macOS a dup2 of a descriptor onto itself is no file action
+    // POSIX_SPAWN_CLOEXEC_DEFAULT counts, so its close-on-exec would close it (glibc's clears the flag instead).
 #if defined(__APPLE__)
+    if (hold == kDriverBuildHoldFd) posix_spawn_file_actions_addinherit_np(&files, hold);
+    else if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
     posix_spawn_file_actions_addinherit_np(&files, 2);
 #else
+    if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
     posix_spawn_file_actions_addclosefrom_np(&files, hold >= 0 ? kDriverBuildHoldFd + 1 : 3);
 #endif
     posix_spawnattr_t attr;
@@ -1249,7 +1253,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
     // Each driver adopted runs the build swapped from: marked, and one at an idle point now retired, quietly, so the next
     // prompt starts one of this build (Supervisor::adoptedFromSwap, retireStale; Supervisor.tla Adopt, RetireStale).
     for (auto& [id, t] : slots_) {
-        t.sup.adoptedFromSwap();
+        t.sup.adoptedFromSwap(options_.retireAtIdle.contains(sessionHarness(id)), !retireAtIdleOf(id));
         if (!t.proc) {
             continue;
         }
@@ -1877,6 +1881,43 @@ bool Drivers::serve(Millis now, bool* changed) {
     return hub_ == nullptr || !hub_->failed();
 }
 
+std::string Drivers::sessionHarness(sync::SessionId id) const {
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr) {
+        return {};
+    }
+    if (hub_ && hub_->isPrimary(id)) {
+        return stored->info.harness;
+    }
+    DriverTable table;
+    const std::string aiName = aiOf(id);
+    (void)resolveAI(aiName, &table, stored->info.account);
+    return harnessOf(table, aiName, accountHarness(aiName, stored->info.account));
+}
+
+bool Drivers::retireAtIdleOf(sync::SessionId id) const {
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    const accounts::AI* ai = registry != nullptr ? registry->aiNamed(aiOf(id)) : nullptr;
+    return ai == nullptr || ai->retireAtIdle;
+}
+
+std::vector<std::string> Drivers::staleReport() const {
+    std::vector<std::string> lines;
+    for (const auto& [id, t] : slots_) {
+        if (!t.proc || !t.sup.staleBuild()) {
+            continue;
+        }
+        std::string why = t.sup.staleKept();
+        if (why.empty()) {
+            why = waitsForSecret(id) ? "it waits for a secret it asked for" : "it is being retired";
+        }
+        lines.push_back("session " + std::to_string(id) + " " + aiOf(id) + " (" + sessionHarness(id) + "): driver " +
+                        std::to_string(t.proc->pid) + " runs build " +
+                        (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) + ", kept: " + why);
+    }
+    return lines;
+}
+
 bool Drivers::waitsForSecret(sync::SessionId id) const {
     if (hub_ != nullptr && hub_->secrets().waiting(id)) {
         return true;
@@ -1885,6 +1926,10 @@ bool Drivers::waitsForSecret(sync::SessionId id) const {
 }
 
 void Drivers::retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const {
+    if (!sup.staleBuild()) {
+        return;
+    }
+    sup.setRetireAtIdle(retireAtIdleOf(id));   // as ais.json says now: a reload changes it
     if (sup.staleQuiet() && !waitsForSecret(id)) {
         append(out, sup.retireStale(now));
     }

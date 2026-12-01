@@ -130,8 +130,8 @@ int main() {
     // that holds it, is not started, however the path is written; the admin is.
     for (const std::string& dir : {home, home + "/", std::string("/Users"), std::string("/"), home + "/x/..",
              home + "/./"}) {
-        const std::string why = workDirRefusal({"driver", "--cwd", dir}, home);
-        check(why.find("directory of its own") != std::string::npos, "an AI working in the home directory or above it is refused", dir);
+        const std::string refused = workDirRefusal({"driver", "--cwd", dir}, home);
+        check(refused.find("directory of its own") != std::string::npos, "an AI working in the home directory or above it is refused", dir);
         check(!workDirRefusal({"driver", "--cwd", dir, "--limit", "cwd"}, home).empty(), "limited or not", dir);
         check(workDirRefusal({"driver", "--cwd", dir, "--no-sandbox"}, home).empty(), "the admin is not refused", dir);
     }

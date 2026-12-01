@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <sstream>
 
 #include "accounts/registry.h"
 #include "config.h"
@@ -66,6 +67,18 @@ bool readServerConfig(const std::string& text, const std::string& path, ServerSe
             errors.push_back(path + ": bus-names " + names->second + " is neither bare (each AI by its own name on the "
                 "message bus) nor prefixed (nexus/<name>)");
         }
+    }
+    if (const auto retire = c.values.find("retire-at-idle"); retire != c.values.end()) {
+        std::vector<std::string> harnesses;
+        std::istringstream words(retire->second);
+        for (std::string w; words >> w;) {
+            if (w.empty() || w.size() > 64 || w.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos) {
+                errors.push_back(path + ": retire-at-idle " + w + " is not a harness name (lowercase letters, digits, - and _)");
+                continue;
+            }
+            if (w != "none") harnesses.push_back(w);
+        }
+        out->retireAtIdle = std::move(harnesses);
     }
     if (const auto lines = c.lists.find("dashboard"); lines != c.lists.end()) {
         for (const auto& [number, value] : lines->second) {

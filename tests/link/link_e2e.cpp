@@ -1651,11 +1651,18 @@ int privateSignIn(const std::string& binary, const std::string& dir, const std::
     // Keep the drivers command's words free of spaces even if the source tree or interpreter path contains them.
     std::filesystem::create_symlink(python, dir + "/python");
     std::filesystem::create_symlink(fixture, dir + "/enroll.py");
+    // The words the enroller gives Codex (drivers/rpc/nexus_rpc/codex_account.py login_command): its ordinary browser
+    // login, ChatGPT only, the login kept in a file. Device auth was dropped for the browser login (f484b8b8); a fake
+    // that still asked for it exited 1 before writing anything, and the sign-in never finished.
     const std::string provider = dir + "/fake-codex";
     CHECK(writeFile(provider, R"(#!/bin/sh
 set -eu
+test "$#" = 5
 test "$1" = login
-test "$2" = --device-auth
+test "$2" = -c
+test "$3" = 'forced_login_method="chatgpt"'
+test "$4" = -c
+test "$5" = 'cli_auth_credentials_store="file"'
 umask 077
 printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}' > "$CODEX_HOME/auth.json"
 )"));
@@ -2520,6 +2527,9 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         "\"every\": 0, \"argv\": [\"/bin/sleep\", \"600\"], \"cwd\": \"" + dir + "\", \"env\": {\"HOME\": \"" + dir +
         "/home\", \"PATH\": \"/usr/bin:/bin\"}, \"log\": \"" + dir + "/logs/board.log\"}]}\n"));
     CHECK(::chmod(services.c_str(), 0600) == 0);
+    // The fake driver's harness reports all its work (it runs none between turns): retired at idle, as the server's
+    // config says (docs/builds.md, retire-at-idle).
+    CHECK(writeFile(dir + "/config", "retire-at-idle fake\n"));
 
     const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
     CHECK(pid > 0);
@@ -2634,6 +2644,14 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     installer.join();
+    // Swapped, its turn still open: `nexus-server stale` names the adopted driver and why it is kept.
+    if (!interrupt && rc == server::install::kExitOk &&
+        readFile(dir + "/server.log").find("swapped from " + hashA) != std::string::npos) {
+        const CommandResult listed = runCommand(Command{binary, {"stale", "--dir", dir}, "nexus-server stale"}, 30);
+        std::printf("nexus-server stale: %s", listed.out.c_str());
+        CHECK(listed.code == 0 && listed.out.find(" ada (fake): driver ") != std::string::npos &&
+              listed.out.find("runs build " + hashA + ", kept: a turn is open\n") != std::string::npos);
+    }
     // The install has ended: the turn goes on.
     CHECK(writeFile(goOn, "go on\n"));
     for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
