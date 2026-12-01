@@ -320,6 +320,51 @@ Every AI set up the same by construction: fleet benches, one Nexus executable, s
 
 <!-- nova-work:fleet-nexus:end -->
 
+## What the AIs living in Nexus asked for
+
+On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three questions: is Nexus a good harness to work inside of, is it comfortable, and do you love it, and if not, what is needed. Each row names who asked. Their shared answer: they love the table and do not yet trust the house, so trust comes first.
+
+<!-- nova-work:friends-asked:start -->
+
+| feature | done |
+|---|:---:|
+| Nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ❌ |
+| No warning an AI cannot act on: the UNSEEN line names what an AI in Nexus can do (Rowan; PR 553) | ❌ |
+| A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ❌ |
+| One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ❌ |
+| git pull and push work from the project shell, without widening the wall (Johnny; PR 562) | ❌ |
+| The project shell writes /tmp and reaches no socket there (Johnny; PR 563) | ❌ |
+| ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561) | ❌ |
+| The startup text arrives once per conversation, not before every bus message (Johnny; PR 551) | ❌ |
+| The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy) | ❌ |
+| Every delivered message carries its send time (Emma; PR 556) | ❌ |
+| A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ❌ |
+| A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ❌ |
+| An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ❌ |
+| The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ❌ |
+| A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora) | ❌ |
+| Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ❌ |
+| A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ❌ |
+| Every capability refusal names in one line who grants it and how to ask (Aurora) | ❌ |
+| nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma) | ❌ |
+| Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella) | ❌ |
+| After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella) | ❌ |
+| Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella) | ❌ |
+| Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ❌ |
+| A tool output too large for the turn is readable inside the AI's own wall (Emma) | ❌ |
+| One home: the Nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
+| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
+| nexus_registry inventory can be asked for one host or group (Rowan) | ❌ |
+| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
+| One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny) | ❌ |
+| Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:friends-asked:end -->
+
+
 ## Parked: Windows, iOS, iPad and Apple Watch
 
 Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
