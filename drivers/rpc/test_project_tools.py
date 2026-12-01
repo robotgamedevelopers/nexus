@@ -70,11 +70,11 @@ class RoomEnvironment(unittest.TestCase):
             route = '{"repository": "org/project", "ghConfig": "%s"}' % gh
             with mock.patch.dict(os.environ, {"HOME": str(home)}):
                 setup = room_setup([], home / ".nexus/account", route, path=f"{home}/link/bin:/usr/bin")
-                plain = room_setup([], None, None, path="/usr/bin")
+                plain = room_setup([], None, None, path="/usr/bin", reserve=lambda: None)
             self.assertEqual(setup["path"], f"{sdk}/bin:/usr/bin")
             self.assertEqual(setup["reads"], [sdk / "bin", sdk / "dotnet1", sdk / "go1", gh])
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
-            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}})
+            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None})
 
     def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
         from nexus_rpc.account_runtime import process_env
@@ -142,6 +142,43 @@ class RoomEnvironment(unittest.TestCase):
         self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", "/private/var/tmp/nexus-git-x"])
         self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
 
+    def test_shell_command_writes_nova_reserve_dir_and_nothing_else_of_var_tmp(self):
+        # Johnny, 2026-11-30: nova-reserve in the project shell failed "open /var/tmp/nova-reserve/gate: operation not
+        # permitted" (exit 2): the wall granted the project, the scratch and the GitHub grant, never this directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            reserve = Path(tmp).resolve() / "nova-reserve"
+            reserve.mkdir()
+            setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: reserve)
+            self.assertEqual(setup["reserve"], reserve)
+            argv, _ = shell_command("/wall", "/root", "/scratch", "nova-reserve status", setup)
+            self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", str(reserve)])
+            writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
+            self.assertEqual(writes, ["/root", "/scratch", str(reserve)])
+        # A machine with none: nothing more is written.
+        argv, _ = shell_command("/wall", "/root", "/scratch", "pwd",
+                                room_setup([], None, None, path="/usr/bin", reserve=lambda: None))
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch"])
+
+    def test_nova_reserve_dir_is_its_real_path_and_never_a_link(self):
+        from nexus_rpc.account_runtime import NOVA_RESERVE_DIR, nova_reserve_dir
+        self.assertEqual(NOVA_RESERVE_DIR, "/var/tmp/nova-reserve")
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp).resolve()
+            (real / "var").mkdir()
+            (real / "link").symlink_to(real / "var")
+            # By its real path: the wall matches real paths (macOS: /var is /private/var).
+            (real / "var/nova-reserve").mkdir()
+            self.assertEqual(nova_reserve_dir(str(real / "link/nova-reserve")), real / "var/nova-reserve")
+            # A link in its place could point the grant anywhere (the home directory): never granted.
+            (real / "var/nova-reserve").rmdir()
+            (real / "var/nova-reserve").symlink_to(real)
+            self.assertIsNone(nova_reserve_dir(str(real / "var/nova-reserve")))
+            (real / "var/nova-reserve").unlink()
+            (real / "var/nova-reserve").write_text("")
+            self.assertIsNone(nova_reserve_dir(str(real / "var/nova-reserve")))
+            self.assertIsNone(nova_reserve_dir(str(real / "var/absent")))
+            self.assertIsNone(nova_reserve_dir(str(real / "absent/nova-reserve")))
+
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
         # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.
         argv, env = shell_command(None, "/root", "/scratch", "pwd", {"path": "/usr/bin", "reads": [], "env": {}})
@@ -192,6 +229,31 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
                 refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
                 self.assertTrue(refused["isError"], path)
+
+
+    async def test_nova_reserve_dir_is_written_and_nothing_beside_it(self):
+        # The reservation's gate and slot locks are written inside the wall; a file beside the directory is not.
+        import asyncio
+        from nexus_rpc.project_tools import shell
+
+        wall = Path.home() / ".local/bin/nova-sandbox"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, scratch, machine = base / "project", base / "scratch", base / "var-tmp"
+            reserve = machine / "nova-reserve"
+            for folder in (root, scratch, reserve):
+                folder.mkdir(parents=True)
+            setup = {"path": SYSTEM_PATH, "reads": [], "env": {}, "reserve": reserve}
+            result = await asyncio.wait_for(shell(wall, root, scratch, f": > {reserve}/gate", setup), 60)
+            self.assertFalse(result["isError"], result)
+            self.assertTrue((reserve / "gate").exists())
+            beside = await asyncio.wait_for(shell(wall, root, scratch, f": > {machine}/other", setup), 60)
+            self.assertTrue(beside["isError"], beside)
+            self.assertFalse((machine / "other").exists())
+            # Without the grant the gate is refused, as nova-reserve's was (operation not permitted).
+            (reserve / "gate").unlink()
+            refused = await asyncio.wait_for(shell(wall, root, scratch, f": > {reserve}/gate", {**setup, "reserve": None}), 60)
+            self.assertTrue(refused["isError"], refused)
 
 
 class SshView(unittest.TestCase):

@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
-from .account_runtime import nova_stand_ins
+from .account_runtime import nova_reserve_dir, nova_stand_ins
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT
 from .grok_account import WORKER as GROK_WORKER
@@ -202,7 +202,7 @@ def github_route(routes):
     return {"reads": [directory], "env": env}
 
 
-def room_setup(keep_out=(), account=None, routes=None, path=None):
+def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):
     """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
     path = path or login_path()
     # Inside Nexus the nova-* commands that have a nexus tool answer with its name (policy/nova_steer.py).
@@ -220,7 +220,8 @@ def room_setup(keep_out=(), account=None, routes=None, path=None):
     if github:
         reads += [r for r in github["reads"] if r not in reads]
         env.update(github["env"])
-    return {"path": path, "reads": reads, "env": env}
+    # nova-reserve's machine directory, written by the shell (shell_command); None when this machine has none.
+    return {"path": path, "reads": reads, "env": env, "reserve": reserve()}
 
 
 # ssh -G options a host's block keeps as they are; the file options are linked into the view, and the rest of
@@ -354,6 +355,10 @@ def shell_command(wall, root, scratch, command, setup=None):
     for read in setup["reads"]:
         argv += ["--read", str(read)]
     argv += ["--write", str(root), "--write", str(scratch)]
+    # nova-reserve's machine directory, and nothing else of /var/tmp: a reservation a command takes there opens its
+    # gate and slot locks to write (account_runtime.nova_reserve_dir).
+    if setup.get("reserve"):
+        argv += ["--write", str(setup["reserve"])]
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]

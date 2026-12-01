@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .account_runtime import EnrollmentRefused, nova_stand_ins
+from .account_runtime import EnrollmentRefused, nova_reserve_dir, nova_stand_ins
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -157,6 +157,11 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     # A protected directory inside it stays unreachable: the more specific "none" below wins.
     if user_tmp and not any(user_tmp.is_relative_to(p) for p in resolved):
         access[str(user_tmp)] = "write"
+    # nova-reserve's machine directory, and nothing else of /var/tmp: a reservation a command takes opens its gate and
+    # slot locks there to write (account_runtime.nova_reserve_dir).
+    reserve = nova_reserve_dir()
+    if reserve and not any(reserve.is_relative_to(p) or p.is_relative_to(reserve) for p in resolved):
+        access[str(reserve)] = "write"
     # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
     # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
     # read-only, so nothing the AI writes there runs as the person.
