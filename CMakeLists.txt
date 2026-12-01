@@ -709,7 +709,8 @@ if(NEXUS_PROGRAM_CLIENT)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
         # the server (`nexus server ...`, nexus-server), as on macOS.
-        add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp)
+        add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
+            src/overlay_toggle.cpp)
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).
