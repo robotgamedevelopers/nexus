@@ -810,14 +810,14 @@ The shipped `transcript_style.tool_previews` displays file operations with an ac
 
 For a single active cell, `transcript_style.scanner_pulse_floor` sets the dimmest part of the pulse (0–1, default 0.12).
 
-The Starlark window policy builds the cursor and scanner curves. Set `prompt_style.caret_bottom_hold` independently to change how long the cursor stays dim. It inherits `caret_hold` when omitted. For a different animation, supply `prompt_style.caret_curve` or `transcript_style.scanner_curve` directly. Each is a list of 2–64 `[time, value]` pairs between 0 and 1. Start at time 0 and end at 1, in increasing order. Equal successive values create a hold. The renderer eases between values; for the scanner, `transcript_style.scanner_motion` chooses how: `"ease"` (the default: a half cosine that slows into each value) or `"linear"` (constant speed, turning at once at an end). For the cursor the value controls brightness, and for the scanner it controls the position along the row.
+The Starlark window policy builds the cursor and scanner curves. Set `prompt_style.caret_bottom_hold` independently to change how long the cursor stays dim. It inherits `caret_hold` when omitted. For a different animation, supply `prompt_style.caret_curve` or `transcript_style.scanner_curve` directly. Each is a list of 2–64 `[time, value]` pairs between 0 and 1. Start at time 0 and end at 1, in increasing order. Equal successive values create a hold. How the renderer moves between values is `prompt_style.caret_motion` and `transcript_style.scanner_motion`: `"ease"` (the default for both: a half cosine that slows to a stop at each value) or `"linear"` (constant speed, turning at once at an end). For the cursor the value controls brightness, and for the scanner it controls the position along the row.
 
 ```python
 # Pause at both ends of the scanner sweep.
 style["scanner_curve"] = [[0, 0], [0.1, 0], [0.5, 1], [0.6, 1], [1, 0]]
 ```
 
-The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease` as its expansion and collapse time constant, and fades its last light over `scanner_fade` seconds. Apply the client profile to update a running window.
+The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease` as its expansion and collapse time constant, and fades its last light over `scanner_fade` seconds. Apply the client profile to update a running window (`docs/ui-configuration.md`, "Changing the UI live").
 
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
 

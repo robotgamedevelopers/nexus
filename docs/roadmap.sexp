@@ -288,6 +288,8 @@
      ("client-config" "Client config as data: ~/.nexus/client becomes documented, versioned, human-editable JSON in git, with the same verbs and apply report as the server's (docs/accounts.md); a person's AI changes it through the server, which relays the change to the client that asked and never stores, caches or syncs it: each machine's config is its own. Tab layout is client config too: a tab per AI or a tab per instance of an AI (the server sends every session's AI and instance names, and keeps no tabs of its own)")
      ("client-template" "A client-config template on the server, kept up to date: any change to the template becomes a pending update that each client applies at its next connect; config stays local to each machine, with no live sync. Open question: how a machine's local edits survive an update (proposal: an update replaces only the fields the template change touched)")
      ("client-promote" "Promote one machine's client config to the template, with a pending update for every other machine" :later t)
+     ("nexus-ui-tool" "The look and client rules changed by talking to an AI, live (Glenn, 2026-11-30: \"We need to be able to customize just by talking to AIs, and this customization goes live right away.\"): a nexus_ui MCP tool (show, set, unset, edit a Starlark rule, undo, history) that changes the person's own customization layer in their client config, never the shipped defaults; the server relays each call to the window that asked (client-config), the window validates it with its own validator, applies it at the next frame or refuses it with the reason keeping the last good, and commits it with who asked, which AI and when; the rules AGENTS.md locks are readable, never settable through it")
+     ("look-settings-sweep" "Everything is data driven (Glenn, 2026-11-30: \"Everything is data driven. Everything is configurable. Config or starlark, or both!\"): every look value, timing, sound cue and client behaviour rule still fixed in code moves into config or a Starlark rule, in batches, each keeping every default as it is")
      ("ui-rules-to-config" "The window's tab groups (dashboards, AIs, terminals, today the policy's config.json tab_groups) move into each machine's client config once it exists (client-config)")
      ("server-config-json" "The server's key-value config and its drivers file become documented JSON in nexus-config, with a version, check, reload and history like accounts.json")
      ("config-remote-signin" "Pushing the config repository to a remote stays opt-in (built: `nexus-server config remote`); later, an in-app GitHub sign-in for the pushes, through the secret dialog, in place of the git credentials of the user nexus-server runs as" :later t)
@@ -309,6 +311,8 @@
      ("client-config" "done" "t-client-config")
      ("client-template" "done" "t-client-template")
      ("client-promote" "done" "t-client-promote")
+     ("nexus-ui-tool" "done" "t-nexus-ui-tool")
+     ("look-settings-sweep" "done" "t-look-settings-sweep")
      ("ui-rules-to-config" "done" "t-ui-rules-to-config")
      ("server-config-json" "done" "t-server-config-json")
      ("config-remote-signin" "done" "t-config-remote-signin")
@@ -455,6 +459,10 @@
   (:id "t-client-config" :type :task :title "Client config as documented, versioned JSON in git, relayed by the server, never stored by it" :state :todo)
   (:id "t-client-template" :type :task :title "Client-config template on the server: pending updates applied at each client's next connect" :state :todo)
   (:id "t-client-promote" :type :task :title "Promote one machine's client config to the template" :state :todo)
+  (:id "t-nexus-ui-tool" :type :task :title "nexus_ui: change the look and client rules by talking to an AI, live, validated, undoable" :state :todo
+   :note "Built so far: a client policy edit is adopted live at the next frame, and an invalid one is refused whole with the last good kept (docs/ui-configuration.md, \"Changing the UI live\"; live_policy_unit). Next layers, bottom up: the person's layer in the client config (git, per machine) with show/set/unset/undo/history and the locked list; the relay through the server (a wire action and its answer); the MCP tool in every driver.")
+  (:id "t-look-settings-sweep" :type :task :title "Move every remaining hard-coded look value, timing, sound cue and client rule into config or Starlark" :state :todo
+   :note "Started with scanner_motion and caret_motion (2026-11-30). The list of what remains, with file and line, was made by a sweep of src/view.cpp, window_app, frame_host, main, cursor, credits_bubble, ui_audio and the rest.")
   (:id "t-ui-rules-to-config" :type :task :title "Sprint tab at Command-1, AI tabs and terminals move into the client config" :state :todo)
   (:id "t-server-config-json" :type :task :title "Server key-value config and drivers file as documented JSON in nexus-config" :state :todo)
   (:id "t-config-remote-signin" :type :task :title "In-app GitHub sign-in for config pushes" :state :todo)

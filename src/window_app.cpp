@@ -692,6 +692,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             !readPoints(doc, box, {"caret_height", 12}, prompt.caretHeight, 1, style::kBodySize) ||
             !readPoints(doc, box, {"caret_radius", 12}, prompt.caretRadius, 0, 32) ||
             !readCurve(doc, box, {"caret_curve", 11}, prompt.caretCurve) ||
+            !readMotion(doc, box, {"caret_motion", 12}, prompt.caretMotion) ||
             !readPoints(doc, box, {"caret_hold", 10}, prompt.caretHold, 0, 0.35) ||
             !readPoints(doc, box, {"caret_fall_ratio", 16}, prompt.caretFallRatio, 0.1, 4) ||
             !readPoints(doc, box, {"caret_seconds", 13}, prompt.caretSeconds, 0.4, 10) ||
@@ -742,6 +743,13 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     }
     const auto title = stringAt(d, prJsonMember(d, 0, {"sign_in_heading", 15}));
     heading = title.empty() ? "Please sign in" : title;
+    if (const auto box = prJsonMember(d, 0, {"prompt_style", 12}); box != kPrJsonMissing &&
+            prJsonKind(d, box) == PrJsonKind_Object) {
+        if (Motion motion{}; !readMotion(d, box, {"caret_motion", 12}, motion)) {
+            why = "prompt_style.caret_motion must be \"ease\" or \"linear\"";
+            return false;
+        }
+    }
     if (!readSurface(d, surface)) {
         why = "invalid UI settings, key chord, tab_style, prompt_style, window flag, tab_titles or account_items; check the client window contract in docs/policy.md";
         return false;
@@ -1007,8 +1015,26 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     AccountSurface uiSurface;
     bool centered = false, autoSignIn = false;
     float opacity = style::kOverlayOpacity;
-    const auto answer = host.decide({}, "app.window", context, why);
-    if (why.empty() && readWindow(answer, tab, promptOpen, card, transcript, keys, parts, registrations, layout, mayClose, caption, autoLabel, heading, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why)) {
+    const auto read = [&] {
+        const auto answer = host.decide({}, "app.window", context, why);
+        return why.empty() && readWindow(answer, tab, promptOpen, card, transcript, keys, parts, registrations, layout,
+            mayClose, caption, autoLabel, heading, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
+    };
+    bool good = read();
+    if (good && generation != appliedGeneration_)
+        refused.clear();
+    // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, and
+    // what shows stays as it was, with one line saying why (docs/ui-configuration.md, "Changing the UI live").
+    if (!good && appliedGeneration_ && generation != *appliedGeneration_ && host.reject()) {
+        refused = "The client policy edit was refused: " + why +
+            ". The last good settings stay; fix client/window.star or config.json and apply again.";
+        std::fprintf(stderr, "nexus: %s\n", refused.c_str());
+        generation_ = generation;
+        appliedGeneration_ = generation;
+        why.clear();
+        good = read();
+    }
+    if (good) {
         if (generation != appliedGeneration_ || groups != layout || types != registrations)
             ++layoutGeneration;
         appliedGeneration_ = generation;

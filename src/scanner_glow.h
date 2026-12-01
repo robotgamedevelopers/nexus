@@ -29,8 +29,8 @@ namespace nexus {
 
 using MotionCurve = std::vector<std::pair<double, double>>;
 
-// How a curve moves between its keyframes: a look setting (window.star transcript_style.scanner_motion), never chosen
-// in code, so a change of it is one live policy edit (Glenn, 2026-11-30: "The
+// How a curve moves between its keyframes: a look setting (window.star transcript_style.scanner_motion and
+// prompt_style.caret_motion), never chosen in code, so a change of it is one live policy edit (Glenn, 2026-11-30: "The
 // point of nexus is that you can change the UI dynamically."). Ease: a half cosine, slowing to a stop at every keyframe;
 // the shipped motion of both (Glenn, 2026-11-30, of the scanner at constant speed: "the constant time looks terrible.
 // Please go back to ease-in"). Linear: straight lines at constant speed, reversing at an end at once. Repeated values

@@ -15,6 +15,8 @@ NexusPolicyHost* nexus_star_open_v1(const char* side, char** error);
 char* nexus_star_call_v1(NexusPolicyHost*, const char* path, const char* event, const char* context, char** error);
 char* nexus_star_watch_v1(NexusPolicyHost*, const char* path);
 uint64_t nexus_star_refresh_v1(NexusPolicyHost*);
+uint64_t nexus_star_adopt_v1(NexusPolicyHost*, const char* path, char** error);
+bool nexus_star_reject_v1(NexusPolicyHost*);
 void nexus_star_close_v1(NexusPolicyHost*);
 void nexus_star_free_v1(char*);
 char* nexus_star_stale_v1(const char* side, const char* path);
@@ -53,6 +55,19 @@ void Host::watch(const std::string& path) {
 }
 
 uint64_t Host::refresh() { return host_ ? nexus_star_refresh_v1(host_) : 0; }
+
+uint64_t Host::adopt(const std::string& path, std::string& why) {
+    if (!host_) {
+        why = initError_;
+        return 0;
+    }
+    char* error = nullptr;
+    const auto generation = nexus_star_adopt_v1(host_, path.c_str(), &error);
+    why = take(error);
+    return generation;
+}
+
+bool Host::reject() { return host_ && nexus_star_reject_v1(host_); }
 
 std::string Host::decide(const std::string& path, const char* event, const std::string& context, std::string& why) {
     if (!host_) {

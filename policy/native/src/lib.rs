@@ -355,6 +355,9 @@ unsafe fn arg<'a>(s: *const c_char) -> Result<&'a str> {
 pub struct Host {
     side: String,
     active: Option<(Option<Vec<u8>>, Program)>,
+    // The program in use before the last one adopted (refresh, adopt): what reject goes back to when the window finds
+    // the new one's answer invalid, so a bad edit is refused whole and the last good program stays.
+    previous: Option<(Option<Vec<u8>>, Program)>,
     watch: Option<Watch>,
     generation: u64,
 }
@@ -543,10 +546,31 @@ impl Host {
             && let Ok(mut pending) = watch.pending.try_lock()
             && let Some(program) = pending.take()
         {
-            self.active = Some((None, program));
+            self.previous = self.active.replace((None, program));
             self.generation += 1;
         }
         self.generation
+    }
+
+    // Adopt the bundle at path now, on the caller's thread, as the watcher would at its next read: compiled, then in
+    // use from the next decide, the generation moved on. For a caller with no watcher (tests: no thread, no time).
+    fn adopt(&mut self, path: &str) -> Result<u64> {
+        let program = compile_revision(&read_revision(path)?, &self.side)?;
+        self.previous = self.active.replace((None, program));
+        self.generation += 1;
+        Ok(self.generation)
+    }
+
+    // Go back to the program in use before the last one adopted; false when there is none. The generation stays: the
+    // watcher's reader keeps the refused bundle as read, so it is not adopted again until its files change.
+    fn reject(&mut self) -> bool {
+        match self.previous.take() {
+            Some(previous) => {
+                self.active = Some(previous);
+                true
+            }
+            None => false,
+        }
     }
 
     fn decide(&mut self, path: &str, event: &str, context: Value) -> Result<String> {
@@ -570,6 +594,7 @@ pub unsafe extern "C" fn nexus_star_open_v1(
         Ok(Host {
             side: side.to_string(),
             active: None,
+            previous: None,
             watch: None,
             generation: 0,
         })
@@ -599,6 +624,31 @@ pub unsafe extern "C" fn nexus_star_watch_v1(p: *mut Host, path: *const c_char) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_refresh_v1(p: *mut Host) -> u64 {
     unsafe { (*p).refresh() }
+}
+
+// The new generation, or 0 with `err` saying why the bundle at `path` was not adopted (the program in use stays).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_star_adopt_v1(
+    p: *mut Host,
+    path: *const c_char,
+    err: *mut *mut c_char,
+) -> u64 {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        (*p).adopt(arg(path)?)
+    }))
+    .unwrap_or_else(|_| Err(anyhow!("policy adoption panicked")));
+    match result {
+        Ok(generation) => generation,
+        Err(e) => {
+            unsafe { *err = message(format!("{e:#}")) };
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_star_reject_v1(p: *mut Host) -> bool {
+    unsafe { (*p).reject() }
 }
 
 #[unsafe(no_mangle)]

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "pr/color_space.h"
@@ -3843,7 +3844,7 @@ struct Builder {
         const double ramp = phase < rise ? phase / rise :
             std::clamp((travelEnd - phase) / (travelEnd - rise - hold), 0.0, 1.0);
         const double wave = !animate ? 1 : look.prompt.caretCurve.empty() ?
-            motionStep(Motion::Ease, ramp) : sampleCurve(look.prompt.caretCurve, phase / look.prompt.caretSeconds, Motion::Ease);
+            motionStep(look.prompt.caretMotion, ramp) : sampleCurve(look.prompt.caretCurve, phase / look.prompt.caretSeconds, look.prompt.caretMotion);
         const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.caretPeak);
         const double gain = std::round(64 * (look.ui.caret_floor + (peak - look.ui.caret_floor) * (0.5 + amplitude * (wave - 0.5)))) / 64;
         return gain;
@@ -5100,6 +5101,8 @@ struct Builder {
                 std::move(account),
                 view.accountPicker.has_value(),
                 active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active));
+            // A refused live edit says why once, at the end of the transcript; the last good look stays.
+            if (!view.windowApp.refused.empty()) view.problem = std::exchange(view.windowApp.refused, {});
         };
         describe();
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {

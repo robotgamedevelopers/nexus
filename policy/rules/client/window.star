@@ -36,6 +36,9 @@ def _prompt_style(config):
         if bottom > 0:
             points.append([1.0 - bottom, 0])
         style["caret_curve"] = points + [[1, 0]]
+    # How the caret moves between the curve's keyframes: "ease" (slows to a stop at each) or "linear" (constant speed).
+    if "caret_motion" not in style:
+        style["caret_motion"] = "ease"
     return style
 
 def _transcript_style(config):
