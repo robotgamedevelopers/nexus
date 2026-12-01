@@ -4,6 +4,9 @@
 # below. The list only shrinks: each program on it is to fold into the one program (docs/roadmap.sexp t-one-app). A new
 # verb is a mode of the one program (src/launch_mode.h), and what an AI uses is an MCP tool the server serves.
 #   cmake -DRECORD=<build>/programs.txt -P one_program_check.cmake
+# A script run with -P has no policies set, and before CMake 4 `if(... IN_LIST ...)` is then an error (CMP0057), so
+# this failed on Ubuntu 24.04's CMake 3.28, and `nexus server setup` refused the build. The project's minimum sets it.
+cmake_minimum_required(VERSION 3.28)
 set(allowed
     nexus                   # the one program: Nexus.app's Nexus on macOS, nexus.exe on Windows, nexus on Linux
     nexus_ios               # the iOS app (cmake/ios.cmake)
