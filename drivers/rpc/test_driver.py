@@ -374,12 +374,60 @@ class Protocol(unittest.TestCase):
             self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1])
             self.assertEqual(events[-1]["outcome"], "ok", events)
             self.assertEqual(self.read(p), {"kind": "child-agents", "count": 0})
-        # On a host kept past the turn the program's end, which Codex writes after the turn's, drops it.
+        # On a host kept past the turn the program counts from the turn's end, which it outlived, and its end, which
+        # Codex writes after the turn's, drops it.
         seen = []
         turn = type("Turn", (), {"program": lambda self, key, running: seen.append((key, running))})()
-        for method, params in recorded["notifications"] + recorded["after_turn"]:
-            backends.codex_programs(turn, backends.CodexAgents("provider-session"), method, params)
+        agents = backends.CodexAgents("provider-session")
+        ended = ("turn/completed", {"threadId": "provider-session", "turn": {"id": "t", "status": "completed"}})
+        for method, params in recorded["notifications"] + [ended] + recorded["after_turn"]:
+            backends.codex_programs(turn, agents, method, params)
         self.assertEqual(seen, [(("provider-session", "call_1"), True), (("provider-session", "call_1"), False)])
+
+    def test_codex_counts_no_command_that_ends_within_its_call(self):
+        # Glenn, 2026-12-01: "phantom flashes of cells in the knight rider bar for a few frames". Every command Codex's
+        # shell runs is a commandExecution item from item/started (inProgress) to item/completed; one that ends within
+        # its exec_command call, as almost all do, is no background program and never moves the count. One whose call
+        # returned with it running (its model speaks again while it runs, or its turn ends) counts until it ends.
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-background-program.json").read_text())
+        started = recorded["notifications"][-1]
+        ended = recorded["after_turn"][-1]
+        assert started[1]["item"]["type"] == "commandExecution" and ended[0] == "item/completed"
+
+        def command(key, method):
+            params = json.loads(json.dumps(started[1] if method == "item/started" else ended[1]))
+            params["item"]["id"] = key
+            return (method, params)
+
+        def sampled(kind, thread="provider-session"):
+            return ("item/started", {"threadId": thread, "turnId": "t", "item": {"type": kind, "id": f"{kind}-1"}})
+
+        def counts(script):
+            counted, shown = set(), []
+            turn = type("Turn", (), {"program": lambda self, key, running: (
+                counted.add if running else counted.discard)(key) or shown.append(len(counted))})()
+            agents = backends.CodexAgents("provider-session")
+            for method, params in script:
+                backends.codex_programs(turn, agents, method, params)
+            return [n for i, n in enumerate(shown) if i == 0 or n != shown[i - 1]]
+
+        # Three commands, each ending within its call, between the model's steps: nothing counts.
+        quick = []
+        for key in ("c1", "c2", "c3"):
+            quick += [sampled("reasoning"), command(key, "item/started"), command(key, "item/completed")]
+        self.assertEqual(max(counts(quick + [sampled("agentMessage")]), default=0), 0)
+        # Two in parallel, one response's calls: neither counts while both are in their calls.
+        self.assertEqual(max(counts([command("p1", "item/started"), command("p2", "item/started"),
+                                     command("p1", "item/completed"), command("p2", "item/completed")]),
+                             default=0), 0)
+        # A command whose call returned (the model's next step starts while it runs) counts until it ends.
+        self.assertEqual(counts([command("bg", "item/started"), sampled("reasoning"), command("bg", "item/completed")]),
+                         [1, 0])
+        self.assertEqual(counts([command("bg", "item/started"), sampled("agentMessage"),
+                                 command("bg", "item/completed")]), [1, 0])
+        # Another thread's step says nothing about this thread's call.
+        self.assertEqual(max(counts([command("x", "item/started"), sampled("reasoning", thread="other"),
+                                     command("x", "item/completed")]), default=0), 0)
 
     def test_muse_reports_its_subagents(self):
         # Muse's subagent and reminder-agent items on the turn's session: two start, one is updated as it runs and
