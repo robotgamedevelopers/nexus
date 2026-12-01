@@ -68,6 +68,7 @@ public:
         bool inOpen = true;
         driver::ServerReader reader;
         std::string out;
+        std::vector<driver::ServerMessage> got;  // every message, for the tests that read their fields
     };
 
     bool frozen = false;
@@ -108,6 +109,7 @@ public:
                 events.push_back("invalid " + item.error);
                 continue;
             }
+            p.got.push_back(*item.message);
             if (const auto* s = std::get_if<driver::Send>(&*item.message))
                 events.push_back("send " + std::to_string(s->turn) + " " + s->prompt);
             else if (const auto* st = std::get_if<driver::Stop>(&*item.message))
