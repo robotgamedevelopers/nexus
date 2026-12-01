@@ -4,10 +4,13 @@
 # windows-build), so a warm directory stays warm: a pull request's job then compiles only what changed since the last
 # job on that runner. Nothing is saved to GitHub's cache; nothing here is GitHub-hosted.
 #
-# Each job has as many slots as nexus has runners for its OS (Linux: amd-3 and intel, 3 each, and vision, 8; macOS: the
-# macbook, 3; Windows: captain, 2), so that with the runners idle GitHub places one slot on every runner. A runner a
-# slot missed is warmed by its first per-commit job (ccache, shared by the machine's runners, makes most of that build
-# hits) or by the next run here. The Tailscale shim's key directory is per machine (tailscale.yml, prime).
+# Each job has a slot for each runner nexus may have for its OS (Linux: 14, for amd-3 and intel, 3 each, and 8 vision
+# runners when they are in the pool; macOS: the macbook, 3; Windows: captain, 2), so that with the runners idle GitHub
+# can place one on every runner. A slot names no runner: it takes any idle one with the labels, so when fewer runners
+# are present the extra slots queue on them and re-warm a warm directory (9-54 s a slot, run 46542756324), and an
+# absent runner fails or holds nothing. GitHub does not promise one slot a runner (amd-3-2 took four of six there); a
+# runner a slot missed is warmed by its first per-commit job (ccache, shared by the machine's runners, makes most of
+# that build hits) or by the next run here. The Tailscale shim's key directory is per machine (tailscale.yml, prime).
 #
 # On every push to main (so the runners follow main), daily, and by hand: `gh workflow run cache-warm.yml --ref main`,
 # after a Prax or Tailscale pin changes, or for a new runner.
