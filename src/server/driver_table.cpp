@@ -1,4 +1,5 @@
 #include "server/driver_table.h"
+#include "accounts/product_names.h"
 #include "server/sha256.h"
 #include "sync/sessions.h"
 #include "pr/json.h"
@@ -61,6 +62,12 @@ std::string DriverTable::Primary::instance() const {
     return sha256Hex(harness + '\0' + account + '\0' + cwd + '\0' + resume).substr(0, 32);
 }
 
+std::string DriverTable::Primary::shownName() const {
+    if (!name.empty()) return name;
+    const std::string_view product = accounts::productName(harness);
+    return product.empty() ? harness : std::string(product);
+}
+
 bool DriverTable::Primary::matches(const sync::SessionInfo& info) const {
     return info.aiName == kPrimaryChat && info.account == account && info.harness == harness && info.instance == instance();
 }
@@ -69,6 +76,7 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     DriverTable table;
     table.home = home;
     std::string resume;
+    std::string name;
     std::size_t number = 0;
     while (!text.empty()) {
         ++number;
@@ -95,6 +103,11 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             table.primary = DriverTable::Primary{w[1], w[2], std::string(tailAfter(line, 3)), {}};
         } else if (w[0] == "primary-resume" && w.size() == 2 && resume.empty()) {
             resume = w[1];
+        } else if (w[0] == "primary-name" && w.size() == 2 && accounts::isName(w[1]) && name.empty()) {
+            name = w[1];
+        } else if (w[0] == "primary-name") {
+            table.errors.push_back(where + "a primary-name line is `primary-name <name>`, once: 1 to 64 letters, "
+                                   "digits, '-', '_' or '.', not starting with '.' or '-'");
         } else if (w[0] == "primary-driver" || w[0] == "signin") {
             auto command = w.size() >= 3 ? commandWords(tailAfter(line, 2)) : std::vector<std::string>{};
             if (command.empty() || !accounts::isProvider(w[1]) || !command.front().starts_with('/')) {
@@ -116,7 +129,10 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             table.errors.push_back(where + "\"" + w[0] + "\" is not `driver`, `signin` or `ai`");
         }
     }
-    if (table.primary) table.primary->resume = resume;
+    if (table.primary) {
+        table.primary->resume = resume;
+        table.primary->name = name;
+    }
     return table;
 }
 

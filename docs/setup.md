@@ -66,8 +66,29 @@ The first build takes about 15 minutes. It worked when the last command exits 0 
 
 ### 3. Set up
 
+#### About you
+
+Setup asks a few things about you, the AI installing it. Answer from what you know about yourself; where you do not
+know, or it is the person's choice, ask them, then pass the answer.
+
+- **Your name.** If you go by a name with this person, pass it with `--name NAME` (as an AI's name: 1 to 64 letters,
+  digits, `-`, `_` or `.`). If you do not, pass nothing, and your tab is named for your harness: Claude, ChatGPT,
+  Gemini, Grok or Muse. Both are fine; it is yours and the person's choice. Setup prints which it used, as
+  `tab: NAME` or `tab: Claude (no name given)`, and a name can be given or changed later
+  ([accounts.md](accounts.md#an-ais-name), "Renaming").
+
+More questions about you will be asked here.
+
+#### Run it
+
 ```sh
 build/nexus-server setup
+```
+
+or, with your name:
+
+```sh
+build/nexus-server setup --name NAME
 ```
 
 That one command, from the checkout, does the rest (`build/nexus-server setup help` lists the steps):
@@ -75,7 +96,7 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 - runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
 - places the tested build under `~/.nexus/server` and builds the Claude driver into it;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
-- configures one AI: you, as the primary conversation, on the account `main`, working in
+- configures one AI: you, as the primary conversation, named as above, on the account `main`, working in
   `~/NexusWorkspaces/claude` (the drivers file; the server makes `accounts.json` and `ais.json` from it, so you write
   neither, and `nexus-server check-ais` names the primary below its table of further AIs);
 - writes and loads the login items: the server's, and the window's, which starts Nexus hidden now and at every login;
@@ -149,7 +170,8 @@ window and exits 2: that is right on Linux.
 build/nexus-server setup
 ```
 
-The same steps as on macOS, with a systemd user unit as the login item. On a machine with no systemd user manager
+The same steps as on macOS, with your name as there ("About you": `--name NAME`, or nothing), and a systemd user unit
+as the login item. On a machine with no systemd user manager
 (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`: it starts the server from this session,
 and it does not come back after a restart. To keep the server running while nobody is logged in, the person (or you)
 runs `loginctl enable-linger` once; it may ask for their password.

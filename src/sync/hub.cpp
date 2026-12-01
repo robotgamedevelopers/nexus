@@ -2741,7 +2741,14 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
     }
     accounts::Registry next = *accounts_;
     const std::string& a = action.account;
-    const std::string& f = action.aiName;
+    // An AI added with no name is called by the product a person knows (Claude, ChatGPT, ...; a second "Claude-2",
+    // shown "Claude 2"): the harness of the action's text, else of the account it names (docs/accounts.md, "An AI's
+    // name").
+    const std::string f = action.kind == ActionKind::AddAI && action.aiName.empty() ?
+        accounts::defaultAIName(next, !action.text.empty() ? std::string_view(action.text) :
+            next.account(a) != nullptr ? std::string_view(next.account(a)->provider) : std::string_view(),
+            primaryHarness()) :
+        action.aiName;
     accounts::AI* fr = next.aiNamed(f);
     std::string refused;
     switch (action.kind) {
@@ -2781,6 +2788,7 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
                     "(" + std::to_string(accounts::kMaxAIs) + "); take one out to add " + f;
             } else {
                 next.ais.push_back(addedAI(f, newAIMachine_, newAIHome_));
+                if (action.aiName.empty() && next.account(a) != nullptr) next.ais.back().accounts.push_back(a);
             }
             break;
         case ActionKind::LinkAccount:
@@ -3025,7 +3033,10 @@ void Hub::refresh(SessionId id) {
     auto open = open_.find(id);
     SessionView view = tailOf(id, stored->info, stored->transcript, stored->queue, limits_.tail,
         open == open_.end() ? nullptr : open->second, history.allowed);
-    if (isPrimary(id)) view.info.primaryAccount = primaryChoice();
+    if (isPrimary(id)) {
+        view.info.primaryAccount = primaryChoice();
+        view.info.primaryName = primaryName_;
+    }
     if (responder_) view.info.catalog = responder_->catalog(stored->info);
     if (stored->driver.modelLimitPending)
         offerLimitChoice(id, stored->driver, view.info);
@@ -3071,6 +3082,17 @@ void Hub::publishSessions(std::vector<SessionRef> sessions) {
 
 // The AIs of the registry the hub holds, in its order, into the state the windows receive: who the AIs are is
 // the server's, and a window shows a tab for each (sync/client.h applyAIs).
+void Hub::setPrimaryName(std::string name) {
+    if (name == primaryName_) return;
+    primaryName_ = std::move(name);
+    if (primary_) refresh(*primary_);
+}
+
+std::string Hub::primaryHarness() const {
+    const auto* stored = primary_ ? store_.find(*primary_) : nullptr;
+    return stored == nullptr ? std::string() : stored->info.harness;
+}
+
 accounts::AI addedAI(const std::string& name, const std::string& machine, const std::string& home) {
     accounts::AI added{name, {}, {}};
     const std::string dir = home + "/NexusWorkspaces/" + name;

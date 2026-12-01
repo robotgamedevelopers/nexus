@@ -2969,7 +2969,9 @@ void signInCardInTheShippedMenu() {
     CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    CHECK(h.hasText(h.view.accountMenu, "Please sign in to codex") && h.hasText(h.view.accountMenu, email));
+    // The product a person knows the harness by (accounts/product_names.h), never the harness's own word "codex".
+    CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT") && h.hasText(h.view.accountMenu, email));
+    CHECK(!h.hasText(h.view.accountMenu, "Please sign in to codex"));
     CHECK(h.view.accountRows.size() == 2 && h.view.signInAccount().name == "work" && link.sent.empty());
     CHECK(colorMatches(fillOf(h, h.view.accountMenu), h.look.messageCard.fill));
     CHECK(h.look.messageCard.fill == 0x303030 && h.look.messageCard.ink == 0xffffff);
@@ -3140,11 +3142,13 @@ void primaryChatUsesTheOrdinaryComposer() {
     CHECK(h.view.prompt == kPrLayoutNodeNone);
     CHECK(link.sent.empty());
 
+    std::string primaryName;   // the name the AI goes by (setup --name), as the server projects it
     const auto publish = [&](std::vector<sync::EntryRef> entries) {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 41;
         session->info.aiName = kPrimaryChat;
         session->info.harness = "codex";
+        session->info.primaryName = primaryName;
         session->entries = std::move(entries);
         sync::Sessions state({session});
         state.setAIs({});
@@ -3153,7 +3157,9 @@ void primaryChatUsesTheOrdinaryComposer() {
         h.frame();
     };
     publish({});
-    CHECK(h.labels() == std::vector<std::string>({"Chat"}));
+    // A fresh install's one tab, on Codex: "ChatGPT" (Glenn, 2026-12-01: "the default tab name when somebody installs
+    // nexus"), never "Chat".
+    CHECK(h.labels() == std::vector<std::string>({"ChatGPT"}));
     if (h.model.tab_count() != 1) return;
     CHECK(h.view.prompt != kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
     h.frame();
@@ -3176,6 +3182,12 @@ void primaryChatUsesTheOrdinaryComposer() {
     publish({question, std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Right here.", true})});
     CHECK(h.active().transcript.size() == 2 && h.hasText(h.window(), "Right here."));
     CHECK(!h.hasText(h.window(), "Right") && link.sent.size() == 1);
+
+    // Its AI named at setup (or renamed later): the same tab, its transcript kept, labelled with the name.
+    primaryName = "Rowan";
+    publish({question, std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Right here.", true})});
+    CHECK(h.labels() == std::vector<std::string>({"Rowan"}));
+    CHECK(h.active().transcript.size() == 2 && h.hasText(h.window(), "Right here."));
 }
 
 // The server as `nexus-server reply-image` answers (server/reply_image.h): an image for some paths, a refusal with its

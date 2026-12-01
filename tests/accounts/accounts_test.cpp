@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "accounts/product_names.h"
 #include "accounts/registry.h"
 #include "sync/hub.h"
 
@@ -439,6 +440,90 @@ void hubActions() {
     CHECK(store.find(1)->info.account.empty());
     CHECK(hub.apply(act(n++, sync::ActionKind::AddAccount, "", "cx", "codex"), &why, "w"));
     CHECK(hub.signedIn().count("cx") == 0);
+}
+
+// An AI with no name of its own (docs/accounts.md, "An AI's name"): added with none, it is called what a person calls
+// its product (ChatGPT for Codex, Gemini for Antigravity; Glenn, 2026-12-01), a second one "<Product>-2", which its tab
+// shows as "Claude 2"; the name, never the shown text, is its directory's and its bus name, so no space reaches a path.
+// A named AI keeps its name exactly. A name that differs only in case is taken (a Mac's disk ignores case), and the
+// product of the primary conversation's harness is taken by that conversation's tab.
+void hubUnnamedAIs() {
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    Keeper keeper;
+    std::string why;
+    CHECK(hub.useAccounts(Registry{}, &keeper).empty());
+    hub.placeNewAIs("studio", "/Users/me");
+    std::uint64_t n = 1;
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAccount, "", "work", "claude"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAccount, "", "cx", "codex"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "Rowan", ""), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "work"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "work"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "cx"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "", "antigravity"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "", "grok"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", "", "muse"), &why, "w"));
+    CHECK(hub.apply(act(n++, sync::ActionKind::AddAI, "", ""), &why, "w"));
+    std::vector<std::string> names;
+    for (const accounts::AI& f : hub.accounts()->ais) names.push_back(f.name);
+    CHECK((names == std::vector<std::string>{"Rowan", "Claude", "Claude-2", "ChatGPT", "Gemini", "Grok", "Muse", "AI"}));
+    // Named: as given, linked to nothing it was not asked to be.
+    CHECK(hub.accounts()->aiNamed("Rowan")->accounts.empty());
+    const accounts::AI* second = hub.accounts()->aiNamed("Claude-2");
+    CHECK(second->accounts == std::vector<std::string>{"work"} && second->limit);
+    CHECK(second->instances.size() == 1 && second->instances[0].dir == "/Users/me/NexusWorkspaces/Claude-2");
+    CHECK(hub.accounts()->aiNamed("ChatGPT")->accounts == std::vector<std::string>{"cx"});
+    CHECK(accounts::problems(*hub.accounts()).empty());
+    // Every default is a safe name: no space, isName.
+    for (const std::string& name : names) CHECK(accounts::isName(name) && name.find(' ') == std::string::npos);
+    // Taken out and added again, the first free number.
+    Registry r = *hub.accounts();
+    CHECK(accounts::defaultAIName(r, "claude") == "Claude-3");
+    r.ais.erase(r.ais.begin() + 1);
+    CHECK(accounts::defaultAIName(r, "claude") == "Claude");
+    // Case: an AI "claude" takes "Claude" (one folder on a Mac's disk).
+    Registry lower;
+    lower.ais.push_back(accounts::AI{"claude", {}, {}});
+    CHECK(accounts::defaultAIName(lower, "claude") == "Claude-2");
+    // The primary conversation on claude is called "Claude": the first Claude added is "Claude-2", shown "Claude 2";
+    // a primary on another harness takes nothing from claude.
+    CHECK(accounts::defaultAIName(Registry{}, "claude", "claude") == "Claude-2");
+    CHECK(accounts::defaultAIName(Registry{}, "claude", "codex") == "Claude");
+    // A name given is kept as given; the tab's label is the shown name.
+    CHECK(accounts::shownAIName("Claude-2") == "Claude 2" && accounts::shownAIName("ChatGPT-12") == "ChatGPT 12");
+    for (const char* kept : {"Claude", "ada-2", "Claude-02", "Claude-", "Claude-2b", "rowan", "Rowan", "Stella"}) {
+        CHECK(accounts::shownAIName(kept) == kept);
+    }
+    // The one table: five harnesses, each its product (Glenn's five words).
+    CHECK(accounts::kProducts.size() == 5);
+    CHECK(accounts::productName("claude") == "Claude" && accounts::productName("codex") == "ChatGPT" &&
+          accounts::productName("antigravity") == "Gemini" && accounts::productName("grok") == "Grok" &&
+          accounts::productName("muse") == "Muse" && accounts::productName("other").empty());
+}
+
+// With the primary conversation on claude, the hub names the first unnamed Claude "Claude-2", and projects the name the
+// primary's AI goes by (setup --name) to windows; it is never part of the conversation's identity.
+void hubPrimaryName() {
+    sync::MemoryStore store;
+    sync::Hub hub(store);
+    Keeper keeper;
+    std::string why;
+    Registry registry;
+    registry.accounts = {{"main", "claude"}};
+    CHECK(hub.useAccounts(registry, &keeper).empty());
+    hub.placeNewAIs("studio", "/Users/me");
+    const sync::SessionInfo binding{kPrimaryChat, "claude", "main", {}, {}, std::string(32, 'a')};
+    CHECK(hub.ensurePrimary(binding, &why));
+    const sync::SessionId primary = hub.primarySession().value_or(0);
+    CHECK(primary != 0 && hub.primaryHarness() == "claude");
+    CHECK(hub.state().find(primary)->info.primaryName.empty());
+    hub.setPrimaryName("Rowan");
+    CHECK(hub.ensurePrimary(binding, &why) && hub.primarySession() == primary);
+    CHECK(hub.state().find(primary)->info.primaryName == "Rowan");
+    CHECK(store.find(primary)->info.primaryName.empty());   // projected, never stored
+    CHECK(hub.apply(act(1, sync::ActionKind::AddAI, "", "main"), &why, "w"));
+    CHECK(hub.accounts()->ais.size() == 1 && hub.accounts()->ais[0].name == "Claude-2");
 }
 
 void hubReloadAndRotate() {
@@ -1112,6 +1197,8 @@ const Group kGroups[] = {
     {"consistency", consistency},
     {"picks", picks},
     {"hub_actions", hubActions},
+    {"hub_unnamed_ais", hubUnnamedAIs},
+    {"hub_primary_name", hubPrimaryName},
     {"hub_reload_rotate", hubReloadAndRotate},
     {"hub_auto_subscriptions", hubAutoSubscriptions},
     {"hub_store_fails", hubStoreFails},
