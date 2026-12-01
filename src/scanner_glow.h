@@ -115,4 +115,23 @@ struct ScannerSweep {
     }
 };
 
+// One lamp alone: the pulse in place a one-pip scanner shows (the head never leaves its lamp, so its light rises and
+// falls with the sweep's curve, from `floor` to 1), `running` seconds after the sweep started. Pure: time is an
+// argument. The scanner's single lamp and the prompt's caret both take their light from here (view.cpp).
+struct PipPulse {
+    const MotionCurve* curve = nullptr; // the sweep's curve, 0 to 1 over one cycle
+    double seconds = 1.5;               // one cycle
+    double floor = 0.12;                // the light at the curve's 0 (ui_style scanner_pulse_floor)
+
+    double light(double running) const {
+        const double cycle = running / seconds;
+        return std::lerp(floor, 1.0, sampleMotion(*curve, cycle - std::floor(cycle)));
+    }
+
+    // The prompt's caret: the same pip half a cycle out of phase with the scanner on the same clock, so when the
+    // blue pip is bright the orange is dim and the other way round (Glenn, 2026-11-30: "make the prompt orange
+    // equivalent to a one pip knight rider bar (but have it out of phase, thanks!)").
+    double opposite(double running) const { return light(running + seconds / 2); }
+};
+
 } // namespace nexus

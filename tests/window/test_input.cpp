@@ -1272,18 +1272,21 @@ void promptSegmentTracksInsertionAndUsesHeadroom() {
     h.type("abc");
     h.frame();
     CHECK(h.bounds(cell()).left > start.left);
-    auto redAt = [&](double phase) {
-        h.time = phase - 1.0 / 60;
+    auto redAt = [&](double at) {
+        h.time = at - 1.0 / 60;
         h.frame();
         return fillOf(h, cell()).r;
     };
-    // The shipped caret rises quickly, holds, then falls twice as slowly on its own 1.8 s cycle.
-    const double rise = (1.8 - 0.1 - 0.1) / 3;
-    const float floor = redAt(0);
-    CHECK(floor < 1 && redAt(1.701) == floor && redAt(1.751) == floor && redAt(1.799) == floor);
-    const float crest = redAt(rise);
-    CHECK(crest > 1 && redAt(rise + 0.095) == crest);
-    CHECK(std::abs(redAt(rise / 2) - redAt(rise + 0.1 + rise)) < 0.01);
+    // The caret is the one-pip scanner's lamp in orange (caretIsTheBluePipOutOfPhase): over a cycle its light falls
+    // below the plain ink and burns past it into the headroom; the same time draws the same.
+    float low = 10, high = 0;
+    for (int f = 0; f < 120; ++f) {
+        const float r = redAt(10 + f / 60.0);
+        low = std::min(low, r);
+        high = std::max(high, r);
+    }
+    CHECK(low < 1 && high > 1);
+    CHECK(redAt(10.3) == redAt(10.3));
     prUiTextEditSetSelection(h.ui, h.view.prompt, {0, 2});
     h.frame();
     CHECK(cell() == kPrLayoutNodeNone);
@@ -5109,25 +5112,28 @@ void cursorsGlow() {
         }
         CHECK(high > low + 0.1 && low > 0);
     }
-    // The caret: brighter glow at the pulse's crest than at its floor (promptSegmentTracksInsertionAndUsesHeadroom's
-    // times), the same at the same time.
+    // The caret: its glow is the one-pip lamp's (caretIsTheBluePipOutOfPhase), most at the pulse's crest and least at
+    // its floor, the same at the same time.
     {
         Harness h({AIInfo{"alex", "m1"}}, true);
         h.display.headroom = h.display.potentialHeadroom = 4;
-        const auto at = [&](double phase) {
-            h.time = phase - 1.0 / 60;
+        const auto at = [&](double time) {
+            h.time = time - 1.0 / 60;
             h.frame();
             return glowOf(h, prLayoutNodeNextSibling(h.tree, h.view.prompt)).alpha;
         };
-        const double rise = (1.8 - 0.1 - 0.1) / 3;
-        const double floor = at(0), crest = at(rise);
-        std::printf("caret glow at its floor %.3f, at its crest %.3f\n", floor, crest);
-        CHECK(floor > 0 && crest > floor + 0.1);
-        CHECK(at(rise) == crest);
-        // Reduced motion: the caret holds still, and its glow with it.
+        double low = 10, high = 0;
+        for (int f = 0; f < 120; ++f) {
+            low = std::min(low, at(10 + f / 60.0));
+            high = std::max(high, at(10 + f / 60.0));
+        }
+        std::printf("caret glow at its floor %.3f, at its crest %.3f\n", low, high);
+        CHECK(high > low + 0.1);
+        CHECK(at(10.3) == at(10.3));
+        // Reduced motion: the caret holds still, lit, and its glow with it.
         h.preferences.reducedMotion = true;
-        const double still = at(0);
-        CHECK(still > 0 && at(rise) == still && at(rise / 2) == still);
+        const double still = at(10);
+        CHECK(still > 0 && at(10.4) == still && at(10.9) == still);
     }
     // Reduced motion holds the scanner's glow still: the same glow at two times.
     {
@@ -5137,6 +5143,111 @@ void cursorsGlow() {
         CHECK(la.size() == lb.size());
         for (size_t i = 0; i < std::min(la.size(), lb.size()); ++i) CHECK(glowOf(a.h, la[i]).alpha == glowOf(b.h, lb[i]).alpha);
     }
+}
+
+// The prompt's caret is a one-pip knight rider bar in its orange, out of phase (Glenn, 2026-11-30: "make the prompt
+// orange equivalent to a one pip knight rider bar (but have it out of phase, thanks!)"): drawn by the scanner's lamp
+// (scannerLamp, lampGlow) on the scanner's clock (View::scanners), its light half a cycle from the blue pip's
+// (scanner_glow.h PipPulse::opposite). With the scanner's ink set to the caret's orange, the caret's fill, glow and rim
+// at any moment are exactly the one pip's half a cycle later; in their own inks the caret is orange and the pip blue,
+// and the blue at its brightest has the orange at its dimmest. Plants: the caret in phase; the caret's own pulse and
+// glow (promptPulse); the caret in the scanner's blue.
+void caretIsTheBluePipOutOfPhase() {
+    const auto sameInk = [](Harness& h) {
+        h.display.headroom = h.display.potentialHeadroom = 4;
+        h.view.windowApp.transcriptStyle.scannerInk = h.view.windowApp.surface.prompt.caretInk;
+    };
+    const auto same = [](PrColor a, PrColor b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+    for (const double phase : {0.0, 0.1, 0.25, 0.4, 0.5, 0.63, 0.8, 0.95, 1.3}) {
+        GlowWindow now(1, phase, sameInk), later(1, phase + 0.5, sameInk);
+        const auto lamps = later.lamps();
+        CHECK(lamps.size() == 1 && now.caret() != kPrLayoutNodeNone);
+        if (lamps.size() != 1 || now.caret() == kPrLayoutNodeNone) continue;
+        const PrColor caret = fillOf(now.h, now.caret()), pip = fillOf(later.h, lamps[0]);
+        const GlowOf caretGlow = glowOf(now.h, now.caret()), pipGlow = glowOf(later.h, lamps[0]);
+        if (!same(caret, pip) || caretGlow.alpha != pipGlow.alpha)
+            std::fprintf(stderr, "phase %.2f: caret %.3f %.3f %.3f glow %.3f, the pip half a cycle on %.3f %.3f %.3f glow %.3f\n",
+                phase, double(caret.r), double(caret.g), double(caret.b), caretGlow.alpha, double(pip.r), double(pip.g),
+                double(pip.b), pipGlow.alpha);
+        CHECK(same(caret, pip));
+        CHECK(caretGlow.alpha == pipGlow.alpha && caretGlow.blur == pipGlow.blur && caretGlow.rim == pipGlow.rim);
+    }
+    // Their own inks: the caret orange, the pip blue; opposite on one clock.
+    const auto hdr = [](Harness& h) { h.display.headroom = h.display.potentialHeadroom = 4; };
+    GlowWindow bright(1, 0.5, hdr), dim(1, 0.0, hdr);
+    CHECK(bright.lamps().size() == 1 && dim.lamps().size() == 1);
+    if (bright.lamps().size() != 1 || dim.lamps().size() != 1) return;
+    const PrColor caretDim = fillOf(bright.h, bright.caret()), caretBright = fillOf(dim.h, dim.caret());
+    const PrColor pipBright = fillOf(bright.h, bright.lamps()[0]), pipDim = fillOf(dim.h, dim.lamps()[0]);
+    std::printf("blue pip bright %.3f / dim %.3f; orange caret then %.3f / %.3f\n", double(pipBright.b), double(pipDim.b),
+        double(caretDim.r), double(caretBright.r));
+    CHECK(caretBright.r > caretBright.b && pipBright.b > pipBright.r);
+    CHECK(pipBright.b > pipDim.b + 0.3f && caretBright.r > caretDim.r + 0.3f);
+    CHECK(glowOf(dim.h, dim.caret()).alpha > glowOf(bright.h, bright.caret()).alpha + 0.1);
+}
+
+// A frame of one AI working with one agent, drawn at 2x (offscreen.h) `phase` cycles into its sweep's third cycle, of
+// made-up 60 Hz time from the moment it starts working: its pixels, and the blue pip's and the caret's boxes in pixels.
+struct PipFrame {
+    std::vector<uint8_t> bytes;
+    uint32_t width = 0, height = 0;
+    PrRect pip{}, caret{};
+    bool drawn = false;
+};
+PipFrame pipFrame(double phase, const char* png = nullptr) {
+    const PrVec2 extent{520, 400};
+    const float ratio = 2;
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.model.append(0, Entry{EntryKind::AI, "Working with one agent."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [](std::size_t) { return 1u; };
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    const int frames = int(std::lround((2 + phase) * h.view.windowApp.transcriptStyle.scannerSeconds * 60));
+    for (int f = 0; f <= frames; ++f) shot.frame();
+    PipFrame out;
+    out.width = uint32_t(extent.x * ratio);
+    out.height = uint32_t(extent.y * ratio);
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    PrLayoutNode last = kPrLayoutNodeNone;
+    for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+        last = n;
+    const auto pip = prLayoutNodeFirstChild(tree, last), caret = prLayoutNodeNextSibling(tree, h.view.prompt);
+    if (pip == kPrLayoutNodeNone || caret == kPrLayoutNodeNone) return out;
+    const auto scaled = [&](PrLayoutNode n) {
+        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+        return PrRect{r.left * ratio, r.top * ratio, r.right * ratio, r.bottom * ratio};
+    };
+    out.pip = scaled(pip);
+    out.caret = scaled(caret);
+    out.drawn = shot.pixels(out.bytes, false);
+    if (png && !shot.write(png, false)) out.drawn = false;
+    return out;
+}
+
+// The pixels drawn: the frame pair at the blue pip's brightest and dimmest. In the first the middle of the blue pip is
+// bright and the orange caret's dim; in the second the other way round. Plant: the caret in phase with the pip.
+void caretPixelsAreOutOfPhase() {
+    const auto blueBright = pipFrame(0.5), blueDim = pipFrame(0.0);
+    CHECK(blueBright.drawn && blueDim.drawn);
+    if (!blueBright.drawn || !blueDim.drawn) return;
+    const auto middle = [](const PipFrame& f, const PrRect& r, int channel) {
+        const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
+        return int(f.bytes[(size_t(y) * f.width + x) * 4 + channel]);
+    };
+    const int pipOn = middle(blueBright, blueBright.pip, 2), pipOff = middle(blueDim, blueDim.pip, 2);
+    const int caretOff = middle(blueBright, blueBright.caret, 0), caretOn = middle(blueDim, blueDim.caret, 0);
+    std::printf("blue pip's blue %d bright / %d dim; the orange caret's red then %d / %d\n", pipOn, pipOff, caretOff, caretOn);
+    CHECK(pipOn > pipOff + 60);
+    CHECK(caretOn > caretOff + 60);
+}
+
+// `nexus_input_tests --pip-phase-shot DIR`: the frame pair of caretPixelsAreOutOfPhase, whole windows at 2x:
+// DIR/pip-phase-blue-bright.png (the blue pip at its brightest, the orange caret at its dimmest) and
+// DIR/pip-phase-blue-dim.png (the other way round).
+int pipPhaseShot(const char* dir) {
+    const std::string bright = std::string(dir) + "/pip-phase-blue-bright.png", dim = std::string(dir) + "/pip-phase-blue-dim.png";
+    return pipFrame(0.5, bright.c_str()).drawn && pipFrame(0.0, dim.c_str()).drawn ? 0 : 1;
 }
 
 // Every glow setting is what the window draws (docs/configuration-audit.md: no inert setting): scanner_glow_strength
@@ -5164,11 +5275,16 @@ void glowSettingsAreDrawn() {
     const auto base = cursors([](UiMetrics&) {});
     const auto faint = cursors([](UiMetrics& ui) { ui.cursor_glow_strength /= 2; });
     const auto wide = cursors([](UiMetrics& ui) { ui.cursor_glow_radius *= 2; });
-    CHECK(faint.first.alpha < base.first.alpha - 0.1 && faint.second.alpha < base.second.alpha - 0.05);
-    CHECK(wide.first.blur > base.first.blur * 1.5f && wide.second.blur > base.second.blur * 1.5f);
-    // The scanner's settings leave the cursors alone and the cursors' leave the scanner alone.
+    CHECK(faint.first.alpha < base.first.alpha - 0.1 && wide.first.blur > base.first.blur * 1.5f);
+    // The caret is a one-pip scanner lamp (caretIsTheBluePipOutOfPhase): the scanner's glow settings are its, and the
+    // state cursor's leave it alone.
+    CHECK(faint.second.alpha == base.second.alpha && wide.second.blur == base.second.blur && base.second.alpha > 0);
+    const auto scannerFaint = cursors([](UiMetrics& ui) { ui.scanner_glow_strength /= 2; });
+    const auto scannerWide = cursors([](UiMetrics& ui) { ui.scanner_glow_radius *= 2; });
+    CHECK(scannerFaint.second.alpha < base.second.alpha - 0.05 && scannerWide.second.blur > base.second.blur * 1.5f);
+    // The scanner's settings leave the state cursor alone and the cursors' leave the scanner alone.
     const auto scannerOnly = cursors([](UiMetrics& ui) { ui.scanner_glow_strength = 0; ui.scanner_glow_radius = 0; });
-    CHECK(scannerOnly.first.alpha == base.first.alpha && scannerOnly.second.alpha == base.second.alpha);
+    CHECK(scannerOnly.first.alpha == base.first.alpha && scannerOnly.second.alpha == 0);
     const auto cursorOnly = head([](UiMetrics& ui) { ui.cursor_glow_strength = 0; ui.cursor_glow_radius = 0; });
     CHECK(cursorOnly.first.alpha == shipped.first.alpha);
 }
@@ -7665,7 +7781,8 @@ void activeGoalBubble() {
     h.time = -1.0 / 60; h.frame(); const auto low = borderColor();
     h.time = 0.8 - 1.0 / 60; h.frame(); const auto high = borderColor();
     CHECK(low.r < 1 && high.r > 1 && high.r > high.g && high.g > high.b);
-    CHECK(std::abs(high.r - fillOf(h, prLayoutNodeNextSibling(h.tree, h.view.prompt)).r) < 0.01);
+    // The outline keeps the prompt's orange pulse (promptPulse); the caret itself is now a one-pip scanner lamp
+    // (caretIsTheBluePipOutOfPhase), so the two are no longer compared.
     h.time = 90 - 1.0 / 60; h.frame(); const auto laterLow = borderColor();
     h.time = 90.8 - 1.0 / 60; h.frame(); const auto laterHigh = borderColor();
     CHECK(std::abs(laterLow.r - low.r) < 0.01 && std::abs(laterHigh.r - high.r) < 0.01);
@@ -8009,6 +8126,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--align-shot") return alignShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--cursor-states-shot") return cursorStatesShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--glow-shot") return glowShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--pip-phase-shot") return pipPhaseShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
@@ -8016,6 +8134,8 @@ int main(int argc, char** argv) {
         scannerGlowPixelsAroundTheLitLamps();
         glowMovesNothing();
         cursorsGlow();
+        caretIsTheBluePipOutOfPhase();
+        caretPixelsAreOutOfPhase();
         glowSettingsAreDrawn();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
@@ -8718,6 +8838,8 @@ int main(int argc, char** argv) {
     scannerGlowPixelsAroundTheLitLamps();
     glowMovesNothing();
     cursorsGlow();
+    caretIsTheBluePipOutOfPhase();
+    caretPixelsAreOutOfPhase();
     glowSettingsAreDrawn();
     compactToolLabelsKeepTheirSourceEntries();
     nativeBusSendIsPrivateInHistory();

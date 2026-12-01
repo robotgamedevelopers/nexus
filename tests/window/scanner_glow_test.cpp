@@ -128,6 +128,32 @@ void aPipComesAndGoesWhole() {
     CHECK(spans.size() <= 5);
 }
 
+
+// The prompt's caret is a one-pip scanner half a cycle out of phase (Glenn, 2026-11-30: "make the prompt orange
+// equivalent to a one pip knight rider bar (but have it out of phase, thanks!)"): its light at t is the one pip's at
+// t + half a cycle, at every moment of several cycles; the pip runs from its floor to 1 on the sweep's curve; when one
+// is at its brightest the other is at its dimmest; and the same time gives the same light (pure, nothing to flicker).
+// Plants: the caret in phase with the pip; a caret on a clock or curve of its own.
+void caretIsTheOppositePip() {
+    const nexus::PipPulse pip{&kCurve, 1.5, 0.12};
+    for (int f = -90; f < 600; ++f) {
+        const double t = f / 60.0;
+        CHECK(pip.opposite(t) == pip.light(t + 0.75));
+        const double cycle = t / 1.5;
+        CHECK(pip.light(t) == std::lerp(0.12, 1.0, nexus::sampleMotion(kCurve, cycle - std::floor(cycle))));
+        CHECK(pip.opposite(t) == pip.opposite(t));
+        CHECK(pip.light(t) >= 0.12 && pip.light(t) <= 1.0);
+    }
+    // The shipped curve: dimmest at the cycle's start, brightest at its middle; the caret the other way round.
+    CHECK(pip.light(0) == 0.12 && pip.opposite(0) == 1.0);
+    CHECK(pip.light(0.75) == 1.0 && pip.opposite(0.75) == 0.12);
+    CHECK(pip.light(1.5 * 7) == pip.opposite(1.5 * 7 + 0.75));
+    // On any curve and cycle: the opposite of half a cycle on is the pip itself.
+    const nexus::MotionCurve other{{0, 0.3}, {0.2, 1}, {1, 0.3}};
+    const nexus::PipPulse odd{&other, 2.0, 0.25};
+    for (int f = 0; f < 240; ++f) CHECK(std::abs(odd.opposite(f / 60.0 + 1.0) - odd.light(f / 60.0)) < 1e-9);
+}
+
 } // namespace
 
 int main() {
@@ -136,6 +162,7 @@ int main() {
     sameTimeSameFrame();
     sweepNeverFlickers();
     aPipComesAndGoesWhole();
+    caretIsTheOppositePip();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
