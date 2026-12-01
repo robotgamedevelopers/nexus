@@ -12,6 +12,15 @@
 #include <shellapi.h>
 #endif
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
 #include <chrono>
 #include <climits>
 #include <condition_variable>
@@ -41,6 +50,13 @@ namespace {
 // not a measurement (a browser's launch is well under it; a call stuck on a hung system service is not worth a window
 // that will not close).
 constexpr auto kCloseWait = std::chrono::seconds(2);
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+// How long the opener waits for xdg-open to say whether a browser took the link: gio fails at once with no handler, and
+// a handler that returns at all does so within a second; longer means a browser kept in the foreground (a guess, not a
+// measurement).
+constexpr auto kOpenerWait = std::chrono::milliseconds(10000);
+#endif
 
 void serve(const std::shared_ptr<UrlOpener::Shared>& shared, const UrlOpener::Open& open) {
     for (;;) {
@@ -164,7 +180,7 @@ UrlOpener::Open systemBrowser(PrApp* app, std::function<void()> unopened) {
                          static_cast<long long>(reinterpret_cast<INT_PTR>(rc)));
         }
     };
-#else
+#elif defined(__APPLE__)
     return [app, unopened](const std::string& url) {
         if (app == nullptr) {
             return;
@@ -176,7 +192,49 @@ UrlOpener::Open systemBrowser(PrApp* app, std::function<void()> unopened) {
             if (unopened) unopened();
         }
     };
+#else
+    (void)app;
+    return [unopened](const std::string& url) {
+        if (!runOpener("xdg-open", url, kOpenerWait)) {
+            std::fprintf(stderr, "nexus: no browser opened a link of %zu bytes (xdg-open failed)\n", url.size());
+            if (unopened) unopened();
+        }
+    };
 #endif
 }
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+bool runOpener(const char* program, const std::string& url, std::chrono::milliseconds wait) {
+    posix_spawn_file_actions_t files;
+    if (posix_spawn_file_actions_init(&files) != 0) return false;
+    bool quiet = true;
+    for (int fd = 0; fd < 3; ++fd) {
+        quiet = quiet && posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0) == 0;
+    }
+    std::string argument = url;
+    char* arguments[] = {const_cast<char*>(program), argument.data(), nullptr};
+    pid_t child = 0;
+    const bool started = quiet && posix_spawnp(&child, program, &files, nullptr, arguments, environ) == 0;
+    posix_spawn_file_actions_destroy(&files);
+    sync::wipeBytes(argument);
+    if (!started) return false;
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    for (;;) {
+        int status = 0;
+        const pid_t done = waitpid(child, &status, WNOHANG);
+        if (done == child) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (done < 0 && errno != EINTR) return false;
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    // Still running: a handler holding the browser in the foreground. It opened; reap it whenever it ends.
+    std::thread([child] {
+        int status = 0;
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+    }).detach();
+    return true;
+}
+#endif
 
 } // namespace nexus

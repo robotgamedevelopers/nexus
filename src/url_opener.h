@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -63,9 +64,18 @@ private:
 // The system's browser for `app`, safe to call on any thread: on macOS Prax's prAppOpenUrl (NSWorkspace, which holds
 // none of the app's state); on Windows ShellExecuteW over a UTF-16 copy of the URL of its own and COM started on the
 // calling thread (Prax's Win32 prAppOpenUrl converts through a buffer the app shares, so it is the frame thread's
-// alone); elsewhere prAppOpenUrl. A URL the system cannot open is said on stderr by its length alone, never its bytes,
-// and `unopened` (when given) is called on the opener's thread, with nothing of the URL: on Linux that is a desktop with
-// no browser, or none set as the default (xdg-open failed).
+// alone); on Linux runOpener("xdg-open", ...), never Prax's prAppOpenUrl, which reports a start as success and lets
+// xdg-open print the URL on the window's stderr (the journal) when it fails. A URL the system cannot open is said on
+// stderr by its length alone, never its bytes, and `unopened` (when given) is called on the opener's thread, with
+// nothing of the URL: on Linux that is a desktop with no browser, or none set as the default (xdg-open exited non-zero).
 UrlOpener::Open systemBrowser(PrApp* app, std::function<void()> unopened = {});
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+// Runs `program url` with stdin, stdout and stderr on /dev/null (gio, and the handlers xdg-open starts, print the URL
+// they were given when they fail), and waits for it to exit, `wait` at most. False when it could not start or exited
+// non-zero within the wait; true when it exited 0, or was still running when the wait ended (a handler that keeps the
+// browser in the foreground), and that child is then reaped by a detached thread. Called on the opener's thread.
+bool runOpener(const char* program, const std::string& url, std::chrono::milliseconds wait);
+#endif
 
 } // namespace nexus
