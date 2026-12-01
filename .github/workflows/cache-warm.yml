@@ -4,10 +4,10 @@
 # windows-build), so a warm directory stays warm: a pull request's job then compiles only what changed since the last
 # job on that runner. Nothing is saved to GitHub's cache; nothing here is GitHub-hosted.
 #
-# Each job has as many slots as nexus has runners for its OS (Linux: amd-3 and intel, 3 each; macOS: the macbook, 3;
-# Windows: captain, 2), so that with the runners idle GitHub places one slot on every runner. A runner a slot missed is
-# warmed by its first per-commit job (ccache, shared by the machine's runners, makes most of that build hits) or by the
-# next run here. The Tailscale shim's key directory is per machine (tailscale.yml, prime).
+# Each job has as many slots as nexus has runners for its OS (Linux: amd-3 and intel, 3 each, and vision, 8; macOS: the
+# macbook, 3; Windows: captain, 2), so that with the runners idle GitHub places one slot on every runner. A runner a
+# slot missed is warmed by its first per-commit job (ccache, shared by the machine's runners, makes most of that build
+# hits) or by the next run here. The Tailscale shim's key directory is per machine (tailscale.yml, prime).
 #
 # On every push to main (so the runners follow main), daily, and by hand: `gh workflow run cache-warm.yml --ref main`,
 # after a Prax or Tailscale pin changes, or for a new runner.
@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4, 5, 6]
+        slot: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     env:
       CC: clang
       CXX: clang++
@@ -178,4 +178,4 @@ jobs:
       tests: '^unit$'
       rosetta: false
       macos-slots: "[1, 2, 3]"
-      linux-slots: "[1, 2, 3, 4, 5, 6]"
+      linux-slots: "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"
