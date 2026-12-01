@@ -22,7 +22,10 @@ STEER = (
     ("nova-bus", "show", "nexus_bus_status"),
     ("nova-cairn", "", "nexus_cairn"),
     ("nova-roadmap", "", "nexus_roadmap"),
-    ("nova-reserve", "", "nexus_reserve"),
+    # nova-reserve run and status reach the real command: a test or a Makefile takes a slot on the host, counted with
+    # every other build there and walled as the shell is (the wall writes the ledger, /var/tmp/nova-reserve, alone).
+    # Setting the capacity stays the tool's, under its explicit reserve.set grant.
+    ("nova-reserve", "set", "nexus_reserve"),
     ("nova-secrets", "exec", "nexus_secrets"),
     ("nova-config", "", "nexus_registry"),
     ("nova-sprint", "", "nexus_sprint"),

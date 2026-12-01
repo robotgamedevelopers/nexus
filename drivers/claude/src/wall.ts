@@ -203,6 +203,27 @@ export function processWallDirs(env: Readonly<Record<string, string | undefined>
     return {write: w, read: dirs(read).filter((p) => !w.includes(p))};
 }
 
+/** The host's nova-reserve ledger (nova-reserve's default --dir), which `nova-reserve run` and `status` write. */
+export const kNovaReserveDir = '/var/tmp/nova-reserve';
+
+/**
+ * The nova-reserve ledger by its real path, for a shell's one write outside its own directories: a test or a Makefile
+ * in the AI's directory takes a slot on the host with `nova-reserve run` (policy/nova_steer.py lets run and status
+ * through), counted with every other build on the machine and walled as the shell is. Its parent resolved (macOS:
+ * /var is /private/var), the directory itself never: a link there is not granted, nor anything not a directory, and
+ * when there is no ledger there is no grant (nova-reserve makes it on the host, outside any wall).
+ */
+export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; isSymbolicLink(): boolean } = lstatSync,
+    realpath: (p: string) => string = realpathSync, path: string = kNovaReserveDir): string | undefined {
+    try {
+        const real = `${realpath(dirname(path))}/${path.slice(path.lastIndexOf('/') + 1)}`;
+        const info = lstat(real);
+        return info.isDirectory() && !info.isSymbolicLink() ? real : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 /** The descriptor Claude reads the token from. */
 export const kTokenDescriptor = 3;
 
@@ -896,6 +917,12 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // directories, which are never in ~/.nexus.
     if (limit) {
         wall.config.push(...bothForms(`${home}/.nexus`));
+    }
+    // The host's nova-reserve ledger, written by `nova-reserve run` and `status` in the shell, and nothing else of /var/tmp.
+    const reserve = novaReserveDir();
+    if (reserve !== undefined && !wall.secrets.some((p) => within(reserve, p) || within(p, reserve))) {
+        writable.push(reserve);
+        limit?.allowWrite.push(reserve);
     }
     // A .git file at the top of its directory names where git finds the repository, and git outside the sandbox
     // (Claude's own at the start of a session, the launcher's, the person's) reads that repository's config: no tool
