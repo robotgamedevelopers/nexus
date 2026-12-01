@@ -264,7 +264,17 @@ struct HelpOverlay {
     std::uint64_t sheetGeneration = 0, plannedGeneration = ~std::uint64_t(0);
     std::map<std::pair<int, int>, std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)>> fonts;   // by size, weight
     const PrFontSet* fontSet = nullptr;     // the set the fonts were made from
+    // The banner (docs/nexus-banner.png, carried in the program: helpBannerSource), opened once. It is drawn from the
+    // window's first frame, too small to see, while the sheet is closed, so that its texture is on the device before
+    // the sheet first opens and the sheet never shows without it (Builder::helpBannerWarm).
+    std::unique_ptr<const PrTextureSource, void (*)(const PrTextureSource*)> banner{nullptr, prTextureSourceRelease};
+    bool bannerTried = false;
+    PrLayoutNode bannerNode = kPrLayoutNodeNone;   // the banner as the last round drew it, in the sheet or warming
 };
+
+// The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
+// did not open.
+const PrTextureSource* helpBannerSource(View& view);
 
 struct View {
     WindowCalendar calendar;

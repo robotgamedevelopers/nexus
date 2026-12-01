@@ -455,6 +455,15 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/help_screenshot
             "-DEXTRA=--help-sheet;--help-scroll;300;--size;1280x800" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_help_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # The help sheet with its banner at its top, at a laptop's, a MacBook's and a large display's sizes, a narrow
+        # window (cropped from the right), a very narrow one and a short one (capped at a fifth of the height).
+        foreach(size 1280x800 1728x1117 2560x1440 860x1117 480x900 1728x600)
+            add_test(NAME window_help_banner_${size} COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+                -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/help_banner_${size} "-DEXTRA=--help-sheet;--size;${size}"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+            set_tests_properties(window_help_banner_${size} PROPERTIES LABELS functional TIMEOUT 60)
+        endforeach()
     endif()
 
     # /restart's handshake with the real, built window, in a home of its own under the build directory

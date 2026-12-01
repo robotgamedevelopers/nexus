@@ -457,8 +457,9 @@ Everything it shows is config under `help`, read the next time it opens, with no
 |---|---|---|
 | `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"section": "commands" or "keys", "title": ..., "items": [row ids]}`. A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...). Rows no group names show in a last group, `more_title`. |
 | `help.sections` | Slash commands, Keyboard | Each section's `id` and `title`, in order. |
+| `help.banner` | `true` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
-| `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. |
+| `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
 | `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "↩", ...}`). |
 | `help_keys` | Command-? | The keys that open and close it; `[]` unbinds them. |

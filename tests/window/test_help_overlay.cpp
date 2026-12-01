@@ -307,7 +307,8 @@ struct Window {
     }
     // Every text the sheet holds, the row descriptions and keys included: what a whole sheet draws.
     std::size_t sheetTexts() const {
-        std::size_t n = 2 + view.help.sheet.closeKeys.size() + 1;   // title, intro, close keys, close text
+        // The title (unless the banner stands in its place), the intro, the close keys and their text.
+        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1;
         for (const auto& section : view.help.sheet.sections) {
             n += 1;
             for (const auto& group : section.groups) {
@@ -627,6 +628,116 @@ void reboundAndRegrouped() {
     CHECK(std::any_of(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text == "Most used"; }));
 }
 
+
+// helpBanner: the image keeps its ratio; at most a fifth of the window's height; scaled to the content where it fits,
+// its word on the sheet's left edge; cropped from the right, never shrunk, while its word fits; shrunk only when the word
+// would not; the fades never reach the word. Plants: fit the image to the width (Contain) at every size; drop the cap;
+// centre the crop.
+void bannerPlan() {
+    HelpLayoutStyle s;
+    const PrVec2 image{2172, 724};
+    const float em = 20;
+    auto wordLeft = [&](const HelpBannerPlan& b) { return b.left + s.bannerWordLeft * b.imageWidth; };
+    auto wordRight = [&](const HelpBannerPlan& b) { return b.left + s.bannerWordRight * b.imageWidth; };
+    auto sane = [&](const HelpBannerPlan& b, PrVec2 window, float content) {
+        CHECK(b.shown && b.height >= 1);
+        CHECK(std::fabs(b.imageWidth / b.height - image.x / image.y) < 0.01f);
+        CHECK(b.height <= s.bannerMaxHeight * window.y + 0.5f);
+        CHECK(b.left <= 0 && b.left + b.width <= content + 0.5f && b.width <= b.imageWidth + 0.5f);
+        CHECK(wordRight(b) <= b.width + 0.5f);                                     // the whole word shows
+        CHECK(b.fadeLeft <= s.bannerWordLeft * b.imageWidth + 0.5f);              // no fade reaches it
+        CHECK(b.width - b.fadeRight >= wordRight(b) - 0.5f);
+    };
+    // A MacBook: the whole image, a fifth of the height, the word on the edge.
+    {
+        const PrVec2 window{1728, 1117};
+        const auto b = helpBanner(s, image, window, em, 1560, 84);
+        sane(b, window, 1560);
+        CHECK(!b.cropped() && std::fabs(b.height - std::floor(0.2f * 1117)) <= 1);
+        CHECK(std::fabs(wordLeft(b)) <= 1);
+    }
+    // Short: the cap is a fifth of the height.
+    {
+        const PrVec2 window{1728, 600};
+        const auto b = helpBanner(s, image, window, em, 1560, 84);
+        sane(b, window, 1560);
+        CHECK(b.height <= 120.5f && !b.cropped());
+    }
+    // Narrow: as tall as the minimum, cropped from the right; the word as large as on a wider window of that height.
+    {
+        const PrVec2 window{480, 900};
+        const float content = 440;
+        const auto b = helpBanner(s, image, window, 16, content, 20);
+        sane(b, window, content);
+        CHECK(b.cropped() && b.height >= std::min(s.bannerMinHeight * 16, s.bannerMaxHeight * window.y) - 1);
+        // Scaling the whole image into the width would have made it shorter than this: it was cropped instead.
+        CHECK(b.height > content / (image.x / image.y) + 1);
+    }
+    // Very narrow: the word and what follows it set the height.
+    {
+        const PrVec2 window{220, 900};
+        const float content = 180;
+        const auto b = helpBanner(s, image, window, 16, content, 16);
+        sane(b, window, content);
+        CHECK(b.height < s.bannerMinHeight * 16);
+    }
+    // No image, no banner.
+    CHECK(!helpBanner(s, PrVec2{0, 0}, PrVec2{1728, 1117}, em, 1560, 84).shown);
+}
+
+// The banner in the window: drawn at its plan in the sheet's first frame, in place of the title, the close pill over it,
+// and every row of each section's first group on the first screen at 1728x1117; while the sheet is closed it is drawn
+// too small to see, so its texture is ready before the sheet opens. Plants: open the source on the sheet's first frame
+// only; draw the title too.
+void bannerDrawn() {
+    for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{1280, 800}, PrVec2{2560, 1440}, PrVec2{860, 1117},
+                              PrVec2{480, 900}, PrVec2{1728, 600}}) {
+        Window w(size);
+        CHECK(w.valid(w.view.help.bannerNode));                      // warming before the sheet opens
+        const PrRect warm = w.bounds(w.view.help.bannerNode);
+        CHECK(warm.right - warm.left <= 1.5f && warm.bottom - warm.top <= 1.5f);
+        w.commandQuestion();
+        const auto& plan = w.view.help.plan;
+        CHECK(plan.banner.shown && w.valid(w.view.help.bannerNode));
+        const PrRect b = w.bounds(w.view.help.bannerNode);
+        CHECK(std::fabs((b.bottom - b.top) - plan.banner.height) <= 1);
+        CHECK(std::fabs((b.right - b.left) - plan.banner.width) <= 1);
+        CHECK(std::fabs(b.left - (plan.left + plan.banner.left)) <= 1);
+        CHECK(b.left >= -0.5f && b.right <= size.x + 0.5f);
+        std::vector<Drawn> drawn;
+        w.texts(w.view.help.layer, drawn);
+        CHECK(std::none_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.title; }));
+        CHECK(std::any_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.closeText; }));
+        if (size.x == 1728 && size.y == 1117) {
+            // Each section's first group, whole, above the window's foot.
+            for (const auto& section : w.view.help.sheet.sections) {
+                const auto& first = section.groups.front();
+                for (const auto& row : first.rows)
+                    for (const auto& d : drawn)
+                        if (d.text == row.text) {
+                            if (d.frame.bottom > size.y) std::fprintf(stderr, "below the first screen: %s\n", row.text.c_str());
+                            CHECK(d.frame.bottom <= size.y);
+                        }
+            }
+        }
+        w.escape();
+        CHECK(w.valid(w.view.help.bannerNode));                      // warming again
+    }
+}
+
+// help.banner false (the person's layer): the title text, no banner. Plant: ignore help.banner.
+void bannerOff() {
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    CHECK(host->adoptLayer("./help-overlay-test.bundle.json", R"({"version":1,"settings":{"help":{"banner":false}}})", why) != 0);
+    Window w(PrVec2{1728, 1117}, host);
+    w.commandQuestion();
+    CHECK(w.view.help.open && !w.view.help.sheet.banner && !w.view.help.plan.banner.shown);
+    std::vector<Drawn> drawn;
+    w.texts(w.view.help.layer, drawn);
+    CHECK(std::any_of(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == w.view.help.sheet.title; }));
+}
+
 } // namespace
 
 int main() {
@@ -638,6 +749,9 @@ int main() {
     breakpoints();
     everyBindingOnTheSheet();
     reboundAndRegrouped();
+    bannerPlan();
+    bannerDrawn();
+    bannerOff();
     if (failures) {
         std::fprintf(stderr, "help overlay tests: %d failure(s)\n", failures);
         return 1;

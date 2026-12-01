@@ -164,6 +164,13 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
         }
         out.sections.push_back(std::move(section));
     }
+    if (const auto b = member(d, 0, "banner"); b != kPrJsonMissing) {
+        if (prJsonKind(d, b) != PrJsonKind_Bool) {
+            why = "help.banner is true or false";
+            return false;
+        }
+        out.banner = prJsonBool(d, b, true);
+    }
     if (!readStrings(d, member(d, 0, "ungrouped"), out.ungrouped)) {
         why = "help: ungrouped is a list of row ids";
         return false;
@@ -184,11 +191,20 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
             {"column_gap", &s.columnGap, 0, 20}, {"key_gap", &s.keyGap, 0, 20}, {"max_columns", &s.maxColumns, 1, 8},
             {"pill_padding_x", &s.pillPaddingX, 0, 4}, {"pill_padding_y", &s.pillPaddingY, 0, 4},
             {"pill_radius", &s.pillRadius, 0, 4}, {"pill_gap", &s.pillGap, 0, 4},
+            {"banner_max_height", &s.bannerMaxHeight, 0.02, 0.6}, {"banner_min_height", &s.bannerMinHeight, 0, 40},
+            {"banner_word_left", &s.bannerWordLeft, 0, 0.9}, {"banner_word_right", &s.bannerWordRight, 0.01, 1},
+            {"banner_keep", &s.bannerKeep, 0, 1}, {"banner_fade_left", &s.bannerFadeLeft, 0, 0.5},
+            {"banner_fade_right", &s.bannerFadeRight, 0, 0.5}, {"banner_fade_top", &s.bannerFadeTop, 0, 0.5},
+            {"banner_fade_bottom", &s.bannerFadeBottom, 0, 0.9}, {"banner_gap", &s.bannerGap, 0, 10},
         };
         for (const auto& n : numbers)
             if (!readNumber(d, l, n.name, *n.value, n.min, n.max, why)) return false;
         if (s.minScale > s.maxScale) {
             why = "help.layout.min_scale must not be above max_scale";
+            return false;
+        }
+        if (s.bannerWordLeft >= s.bannerWordRight) {
+            why = "help.layout.banner_word_left must be left of banner_word_right";
             return false;
         }
     }
@@ -306,6 +322,35 @@ float partition(const std::vector<float>& heights, int columns, float gap, std::
 
 } // namespace
 
+HelpBannerPlan helpBanner(const HelpLayoutStyle& s, PrVec2 image, PrVec2 extent, float em, float contentWidth,
+                          float sheetLeft) {
+    HelpBannerPlan b;
+    if (image.x < 1 || image.y < 1 || contentWidth < 1) return b;
+    const float ratio = image.x / image.y;
+    const float cap = std::max(1.0f, s.bannerMaxHeight * extent.y);
+    const float least = std::min(cap, s.bannerMinHeight * em);
+    // The word stands on the sheet's edge: the image starts its inset before it, in the margin as far as there is one.
+    const float inset = s.bannerWordLeft;
+    float h = std::min(cap, contentWidth / ((1 - inset) * ratio));     // the whole image, scaled to the content
+    h = std::max(h, least);                                            // or cropped, before the word shrinks
+    const float word = std::min(1.0f, s.bannerWordRight + s.bannerKeep) - inset;
+    if (word * h * ratio > contentWidth) h = contentWidth / (word * ratio);   // the word and what follows it must fit
+    b.shown = h >= 1;
+    if (!b.shown) return b;
+    b.height = std::floor(h);
+    b.imageWidth = b.height * ratio;
+    const float shift = std::min(inset * b.imageWidth, std::max(0.0f, sheetLeft));
+    b.left = -std::floor(shift);
+    b.width = std::min(b.imageWidth, contentWidth - b.left);
+    // The fades: never into the word.
+    b.fadeLeft = std::min(s.bannerFadeLeft * b.imageWidth, 0.8f * inset * b.imageWidth);
+    const float past = b.width - (s.bannerWordRight - inset) * b.imageWidth - shift;    // room right of the word
+    b.fadeRight = std::clamp(s.bannerFadeRight * b.imageWidth, 0.0f, std::max(0.0f, past));
+    b.fadeTop = s.bannerFadeTop * b.height;
+    b.fadeBottom = s.bannerFadeBottom * b.height;
+    return b;
+}
+
 HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 extent, float k) {
     const auto& s = sheet.layout;
     HelpPlan plan;
@@ -332,7 +377,16 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
     plan.groupColumn.assign(sections, {});
     plan.sectionColumns.assign(sections, 1);
     const auto& t = plan.type;
-    const float header = t.line(t.title, s) + t.line(t.intro, s) + s.introGap * em;
+    // The banner's place is the content's width, which the columns give: planned below, with its height here.
+    const float content = [&] {
+        const int c = (plan.columns < 2 || int(sections) > plan.columns || sections == 0) ? 1 : plan.columns;
+        const float column = c == 1 ? std::min(plan.column, room) : plan.column;
+        return float(c) * column + float(c - 1) * plan.columnGap;
+    }();
+    const float sheetLeft = std::max(plan.margin, std::floor((extent.x - content) / 2));
+    if (sheet.banner) plan.banner = helpBanner(s, measured.banner, extent, em, content, sheetLeft);
+    const float top = plan.banner.shown ? plan.banner.height + s.bannerGap * em : t.line(t.title, s);
+    const float header = top + t.line(t.intro, s) + s.introGap * em;
     const float sectionHead = t.line(t.section, s) + s.sectionGap * em;
     if (plan.columns < 2 || int(sections) > plan.columns || sections == 0) {
         // Narrow: one column, the sections one under the other.

@@ -50,6 +50,13 @@ struct HelpLayoutStyle {
     float lineHeight = 1.4f, rowGap = 0.45f, headingGap = 0.55f, groupGap = 1.6f, sectionGap = 0.9f, introGap = 2.2f;
     float margin = 2.0f, columnGap = 2.6f, keyGap = 1.1f, maxColumns = 4;
     float pillPaddingX = 0.42f, pillPaddingY = 0.08f, pillRadius = 0.32f, pillGap = 0.35f;
+    // The banner (helpBanner): its height at most a share of the window's, and at least this many ems while there is
+    // room; where its word starts and ends across the image, and how much of the image past the word a crop keeps (shares
+    // of its width); its fades into the sheet at each edge (shares of the drawn image's width or height); its gap above
+    // the intro (ems).
+    float bannerMaxHeight = 0.2f, bannerMinHeight = 5, bannerWordLeft = 0.031f, bannerWordRight = 0.37f;
+    float bannerKeep = 0.1f, bannerFadeLeft = 0.025f, bannerFadeRight = 0.16f, bannerFadeTop = 0.14f;
+    float bannerFadeBottom = 0.38f, bannerGap = 0.5f;
     bool operator==(const HelpLayoutStyle&) const = default;
 };
 
@@ -61,6 +68,7 @@ struct HelpColors {
 
 struct HelpSheet {
     std::string title, intro;
+    bool banner = true;                     // the Nexus banner in place of the title (help.banner)
     std::vector<std::string> closeKeys;
     std::string closeText;
     std::vector<HelpSection> sections;
@@ -101,7 +109,24 @@ struct HelpMeasure {
     std::vector<float> keyWidth;     // by section: the key column, wide enough for nearly every row (a rare wider
                                      // row's keys wrap within it)
     std::vector<float> textWidth;    // by section
+    PrVec2 banner{};                 // the banner image's size in texels: none (0) when it is off or did not open
 };
+
+// Where the banner goes (planHelp): over the sheet's top, in place of the title. It is the image scaled to the content's
+// width, its ratio kept, no taller than bannerMaxHeight of the window. Narrow, it keeps bannerMinHeight and is cropped
+// from the right rather than shrunk, as long as its word and bannerKeep past it fit. It is moved left by the word's
+// inset, into the margin, so that the word stands on the sheet's left edge. Lengths in px; x from the sheet's left edge.
+struct HelpBannerPlan {
+    bool shown = false;
+    float height = 0;                // the box's, and the image's
+    float imageWidth = 0;            // the image as drawn (its ratio kept); wider than the box when it is cropped
+    float left = 0;                  // the box's left (zero or less: it starts in the margin)
+    float width = 0;                 // the box's
+    float fadeLeft = 0, fadeRight = 0, fadeTop = 0, fadeBottom = 0;
+    bool cropped() const { return imageWidth > width + 0.5f; }
+};
+HelpBannerPlan helpBanner(const HelpLayoutStyle& style, PrVec2 image, PrVec2 extent, float em, float contentWidth,
+                          float sheetLeft);
 
 // A section's key column from its rows' key cells: the widest, unless a few rows are much wider than the rest, when
 // it is the widest of the rest (those rows' keys wrap onto a second line rather than push every description right).
@@ -123,6 +148,7 @@ struct HelpPlan {
     std::vector<int> sectionColumns; // by section: how many columns it takes
     std::vector<std::vector<int>> groupColumn;   // by section, by group: the column (within the section) it stands in
     float height = 0;                // the whole sheet's height, margins included, as planned (no row wraps)
+    HelpBannerPlan banner;
 };
 
 // Rows of a group, its heading included, in px: the height it takes in a column.
