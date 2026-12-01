@@ -191,6 +191,23 @@ class Protocol(unittest.TestCase):
                             ["session-not-found"] if n == 10 and "missing" in args else [],
                         )
 
+    def test_a_start_removes_the_ssh_views_an_earlier_driver_left(self):
+        # A driver ended before its room closed leaves its ssh view (links to the login's public keys and
+        # known_hosts) in the account's home; the next start of that account removes it, and nothing else.
+        for harness in HARNESSES:
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as home:
+                account = Path(home) / ".nexus/server/harness" / harness / "sample"
+                account.mkdir(parents=True, mode=0o700)
+                stale = account / "ssh-ab12_x9z"
+                stale.mkdir(mode=0o700)
+                (stale / "rowan.pub").write_text("ssh-ed25519 synthetic\n")
+                (account / "ssh-not-a-view").mkdir()
+                with self.driver(harness, root=home) as (p, _):
+                    events = self.reply(p, 1)
+                    self.assertEqual(events[-1]["outcome"], "ok", events)
+                    self.assertFalse(stale.exists())
+                    self.assertTrue((account / "ssh-not-a-view").is_dir())
+
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as home:
