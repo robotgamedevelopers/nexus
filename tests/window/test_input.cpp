@@ -3271,7 +3271,7 @@ void hideModeTranscript(Model& model, std::size_t tab) {
 // nice red outline if you want.", and of the reset line "This part should not be bold."; credits_bubble.h): one bubble
 // under the transcript, in hide mode as with it off, white on dark red, its text on the AI's left edge where a notice's
 // text stands; the reset line regular under it only when the harness gave one; never two however many frames or
-// states; gone when the credits are back. The cursor pulses red while a turn checks, and is red when it stops.
+// states; gone when the credits are back. No cursor while out: the bubble is the one status.
 void outOfCreditsBubbleShowsInHideMode() {
     Harness h;
     hideModeTranscript(h.model, 0);
@@ -3297,21 +3297,30 @@ void outOfCreditsBubbleShowsInHideMode() {
     CHECK(count("Out of credits") == 0);
     const std::uint64_t at = 1796090400;
     const std::string resets = resetsAtLine(at);
-    // Its first line names the account that ran out (Glenn, 2026-11-30: "Out of credits on <account email>").
+    // Three lines (Glenn, 2026-11-30: "Please make the email address the second line in the middle, not bold."):
+    // "Out of credits" bold, the account that ran out regular, the reset regular.
     const std::string account = "ada@example.com";
-    const std::string first = outOfCreditsLine(account);
-    CHECK(first == "Out of credits on ada@example.com");
-    CHECK(outOfCreditsLine("") == "Out of credits");
+    const std::string first(kOutOfCredits);
+    // The rows the window draws under the transcript with no cursor: a cursor drawn adds one (cursorLook).
+    const auto rowsWith = [&](CursorState s) {
+        const CursorState was = state;
+        state = s;
+        h.frame();
+        const auto n = h.entries().size();
+        state = was;
+        h.frame();
+        return n;
+    };
     for (const bool hide : {true, false}) {
         h.view.hideMode = hide;
         credits = CreditsShown{at, account};
-        state = CursorState::Down;
+        state = CursorState::None;
         for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(count(first) == 1 && count("Out of credits") == 0);
+        CHECK(count(first) == 1 && count(account) == 1 && count("Out of credits on " + account) == 0);
         CHECK(!resets.empty() && count(resets) == 1);
         CHECK(h.hasText(h.window(), "The agent you started finished.") == !hide);     // hide mode hides the rest
         // White on the dark red, its text where a notice's text starts: the AI's left edge.
-        for (const std::string& text : {first, resets}) {
+        for (const std::string& text : {first, account, resets}) {
             const auto label = prLayoutNodeParent(h.tree, h.findText(h.window(), text));
             const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, label));
             const PrColor ink = prColorFromColor16(prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color);
@@ -3321,9 +3330,12 @@ void outOfCreditsBubbleShowsInHideMode() {
             // oklch(0.40 0.14 27) in sRGB: 0.513, 0.103, 0.096 (#831a18).
             CHECK(std::abs(fill.r - 0.513f) < 0.004f && std::abs(fill.g - 0.103f) < 0.004f &&
                   std::abs(fill.b - 0.096f) < 0.004f && fill.a == 1);
+            CHECK(near(h.bounds(h.findText(h.window(), text)).left, notice.left));
         }
-        CHECK(near(h.bounds(h.findText(h.window(), first)).left, notice.left));
-        // Bold, and the reset line regular.
+        // In that order, top to bottom: the account the middle line.
+        CHECK(h.bounds(h.findText(h.window(), first)).bottom <= h.bounds(h.findText(h.window(), account)).top + 0.5f);
+        CHECK(h.bounds(h.findText(h.window(), account)).bottom <= h.bounds(h.findText(h.window(), resets)).top + 0.5f);
+        // Bold, and the account and reset lines regular.
         const auto weight = [&](const std::string& text) {
             for (auto n = prLayoutNodeParent(h.tree, h.findText(h.window(), text)); n != h.window();
                  n = prLayoutNodeParent(h.tree, n)) {
@@ -3333,27 +3345,33 @@ void outOfCreditsBubbleShowsInHideMode() {
             }
             return 0.f;
         };
-        CHECK(weight(first) > weight(resets));
-        // The bubble stands under the AI's last words, above the cursor.
+        CHECK(weight(first) > weight(resets) && weight(first) > weight(account) && weight(account) == weight(resets));
+        // The bubble stands under the AI's last words.
         CHECK(h.bounds(h.findText(h.window(), first)).top >
               h.bounds(h.findText(h.window(), "Thanks.")).bottom);
-        // A turn checks: the red cell breathes; the bubble stays one.
+        // No cursor while out (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
+        // fine."): neither idle (withCredits makes it None) nor while a turn checks; nothing breathes; the bubble stays
+        // one. A broken AI (Down) is still red.
+        const auto none = rowsWith(CursorState::None);
+        CHECK(rowsWith(CursorState::CreditsCheck) == none);
+        CHECK(rowsWith(CursorState::Down) == none + 1);
         state = CursorState::CreditsCheck;
         h.frame();
-        CHECK(h.view.breathing && count(first) == 1);
-        // No reset time: no second line, none made up.
+        CHECK(!h.view.breathing && count(first) == 1);
+        state = CursorState::None;
+        // No reset time: the first two lines, none made up.
         credits = CreditsShown{0, account};
         h.frame();
-        CHECK(count(first) == 1 && !h.findTextStarting(h.window(), "Resets at"));
-        // No account named (an older server): "Out of credits" alone, the reset line as before.
+        CHECK(count(first) == 1 && count(account) == 1 && !h.findTextStarting(h.window(), "Resets at"));
+        // No account named (an older server): "Out of credits", the reset line as before.
         credits = CreditsShown{at, ""};
         h.frame();
-        CHECK(count("Out of credits") == 1 && count(first) == 0 && count(resets) == 1);
-        // The credits back: the bubble goes.
+        CHECK(count(first) == 1 && count(account) == 0 && count(resets) == 1);
+        // The credits back: the bubble goes, and the cursor is back.
         credits.reset();
         state = CursorState::Busy;
         h.frame();
-        CHECK(count("Out of credits") == 0 && count(first) == 0);
+        CHECK(count(first) == 0 && count(account) == 0);
     }
 }
 
@@ -5052,7 +5070,7 @@ void glowMovesNothing() {
         ui.scanner_glow_strength = ui.scanner_glow_radius = ui.scanner_core = 0;
         ui.cursor_glow_strength = ui.cursor_glow_radius = 0;
     };
-    for (const auto state : {CursorState::Working, CursorState::Idle, CursorState::Down, CursorState::CreditsCheck}) {
+    for (const auto state : {CursorState::Working, CursorState::Idle, CursorState::Down}) {
         for (int zoom = 0; zoom < 2; ++zoom) {
             const auto zoomed = [zoom](const std::function<void(Harness&)>& more) {
                 return [zoom, more](Harness& h) {
@@ -5122,20 +5140,13 @@ void cursorsGlow() {
     CHECK(red.alpha > 0.3 && red.blur > 0);
     GlowWindow lost(1, 0, {}, CursorState::Lost);
     CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);
-    // Out of credits, checking: the glow breathes with the red.
+    // Out of credits, checking: no cursor, so no glow and nothing breathing (Glenn, 2026-11-30: "No cursor is fine.").
     {
         Harness h;
         h.model.append(0, Entry{EntryKind::AI, "Hello."});
         h.view.cursor = [](std::size_t) { return CursorState::CreditsCheck; };
-        double low = 1, high = 0;
-        for (int f = 0; f < 100; ++f) {
-            h.time = 1000 + f / 60.0;
-            h.frame();
-            const double a = glowOf(h, h.entries().back()).alpha;
-            low = std::min(low, a);
-            high = std::max(high, a);
-        }
-        CHECK(high > low + 0.1 && low > 0);
+        h.frame();
+        CHECK(h.entries().size() == 1 && !h.view.breathing);
     }
     // The caret: its glow is the one-pip lamp's (caretIsTheBluePipOutOfPhase), most at the pulse's crest and least at
     // its floor, the same at the same time.
@@ -5597,7 +5608,7 @@ int glowShot(const char* dir) {
     }
     // The cursors.
     {
-        const CursorState states[] = {CursorState::Idle, CursorState::Working, CursorState::Down, CursorState::CreditsCheck,
+        const CursorState states[] = {CursorState::Idle, CursorState::Working, CursorState::Down,
             CursorState::Lost};
         std::vector<Picture> cells;
         Picture caret;

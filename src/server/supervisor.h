@@ -348,6 +348,7 @@ public:
     bool noCredential() const { return noCredential_; }     // the driver alive said it has no credential
     bool refusingLimit() const { return !limitRefusal_.empty(); }  // a limit refusal waits for the next line
     bool turnErrored() const { return turnErrored_; }   // the last turn that opened ended in an error the driver reported
+    bool limitErrored() const { return limitErrored_; }  // and that error was the account's usage limit
     bool crashed() const { return crashed_; }   // the last driver failed, and none has said hello since
     bool unconfigured() const { return config_.command.empty(); }  // no driver configured
     bool shuttingDown() const { return down_; }
@@ -383,7 +384,7 @@ public:
 
     // Whether the AI is out of credits (server/credits.h, models/OutOfCredits.tla): the window's one "Out of credits"
     // bubble while it is. Out at rotationExhausted after a usage limit; back when a turn is answered with no error.
-    // While out, shownActivity is Down when idle; a turn that runs is the check (the window pulses the cursor red).
+    // While out, shownActivity is Down only for a break besides the credits; a turn that runs is the check (no cursor).
     const sync::Credits& credits() const { return credits_.shown(); }
     // Out of credits with a reset time the harness gave that has not come (Credits::holds; OutOfCredits.tla Held): no
     // turn but the person's own prompt opens on the account. A wake is dropped (the driver gives its turn what it held),
@@ -551,6 +552,7 @@ private:
     bool held_ = false;
     bool noCredential_ = false;
     bool turnErrored_ = false;          // the last turn opened has had an error reported for it; a new turn clears it
+    bool limitErrored_ = false;         // that error was the account's usage limit (shownActivity: no break)
     Credits credits_;                   // out of credits (server/credits.h); in memory only
     bool crashed_ = false;              // the last driver failed (abandoned), and none has said hello since
     bool down_ = false;

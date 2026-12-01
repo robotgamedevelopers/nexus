@@ -47,8 +47,11 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 // kQuietMs on, or with no state held, it is Lost, drawn hollow (cursor.h CursorLook::Outline), never the idle grey.
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity);
 
-// The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): a turn running while out is the check,
-// pulsing red (CreditsCheck); idle while out is red (Down). Lost stays Lost, and with credits nothing changes.
+// The cursor out of credits (models/OutOfCredits.tla LookOf; credits_bubble.h): none, the bubble being the one status
+// (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine."). A turn running while
+// out is the check (CreditsCheck, drawn as nothing); idle while out is None. Down stays Down: the server says it while
+// out only for a break (Supervisor::shownActivity), and red is for a broken AI. Lost stays Lost, and with credits
+// nothing changes.
 CursorState withCredits(CursorState state, const Credits& credits);
 
 // Every byte an ASCII space, tab, newline, vertical tab, form feed or carriage return (the empty text too): the rule

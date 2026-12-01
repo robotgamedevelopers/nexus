@@ -218,6 +218,8 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     if (s.creditsShown.out && s.creditsShown.account.empty()) s.creditsShown.account = sup.config_.account;
     if (s.creditsReported != 0 && s.creditsAccount.empty()) s.creditsAccount = sup.config_.account;
     sup.credits_.restore(s.creditsShown, s.creditsReported, std::move(s.creditsAccount));
+    // Not in the snapshot: out of credits, the error the turn ended in was the limit's (shownActivity).
+    sup.limitErrored_ = sup.turnErrored_ && sup.credits_.out();
     sup.turnErrorRecovers_ = s.turnErrorRecovers;
     sup.recoveries_ = s.recoveries;
     sup.forgetAt_ = s.forgetAt;
@@ -467,8 +469,17 @@ bool shownInTranscript(const Effect& e) {
 
 sync::Activity Supervisor::shownActivity() const {
     const sync::Activity a = activity();
-    // Out of credits, the AI stays red while idle, whatever forgot the error (OutOfCredits.tla RedWhileOut).
-    return a == sync::Activity::Idle && (turnErrored_ || credits_.out()) ? sync::Activity::Down : a;
+    if (!credits_.out()) return a;
+    // Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
+    // fine." and "red prompt is just a convenient way to signal ai is broken somehow"): the window's bubble is the one
+    // status and it draws no cursor (sync::withCredits, OutOfCredits.tla NoCursorWhileOut). So the limit's own marks,
+    // the turn that ended in it (turnErrored_) and the start held after it (held_, rotationExhausted), show idle here;
+    // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
+    // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
+    // ended in an error besides the limit (AGENTS.md: a harness that failed is red).
+    const bool broken = config_.command.empty() || !config_.here || !config_.present || crashed_ || down_ ||
+        noCredential_ || state_.modelLimitPending || (turnErrored_ && !limitErrored_);
+    return a == sync::Activity::Down && !broken ? sync::Activity::Idle : a;
 }
 
 std::optional<Millis> Supervisor::deadline() const {
@@ -749,6 +760,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
             turnErrored_ = true;
+            limitErrored_ = accountLimit;
             // A usage or model limit is no broken session: the account's own paths (rotation, the person's choice)
             // go on from it. A missing login is: owed, it recovers once the account signs in.
             turnErrorRecovers_ = e->code != ErrorCode::UsageLimit && e->code != ErrorCode::ModelLimit;

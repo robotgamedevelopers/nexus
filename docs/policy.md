@@ -822,22 +822,30 @@ of credits." When a harness reports its account's usage limit (driver protocol c
 take the work (the session is pinned, or Auto finds no other signed-in subscription), the AI is out of credits
 (`src/server/credits.h`):
 
-- **One bubble.** The AI's tab shows one bubble under its transcript: "Out of credits on <account>" in bold white
-  on dark red (Glenn, 2026-11-30: "Out of credits on <account email>"), the account that ran out by its configured
-  email, else its label, else its name ("Out of credits" alone from a server before the account was named),
+- **One bubble, a status display.** Glenn, 2026-11-30: "that's not output, it's a status display." The AI's tab shows
+  one bubble under its transcript, drawn from the session's state: "Out of credits" in bold white on dark red, then,
+  regular white, the account that ran out by its configured email, else its label, else its name (Glenn, 2026-11-30:
+  "Please make the email address the second line in the middle, not bold."; no such line from a server before the
+  account was named),
   `oklch(0.40 0.14 27)` (sRGB `#831a18`, white on it 9.9:1), outlined 1 pt inside its rounded edge in a brighter red,
   `oklch(0.62 0.21 27)` (the down cursor's red). It has a notice bubble's shape and place, its text on the AI's left
-  edge, and shows whatever hide mode hides. When the harness said when the credits come back, a second line in
+  edge, and shows whatever hide mode hides. When the harness said when the credits come back, a last line in
   regular white says "Resets at Tue 1 Dec, 4:05 AM", in this machine's time zone; with no reset time there is no
-  second line. Once given, the reset time stays until the credits are back or the account changes: a later limit
+  such line. `/clear` clears the conversation and the bubble stays, since the state holds. Once given, the reset time stays until the credits are back or the account changes: a later limit
   that gives none (the check reaching the limit again) keeps it, and a newer one replaces it (Glenn, 2026-11-30: it
   "initially had the resets at, but then it went away"). Claude gives one (the rejected rate limit window's `resetsAt`), and Codex (its used-up rate limit
   window's `resetsAt`); Grok, Antigravity and Muse give none.
 - **Nothing more.** The bubble is the server's state, sent with the session, never a transcript entry, so it cannot
   stack. Nothing else about credits goes in the transcript: the limit's error is a failure the cursor tells, and the
   rotation's "no other signed-in account" goes to the server log.
-- **The cursor.** Red while out. A prompt, or a wake, runs a turn: that is the check, and the red cell breathes while
-  it runs; still out, it stops, red.
+- **No cursor.** Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine. Out of
+  credits bubble is the only status display i need to see what's happening." and "red prompt is just a convenient way
+  to signal ai is broken somehow". While out, the state cursor is not drawn, idle or while a prompt or a wake runs a
+  turn (that turn is the check). The server shows a session out of credits as idle or busy, never down for the
+  credits; it is down, and red, only for a break besides them: no driver, the AI's place gone, a crash, starts that
+  keep failing, no login, a model limit waiting on a choice (`Supervisor::shownActivity`). This replaces his earlier
+  words of the same day for this state ("check that we're still otu of credits, if so, pulse the red cursor while you
+  are working, and stop. red.").
 - **Held until the reset time.** The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting
   to circumvent any limits or try to put any additional load onto anthropic's services." While out with a reset time
   the harness gave that has not come, only the person's own prompt runs a turn on the account (it is the check). A
@@ -853,13 +861,13 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
 
 It is held in memory, like the activity: a server that starts again shows no bubble until a turn reaches the limit
 again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
-`PulseWhileChecking`, `RedWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
+`NoCursorWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
 `AccountNamed`, `BlockedOnlyByItsAccount`), with a reversed witness for each of `OneBubble`, `NothingSaidWhileOut`,
 `BubbleOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`, `AccountNamed` and
 `BlockedOnlyByItsAccount` (`WCreditsStack`, `WCreditsSaid`, `WCreditsStays`, `WCreditsSent`, `WCreditsResetLost`,
 `WCreditsResetUnheld`, `WCreditsSwitch`, `WCreditsBlocked`), bound to the code by `OutOfCreditsTrace.tla`
-(`credits_walk`); `supervisor_unit_out_of_credits`, `supervisor_unit_credits_held`, `supervisor_unit_credits_kept`,
-`supervisor_unit_credits_switch`, `sync_unit` `out_of_credits_reaches_the_window` and
+(`credits_walk`, whose `--faulty-red` walk, the window drawing the old red, TLC rejects); `supervisor_unit_out_of_credits`, `supervisor_unit_credits_held`, `supervisor_unit_credits_kept`,
+`supervisor_unit_credits_switch`, `supervisor_unit_credits_cursor`, `sync_unit` `out_of_credits_reaches_the_window` and
 `window_functional_out_of_credits` test it. The hold is in memory too: a swap keeps it (the reset time travels with
 the credits; the account is the session's), a restart forgets it with the bubble.
 

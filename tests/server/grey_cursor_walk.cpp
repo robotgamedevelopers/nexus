@@ -88,7 +88,6 @@ const char* lookName(CursorLook l) {
         case CursorLook::Grey: return "grey";
         case CursorLook::Pulse: return "pulse";
         case CursorLook::Red: return "red";
-        case CursorLook::RedPulse: return "redpulse";  // never here: this walk runs no usage limit
         case CursorLook::Outline: return "outline";
         case CursorLook::None: return "none";
     }

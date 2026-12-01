@@ -17,11 +17,12 @@
 
 namespace nexus {
 
-// Its first line, bold white: "Out of credits on <account>" (Glenn, 2026-11-30: "Out of credits on <account email>"),
-// the account that ran out by its email, else its name; "Out of credits" alone when the server named none (an older
-// server).
+// Three lines, left-aligned (Glenn, 2026-11-30: "Please make the email address the second line in the middle, not
+// bold."): "Out of credits" bold white; then the account that ran out, by its email, else its name, regular white (no
+// such line when the server named none: an older server); then "Resets at <date and time>", regular white, when the
+// harness gave a reset time. It is a status display, never a transcript entry (Glenn: "that's not output, it's a
+// status display").
 inline constexpr std::string_view kOutOfCredits = "Out of credits";
-std::string outOfCreditsLine(std::string_view account);
 
 // What the bubble shows, as the server says it (sync::Credits while out): when the credits reset (Unix seconds, 0: the
 // harness did not say) and the account that ran out (empty: not named).

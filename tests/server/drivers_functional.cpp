@@ -1208,7 +1208,7 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     s.send("next");
     CHECK(s.serveUntil([&] { return credits().out && idle(s); }, 10));
     CHECK((credits() == sync::Credits{true, 1796090400, "a1"}));    // a1 has no email or label: its name
-    CHECK(s.activity() == sync::Activity::Down);
+    CHECK(s.activity() == sync::Activity::Idle);     // out of credits is no break: no red (shownActivity)
     const std::vector<std::string> all = s.transcript();
     const std::vector<std::string> out(all.begin() + std::ptrdiff_t(base), all.end());
     CHECK((out == std::vector<std::string>{"P hello", "F Thanks.", "P next"}));    // nothing about credits
@@ -1217,7 +1217,7 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     s.send("still out?");
     CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == base + 4; }, 10));
     CHECK((credits() == sync::Credits{true, 1796090400, "a1"}));    // a1 has no email or label: its name
-    CHECK(s.activity() == sync::Activity::Down);
+    CHECK(s.activity() == sync::Activity::Idle);
     CHECK(s.transcript().back() == "P still out?");
     writeState(s, "out_of_credits_checked");
     // Back: a turn answered, the credits back and the cursor as before.

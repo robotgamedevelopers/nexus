@@ -3367,14 +3367,15 @@ struct Builder {
         }
         // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
         // notice's bubble stands; never an entry, so it never stacks, and it goes when the credits come back
-        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits on <account>" bold white, and the reset,
-        // when the harness gave one, regular white under it.
+        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, the account that ran out regular
+        // white under it, and the reset, when the harness gave one, regular white under that.
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
                 ink(label(bubble, text, textStyle(role, kChatTone)), 0xffffffu);
             };
-            line(outOfCreditsLine(credits->account), PrKitTextRole_Strong);
+            line(kOutOfCredits, PrKitTextRole_Strong);
+            if (!credits->account.empty()) line(credits->account, PrKitTextRole_Body);
             const std::string resets = resetsAtLine(credits->resetAt);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
@@ -3571,17 +3572,11 @@ struct Builder {
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
             if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
-        } else if (drawn == CursorLook::Red || drawn == CursorLook::RedPulse) {
-            // Broken: a steady red cell. Out of credits and checking whether they are back: the red cell breathes while
-            // the turn runs (reduced motion: steady at its full red), then stops, red (credits_bubble.h). Its glow
-            // (ui_style cursor_glow_radius, cursor_glow_strength) breathes with it, from half at its dimmest.
-            const bool animate = drawn == CursorLook::RedPulse && idleAnimation(view.lastInput);
-            if (drawn == CursorLook::RedPulse) view.breathing = animate;
-            const int level = drawn == CursorLook::Red ? 0 : animate ? breathLevel(view.time) : kBreathLevels - 1;
-            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, level), 0);
-            const double bright = drawn == CursorLook::Red ? 1.0 : 0.5 + 0.5 * level / (kBreathLevels - 1);
-            glowAround(cell, cursorFill(look, state, level), look.ui.cursor_glow_strength * bright,
-                look.ui.cursor_glow_radius * k());
+        } else if (drawn == CursorLook::Red) {
+            // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
+            // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
+            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
+            glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
