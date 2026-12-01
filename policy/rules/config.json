@@ -116,6 +116,14 @@
     "hold": {
       "gain": 0
     },
+    "nudge": {
+      "duration_ms": 240,
+      "from_hz": 784,
+      "gain": 0.083,
+      "notes": 2,
+      "synth": true,
+      "to_hz": 1175
+    },
     "open": {
       "duration_ms": 145,
       "from_hz": 310,

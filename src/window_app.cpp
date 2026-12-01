@@ -508,6 +508,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 readPoints(doc, item, {"to_hz", 5}, chirp.endHz, 40, 8000) &&
                 readPoints(doc, item, {"duration_ms", 11}, chirp.durationMs, 5, 1500) &&
                 readFlag(doc, item, {"synth", 5}, chirp.synth) &&
+                readPoints(doc, item, {"notes", 5}, chirp.notes, 1, kChirpMostNotes) && chirp.notes == std::floor(chirp.notes) &&
                 readPoints(doc, item, {"gain", 4}, chirp.gain, 0, 1));
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
@@ -515,6 +516,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
+                !cue({"nudge", 5}, surface.nudgeChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
     }
     const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
@@ -931,6 +933,11 @@ double lockIdleSeconds(policy::Host& host, std::string& why) {
     const auto answer = host.decide({}, "app.lock", "{}", why);
     if (!why.empty()) return kLockIdleMinutesDefault * 60;
     return lockIdleSecondsFrom(answer, why);
+}
+
+bool readSurfaceFrom(const std::string& answer, AccountSurface& surface) {
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    return prJsonParse(doc.get(), {answer.data(), answer.size()}, nullptr) && readSurface(doc.get(), surface);
 }
 
 double lockIdleSecondsFrom(const std::string& answer, std::string& why) {
