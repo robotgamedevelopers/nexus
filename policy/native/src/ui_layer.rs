@@ -1,0 +1,413 @@
+//! The person's own customization layer (docs/ui-configuration.md, "Changing the UI by talking to an AI"): settings
+//! that sit over the shipped client config, in the client's home beside its policy bundle (`ui-layer.json`), with a
+//! log of every change (`ui-layer-history.jsonl`: when, who asked, which AI, what changed from what). The window's
+//! policy reader merges the layer into the config it compiles (lib.rs, `compile_inputs`), so a change is live at the
+//! next frame; the shipped defaults (policy/rules) are never written. Glenn, 2026-11-30: "We need to be able to
+//! customize just by talking to AIs, and this customization goes live right away."
+//!
+//! This module is the pure part: reading the layer, planning a change (set, unset, undo) and answering show and
+//! history. No files, no clock: the caller reads and writes the files and supplies the time. What AGENTS.md locks is
+//! readable here and never settable.
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::{Map, Value, json};
+
+pub const LAYER_FILE: &str = "ui-layer.json";
+pub const HISTORY_FILE: &str = "ui-layer-history.jsonl";
+pub const LAYER_VERSION: u64 = 1;
+
+/// The client config keys a layer may hold: every key the client's rules read (policy/rules/client.star and client/),
+/// checked against their sources by `every_client_key_is_known`. The server's keys (process_wall, take_queue and the
+/// rest) are not here: a window's layer cannot change the server.
+pub const CLIENT_KEYS: &[&str] = &[
+    "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
+    "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
+    "copy_message_keys", "find_bar_keys", "find_keys", "hide_mode_keys", "hold_on_enter", "limit_choice_keys",
+    "lock_idle_minutes", "message_card", "model_effort_keys", "notification_quiet_ais", "output_selection_keys",
+    "overlay_hotkey", "overlay_opacity", "prompt_commands", "prompt_selection_shortcuts", "prompt_style",
+    "quote_style", "reload_dashboard_keys", "reorder_tabs", "show_tabs", "sign_in_on_select", "sounds", "tab_groups",
+    "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
+    "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",
+    "ui_scroll", "ui_style", "ui_text",
+];
+
+/// What AGENTS.md's "How nexus behaves (locked: the owner's decisions)" fixes, by the setting that would change it, and
+/// the rule. Readable through show; a set, an unset or an undo that touches one is refused. Only the owner changes a
+/// locked rule, in AGENTS.md and the shipped defaults, never in a person's layer.
+pub const LOCKED: &[(&str, &str)] = &[
+    ("overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"),
+    ("ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"),
+    ("ui_flags.hide_on_blur", "an overlay that yields the keyboard hides (AGENTS.md, \"Launch and the overlay\")"),
+    ("ui_keys.dismiss", "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"),
+    ("ui_keys.submit", "Enter holds the message, and an empty Enter releases (AGENTS.md, \"AI tabs\")"),
+    ("ui_keys.queue", "Command-Enter sends the held messages with the draft (AGENTS.md, \"AI tabs\")"),
+    ("hold_on_enter", "Enter holds the message in its AI tab (AGENTS.md, \"AI tabs\")"),
+    ("model_effort_keys", "Command-M and Command-E open the model and effort pickers (AGENTS.md, \"AI tabs\")"),
+    ("hide_mode_keys", "Command-H toggles hide mode (AGENTS.md, \"AI tabs\")"),
+    ("tab_groups", "the strip holds the sprint tab, then the AIs, then the terminals (AGENTS.md, \"Tabs\")"),
+    ("tab_reorder", "Command-Shift-PageUp and PageDown reorder a tab within its group (AGENTS.md, \"Tabs\")"),
+    ("reorder_tabs", "click-drag reorders a tab within its group (AGENTS.md, \"Tabs\")"),
+    ("ui_style.zoom_step", "the text scale moves in steps of 0.1 (AGENTS.md, \"Tabs\")"),
+    ("ui_style.zoom_min", "the text scale goes from 0.5 upward (AGENTS.md, \"Tabs\")"),
+    ("ui_scroll", "scrolling is like Safari on macOS, with the owner's tuning (AGENTS.md, \"Scrolling\")"),
+];
+
+/// The key's parts: dot-separated, each part nonempty, the first a client config key.
+pub fn key_path(key: &str) -> Result<Vec<String>> {
+    let parts: Vec<String> = key.split('.').map(str::to_owned).collect();
+    ensure!(
+        !key.is_empty() && parts.iter().all(|p| !p.is_empty()) && parts.len() <= 8,
+        "\"{key}\" is not a setting's key: dot-separated names, such as transcript_style.scanner_motion"
+    );
+    if !CLIENT_KEYS.contains(&parts[0].as_str()) {
+        bail!(
+            "\"{}\" is not a setting of the window. The window's settings are: {}",
+            parts[0],
+            CLIENT_KEYS.join(", ")
+        );
+    }
+    Ok(parts)
+}
+
+/// Why `key` may not be changed, when it is locked or holds a locked setting.
+pub fn locked(key: &str) -> Option<String> {
+    LOCKED.iter().find_map(|(path, why)| {
+        let under = key == *path || key.starts_with(&format!("{path}."));
+        let holds = path.starts_with(&format!("{key}."));
+        if under {
+            Some(format!("{key} is locked: {why}. Only the owner changes a locked rule."))
+        } else if holds {
+            Some(format!(
+                "{key} holds {path}, which is locked: {why}. Set {key}'s other fields one at a time, as {key}.<field>."
+            ))
+        } else {
+            None
+        }
+    })
+}
+
+/// The layer's settings, from the file's bytes (none: no settings).
+pub fn read_layer(bytes: Option<&[u8]>) -> Result<Value> {
+    let Some(bytes) = bytes else { return Ok(json!({})) };
+    let layer: Value = serde_json::from_slice(bytes).context("reading the customization layer (ui-layer.json)")?;
+    let version = layer.get("version").and_then(Value::as_u64).unwrap_or(0);
+    ensure!(
+        version == LAYER_VERSION,
+        "ui-layer.json is version {version}; this window reads version {LAYER_VERSION}"
+    );
+    let settings = layer.get("settings").cloned().unwrap_or_else(|| json!({}));
+    ensure!(settings.is_object(), "ui-layer.json's settings must be an object");
+    Ok(settings)
+}
+
+/// The file's text for `settings`.
+pub fn layer_text(settings: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(&json!({"version": LAYER_VERSION, "settings": settings}))
+        .expect("a JSON value serializes");
+    text.push('\n');
+    text
+}
+
+/// Each object member of `over` into `base`, recursively; anything else replaces.
+pub fn merge(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                match base.get_mut(key) {
+                    Some(slot) if slot.is_object() && value.is_object() => merge(slot, value),
+                    _ => {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, over) => *base = over.clone(),
+    }
+}
+
+pub fn get<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |v, part| v.get(part))
+}
+
+/// Set (Some) or remove (None) the value at `path`, making objects on the way and removing those a removal empties.
+pub fn put(value: &mut Value, path: &[String], new: Option<Value>) -> Result<()> {
+    let (last, parents) = path.split_last().ok_or_else(|| anyhow!("an empty key"))?;
+    if new.is_none() {
+        let Some(object) = parents.iter().try_fold(&mut *value, |v, part| v.get_mut(part)) else { return Ok(()) };
+        if let Some(map) = object.as_object_mut() {
+            map.remove(last);
+        }
+        // Remove the objects the removal emptied, deepest first.
+        for depth in (1..path.len()).rev() {
+            let empty = get(value, &path[..depth]).is_some_and(|v| v.as_object().is_some_and(Map::is_empty));
+            if empty
+                && let Some(parent) = path[..depth - 1].iter().try_fold(&mut *value, |v, part| v.get_mut(part))
+                && let Some(map) = parent.as_object_mut()
+            {
+                map.remove(&path[depth - 1]);
+            }
+        }
+        return Ok(());
+    }
+    let mut at = value;
+    for part in parents {
+        if !at.get(part).is_some_and(Value::is_object) {
+            at.as_object_mut()
+                .ok_or_else(|| anyhow!("{} is not an object", path.join(".")))?
+                .insert(part.clone(), json!({}));
+        }
+        at = at.get_mut(part).expect("just made");
+    }
+    at.as_object_mut()
+        .ok_or_else(|| anyhow!("{} is not an object", parents.join(".")))?
+        .insert(last.clone(), new.expect("checked"));
+    Ok(())
+}
+
+/// The history's entries, from the log's text (none: no entries).
+pub fn read_history(text: Option<&str>) -> Result<Vec<Value>> {
+    text.unwrap_or("")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+        .map(|(i, line)| {
+            serde_json::from_str(line).with_context(|| format!("reading ui-layer-history.jsonl, line {}", i + 1))
+        })
+        .collect()
+}
+
+/// The entries in effect, oldest first: each set or unset not taken back by an undo.
+fn in_effect(history: &[Value]) -> Vec<usize> {
+    let mut stack = Vec::new();
+    for (i, entry) in history.iter().enumerate() {
+        match entry.get("verb").and_then(Value::as_str) {
+            Some("undo") => {
+                stack.pop();
+            }
+            Some("set" | "unset") => stack.push(i),
+            _ => {}
+        }
+    }
+    stack
+}
+
+/// A change planned: the settings it leaves and the history entry that records it.
+#[derive(Debug)]
+pub struct Plan {
+    pub settings: Value,
+    pub entry: Value,
+    pub text: String,
+}
+
+fn field<'a>(request: &'a Value, name: &str) -> Result<&'a str> {
+    request
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow!("the request needs \"{name}\""))
+}
+
+fn shown(value: Option<&Value>) -> String {
+    value.map_or_else(|| "the shipped default".to_owned(), Value::to_string)
+}
+
+/// Plan `request` (verb set, unset or undo; key; value; who; ai; time) over the layer's `settings` and `history`.
+pub fn plan(settings: &Value, history: &[Value], request: &Value) -> Result<Plan> {
+    let verb = field(request, "verb")?;
+    let who = field(request, "who")?;
+    let ai = request.get("ai").and_then(Value::as_str).unwrap_or("");
+    let time = field(request, "time")?;
+    let mut after = settings.clone();
+    let (key, before, new, undoes) = match verb {
+        "set" | "unset" => {
+            let key = field(request, "key")?;
+            let path = key_path(key)?;
+            if let Some(why) = locked(key) {
+                bail!(why);
+            }
+            let new = if verb == "set" {
+                Some(request.get("value").cloned().ok_or_else(|| anyhow!("set needs a value"))?)
+            } else {
+                None
+            };
+            (key.to_owned(), get(settings, &path).cloned(), new, None)
+        }
+        "undo" => {
+            let Some(&last) = in_effect(history).last() else { bail!("there is nothing to undo") };
+            let entry = &history[last];
+            let key = entry.get("key").and_then(Value::as_str).ok_or_else(|| anyhow!("history entry {last} has no key"))?;
+            if let Some(why) = locked(key) {
+                bail!(why);
+            }
+            let path = key_path(key)?;
+            (key.to_owned(), get(settings, &path).cloned(), entry.get("before").cloned(), Some(last))
+        }
+        other => bail!("\"{other}\" is not a verb that changes the layer: set, unset or undo"),
+    };
+    let path = key_path(&key)?;
+    put(&mut after, &path, new.clone())?;
+    let mut entry = json!({"n": history.len(), "time": time, "who": who, "ai": ai, "verb": verb, "key": key});
+    if let Some(before) = &before {
+        entry["before"] = before.clone();
+    }
+    if let Some(new) = &new {
+        entry["after"] = new.clone();
+    }
+    if let Some(undoes) = undoes {
+        entry["undoes"] = json!(undoes);
+    }
+    let text = match verb {
+        "undo" => format!("Undid change {}: {key} is {} again.", undoes.unwrap_or(0), shown(new.as_ref())),
+        _ => format!("{key}: {} -> {}.", shown(before.as_ref()), shown(new.as_ref())),
+    };
+    Ok(Plan { settings: after, entry, text })
+}
+
+/// What show answers: for `key`, its effective value, the person's value and the shipped one, and whether it is locked;
+/// for no key, the effective settings of every client key, the person's layer and the locked list.
+pub fn show(shipped: &Value, settings: &Value, key: Option<&str>) -> Result<Value> {
+    let mut effective = shipped.clone();
+    merge(&mut effective, settings);
+    let locked_list: Vec<Value> = LOCKED.iter().map(|(k, why)| json!({"key": k, "why": why})).collect();
+    if let Some(key) = key {
+        let path = key_path(key)?;
+        let mut answer = json!({"key": key, "locked": locked(key)});
+        match get(&effective, &path) {
+            Some(v) => answer["effective"] = v.clone(),
+            None => {
+                answer["note"] = json!("not in the config: the client rules (client/window.star) give its default")
+            }
+        }
+        if let Some(v) = get(settings, &path) {
+            answer["yours"] = v.clone();
+        }
+        if let Some(v) = get(shipped, &path) {
+            answer["shipped"] = v.clone();
+        }
+        return Ok(answer);
+    }
+    let mut client = Map::new();
+    for key in CLIENT_KEYS {
+        if let Some(v) = effective.get(*key) {
+            client.insert((*key).to_owned(), v.clone());
+        }
+    }
+    Ok(json!({"effective": client, "yours": settings, "locked": locked_list}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(verb: &str, key: &str, value: Option<Value>) -> Value {
+        let mut r = json!({"verb": verb, "key": key, "who": "the person", "ai": "rowan", "time": "2026-11-30T12:00:00Z"});
+        if let Some(v) = value {
+            r["value"] = v;
+        }
+        r
+    }
+
+    // Applies each plan as the caller would: the settings it leaves, the entry appended.
+    fn run(settings: &mut Value, history: &mut Vec<Value>, r: Value) -> Result<String> {
+        let p = plan(settings, history, &r)?;
+        *settings = p.settings;
+        history.push(p.entry);
+        Ok(p.text)
+    }
+
+    #[test]
+    fn set_unset_and_undo() {
+        let (mut s, mut h) = (json!({}), Vec::new());
+        run(&mut s, &mut h, request("set", "transcript_style.scanner_motion", Some(json!("linear")))).unwrap();
+        assert_eq!(s, json!({"transcript_style": {"scanner_motion": "linear"}}));
+        run(&mut s, &mut h, request("set", "transcript_style.scanner_seconds", Some(json!(2)))).unwrap();
+        run(&mut s, &mut h, request("set", "transcript_style.scanner_motion", Some(json!("ease")))).unwrap();
+        // Undo takes back the last change, then the one before it, restoring each previous value.
+        let text = run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert!(text.contains("\"linear\""), "{text}");
+        assert_eq!(s["transcript_style"]["scanner_motion"], json!("linear"));
+        run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert_eq!(s, json!({"transcript_style": {"scanner_motion": "linear"}}));
+        run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert_eq!(s, json!({}), "an undo back to the shipped default removes the setting and its emptied object");
+        assert!(run(&mut s, &mut h, request("undo", "", None)).unwrap_err().to_string().contains("nothing to undo"));
+        // Every change is logged: who asked, which AI, when, what from what.
+        assert_eq!(h.len(), 6);
+        assert_eq!(h[0]["who"], "the person");
+        assert_eq!(h[0]["ai"], "rowan");
+        assert_eq!(h[3]["verb"], "undo");
+        assert_eq!(h[3]["undoes"], 2);
+        // Unset goes back to the shipped default, and undo brings the person's value back.
+        run(&mut s, &mut h, request("set", "ui_colors.clock_ink", Some(json!("#ffffff")))).unwrap();
+        run(&mut s, &mut h, request("unset", "ui_colors.clock_ink", None)).unwrap();
+        assert_eq!(s, json!({}));
+        run(&mut s, &mut h, request("undo", "", None)).unwrap();
+        assert_eq!(s, json!({"ui_colors": {"clock_ink": "#ffffff"}}));
+    }
+
+    #[test]
+    fn locked_and_unknown_keys_are_refused() {
+        let s = json!({});
+        for key in ["overlay_hotkey", "ui_scroll.spring_omega", "ui_keys.submit", "tab_groups"] {
+            let why = plan(&s, &[], &request("set", key, Some(json!(1)))).unwrap_err().to_string();
+            assert!(why.contains("locked") && why.contains("AGENTS.md"), "{key}: {why}");
+        }
+        // A parent of a locked setting is refused whole; its other fields are set one at a time.
+        let why = plan(&s, &[], &request("set", "ui_keys", Some(json!({})))).unwrap_err().to_string();
+        assert!(why.contains("ui_keys.<field>"), "{why}");
+        assert!(plan(&s, &[], &request("set", "ui_keys.copy", Some(json!("Command+C")))).is_ok());
+        // A server setting is not the window's.
+        let why = plan(&s, &[], &request("set", "take_queue.join", Some(json!(" ")))).unwrap_err().to_string();
+        assert!(why.contains("not a setting of the window"), "{why}");
+        // Show reads a locked setting.
+        let shipped: Value = serde_json::from_str(crate::SHIPPED_CONFIG).unwrap();
+        let answer = show(&shipped, &s, Some("overlay_hotkey")).unwrap();
+        assert!(answer["locked"].as_str().unwrap().contains("Command-backtick"));
+        assert_eq!(answer["effective"], shipped["overlay_hotkey"]);
+    }
+
+    #[test]
+    fn a_request_names_who_asked() {
+        let mut r = request("set", "overlay_opacity", Some(json!(0.8)));
+        r.as_object_mut().unwrap().remove("who");
+        assert!(plan(&json!({}), &[], &r).unwrap_err().to_string().contains("\"who\""));
+    }
+
+    #[test]
+    fn the_layer_merges_over_the_shipped_config() {
+        let shipped: Value = serde_json::from_str(crate::SHIPPED_CONFIG).unwrap();
+        let settings = json!({"transcript_style": {"scanner_motion": "linear"}});
+        let answer = show(&shipped, &settings, Some("transcript_style.scanner_motion")).unwrap();
+        assert_eq!(answer["effective"], "linear");
+        assert_eq!(answer["yours"], "linear");
+        let all = show(&shipped, &settings, None).unwrap();
+        // The rest of transcript_style is the shipped one's.
+        assert_eq!(all["effective"]["transcript_style"]["panel_fill"], shipped["transcript_style"]["panel_fill"]);
+        assert!(all["effective"].get("take_queue").is_none(), "server settings are not shown as the window's");
+        assert_eq!(read_layer(Some(layer_text(&settings).as_bytes())).unwrap(), settings);
+        assert!(read_layer(Some(br#"{"version":2,"settings":{}}"#)).is_err());
+    }
+
+    // Every key the client's rules read is a client key, so the layer can set each one.
+    #[test]
+    fn every_client_key_is_known() {
+        let files: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
+        for (name, text) in files {
+            if !(name.starts_with("client/") || *name == "client.star") {
+                continue;
+            }
+            for pattern in ["config.get(\"", "config[\""] {
+                for (at, _) in text.match_indices(pattern) {
+                    let rest = &text[at + pattern.len()..];
+                    let key = &rest[..rest.find('"').unwrap()];
+                    if key == "nova_ais" {
+                        continue; // the AI directory, which the window's reader fills, not a setting
+                    }
+                    assert!(CLIENT_KEYS.contains(&key), "{name} reads config key {key}, missing from CLIENT_KEYS");
+                }
+            }
+        }
+        for (key, _) in LOCKED {
+            assert!(key_path(key).is_ok(), "locked key {key} is not a client key");
+        }
+    }
+}

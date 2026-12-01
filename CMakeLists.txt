@@ -476,11 +476,18 @@ endif()
 
 if(NEXUS_WINDOW)
     # The window's tree over Prax's UI context and Studio Kit: built by the app, and headless by tests/window/.
-    add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp)
+    add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp
+        src/ui_layer.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+
+    # nexus-ui: the person's customization layer of this machine's window from a command line (src/ui_layer.h), checked
+    # by the window's own validator and live in the running window at its next frame.
+    add_executable(nexus-ui src/ui_tool.cpp)
+    target_compile_options(nexus-ui PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus-ui PRIVATE nexus_view)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
     add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)

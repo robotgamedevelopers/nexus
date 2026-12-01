@@ -102,7 +102,7 @@ function(nexus_ios_targets)
 
     # The window's tree: the same sources as the desktop's nexus_view.
     add_library(nexus_ios_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
-        src/native_tabs.cpp src/font_prefetch.cpp)
+        src/native_tabs.cpp src/font_prefetch.cpp src/ui_layer.cpp)
     target_include_directories(nexus_ios_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_ios_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images

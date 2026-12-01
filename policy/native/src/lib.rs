@@ -3,7 +3,7 @@
 //! Built by cmake/policy.cmake, which runs cargo without the job's CC and CFLAGS.
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use starlark::environment::{FrozenModule, Globals, Module};
 use starlark::eval::{Evaluator, ReturnFileLoader};
 use starlark::syntax::{AstModule, Dialect};
@@ -16,10 +16,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub mod ui_layer;
+
 pub const LIMIT: usize = 2 * 1024 * 1024;
 
 // policy/rules/config.json, built in beside the modules (build.rs watches ../rules).
-const SHIPPED_CONFIG: &str = include_str!("../../rules/config.json");
+pub(crate) const SHIPPED_CONFIG: &str = include_str!("../../rules/config.json");
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -362,8 +364,9 @@ pub struct Host {
     generation: u64,
 }
 
-// What the window's policy reader last read: the bundle and the Nova AI directory beside it.
-type Input = (Option<Vec<u8>>, Option<Vec<u8>>);
+// What the window's policy reader last read: the bundle, the Nova AI directory beside it, and the person's
+// customization layer beside it (ui_layer.rs).
+type Input = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 // The reader's memory between reads. It compiles an input once: one it applied is not compiled again, and neither is
 // one it rejected, until the files change (an invalid bundle was compiled every 250 ms until it was edited).
@@ -437,13 +440,16 @@ fn read_revision(path: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn compile_revision(bytes: &Option<Vec<u8>>, side: &str) -> Result<Program> {
-    compile_directory_revision(bytes, side, None)
+    compile_inputs(bytes, side, None, None)
 }
 
-fn compile_directory_revision(
+// The bundle (none: the packaged rules), with the Nova AI directory put in its config and the person's customization
+// layer merged over its config (ui_layer.rs), compiled.
+fn compile_inputs(
     bytes: &Option<Vec<u8>>,
     side: &str,
     directory: Option<&[u8]>,
+    layer: Option<&[u8]>,
 ) -> Result<Program> {
     let mut bundle = match bytes {
         Some(bytes) => serde_json::from_slice(bytes).context("reading policy bundle")?,
@@ -458,6 +464,10 @@ fn compile_directory_revision(
             data["ais"] = rows;
         }
         bundle.config["nova_ais"] = data;
+    }
+    if layer.is_some() {
+        let settings = ui_layer::read_layer(layer)?;
+        ui_layer::merge(&mut bundle.config, &settings);
     }
     Program::new(bundle, side)
 }
@@ -494,31 +504,41 @@ impl Host {
             .to_str()
             .context("invalid directory path")?
             .to_owned();
+        let layer_path = Path::new(&path).with_file_name(ui_layer::LAYER_FILE);
+        let layer_path = layer_path.to_str().context("invalid layer path")?.to_owned();
         let mut initial_directory = None;
+        let mut initial_layer = None;
         let initial_load = (|| -> Result<()> {
-            if let Some(data) = read_revision(&directory_path)? {
-                let program = compile_directory_revision(&initial, &side, Some(&data))?;
+            let directory = read_revision(&directory_path)?;
+            let layer = read_revision(&layer_path)?;
+            if directory.is_some() || layer.is_some() {
+                let program = compile_inputs(&initial, &side, directory.as_deref(), layer.as_deref())?;
                 self.active = Some((initial.clone(), program));
-                initial_directory = Some(data);
+                initial_directory = directory;
+                initial_layer = layer;
             }
             Ok(())
         })();
         if let Err(e) = initial_load {
-            eprintln!("nexus: Nova AI directory: {e:#}");
+            eprintln!("nexus: Nova AI directory or customization layer: {e:#}");
         }
         let worker = thread::Builder::new()
             .name("nexus-policy".into())
             .spawn(move || {
-                let mut reader = Reader::new((initial, initial_directory));
+                let mut reader = Reader::new((initial, initial_directory, initial_layer));
                 let mut last_error = None;
                 while matches!(
                     stopping.recv_timeout(Duration::from_millis(250)),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
                     let result = (|| -> Result<()> {
-                        let now = (read_revision(&path)?, read_revision(&directory_path)?);
-                        if let Some(program) = reader.read(now, |(bytes, directory)| {
-                            compile_directory_revision(bytes, &side, directory.as_deref())
+                        let now = (
+                            read_revision(&path)?,
+                            read_revision(&directory_path)?,
+                            read_revision(&layer_path)?,
+                        );
+                        if let Some(program) = reader.read(now, |(bytes, directory, layer)| {
+                            compile_inputs(bytes, &side, directory.as_deref(), layer.as_deref())
                         })? {
                             *publish.lock().unwrap() = Some(program);
                         }
@@ -552,10 +572,18 @@ impl Host {
         self.generation
     }
 
-    // Adopt the bundle at path now, on the caller's thread, as the watcher would at its next read: compiled, then in
-    // use from the next decide, the generation moved on. For a caller with no watcher (tests: no thread, no time).
-    fn adopt(&mut self, path: &str) -> Result<u64> {
-        let program = compile_revision(&read_revision(path)?, &self.side)?;
+    // Adopt the bundle at path now, on the caller's thread, as the watcher would at its next read: compiled with the
+    // customization layer beside it (or the layer's text given), then in use from the next decide, the generation moved
+    // on. For a caller with no watcher (tests, and a change checked before it is written: no thread, no time).
+    fn adopt(&mut self, path: &str, layer: Option<&str>) -> Result<u64> {
+        let layer = match layer {
+            Some(text) => Some(text.as_bytes().to_vec()),
+            None if path.is_empty() => None,
+            None => read_revision(
+                Path::new(path).with_file_name(ui_layer::LAYER_FILE).to_str().context("invalid layer path")?,
+            )?,
+        };
+        let program = compile_inputs(&read_revision(path)?, &self.side, None, layer.as_deref())?;
         self.previous = self.active.replace((None, program));
         self.generation += 1;
         Ok(self.generation)
@@ -631,10 +659,12 @@ pub unsafe extern "C" fn nexus_star_refresh_v1(p: *mut Host) -> u64 {
 pub unsafe extern "C" fn nexus_star_adopt_v1(
     p: *mut Host,
     path: *const c_char,
+    layer: *const c_char,
     err: *mut *mut c_char,
 ) -> u64 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        (*p).adopt(arg(path)?)
+        let layer = if layer.is_null() { None } else { Some(arg(layer)?) };
+        (*p).adopt(arg(path)?, layer)
     }))
     .unwrap_or_else(|_| Err(anyhow!("policy adoption panicked")));
     match result {
@@ -670,6 +700,85 @@ pub unsafe extern "C" fn nexus_star_call_v1(
             std::ptr::null_mut()
         }
     }
+}
+
+// The person's customization layer in the client home `dir` (ui_layer.rs, docs/ui-configuration.md "Changing the UI by
+// talking to an AI"). `request` is JSON: {"verb": "show", "key"?} | {"verb": "history"} | {"verb": "set", "key",
+// "value", "who", "ai", "time"} | {"verb": "unset", "key", ...} | {"verb": "undo", ...}. A change is planned, then
+// checked by `check` with the whole candidate layer's text (the window's own validator: it answers null when the
+// window takes it, or why not, a string the caller keeps alive until its next call), and only then written: the layer
+// atomically, then one line of history. The running window adopts it at its next frame. The answer is JSON, never
+// null: {"ok": true, ...} or {"ok": false, "why": "..."}; a refused change writes nothing.
+pub type UiCheck = unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char) -> *const c_char;
+
+fn ui_call(dir: &str, request: &Value, mut check: impl FnMut(&str) -> Option<String>) -> Result<Value> {
+    let dir = Path::new(dir);
+    let path = |name: &str| -> Result<String> {
+        Ok(dir.join(name).to_str().context("invalid client directory")?.to_owned())
+    };
+    let layer_path = path(ui_layer::LAYER_FILE)?;
+    let history_path = path(ui_layer::HISTORY_FILE)?;
+    let settings = ui_layer::read_layer(read_revision(&layer_path)?.as_deref())?;
+    let history_bytes = read_revision(&history_path)?;
+    let history = ui_layer::read_history(
+        history_bytes.as_deref().map(std::str::from_utf8).transpose().context("ui-layer-history.jsonl is not UTF-8")?,
+    )?;
+    match request.get("verb").and_then(Value::as_str) {
+        Some("show") => {
+            // The config under the layer: the applied bundle's, else the packaged one.
+            let shipped = match read_revision(&path("policy.bundle.json")?)? {
+                Some(bytes) => serde_json::from_slice::<Bundle>(&bytes).context("reading policy.bundle.json")?.config,
+                None => serde_json::from_str(SHIPPED_CONFIG)?,
+            };
+            let key = request.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
+            Ok(json!({"ok": true, "show": ui_layer::show(&shipped, &settings, key)?}))
+        }
+        Some("history") => Ok(json!({"ok": true, "history": history})),
+        _ => {
+            let plan = ui_layer::plan(&settings, &history, request)?;
+            let text = ui_layer::layer_text(&plan.settings);
+            if let Some(why) = check(&text) {
+                bail!("the window refuses it: {why}. Nothing changed; the last good setting stays");
+            }
+            let mut file = tempfile::NamedTempFile::new_in(dir).context("writing ui-layer.json")?;
+            file.write_all(text.as_bytes()).context("writing ui-layer.json")?;
+            file.as_file().sync_all().context("writing ui-layer.json")?;
+            file.persist(&layer_path).context("writing ui-layer.json")?;
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&history_path)
+                .context("writing ui-layer-history.jsonl")?;
+            writeln!(log, "{}", plan.entry).context("writing ui-layer-history.jsonl")?;
+            Ok(json!({"ok": true, "text": plan.text, "entry": plan.entry}))
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_ui_v1(
+    dir: *const c_char,
+    request: *const c_char,
+    check: Option<UiCheck>,
+    context: *mut std::ffi::c_void,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let request: Value = serde_json::from_str(arg(request)?).context("the request is not JSON")?;
+        ui_call(arg(dir)?, &request, |candidate| {
+            let check = check?;
+            let text = CString::new(candidate).ok()?;
+            let why = check(context, text.as_ptr());
+            if why.is_null() { None } else { Some(CStr::from_ptr(why).to_string_lossy().into_owned()) }
+        })
+    }))
+    .unwrap_or_else(|_| Err(anyhow!("the customization layer panicked")));
+    message(
+        match result {
+            Ok(answer) => answer,
+            Err(e) => json!({"ok": false, "why": format!("{e:#}")}),
+        }
+        .to_string(),
+    )
 }
 
 // Null when no bundle is at `path` or it is the one this build packages; otherwise why it is not, one line.
@@ -728,12 +837,12 @@ mod tests {
     use super::*;
 
     fn input(bundle: &str) -> Input {
-        (Some(bundle.as_bytes().to_vec()), None)
+        (Some(bundle.as_bytes().to_vec()), None, None)
     }
 
     // A compiler that counts its calls and refuses any bundle that says "bad".
     fn compile(calls: &mut u32) -> impl FnOnce(&Input) -> Result<String> + '_ {
-        move |(bytes, _)| {
+        move |(bytes, _, _)| {
             *calls += 1;
             let text = String::from_utf8(bytes.clone().unwrap_or_default())?;
             ensure!(!text.contains("bad"), "invalid bundle");
@@ -769,9 +878,20 @@ mod tests {
     fn a_change_to_the_directory_alone_is_compiled() {
         let mut reader = Reader::new(input("good"));
         let mut calls = 0;
-        let with_directory = (Some(b"good".to_vec()), Some(b"{}".to_vec()));
+        let with_directory = (Some(b"good".to_vec()), Some(b"{}".to_vec()), None);
         assert!(reader.read(with_directory.clone(), compile(&mut calls)).unwrap().is_some());
         assert!(reader.read(with_directory, compile(&mut calls)).unwrap().is_none());
+        assert_eq!(calls, 1);
+    }
+
+    // The person's customization layer is read with the bundle: a change to it alone is compiled and adopted.
+    #[test]
+    fn a_change_to_the_layer_alone_is_compiled() {
+        let mut reader = Reader::new(input("good"));
+        let mut calls = 0;
+        let with_layer = (Some(b"good".to_vec()), None, Some(b"{}".to_vec()));
+        assert!(reader.read(with_layer.clone(), compile(&mut calls)).unwrap().is_some());
+        assert!(reader.read(with_layer, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
     }
 }

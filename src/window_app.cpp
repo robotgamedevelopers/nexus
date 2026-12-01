@@ -1103,4 +1103,34 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         transcriptStyle = transcript;
     }
 }
+
+std::string windowPolicyProblem(policy::Host& host) {
+    struct Case {
+        const char* tab;
+        bool promptOpen;
+    };
+    for (const auto& [tab, promptOpen] : {Case{"ai", true}, Case{"dashboard", false}, Case{"terminal", false}}) {
+        const auto context = std::string("{\"tab\":\"") + tab + "\",\"type\":\"\",\"prompt_open\":" +
+            (promptOpen ? "true" : "false") + ",\"has_status\":false,\"active_tab\":0,\"account_picker_open\":false," +
+            "\"needs_sign_in\":false,\"tab_count\":1,\"group\":\"\",\"ui\":{},\"sign_in_account\":null}";
+        std::string why;
+        MessageCardStyle card;
+        TranscriptStyle transcript;
+        std::vector<Shortcut> keys;
+        std::vector<Panel> parts;
+        std::map<std::string, TabType> registrations;
+        std::vector<TabGroup> layout;
+        std::optional<bool> mayClose;
+        std::string caption, autoLabel, heading, accountLabel, modelLabel;
+        AccountSurface surface;
+        bool centered = false, autoSignIn = false;
+        float opacity = style::kOverlayOpacity;
+        const auto answer = host.decide({}, "app.window", context, why);
+        if (!why.empty()) return why;
+        if (!readWindow(answer, tab, promptOpen, card, transcript, keys, parts, registrations, layout, mayClose, caption,
+                autoLabel, heading, surface, accountLabel, modelLabel, opacity, centered, autoSignIn, why))
+            return why.empty() ? std::string("the window's answer is not valid (docs/policy.md)") : why;
+    }
+    return {};
+}
 } // namespace nexus
