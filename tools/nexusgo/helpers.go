@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"nexus.local/cairn"
+	"nexus.local/config"
 	"nexus.local/nova"
 	"nexus.local/reserve"
 	"nexus.local/roadmap"
@@ -35,6 +36,7 @@ var helpers = []helper{
 	{"sandbox", sandbox.Main},
 	{"roadmap", roadmap.Main},
 	{"cairn", cairn.Main},
+	{"config", config.Main},
 }
 
 // name is the helper's program name: nexus-<verb>.

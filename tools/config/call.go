@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"bytes"
@@ -234,7 +234,9 @@ func call(args []string, in io.Reader, out io.Writer) error {
 	}
 }
 
-func main() {
+// Main is nexus-config (the fleet records, the push guard and the fleet jobs): the verb config of the one program
+// (tools/nexusgo), run with os.Args as the helper's own. It exits the process or returns when done.
+func Main() {
 	if len(os.Args) == 2 && os.Args[1] == "schema" {
 		fmt.Print(schemaSQL)
 		return

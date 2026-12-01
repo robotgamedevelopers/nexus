@@ -3,7 +3,7 @@
 // PostgreSQL, each write with a history row, and
 // prints the machines and services as an Ansible inventory. Other programs
 // read the same rows through package github.com/mas-bandwidth/nova-tools/v2/modules/config.
-package main
+package config
 
 import (
 	"cmp"

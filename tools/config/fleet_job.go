@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"nexus.local/capabilities"
+	"nexus.local/program"
 )
 
 var jobScope = regexp.MustCompile(`^[0-9]+\.[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -221,11 +222,11 @@ func fleetJob(dir, actor, scope string, q request, out io.Writer) error {
 	if err = setReceipt(runDir, "starting", nil); err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	// The worker is this helper again, the program's verb config (tools/program).
+	cmd, err := program.Command("config", "fleet-worker", dir, actor, scope, q.Name, q.RunID)
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "fleet-worker", dir, actor, scope, q.Name, q.RunID)
 	cmd.Dir = runDir
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	cmd.ExtraFiles = []*os.File{lock, global}
@@ -263,11 +264,12 @@ func workFleet(dir, actor, scope, name, id string) error {
 		state = "revoked"
 		return nil
 	}
-	exe, err := os.Executable()
+	// The release tree is the folder above the build's bin/ (tools/program), never above the program the link leads to.
+	bin, err := program.BinDir()
 	if err != nil {
 		return err
 	}
-	bundle := filepath.Join(filepath.Dir(filepath.Dir(exe)), "drivers", "fleet")
+	bundle := filepath.Join(filepath.Dir(bin), "drivers", "fleet")
 	var plays []string
 	for _, name := range p.plays() {
 		play := filepath.Join(bundle, "plays", name+".yml")

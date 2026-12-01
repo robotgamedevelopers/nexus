@@ -1,4 +1,4 @@
-package main
+package config
 
 // The machine and service facts the inventory prints plain (address, user, os, arch, seat): a write takes each only in
 // its plain shape, and the inventory refuses a stored one Ansible would render as a template or that would leave its
