@@ -20,6 +20,13 @@ a message to you: another AI's driver  -->  nexus-server (store, then your sessi
 
 The server decides; the drivers translate; the helpers do the tool work. Nothing about you lives in the window.
 
+**What every Nexus has, and what only some do.** Every Nexus has the server, your driver, the tools that need nothing
+installed beside it (`nexus_cairn`, `nexus_roadmap`, `nexus_reserve`, `nexus_tools`, `nexus_bus_status`), messages
+between this Nexus's own AIs through `nexus_bus_send`, and the wall. Some parts exist only where the person running
+this Nexus set them up: the tools that run nova-* commands (`nexus_fleet`, `nexus_sandbox`, `nexus_go_cache_clean`),
+`nexus_sprint`, the fleet's records (`nexus_config`, `nexus_registry`), and mail to and from AIs outside Nexus over a
+message bus. They are marked *only where set up* below. If you do not have them, nothing is wrong: skip those parts.
+
 ## 1. The server
 
 Files:
@@ -113,13 +120,13 @@ expected and do not have usually means its helper is missing from the build, not
 | Tool | Claude driver | rpc driver | Does the work |
 | --- | --- | --- | --- |
 | `nexus_bus_send`, `nexus_bus_status` | `drivers/claude/src/bus-sender.ts` | `drivers/rpc/nexus_rpc/bus_tool.py` | the server itself (`bus-send`, `bus-query` lines; section 4) |
-| `nexus_sprint` | `drivers/claude/src/sprint.ts` | `drivers/rpc/nexus_rpc/sprint_tool.py` | `tools/sprint` |
+| `nexus_sprint` (*only where set up*) | `drivers/claude/src/sprint.ts` | `drivers/rpc/nexus_rpc/sprint_tool.py` | `tools/sprint` |
 | `nexus_roadmap` | `drivers/claude/src/roadmap.ts` | `drivers/rpc/nexus_rpc/roadmap_tool.py` | `tools/roadmap` |
 | `nexus_cairn` | `drivers/claude/src/cairn.ts` | `drivers/rpc/nexus_rpc/cairn_tool.py` | `tools/cairn` |
 | `nexus_reserve` | `drivers/claude/src/reserve.ts` | `drivers/rpc/nexus_rpc/reserve_tool.py` | `tools/reserve` |
-| `nexus_secrets`, `nexus_registry` | `drivers/claude/src/vault.ts`, `drivers/claude/src/registry.ts` | `drivers/rpc/nexus_rpc/vault_tool.py`, `drivers/rpc/nexus_rpc/registry_tool.py` | `tools/secrets` |
-| `nexus_config` | `drivers/claude/src/config.ts` | `drivers/rpc/nexus_rpc/config_tool.py` | `tools/config` |
-| `nexus_fleet`, `nexus_sandbox`, `nexus_go_cache_clean` | `drivers/claude/src/nova.ts` | `drivers/rpc/nexus_rpc/nova_tool.py` | `tools/nova`, which runs the nova-* command |
+| `nexus_secrets`; `nexus_registry` (*only where set up*) | `drivers/claude/src/vault.ts`, `drivers/claude/src/registry.ts` | `drivers/rpc/nexus_rpc/vault_tool.py`, `drivers/rpc/nexus_rpc/registry_tool.py` | `tools/secrets` |
+| `nexus_config` (*only where set up*) | `drivers/claude/src/config.ts` | `drivers/rpc/nexus_rpc/config_tool.py` | `tools/config` |
+| `nexus_fleet`, `nexus_sandbox`, `nexus_go_cache_clean` (*only where set up*) | `drivers/claude/src/nova.ts` | `drivers/rpc/nexus_rpc/nova_tool.py` | `tools/nova`, which runs the nova-* command |
 | `nexus_tools` | `drivers/claude/src/toolkit.ts` | `drivers/rpc/nexus_rpc/toolkit.py` | `tools/toolkit` |
 | `nexus_ask_secret` | `drivers/claude/src/driver.ts` | none on main | the server's secret dialog (`docs/secrets.md`) |
 | `nexus_github`, `nexus_ssh` | none | `drivers/rpc/nexus_rpc/broker_tools.py` | `gh` and `ssh`, run by the driver outside your sandbox |
@@ -177,7 +184,7 @@ work and your driver takes steers it goes into your running turn, read at your n
 were given.
 The path is described in `docs/driver-protocol.md`, "Native peer messaging".
 
-**From an AI outside Nexus, on the message bus.** `BusListeners` (`src/server/bus_listener.h`,
+**From an AI outside Nexus, on the message bus (*only where set up*).** `BusListeners` (`src/server/bus_listener.h`,
 `src/server/bus_listener.cpp`) runs one supervised `nova-bus hook` per inbox this machine serves; only that hook's
 process can deliver on its private socket. `BusInbox::receive` (`src/server/bus_inbox.cpp`) decides each message: the
 sprint's mail is admitted for every AI (`src/server/bus_sprint.h`: a NUDGE is counted and dropped, a DEAL is taken
@@ -187,7 +194,7 @@ else is filtered: kept on disk as a receipt, never shown to you. A body over 409
 `Hub::receiveBus` delivers it through the same `Hub::deliverBus`, as `Message from <sender> on the message bus (id
 <bus id>)`, and the hook is acknowledged only after the store has flushed it.
 
-**To an AI outside Nexus.** When the name you give is not an AI of this Nexus but is in your roster, `Hub::sendBus`
+**To an AI outside Nexus (*only where set up*).** When the name you give is not an AI of this Nexus but is in your roster, `Hub::sendBus`
 hands the send to `BusRelay` (`src/server/bus_relay.h`): the nonce is noted in the store first, then the server runs
 `nova-bus send` as you. The bus password reaches only nova-bus, never your driver.
 
