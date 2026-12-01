@@ -630,6 +630,42 @@ void reboundAndRegrouped() {
 }
 
 
+// The keys are named as the platform's keyboard prints them: on Linux and Windows, where Command is the Alt key, no
+// row, intro or close key draws a Mac symbol, and the help key reads "Alt+Shift+?"; macOS keeps ⌘⇧?. Plants: one
+// table of names for every platform; join PC modifiers with nothing between them.
+void keysNamedForPlatform() {
+    policy::Host host("client");
+    auto keysOf = [&](const char* platform) {
+        HelpSheet sheet;
+        std::string why;
+        CHECK(helpSheetOf(host, sheet, why, platform));
+        std::vector<std::string> keys{sheet.closeKeys.begin(), sheet.closeKeys.end()};
+        std::string help;
+        for (const auto& section : sheet.sections)
+            for (const auto& group : section.groups)
+                for (const auto& row : group.rows) {
+                    keys.insert(keys.end(), row.keys.begin(), row.keys.end());
+                    if (row.id == "help" && !row.keys.empty()) help = row.keys[0];
+                }
+        keys.push_back(sheet.intro);
+        return std::make_pair(keys, help);
+    };
+    for (const char* platform : {"linux", "windows"}) {
+        const auto [keys, help] = keysOf(platform);
+        for (const auto& key : keys)
+            for (const char* mac : {"⌘", "⌥", "⇧", "⌃", "↩", "⌫", "⌦", "◆"})
+                if (key.find(mac) != std::string::npos) {
+                    std::fprintf(stderr, "%s draws %s in \"%s\"\n", platform, mac, key.c_str());
+                    CHECK(false);
+                }
+        CHECK(help == "Alt+Shift+?");
+        CHECK(std::any_of(keys.begin(), keys.end(), [](const std::string& k) { return k == "Alt+T"; }));
+    }
+    const auto [keys, help] = keysOf("macos");
+    CHECK(help == "⌘⇧?");
+    CHECK(std::none_of(keys.begin(), keys.end(), [](const std::string& k) { return k.find("Alt+") == 0; }));
+}
+
 // helpBanner: the image keeps its ratio; at most a fifth of the window's height; scaled to the content where it fits,
 // its word on the sheet's left edge; cropped from the right, never shrunk, while its word fits; shrunk only when the word
 // would not; the fades never reach the word. Plants: fit the image to the width (Contain) at every size; drop the cap;
@@ -753,6 +789,7 @@ int main() {
     bannerPlan();
     bannerDrawn();
     bannerOff();
+    keysNamedForPlatform();
     if (failures) {
         std::fprintf(stderr, "help overlay tests: %d failure(s)\n", failures);
         return 1;

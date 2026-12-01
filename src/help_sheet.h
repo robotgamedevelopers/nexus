@@ -84,8 +84,18 @@ bool readHelpColor(std::string_view text, PrColor& out);
 // colour or a number the policy leaves out keeps its default.
 bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why);
 
-// Asks `host` (the client policy, no bundle path: its applied rules) for the sheet.
-bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why);
+// The platform the help event is told, which names the keys: "macos" (also iPad) draws ⌘ and its symbols, "linux"
+// and "windows" the words printed on a PC keyboard ("Alt+Shift+C"), where Command is the Alt key (style.h).
+#if defined(__APPLE__)
+inline constexpr const char* kHelpPlatform = "macos";
+#elif defined(_WIN32)
+inline constexpr const char* kHelpPlatform = "windows";
+#else
+inline constexpr const char* kHelpPlatform = "linux";
+#endif
+
+// Asks `host` (the client policy, no bundle path: its applied rules) for the sheet, its keys named as on `platform`.
+bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why, const char* platform = kHelpPlatform);
 
 // Every row of the sheet as one line, "<keys>  <text>  (<chords>)", under its section's and group's titles: what the tests and a
 // log read.
