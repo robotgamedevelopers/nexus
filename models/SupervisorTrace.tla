@@ -9,7 +9,8 @@
 (* (TracePrompts, TraceMaxWaiting, TraceMaxFailedStarts, TraceMaxRestarts, *)
 (* TraceModels, TraceEfforts, TraceAccounts, TraceDirs, TraceMaxSwitches, *)
 (* TraceMaxRemovals, TraceSessions, TraceMaxRecoveries, TraceMaxRecovered *)
-(* (one past the walk's recoveries, so never the bound)) and Trace: one    *)
+(* (one past the walk's recoveries, so never the bound), TraceMaxAdopts) and *)
+(* Trace: one                                                              *)
 (* record per step.                                                        *)
 (* Trace[1] is the start                                                   *)
 (* (op "init"); each later record is the event the code was given (op,    *)
@@ -47,14 +48,15 @@ L == INSTANCE Supervisor WITH Prompts <- TracePrompts, MaxWaiting <- TraceMaxWai
                               Sessions <- TraceSessions, Models <- TraceModels, Efforts <- TraceEfforts,
                               Accounts <- TraceAccounts, Dirs <- TraceDirs,
                               MaxSwitches <- TraceMaxSwitches, MaxRemovals <- TraceMaxRemovals,
-                              MaxRecoveries <- TraceMaxRecoveries, MaxRecovered <- TraceMaxRecovered
+                              MaxRecoveries <- TraceMaxRecoveries, MaxRecovered <- TraceMaxRecovered,
+                              MaxAdopts <- TraceMaxAdopts
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
 Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "session", "gathered", "finished",
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
-           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh"}
+           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -91,6 +93,8 @@ Step(r) ==
       [] r.op = "learn"    -> L!Learn(r.v = "in")
       [] r.op = "recover"  -> L!Recover
       [] r.op = "later"    -> L!ForgetRecoveries
+      [] r.op = "adopt"    -> L!Adopt
+      [] r.op = "retire-stale" -> L!RetireStale
       [] OTHER             -> FALSE
 
 traceVars == <<s, sent, restarts, switches, l>>
@@ -155,5 +159,6 @@ MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
 RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
 RecoveryOnlyForWork == L!RecoveryOnlyForWork
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
+StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 
 =============================================================================

@@ -170,7 +170,15 @@ function(nexus_test_tiers)
             string(APPEND target_files "${target} -\n")
         endif()
     endforeach()
-    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-files.txt" CONTENT "${target_files}")
+    # A multi-config generator (Visual Studio on Windows) evaluates $<TARGET_FILE> once per configuration, so each
+    # configuration gets its own file there (target-files-Release.txt, ...); one file would be written with different
+    # contents and the generate step fails. Single-config builds (Ninja, Make: CI's) keep target-files.txt.
+    get_property(nexus_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(nexus_multi_config)
+        file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-files-$<CONFIG>.txt" CONTENT "${target_files}")
+    else()
+        file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-files.txt" CONTENT "${target_files}")
+    endif()
     list(REMOVE_DUPLICATES pr_targets)
     add_custom_target(tier_pr_build)
     if(pr_targets)

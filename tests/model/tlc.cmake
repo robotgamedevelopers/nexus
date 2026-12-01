@@ -39,7 +39,8 @@
 #               SupervisorTraceData.tla into WORK, with SEED and STEPS, FAULTY one of turn, resume, queue,
 #               limit, setting, account, activity, dir, interrupt, recover, remove or unknown (both with CHURN), or
 #               continue (with REPORTS), CHURN ON for the AI taken out of ais.json and put back (supervisor_walk
-#               --ais-churn), and REPORTS ON for the driver's reports of child agents, busy and limits (--reports)
+#               --ais-churn), REPORTS ON for the driver's reports of child agents, busy and limits (--reports),
+#               and SWAPS ON for swaps that adopt the driver alive and the stale driver's retirement (--swaps)
 #   DRIVERWALK  optional, in place of WALK: the Claude driver's walk (drivers/claude/dist/test/walk.js), run under
 #               NODE; it is run first and writes ClaudeDriverTraceData.tla into WORK, with SEED and STEPS, and FAULTY
 #               one of settings, refusal, latch, secret, bus
@@ -415,6 +416,9 @@ elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     endif()
     if(REPORTS)
         list(APPEND walk_args "--reports")
+    endif()
+    if(SWAPS)
+        list(APPEND walk_args "--swaps")
     endif()
     execute_process(COMMAND "${SUPWALK}" ${walk_args} "${WORK}/SupervisorTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

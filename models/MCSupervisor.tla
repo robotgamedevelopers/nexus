@@ -35,6 +35,9 @@ OneLimit == 1
 AILive == Settles /\ AbsentEnds
 SettlesEvenAbsentEnds == SettlesEven /\ AbsentEnds
 
+\* For the witness of a stale driver never retired (`RetiresStale <- NoRetiresStale`: WSupStaleNeverRetired.cfg).
+NoRetiresStale == FALSE
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================

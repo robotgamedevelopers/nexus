@@ -134,7 +134,11 @@ if(NEXUS_IOS)
         VERBATIM)
     target_sources(mosh_transport PRIVATE "${mosh_proto_dir}/transportinstruction.pb.cc")
 else()
-protobuf_generate(TARGET mosh_transport LANGUAGE cpp
+# APPEND_PATH puts transportinstruction.pb.h straight in mosh_proto_dir, where the include path above looks. Without
+# it CMake's FindProtobuf (Ubuntu's protobuf, CMake 3.28) names the output by the .proto's path relative to the
+# source directory, and with the build directory inside the checkout (`cmake -B build`, as the docs say) the header
+# lands in mosh-protobufs/build/_deps/... and transportfragment.cc does not find it.
+protobuf_generate(TARGET mosh_transport LANGUAGE cpp APPEND_PATH
     IMPORT_DIRS ${mosh_SOURCE_DIR}/src/protobufs
     PROTOC_OUT_DIR "${mosh_proto_dir}")
 endif()

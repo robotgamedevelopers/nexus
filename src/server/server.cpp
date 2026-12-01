@@ -594,6 +594,7 @@ bool Server::restoreAll(std::string* why) {
     // The nova-tools commands as MCP tools (tools/nova, docs/nova-tools.md).
     if (!paths_.bin.empty()) driverOptions.nova = paths_.bin + "/nexus-nova";
     driverOptions.buildHold = paths_.buildHold;
+    driverOptions.build = paths_.build;     // named when a driver of the build before is retired at idle
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
@@ -770,7 +771,7 @@ bool Server::restoreAll(std::string* why) {
         // shown as anyone's act (Drivers::adopt). Services as configured go on as they are (configure keeps a slot
         // whose service is unchanged).
         std::string adoptWhy;
-        if (!drivers_->adopt(adopting_->sessions, &adoptWhy)) {
+        if (!drivers_->adopt(adopting_->sessions, &adoptWhy, adopting_->from)) {
             *why = "the swap record's drivers could not be adopted: " + adoptWhy;
             return false;
         }

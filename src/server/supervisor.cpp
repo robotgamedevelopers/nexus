@@ -241,6 +241,24 @@ Output Supervisor::adopted(Millis now) {
     return finish();
 }
 
+bool Supervisor::staleQuiet() const {
+    return staleBuild_ && phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
+        state_.continuationPrompt.empty() && childAgents_ == 0 && !harnessBusy_ && !down_;
+}
+
+// The stale driver at an idle point, ended quietly (Supervisor.tla RetireStale): what follows every step goes on, so a
+// prompt queued is taken now and starts the driver of this build once the stale one has exited.
+Output Supervisor::retireStale(Millis now) {
+    if (!staleQuiet()) {
+        return finish();
+    }
+    retiring_ = true;
+    out_.staleRetired = true;
+    endQuietly(now);
+    advance(now);
+    return finish();
+}
+
 Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now) {
     config_.command = std::move(command);
     config_.cwd = std::move(cwd);
@@ -1068,6 +1086,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     driverFollowsUp_ = false;
     driverSettles_ = false;
     retiring_ = false;
+    staleBuild_ = false;
     deadline_.reset();
     if (counted && failed_ >= config_.maxFailedStarts) {
         const std::string fix = lastFix_.empty()
@@ -1318,6 +1337,7 @@ void Supervisor::startDriver(Millis now) {
     driverFollowsUp_ = false;
     driverSettles_ = false;
     retiring_ = false;
+    staleBuild_ = false;    // this image's build, and this build's helpers at its hello
 }
 
 // The oldest waiting prompt, to an idle driver, as the next turn: durable before the line is written.

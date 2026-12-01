@@ -3,7 +3,7 @@
 // processes, no clock: the walk plays the driver and the person, keeps the time itself, and commits each step's
 // durable state as the server's store does, so that a restart starts from exactly what was committed.
 //
-//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--faulty-turn | --faulty-resume | --faulty-queue |
+//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
 //                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
 //                                   --faulty-unknown | --faulty-continue] <out.tla>
@@ -36,6 +36,11 @@
 //   remove, back
 //             with --ais-churn only: the AI is taken out of ais.json, and put back (a reload,
 //             Supervisor::setPresent); while it is out the person sends nothing (the server refuses a send first)
+//   adopt     with --swaps only: a swap to a newer build adopts the driver alive (Supervisor::snapshot, adopt,
+//             adoptedFromSwap: the supervisor built again from its snapshot, as the image swapped to builds it)
+//   retire-stale
+//             with --swaps only: the driver adopted from the build before, at an idle point, is retired
+//             (Supervisor::retireStale, as Drivers takes it)
 //   restart-unknown, learn
 //             with --ais-churn only: a restart whose committed AIs list does not read, so the server holds
 //             none and the AI reads out (Drivers::listed); then the first list applied, with the AI in it
@@ -89,6 +94,7 @@ constexpr int kMaxFailed = 2;
 constexpr std::size_t kMaxRestarts = 3;
 constexpr std::size_t kMaxSwitches = 12;
 constexpr std::size_t kMaxRemovals = 12;
+constexpr std::size_t kMaxAdopts = 6;    // swaps in a walk (the model's MaxAdopts is the walk's count)
 constexpr int kMaxRecoveries = 2;   // the walk's recoveries in a window (Config::maxRecoveries; the model's MaxRecoveries)
 
 enum class Fault { None, Turn, Resume, Queue, Setting, Account, Activity, Dir, Limit, Remove, Unknown, Interrupt,
@@ -205,7 +211,8 @@ Config config() {
 
 class Walk {
 public:
-    Walk(Fault fault, bool churn, bool reports) : fault_(fault), churn_(churn), reports_(reports) {
+    Walk(Fault fault, bool churn, bool reports, bool swaps)
+        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps) {
         Output out;
         sup_.emplace(configured(), committed_, now_, &out);
         carryOut(out);
@@ -227,6 +234,16 @@ public:
         // below takes first, so a walk without churn draws as it did.
         if (churn_ && r >= 960 && (absent_ || removals_ < kMaxRemovals)) {
             return aiChurn(rng);
+        }
+        // With --swaps: a stale driver at its idle point is retired before anything else, as Drivers takes it (at the
+        // adoption, and at each pass before a prompt); a swap adopts the driver alive (never one starting:
+        // Drivers::swappable), from a range no other step draws first.
+        if (swaps_ && s.staleQuiet()) {
+            return take("retire-stale", "", 0, "", s.retireStale(now_));
+        }
+        if (swaps_ && r >= 940 && r < 960 && alive && s.phase() != Phase::Starting && !s.shuttingDown() &&
+                adopts_ < kMaxAdopts) {
+            return adopt();
         }
         // A recovery owed, its backoff passed; the window of the recoveries run passing (not past a phase deadline,
         // which the clock would reach first).
@@ -317,6 +334,8 @@ public:
     std::size_t continued() const { return continued_; }
     std::size_t lost() const { return lost_; }
     std::size_t agentStops() const { return agentStops_; }
+    std::size_t adopts() const { return adopts_; }
+    std::size_t retiredStale() const { return retiredStale_; }
 
 private:
     // The session's model and effort, and its account, as the store keeps them: a restart starts from them.
@@ -357,6 +376,24 @@ private:
             return take(op, "", 0, "", Output{});
         }
         return take(op, "", 0, "", sup_->setPresent(!absent_, now_));
+    }
+
+    // A swap: the image swapped to builds the supervisor again from its snapshot, under the configuration as the
+    // store and the files hold it, and marks the driver alive as running the build before. Nothing is written,
+    // started or shown (Supervisor::adopt), and adopted() holds it to a configuration that has not changed here.
+    bool adopt() {
+        ++adopts_;
+        const Supervisor::Snapshot snap = sup_->snapshot();
+        sup_.emplace(Supervisor::adopt(configured(), snap));
+        if (sup_->snapshot() != snap) {
+            fail("the adopted supervisor is not the one swapped from");
+        }
+        Output out = sup_->adopted(now_);
+        if (!(out == Output{})) {
+            fail("an adoption under the same configuration did something");
+        }
+        sup_->adoptedFromSwap();
+        return take("adopt", "", 0, "", std::move(out));
     }
 
     // The drivers file loses the AI's driver, or gives it back (the server's Drivers::showResolved): no prompt
@@ -676,6 +713,9 @@ private:
     }
 
     bool take(const char* op, const std::string& kind, std::uint64_t t, const std::string& v, Output out) {
+        if (out.staleRetired) {
+            ++retiredStale_;
+        }
         carryOut(out);
         records_.push_back(record(op, kind, t, v, out));
         if ((sup_->crashed() || sup_->turnErrored()) && !sup_->held() && !sup_->shuttingDown()) {
@@ -823,7 +863,8 @@ private:
         for (std::size_t i = 0; i < s.state().exhaustedAccounts.size(); ++i) {
             o << (i ? ", " : "") << str(s.state().exhaustedAccounts[i]);
         }
-        o << "}, mark |-> " << (s.state().working ? "TRUE" : "FALSE") << "]";
+        o << "}, mark |-> " << (s.state().working ? "TRUE" : "FALSE") << ", stale |-> "
+          << (s.staleBuild() ? "TRUE" : "FALSE") << "]";
         return o.str();
     }
 
@@ -839,6 +880,9 @@ private:
     Fault fault_;
     bool churn_ = false;        // the AI is taken out of ais.json and put back
     bool reports_ = false;      // the driver reports child agents, its harness's own work and limits
+    bool swaps_ = false;        // swaps adopt the driver alive, and a stale one is retired at its idle point
+    std::size_t adopts_ = 0;
+    std::size_t retiredStale_ = 0;
     std::size_t continued_ = 0; // sends of a continuation
     std::size_t lost_ = 0;      // restarts that lost a continuation (the continue fault)
     std::uint64_t astop_ = 0;           // the turn of the stop this step wrote with no turn open, 0 for none
@@ -890,9 +934,9 @@ bool parse(const char* s, std::uint64_t& v) {
     return end != s && *end == '\0';
 }
 
-int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, const char* path) {
+int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, bool swaps, const char* path) {
     Rng rng{seed};
-    Walk w(fault, churn, reports);
+    Walk w(fault, churn, reports, swaps);
     for (std::uint64_t i = 0; i < steps && w.step(rng); ++i) {
     }
     std::ofstream out(path);
@@ -906,7 +950,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
                             ", faulty continue"};
     out << "---- MODULE SupervisorTraceData ----\nEXTENDS Integers   \\* the resume prompts are negative ids (Supervisor.tla Resumes)\n";
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
-        << (churn ? ", AIs churn" : "") << (reports ? ", reports" : "") << faults[static_cast<int>(fault)] << ".\n";
+        << (churn ? ", AIs churn" : "") << (reports ? ", reports" : "") << (swaps ? ", swaps" : "") << faults[static_cast<int>(fault)] << ".\n";
     out << "TracePrompts == " << w.sent() << "\n";
     out << "TraceMaxWaiting == " << kPrompts << "\n";
     out << "TraceMaxFailedStarts == " << kMaxFailed << "\n";
@@ -920,6 +964,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     out << "TraceMaxRemovals == " << kMaxRemovals << "\n";
     out << "TraceMaxRecoveries == " << kMaxRecoveries << "\n";
     out << "TraceMaxRecovered == " << w.recovered() + 1 << "\n";   // one past the walk's: never the bound
+    out << "TraceMaxAdopts == " << w.adopts() << "\n";
     out << "Trace == <<\n";
     const auto& records = w.records();
     for (std::size_t k = 0; k < records.size(); ++k) {
@@ -934,13 +979,18 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
     std::printf("supervisor_walk: seed %llu, %llu steps%s: %zu records, %zu prompts (%zu queued, %zu taken), "
                 "%zu written, %zu stops, %zu replies, "
                 "%zu tools, %zu stopped, %zu cut, %zu notices, %zu restarts (%zu resumed, %zu by the mark), %zu removals, "
-                "%zu broken, %zu recoveries (%zu told to go on), %zu stops with no turn open, %zu continued -> %s\n",
+                "%zu broken, %zu recoveries (%zu told to go on), %zu stops with no turn open, %zu continued, "
+                "%zu swaps (%zu stale drivers retired) -> %s\n",
                 static_cast<unsigned long long>(seed), static_cast<unsigned long long>(steps),
                 faults[static_cast<int>(fault)], records.size(), w.sent(), w.queued(), w.taken(), w.written(), w.stops(),
                 w.count(Effect::What::Reply),
                 w.count(Effect::What::Tool), w.count(Effect::What::Stopped), w.count(Effect::What::Cut),
                 w.count(Effect::What::Notice), w.restarts(), w.resumes(), w.marked(), w.removals(), w.broken(),
-                w.recovered(), w.told(), w.agentStops(), w.continued(), path);
+                w.recovered(), w.told(), w.agentStops(), w.continued(), w.adopts(), w.retiredStale(), path);
+    if (swaps && w.retiredStale() == 0) {
+        std::fprintf(stderr, "supervisor_walk: the walk with swaps never retired a stale driver; try another seed\n");
+        return 1;
+    }
     if (fault == Fault::Remove && w.removals() == 0) {
         std::fprintf(stderr, "supervisor_walk: the faulty walk never took the AI out; try more steps\n");
         return 1;
@@ -974,12 +1024,15 @@ int main(int argc, char** argv) {
     int faults = 0;
     bool churn = false;
     bool reports = false;
+    bool swaps = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ais-churn") {
             churn = true;
         } else if (a == "--reports") {
             reports = true;
+        } else if (a == "--swaps") {
+            swaps = true;
         } else if (a == "--faulty-continue") {
             fault = Fault::Continue;
             ++faults;
@@ -1026,7 +1079,7 @@ int main(int argc, char** argv) {
     std::uint64_t seed = 0, steps = 0;
     if (rest.size() != 3 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) || faults > 1 ||
         ((fault == Fault::Remove || fault == Fault::Unknown) && !churn) || (fault == Fault::Continue && !reports)) {
-        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--faulty-turn | "
+        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
                      "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
                      "--faulty-unknown (both "
@@ -1034,5 +1087,5 @@ int main(int argc, char** argv) {
                      "<out.tla>\n");
         return 2;
     }
-    return walk(seed, steps, fault, churn, reports, rest[2].c_str());
+    return walk(seed, steps, fault, churn, reports, swaps, rest[2].c_str());
 }

@@ -17,11 +17,13 @@
 //   drivers_swap_test <group>   runs one: midturn refusals relay
 
 #include <errno.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <future>
 #include <map>
 #include <memory>
@@ -193,6 +195,10 @@ struct Image {
     std::vector<sync::SessionId> presentFirst;
     BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
     BusRelay::Spawn busSpawn;
+    std::string build;           // the build this image runs (Options::build)
+    std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
+    std::string from;            // the build the swap adopts from (Drivers::adopt)
+    std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
     // The accounts and AIs this image reads at its start: ada, limited, unless a test says otherwise.
     accounts::Registry registry = [] {
         accounts::Registry r;
@@ -218,13 +224,16 @@ struct Image {
         o.quiet = true;
         o.busRun = busRun;
         o.busSpawn = busSpawn;
+        o.build = build;
+        o.toolkit = toolkit;
+        o.logged = [this](const std::string& line) { logged.push_back(line); };
         drivers = std::make_unique<Drivers>(*store, std::move(o));
         sync::Limits limits;
         hub = std::make_unique<sync::Hub>(*store, limits, drivers.get());
         drivers->attach(*hub);
         hub->useAccounts(registry, nullptr);
         for (sync::SessionId id : presentFirst) drivers->present(id, true);
-        if (adopt != nullptr) return drivers->adopt(*adopt, why);
+        if (adopt != nullptr) return drivers->adopt(*adopt, why, from);
         if (!drivers->start(kNow)) {
             *why = "drivers start failed";
             return false;
@@ -313,13 +322,21 @@ struct Run {
         CHECK(proc().out.empty());
     }
 
-    // The rest: the half line's end, the turn done, and a second prompt sent and answered.
-    void outputAfterCut() {
+    // The rest: the half line's end and the turn done.
+    void finishTurn() {
         const std::string h = half();
         proc().out += h.substr(h.size() / 2);
         proc().out += driver::encode(driver::Done{turn, driver::Outcome::Ok, {}, {}}).line;
         CHECK(image.serve());
+    }
+
+    // Then a second prompt sent and answered by the same driver.
+    void outputAfterCut() {
+        finishTurn();
         CHECK(image.drivers->supervisor(id)->phase() == Phase::Idle);
+        secondTurn();
+    }
+    void secondTurn() {
         send("second prompt");
         const std::uint64_t t2 = image.drivers->supervisor(id)->state().openTurn;
         CHECK(t2 != 0 && t2 != turn);
@@ -354,7 +371,11 @@ void testMidturn() {
     Run plain;
     plain.begin();
     plain.outputBeforeCut();
-    plain.outputAfterCut();
+    plain.finishTurn();
+    CHECK(plain.image.drivers->supervisor(plain.id)->phase() == Phase::Idle);
+    const std::vector<std::string> plainAtDone = plain.host.events;
+    const sync::Sessions plainShownAtDone = plain.image.hub->state();
+    plain.secondTurn();
 
     // The same run, swapped at the cut.
     Run swapped;
@@ -376,18 +397,22 @@ void testMidturn() {
     CHECK(swapped.image.drivers->supervisor(swapped.id)->phase() == Phase::Working);
     CHECK(swapped.image.drivers->supervisor(swapped.id)->state().openTurn == swapped.turn);
     CHECK(swapped.proc().alive);
-    swapped.outputAfterCut();
+    CHECK(swapped.image.drivers->supervisor(swapped.id)->staleBuild());
+    swapped.finishTurn();
 
-    // From there, the swapped run is the plain run.
-    CHECK(swapped.host.events == plain.host.events);
-    CHECK(swapped.image.hub->state() == plain.image.hub->state());
+    // To the turn's done, the swapped run is the plain run: every word, nothing written again, nothing ended.
+    CHECK(swapped.host.events == plainAtDone);
+    CHECK(swapped.image.hub->state() == plainShownAtDone);
     for (const std::string& e : swapped.host.events) {
         CHECK(e.rfind("kill ", 0) != 0);
         CHECK(e.rfind("invalid ", 0) != 0);
     }
     std::size_t sends = 0;
     for (const std::string& e : swapped.host.events) sends += e.rfind("send ", 0) == 0 ? 1 : 0;
-    CHECK(sends == 2);  // each prompt sent once (PromptOnce)
+    CHECK(sends == 1);  // the prompt sent once (PromptOnce)
+    // Then the driver of the build before, idle, is retired quietly: its input closed, nothing shown.
+    CHECK(swapped.image.drivers->supervisor(swapped.id)->phase() == Phase::Ending);
+    CHECK(!swapped.proc().inOpen);
 }
 
 void testRefusals() {
@@ -574,6 +599,130 @@ void testNewConfig() {
     }
 }
 
+// Two helpers, one per build, each an executable file in the test's working directory: the build a driver was started
+// from is the one whose helper its hello was answered with (Drivers::readSome, ServerInfo).
+std::string helperOf(const std::string& build) {
+    const std::string dir = "drivers-swap-stale-" + build;
+    ::mkdir(dir.c_str(), 0755);
+    const std::string path = dir + "/nexus-tools";
+    std::ofstream(path) << "#!/bin/sh\nexit 0\n";
+    CHECK(::chmod(path.c_str(), 0755) == 0);
+    return path;
+}
+
+// The helper paths a driver was told at its hello (ServerInfo::toolkit), in order.
+std::vector<std::string> toldToolkit(const FakeHost::Proc& p) {
+    std::vector<std::string> out;
+    for (const driver::ServerMessage& m : p.got)
+        if (const auto* info = std::get_if<driver::ServerInfo>(&m)) out.push_back(info->toolkit);
+    return out;
+}
+
+// A run of build a whose turn has ended, swapped to build b: what the record carries, the image vanished.
+std::vector<SwapSession> swapToB(Run& r) {
+    const std::vector<SwapSession> sessions = throughText(r.image.drivers->swapSessions());
+    r.image.vanish(r.host);
+    r.image.build = "b";
+    r.image.toolkit = helperOf("b");
+    r.image.from = "a";
+    r.image.logged.clear();
+    return sessions;
+}
+
+bool loggedRetired(const Image& image, pid_t pid) {
+    const std::string want = "driver " + std::to_string(pid) + " retired at idle: it runs build a, the server b";
+    return std::any_of(image.logged.begin(), image.logged.end(),
+        [&](const std::string& l) { return l.find(want) != std::string::npos; });
+}
+
+// A driver adopted idle from the build before is retired at the adoption, quietly: its input closed, nothing shown in
+// the transcript, the AI idle (never red), no failed start, the log naming both builds. The next prompt starts a driver
+// of the new build, which is told the new build's helpers at its hello, resuming the same session; it is never retired.
+void testStaleIdle() {
+    Run r;
+    r.image.build = "a";
+    r.image.toolkit = helperOf("a");
+    r.begin();
+    CHECK(toldToolkit(r.proc()) == std::vector<std::string>{helperOf("a")});
+    r.proc().out += driver::encode(driver::Done{r.turn, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Idle);
+    const std::size_t entries = r.image.store->find(r.id)->transcript.size();
+    const std::vector<SwapSession> sessions = swapToB(r);
+    std::string why;
+    CHECK(r.image.open(r.fs, r.host, &sessions, &why));
+    const Supervisor* sup = r.image.drivers->supervisor(r.id);
+    CHECK(sup->phase() == Phase::Ending && sup->retiring());
+    CHECK(!r.proc().inOpen);
+    CHECK(loggedRetired(r.image, r.pid));
+    CHECK(r.image.store->find(r.id)->transcript.size() == entries);   // nothing in the transcript
+    const sync::SessionView* shown = r.image.hub->state().find(r.id);
+    CHECK(shown != nullptr && shown->activity == sync::Activity::Idle);
+    // Collected: no failed start, nothing red, nothing owed.
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->pid(r.id) == -1);
+    sup = r.image.drivers->supervisor(r.id);
+    CHECK(sup->phase() == Phase::None && sup->failedStarts() == 0 && !sup->crashed() && !sup->owed());
+    shown = r.image.hub->state().find(r.id);
+    CHECK(shown != nullptr && shown->activity == sync::Activity::Idle);
+    // The next prompt: a driver of build b, told b's helpers at its hello, sent the prompt once.
+    const pid_t old = r.pid;
+    r.send("after the swap");
+    r.pid = r.image.drivers->pid(r.id);
+    CHECK(r.pid > 0 && r.pid != old);
+    if (r.pid <= 0 || r.pid == old) return;
+    r.proc().out += driver::encode(driver::Hello{1, "claude", {"limit"}}).line;
+    CHECK(r.image.serve());
+    const std::vector<std::string> told = toldToolkit(r.proc());
+    CHECK(told == std::vector<std::string>{helperOf("b")});
+    CHECK(!r.proc().got.empty() && std::holds_alternative<driver::ServerInfo>(r.proc().got.front()));
+    std::size_t sends = 0;
+    for (const std::string& e : r.host.events) sends += e.find("send ") == 0 && e.find("after the swap") != std::string::npos;
+    CHECK(sends == 1);
+    sup = r.image.drivers->supervisor(r.id);
+    CHECK(sup->phase() == Phase::Working && !sup->staleBuild());
+}
+
+// A driver adopted mid-turn from the build before runs its turn to the done, every word, nothing written to it; then,
+// idle, it is retired, and a prompt queued while it ends starts the new build's driver.
+void testStaleWorking() {
+    Run r;
+    r.image.build = "a";
+    r.image.toolkit = helperOf("a");
+    r.begin();
+    const std::vector<SwapSession> sessions = swapToB(r);
+    const std::vector<std::string> toldBefore = r.host.events;
+    std::string why;
+    CHECK(r.image.open(r.fs, r.host, &sessions, &why));
+    CHECK(r.host.events == toldBefore);
+    CHECK(r.proc().inOpen && r.image.drivers->supervisor(r.id)->phase() == Phase::Working);
+    CHECK(!loggedRetired(r.image, r.pid));
+    r.proc().out += driver::encode(driver::Text{r.turn, "every word"}).line;
+    r.proc().out += driver::encode(driver::Done{r.turn, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    CHECK(r.host.events == toldBefore);         // nothing written to it, nothing ended
+    CHECK(!r.proc().inOpen && loggedRetired(r.image, r.pid));
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Ending);
+    // Queued while it ends: it waits, and starts the driver of build b once the old one is collected.
+    sync::Action q;
+    q.num = ++r.num;
+    q.kind = sync::ActionKind::Queue;
+    q.session = r.id;
+    q.text = "queued while it ends";
+    CHECK(r.image.hub->apply(q, &why, "window"));
+    CHECK(r.image.serve());
+    const pid_t fresh = r.image.drivers->pid(r.id);
+    CHECK(fresh > 0 && fresh != r.pid);
+    if (fresh <= 0 || fresh == r.pid) return;
+    r.pid = fresh;
+    r.proc().out += driver::encode(driver::Hello{1, "claude", {"limit"}}).line;
+    CHECK(r.image.serve());
+    CHECK(toldToolkit(r.proc()) == std::vector<std::string>{helperOf("b")});
+    CHECK(r.host.events.back().find("queued while it ends") != std::string::npos);
+    const Supervisor* sup = r.image.drivers->supervisor(r.id);
+    CHECK(sup->failedStarts() == 0 && !sup->crashed());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -582,7 +731,8 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
-                            {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig}};
+                            {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
+                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

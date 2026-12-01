@@ -62,6 +62,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" 
     find_program(NEXUS_LLD NAMES ld.lld)
     if(NEXUS_LLD)
         set(CMAKE_LINKER_TYPE LLD)
+        # CMAKE_LINKER_TYPE is CMake 3.29's; 3.28 (Ubuntu 24.04's cmake) ignores it and links with GNU ld.
+        if(CMAKE_VERSION VERSION_LESS 3.29)
+            add_link_options(-fuse-ld=lld)
+        endif()
     else()
         message(WARNING "nexus: clang on Linux links Prax's LTO libraries with lld, which was not found: only the "
             "targets without Prax link (nexus_sandbox_tools). Install it (on Ubuntu: apt install lld) for nexus.")
