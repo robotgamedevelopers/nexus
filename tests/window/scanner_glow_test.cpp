@@ -195,32 +195,35 @@ void motionIsTheSetting() {
 }
 
 // The nudge (Glenn, 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge" and
-// "reset it to left of sweep."), shipped settings: peak 1, 0.3 s. Still frames: at the nudge every lamp is at the peak;
+// "reset it to left of sweep."), shipped settings: peak 1, 1.2 s (Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer."; the fade is read from the default, kFade). Still frames: at the nudge every lamp is at the peak;
 // half way through the fade each lamp is a quarter of the way from the sweep to the peak (ease-out: (1 - 0.5)^2); at
 // the fade's end the frame is exactly the sweep's as if the AI had begun working at the nudge, its head on the left.
+// The shipped fade length, read from the default so the tests follow the configured value.
+const double kFade = nexus::ScannerNudge{}.seconds;
+
 void nudgeFlashesThenFadesToTheSweepFromTheLeft() {
     const auto glow = sweep(6, 0.35);
-    const nexus::ScannerNudge nudge{1, 0.3};
+    const nexus::ScannerNudge nudge{1, kFade};
     const double started = 0, nudged = 2.2;     // mid-sweep, the head well right of the first lamp
     CHECK(glow.head(nudged - started) > 1);
     const auto at = nexus::nudgedLights(glow, nudge, nudged, started, nudged);
     for (double light : at) CHECK(light == 1);
-    const auto mid = nexus::nudgedLights(glow, nudge, nudged + 0.15, started, nudged);
-    const auto fresh = glow.lights(0.15);
+    const auto mid = nexus::nudgedLights(glow, nudge, nudged + kFade / 2, started, nudged);
+    const auto fresh = glow.lights(kFade / 2);
     for (std::size_t i = 0; i < mid.size(); ++i) {
         CHECK(std::abs(mid[i] - std::lerp(fresh[i], 1.0, 0.25)) < 1e-9);
         CHECK(mid[i] > fresh[i] && mid[i] < 1);
     }
-    for (double after : {0.3, 0.31, 0.9, 1.7}) {
+    for (double after : {kFade, kFade + 0.01, kFade * 3, kFade * 6}) {
         const auto end = nexus::nudgedLights(glow, nudge, nudged + after, started, nudged);
         CHECK(levels(end) == levels(glow.lights(after)));    // identical, lamp for lamp, as drawn
     }
     // From the left, moving right: the head starts on the first lamp and goes up from there.
-    CHECK(glow.head(0) == 0 && glow.head(0.05) > 0 && glow.head(0.3) > glow.head(0.05));
+    CHECK(glow.head(0) == 0 && glow.head(0.05) > 0 && glow.head(kFade) > glow.head(0.05));
     // Frame after frame at 60 Hz the flash only ever falls, to nothing at the fade's end, and each lamp is the sweep's
     // light that far toward the peak: no flicker, no repeat.
     double before = 2;
-    for (int f = 0; f <= 18; ++f) {
+    for (int f = 0; f <= int(kFade * 60 + 0.5); ++f) {
         const double since = f / 60.0, left = nudge.left(since);
         CHECK(left < before);
         before = left;
@@ -236,13 +239,13 @@ void nudgeFlashesThenFadesToTheSweepFromTheLeft() {
 // left, or holding at an end), the frame after the fade is the same, the sweep from the left at the nudge.
 void nudgeResetsTheSweepWhereverItWas() {
     const auto glow = sweep(5, 0.35);
-    const nexus::ScannerNudge nudge{1, 0.3};
+    const nexus::ScannerNudge nudge{1, kFade};
     int right = 0, left = 0;
     for (int k = 0; k < 24; ++k) {
         const double nudged = 0.4 + k * 1.5 / 24;    // through a whole cycle and a little more
         const double was = glow.head(nudged), soon = glow.head(nudged + 0.01);
         (soon > was ? right : left) += 1;
-        CHECK(levels(nexus::nudgedLights(glow, nudge, nudged + 0.5, 0, nudged)) == levels(glow.lights(0.5)));
+        CHECK(levels(nexus::nudgedLights(glow, nudge, nudged + kFade + 0.2, 0, nudged)) == levels(glow.lights(kFade + 0.2)));
         CHECK(nexus::ScannerNudge::origin(0, nudged, nudged) == nudged);
     }
     CHECK(right > 0 && left > 0);
@@ -251,20 +254,20 @@ void nudgeResetsTheSweepWhereverItWas() {
 // No nudge, or a send that is not one, changes nothing: the frame is the sweep's. A nudge still to come moves nothing.
 void noNudgeNoFlash() {
     const auto glow = sweep(6, 0.35);
-    const nexus::ScannerNudge nudge{1, 0.3};
+    const nexus::ScannerNudge nudge{1, kFade};
     for (double t : {0.0, 0.2, 1.1, 3.4}) {
         CHECK(nexus::nudgedLights(glow, nudge, t, 0, -100) == glow.lights(t));
         CHECK(nexus::nudgedLights(glow, nudge, t, 0, t + 0.1) == glow.lights(t));
     }
-    CHECK(nudge.left(-0.01) == 0 && nudge.left(0.3) == 0 && nudge.left(0) == 1);
+    CHECK(nudge.left(-0.01) == 0 && nudge.left(kFade) == 0 && nudge.left(0) == 1);
 }
 
 // A second nudge during the fade restarts it cleanly: at the second nudge every lamp is at the peak again, the fade
 // runs its whole length from there, and the sweep starts from the left at the second nudge.
 void secondNudgeRestartsTheFade() {
     const auto glow = sweep(6, 0.35);
-    const nexus::ScannerNudge nudge{0.8, 0.3};
-    const double first = 2.0, second = 2.12;
+    const nexus::ScannerNudge nudge{0.8, kFade};
+    const double first = 2.0, second = 2.0 + kFade * 0.4;
     const auto partway = nexus::nudgedLights(glow, nudge, second - 1e-6, 0, first);
     bool fading = false;     // the first flash is part way down when the second comes
     for (double light : partway) fading |= light < 0.8 - 1e-9;
@@ -272,11 +275,11 @@ void secondNudgeRestartsTheFade() {
     const auto again = nexus::nudgedLights(glow, nudge, second, 0, second);
     const auto start = glow.lights(0);
     for (std::size_t i = 0; i < again.size(); ++i) CHECK(std::abs(again[i] - std::max(start[i], 0.8)) < 1e-9);
-    const auto mid = nexus::nudgedLights(glow, nudge, second + 0.15, 0, second);
-    const auto fresh = glow.lights(0.15);
+    const auto mid = nexus::nudgedLights(glow, nudge, second + kFade / 2, 0, second);
+    const auto fresh = glow.lights(kFade / 2);
     for (std::size_t i = 0; i < mid.size(); ++i)
         CHECK(std::abs(mid[i] - std::lerp(fresh[i], std::max(fresh[i], 0.8), 0.25)) < 1e-9);
-    CHECK(levels(nexus::nudgedLights(glow, nudge, second + 0.3, 0, second)) == levels(glow.lights(0.3)));
+    CHECK(levels(nexus::nudgedLights(glow, nudge, second + kFade, 0, second)) == levels(glow.lights(kFade)));
     // A peak below a lamp's own light leaves that lamp as the sweep has it.
     CHECK(nudge.over(0.95, 0) == 0.95);
 }

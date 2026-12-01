@@ -147,7 +147,7 @@ struct ScannerSweep {
 // sweep's as if the AI had begun working at the nudge.
 struct ScannerNudge {
     double peak = 1;        // each lamp's light at the nudge, 0 to 1 (transcript_style scanner_nudge_peak)
-    double seconds = 0.3;   // the fade back to the sweep (transcript_style scanner_nudge_seconds)
+    double seconds = 1.2;   // the fade back to the sweep (transcript_style scanner_nudge_seconds)
 
     // What is left of the flash `since` seconds after the nudge: 1 at the nudge, easing out to 0 at `seconds`; 0 before
     // it and from the fade's end on.
