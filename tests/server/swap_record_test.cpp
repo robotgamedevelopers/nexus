@@ -124,6 +124,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.owed = true;
     s.owedWork = true;
     s.recoverAt = 91000;
+    s.continuing = true;
     return s;
 }
 
@@ -199,6 +200,15 @@ void testCodec() {
     expected.sessions.front().sup.written.front().goalCommand = false;
     CHECK(old == expected);
     CHECK(encodeSwapRecord(expected) == legacy);
+    // `continuing` is a line only when set: a record without it is the record a build from before it wrote.
+    CHECK(text.find("\ncontinuing 1\n") != std::string::npos);
+    SwapRecord unset = r;
+    for (auto& s : unset.sessions) s.sup.continuing = false;
+    const std::string plain = encodeSwapRecord(unset);
+    std::string without = text;
+    without.erase(without.find("continuing 1\n"), std::string("continuing 1\n").size());
+    CHECK(plain.find("continuing") == std::string::npos && without == plain);
+    CHECK(decodeSwapRecord(plain, &back, &why) && back == unset);
     // Only the version line, `end`, and lines of `key value`: no raw control byte reaches the text but newlines.
     for (const char ch : text) {
         const auto b = static_cast<unsigned char>(ch);

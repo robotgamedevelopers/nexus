@@ -112,6 +112,10 @@ table EntryChange
     // A notice that answers the person's own command or act (/info, /usage, a setting, a refusal): hide mode shows it.
     // Absent, as an older server leaves it: an ordinary notice.
     answer bool
+    // An AI entry whose text goes on the AI's text block of the AI entry before it, cut there when a message was taken
+    // into the turn mid-block or at the entry limit: the window draws the two as one text (docs/formats.md). Absent, as
+    // an older server leaves it: an entry of its own.
+    continues bool
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing

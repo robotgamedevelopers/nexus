@@ -46,7 +46,7 @@ codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had, bool 
         offset = (*had)->text.size();
     }
     return codec::EntryChange{e.kind, e.closed, offset, e.text.substr(offset), e.accountEmailEnd, e.detailStart,
-        e.answer};
+        e.answer, e.continues};
 }
 
 // One changed session: what it is, its activity, its first index, the index k of the first entry `a` does not hold as
@@ -135,7 +135,7 @@ SessionRef applySession(codec::SessionChange&& c, const SessionView* a) {
             text = (*had)->text + text;
         }
         t->entries.push_back(std::make_shared<const SessionEntry>(SessionEntry{e.kind, std::move(text), e.closed, e.accountEmailEnd, e.detailStart,
-            e.answer}));
+            e.answer, e.continues}));
         ++i;
     }
     if (!c.queueChanged) {

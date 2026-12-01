@@ -37,6 +37,9 @@ struct Entry {
     // An answer to the person's own command or act (/info, /usage, /model, a refusal; client/window.star _COMMANDS), as
     // the server marks it (sync::SessionEntry::answer): hide mode shows it, as it shows the person's own messages.
     bool answer = false;
+    // An AI entry whose text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues): the
+    // transcript draws the two as one text where nothing it shows stands between them (view.cpp TranscriptItems).
+    bool continues = false;
 };
 
 // An account-switch notice (the server's Hub::switchNotice: "Switched to <email> (<label>)", or "Switched to <label>"

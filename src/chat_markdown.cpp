@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 namespace nexus {
 namespace {
@@ -19,12 +20,17 @@ struct Writer {
     bool merge = true;          // a run of the same look takes the next text; off, each text is a run of its own
     bool newParagraph = true;
     bool inTable = false;
+    // Inside a written-out link: a line break in its text waits for the text after it, so that one just before its
+    // `](` (an AI's `[name\n](url)`) draws no space at the end of the link.
+    int link = 0;
+    std::string_view heldBreak;
 
     bool inImage = false;       // inside a path image: its description goes to its alt, not the text
     std::string alt;
 
     void put(std::string_view text) {
         if (text.empty()) return;
+        if (!heldBreak.empty()) put(std::exchange(heldBreak, {}));
         if (inImage) {
             alt.append(text);
             return;
@@ -113,9 +119,14 @@ struct Writer {
             }
             // A header cell keeps its runs' own looks (an italic name stays italic); the bubble draws the row heavier.
             break;
-        case PrMarkdownNodeKind_SoftBreak: if (enter) put(preserveBreaks ? "\n" : " "); break;
+        case PrMarkdownNodeKind_SoftBreak:
+            if (enter && link) heldBreak = preserveBreaks ? "\n" : " ";
+            else if (enter) put(preserveBreaks ? "\n" : " ");
+            break;
         case PrMarkdownNodeKind_HardBreak: if (enter) put("\n"); break;
         case PrMarkdownNodeKind_Link: {
+            link += delta;
+            heldBreak = {};     // a break the link's text ended with is dropped; one still in it was put by its text
             href.clear();
             if (enter && s.destination.size) {
                 const std::string_view url{s.destination.data, s.destination.size};
@@ -304,6 +315,22 @@ std::string chatTableMarkdown(const ChatParagraph& table) {
         }
     }
     return out;
+}
+
+std::size_t chatShownWhileGrowing(std::string_view text) {
+    // A link's text longer than this is taken for prose after a stray `[`, and draws.
+    constexpr std::size_t kLinkTextBound = 200;
+    const std::size_t open = text.rfind('[');
+    if (open == text.npos) return text.size();
+    const std::string_view tail = text.substr(open);
+    if (tail.find("\n\n") != tail.npos) return text.size();     // a blank line: no link spans it
+    const std::size_t close = tail.find(']');
+    if (close == tail.npos) return tail.size() <= kLinkTextBound ? open : text.size();
+    if (close + 1 == tail.size()) return open;                   // `[name]`: a `(` may come next
+    if (tail[close + 1] != '(') return text.size();              // `[name] ...`: no link
+    const std::string_view destination = tail.substr(close + 2);
+    if (destination.find_first_of(") \t\n") != destination.npos) return text.size();   // whole, or none
+    return open;
 }
 
 const ChatMarkdown& ChatMarkdownCache::get(std::string_view source, bool preserveBreaks) {

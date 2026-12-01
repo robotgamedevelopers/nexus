@@ -170,6 +170,27 @@ constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
 // whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
+// The AI's text an item of the transcript draws as one (TranscriptItems): the text of its first entry `entry`, then of
+// each AI entry after it among its `count`, each of which goes on the block before it (Entry::continues: the server cut
+// the block where a message was taken into the turn, or at the entry limit); then `growing`, the AI's text still
+// growing, when it goes on too. Joined as they came, with nothing between, so that a link, a code span or emphasis the
+// cut fell inside draws whole. `starts`, when given, gets where each entry's text starts in it, the growing text's under
+// the transcript's size.
+std::string joinedReply(const Tab& tab, std::size_t entry, std::size_t count, const std::string* growing,
+                        std::vector<std::pair<std::size_t, std::size_t>>* starts = nullptr) {
+    std::string text;
+    for (std::size_t j = entry; j < entry + count && j < tab.transcript.size(); ++j) {
+        if (tab.transcript[j].kind != EntryKind::AI) continue;     // hidden between them (hide mode)
+        if (starts) starts->push_back({j, text.size()});
+        text += tab.transcript[j].text;
+    }
+    if (growing) {
+        if (starts) starts->push_back({tab.transcript.size(), text.size()});
+        text += *growing;
+    }
+    return text;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Records for what no kit part draws: the window's frame and background, the transcript's scroller and column, the chat
 // bubbles, the prompt's rounded box, and the rows that place the kit's parts. One part per kind of node, and one recipe
@@ -2067,6 +2088,17 @@ struct Builder {
             const Entry& e = entries[i];
             if (hiddenEntry(e, hide))
                 continue;
+            // An AI text that goes on the AI's block before it (Entry::continues), with nothing shown between, is that
+            // item's: the two draw as one text (joinedReply), wherever the server cut the block (2026-11-30: a reply's
+            // link drew as `[name` and `](file:///...)` two paragraphs apart, a message from another AI hidden between).
+            if (e.kind == EntryKind::AI && e.continues && !items.first.empty() &&
+                    entries[items.first.back()].kind == EntryKind::AI) {
+                items.lines.back() += uint32_t(std::count(e.text.begin(), e.text.end(), '\n'));
+                items.chars.back() += uint32_t(e.text.size());
+                items.count.back() = uint32_t(i + 1 - items.first.back());
+                items.height.back() = 0;    // it grew: laid out again before its height is known
+                continue;
+            }
             // AI text after AI text with only hidden entries between reads as one reply (hide mode only: with every
             // entry shown, the transcript stands as it always has).
             const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() &&
@@ -2236,6 +2268,9 @@ struct Builder {
         if (end != n)
             spacer(column, prHashMixKeys(base | 1, 1), below - gapAfter(items, end - 1));
     }
+
+    // This round, the AI's text still growing goes on the block of the last item, which draws it (declareItem).
+    bool growingJoins = false;
 
     void spacer(PrLayoutNode column, PrUiKey key, float height) {
         PrLayoutNode node = element(column, Part::Spacer, 0, key);
@@ -3752,16 +3787,38 @@ struct Builder {
                             view.energyAnimating |= gain > 1;
                         }
                     }
+                    // The AI's text with what goes on its block (joinedReply): the entries of the item, and the text still
+                    // growing when it goes on too and this is the last item (growingJoins).
+                    const bool withGrowing = e.kind == EntryKind::AI && growingJoins && i + 1 == items.first.size();
+                    const bool joined = e.kind == EntryKind::AI && (items.count[i] > 1 || withGrowing);
+                    std::vector<std::pair<std::size_t, std::size_t>> starts;
+                    std::string whole = joined ? joinedReply(tab, items.first[i], items.count[i],
+                        withGrowing ? view.growing(tab.id) : nullptr, &starts) : std::string();
+                    // A link still arriving at the growing end waits (chatShownWhileGrowing); what closed before stays.
+                    if (withGrowing) whole.resize(std::max(chatShownWhileGrowing(whole), starts.back().second));
+                    // The light of the text that just arrived (View::replyTrail), by its bytes in its entry, or in the
+                    // growing text: placed where that starts in the joined text.
                     const auto& reply = view.replyTrail;
-                    const bool justClosed = e.kind == EntryKind::AI && reply.tab == tab.id &&
-                        reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
+                    const View::GlyphTrail* trail = nullptr;
+                    View::GlyphTrail shifted;
+                    if (e.kind == EntryKind::AI && reply.tab == tab.id && reply.generation == tab.transcriptGeneration &&
+                            !reply.ranges.empty()) {
+                        if (!joined && items.first[i] == reply.entry) trail = &reply;
+                        for (const auto& [entry, at] : starts) {
+                            if (entry != reply.entry) continue;
+                            shifted = reply;
+                            for (auto& range : shifted.ranges) { range.start += at; range.end += at; }
+                            trail = &shifted;
+                        }
+                    }
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
-                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) : label;
+                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) :
+                        joined ? whole : label;
                     if (e.kind == EntryKind::Person && text == label)
                         balanceSentBubble(bubble, tab, text);
                     if (e.kind != EntryKind::Person || !text.empty())
-                        message(bubble, text, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
+                        message(bubble, text, e.kind, gain, trail, &tab, items.first[i]);
                 }
                 return entry;
             }
@@ -4013,11 +4070,10 @@ struct Builder {
                 }
             }
         }
-        declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
-        lightMatches(tab, items);
-        // The AI's text still growing (the open entry), after the transcript, a label a paragraph: only its last
-        // paragraph is set again as it grows. It joins the transcript, closed, when its block ends.
-        if (growing != nullptr && !growing->empty()) {
+        // The AI's text still growing (the open entry): its light set before the items are declared, since the last
+        // item draws it when it goes on that item's block (growingJoins).
+        const bool grows = growing != nullptr && !growing->empty();
+        if (grows) {
             if (reply.entry != tab.transcript.size() || growing->size() < reply.bytes) {
                 reply.entry = tab.transcript.size();
                 reply.bytes = 0;
@@ -4027,11 +4083,27 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
+        }
+        // Growing text that goes on the AI's block before it (Entry::continues), with nothing shown between, draws in
+        // that block's item, as one text with it: a link cut by the server reads whole while it still grows, and
+        // nothing moves when it closes and joins that item as its entry.
+        growingJoins = grows && view.growingContinues && view.growingContinues(tab.id) && !items.first.empty() &&
+            items.entries == tab.transcript.size() && tab.transcript[items.first.back()].kind == EntryKind::AI;
+        declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
+        lightMatches(tab, items);
+        const bool drawnInItem = growingJoins && !items.declared.empty() &&
+            items.declared.back().first + 1 == items.first.size();
+        growingJoins = false;
+        // Otherwise after the transcript, a label a paragraph: only its last paragraph is set again as it grows. It
+        // joins the transcript, closed, when its block ends.
+        const std::size_t shownGrowing = grows ? chatShownWhileGrowing(*growing) : 0;
+        if (shownGrowing != 0 && !drawnInItem) {
             // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
             const bool continued = view.hideMode && !items.first.empty() &&
                 tab.transcript[items.first.back()].kind == EntryKind::AI;
             message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
-                *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
+                std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
+                tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -7434,6 +7506,29 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
     if (entry < tab.transcript.size() && tab.transcript[entry].kind == EntryKind::AI)
         source = &tab.transcript[entry].text;
     else if (entry == tab.transcript.size() && view.growing) source = view.growing(tab.id);
+    std::string shownGrowing;     // the growing text as drawn: a link still arriving at its end waits
+    if (entry == tab.transcript.size() && source) {
+        shownGrowing = source->substr(0, chatShownWhileGrowing(*source));
+        source = &shownGrowing;
+    }
+    // An item that draws more than its first entry (joinedReply): the text it draws, so the parts are its parts.
+    std::string joined;
+    const auto& all = view.hideMode ? view.hiddenItems : view.items;
+    if (entry < tab.transcript.size() && source && tab.id < all.size()) {
+        const TranscriptItems& items = all[tab.id];
+        const auto at = std::lower_bound(items.first.begin(), items.first.end(), std::uint32_t(entry));
+        if (at != items.first.end() && *at == entry && items.generation == tab.transcriptGeneration) {
+            const auto i = std::size_t(at - items.first.begin());
+            const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
+            const bool withGrowing = growing && !growing->empty() && view.growingContinues &&
+                view.growingContinues(tab.id) && i + 1 == items.first.size() && items.entries == tab.transcript.size();
+            if (items.count[i] > 1 || withGrowing) {
+                joined = joinedReply(tab, entry, items.count[i], withGrowing ? growing : nullptr);
+                if (withGrowing) joined.resize(std::max(chatShownWhileGrowing(joined), joined.size() - growing->size()));
+                source = &joined;
+            }
+        }
+    }
     if (!source || source->empty()) return {};
     if (!view.look->transcriptStyle.markdown) return {*source};
     std::vector<std::string> result;

@@ -45,8 +45,8 @@ constexpr short kSpawnCloseOthers = 0;
 // The descriptor a driver holds its build on (Options::buildHold).
 constexpr int kDriverBuildHoldFd = 3;
 
-sync::EntryRef entry(EntryKind kind, std::string text) {
-    return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, std::move(text), true});
+sync::EntryRef entry(EntryKind kind, std::string text, bool continues = false) {
+    return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, std::move(text), true, 0, 0, false, continues});
 }
 
 // How a process ended, as a notice says it after "ada's driver ".
@@ -1491,7 +1491,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             continue;
         }
         sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
-        changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text), {}});
+        changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text, e.continues), {}});
     }
     if (out.durable) {
         changes.push_back(sync::SessionChange{nullptr, {}, sup.state()});
@@ -1542,7 +1542,7 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 // The AI's text still growing, as the session's open entry, and what the AI is doing (the window's state
 // cursor): in memory only, never in the store. True when either changed.
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
-    const bool open = hub_->setOpen(id, t.sup.gathered());
+    const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing());
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     const sync::Activity shown = t.sup.shownActivity();

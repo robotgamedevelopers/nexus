@@ -136,6 +136,15 @@ public:
         *out = v == "1";
         return true;
     }
+    // A flag line written only when set (an older build writes none, and one that reads none takes it as 0): read when
+    // the next line is `key`, else false and nothing read.
+    bool flagIfThere(std::string_view key, bool* out) {
+        *out = false;
+        if (!why_.empty() || pos_ >= text_.size()) return why_.empty();
+        const std::string_view rest = text_.substr(pos_);
+        if (!rest.starts_with(std::string(key) + " ")) return true;
+        return flag(key, out);
+    }
     bool fd(std::string_view key, int* out) {
         std::string v;
         if (!get(key, &v)) return false;
@@ -364,6 +373,9 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     w.flag("owed", s.owed);
     w.flag("owed-work", s.owedWork);
     w.num("recover-at", s.recoverAt);
+    // Written only when set, so that a record with none reads in a build from before it (version 1 all the same): one
+    // that has it is refused there, and the swap goes back (docs/builds.md, "A swap refused").
+    if (s.continuing) w.flag("continuing", true);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -438,7 +450,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.num("credits-reset-at", &s->creditsShown.resetAt) && r.num("credits-reported", &s->creditsReported) &&
            r.flag("turn-error-recovers", &s->turnErrorRecovers) && r.small("recoveries", &s->recoveries, 0x7fffffff) &&
            r.num("forget-at", &s->forgetAt) && r.flag("owed", &s->owed) && r.flag("owed-work", &s->owedWork) &&
-           r.num("recover-at", &s->recoverAt);
+           r.num("recover-at", &s->recoverAt) && r.flagIfThere("continuing", &s->continuing);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {

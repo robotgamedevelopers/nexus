@@ -29,6 +29,9 @@ void put_entry(Writer& w, const Entry& e) {
         if (e.answer) frame.u8(1);
     } else if (e.kind == 5 && !e.bus_prompt.empty()) {
         frame.str(e.bus_prompt);
+    } else if (e.kind == 1 && e.continues) {
+        // An AI entry's tail: 1, its text goes on the block before it. A reader from before it counts it as skipped.
+        frame.u8(1);
     }
     w.bytes(frame.out());
 }
@@ -47,6 +50,8 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
         if (in.ok() && !in.done()) e.answer = in.u8() == 1;
     } else if (e.kind == 5 && in.ok() && !in.done()) {
         e.bus_prompt = in.str();
+    } else if (e.kind == 1 && in.ok() && !in.done()) {
+        e.continues = in.u8() == 1;
     }
     if (in.ok() && !in.done() && skipped != nullptr) {
         ++*skipped;

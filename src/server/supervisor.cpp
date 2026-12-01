@@ -187,7 +187,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
         driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
-        owed_, owedWork_, recoverAt_};
+        owed_, owedWork_, recoverAt_, continuing_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -244,6 +244,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.owed_ = s.owed;
     sup.owedWork_ = s.owedWork;
     sup.recoverAt_ = s.recoverAt;
+    sup.continuing_ = s.continuing;
     return sup;
 }
 
@@ -435,6 +436,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     state_.summary = compact;
     clearSteering();     // the conversation starts over: nothing written into its old turn goes on
     gathered_.clear();
+    continuing_ = false;
     openPrompt_.clear();
     if (phase_ != Phase::None && phase_ != Phase::Ending) {
         retiring_ = true;
@@ -689,7 +691,7 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     popQueued(parts);
     out_.taken += parts;
     ++nextWritten_;
-    flush();    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
+    flush(true);    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined, goal});
     writtenAt_[id] = now;
@@ -901,6 +903,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         while (gathered_.size() > config_.maxEntryBytes) {
             const std::size_t cut = cutAt(gathered_, config_.maxEntryBytes);
             effect(Effect::What::Reply, gathered_.substr(0, cut), open);
+            out_.effects.back().continues = continuing_;
+            continuing_ = true;     // the block goes on in the next entry
             gathered_.erase(0, cut);
         }
     } else if (std::holds_alternative<TextEnd>(message)) {
@@ -1109,7 +1113,8 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         ++nextWritten_;
         // Taken in now: the AI's block still growing closes here, so the person's entry stands below every word of the
         // reply shown so far, and the reply after it flows below (Glenn, 2026-11-30; models/SteerPlace.tla Placed).
-        flush();
+        // The text after it goes on that block (Effect::continues), so a window that hides the message draws one text.
+        flush(true);
         effect(Effect::What::Prompt, text, state_.openTurn);
         written_.push_back(Written{id, followUp, text, goalCommand});
         writtenAt_[id] = now;
@@ -1165,6 +1170,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     finished_ = false;
     noCredential_ = false;
     gathered_.clear();
+    continuing_ = false;
     driverAccount_.clear();
     driverCwd_.clear();
     driverLimited_ = false;
@@ -1262,9 +1268,16 @@ std::string Supervisor::brokeProtocol(const std::string& what) const {
 }
 
 // The open turn's gathered text goes into the session as one entry: receive() keeps it within the entry limit.
-void Supervisor::flush() {
+// The block still growing goes into the session. It goes on the block the last Reply cut, if one did (continuing_). A
+// `cut` leaves the block open: the text gathered after it goes on it, until the driver ends the block (a text-end, a
+// tool, the done) and a flush with no cut says so.
+void Supervisor::flush(bool cut) {
     if (!gathered_.empty()) {
         effect(Effect::What::Reply, std::move(gathered_), state_.openTurn);
+        out_.effects.back().continues = continuing_;
+        continuing_ = cut;
+    } else if (!cut) {
+        continuing_ = false;
     }
     gathered_.clear();
 }

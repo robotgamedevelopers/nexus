@@ -88,6 +88,13 @@ struct ChatInlineSpan {
 };
 std::vector<ChatInlineSpan> chatInlineSpans(const std::vector<ChatSourceRun>& runs, std::string_view source);
 
+// How much of an AI's text still growing the window draws: all of it but a written-out link still arriving at its
+// end, from its `[` (a `[` with no `]` yet within a short bound, or a `](` whose destination has no `)` yet), which
+// draws once its `)` is in or the text closes. So a link draws whole when it is whole, and nothing on screen moves
+// as it completes: no raw `[name](url` that wraps a line and then goes. A `[` that turns out not to start a link
+// (`]` with no `(` after it, a space in the destination, a blank line) draws at once. Pure.
+std::size_t chatShownWhileGrowing(std::string_view text);
+
 // Cache only recently displayed source. Queued messages and growing replies can change between frames.
 class ChatMarkdownCache {
 public:

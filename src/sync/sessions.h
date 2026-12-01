@@ -90,6 +90,9 @@ struct SessionEntry {
     // A notice that answers the person's own command or act (Hub::applyMessage, Hub::set: /info, /usage, a setting, a
     // refusal; client/window.star _COMMANDS): the window's hide mode shows it (view.h hideModeKeeps). False otherwise.
     bool answer = false;
+    // An AI entry whose text goes on the AI's text block of the AI entry before it: the server cut the block there,
+    // where a message was taken into the turn or at the entry limit (server/supervisor.h Effect::continues).
+    bool continues = false;
     bool operator==(const SessionEntry&) const = default;
 };
 

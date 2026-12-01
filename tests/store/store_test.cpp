@@ -814,6 +814,17 @@ void test_store() {
     CHECK(digest(*o2.s, {"w1", "w2"}) == before);
     CHECK_OK(o2.s->commit(1, send, "w1", 4));
     CHECK(o2.s->next_session() == 3);
+    // an AI entry that goes on the block before it keeps that across a restart (its tail byte); one that does not, none
+    Change goesOn = append("](f), done.", 1);
+    goesOn.entry.continues = true;
+    CHECK_OK(o2.s->commit(2, std::vector<Change>{append("in [b.sh", 1), goesOn}));
+    o2.s.reset();
+    fs.crash(fs.plan_all(false));
+    Opened o3 = open_store(fs);
+    CHECK_OK(o3.st);
+    const auto& goneOn = o3.s->session(2)->transcript;
+    CHECK(goneOn.size() == 3 && !goneOn[1].continues && goneOn[2].continues && goneOn[2].text == "](f), done.");
+    CHECK(o3.report.skipped == 0);
 
     // compaction: a small threshold compacts often; the state, counters and next id included, survives
     StoreOptions small;

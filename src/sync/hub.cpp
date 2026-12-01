@@ -1530,7 +1530,7 @@ std::uint64_t Hub::longTurnMs() const {
     return std::uint64_t(policy::longTurnSeconds(application_, bundlePath_())) * 1000;
 }
 
-bool Hub::setOpen(SessionId id, const std::string& text) {
+bool Hub::setOpen(SessionId id, const std::string& text, bool continues) {
     if (store_.find(id) == nullptr || text.size() > limits_.text) {
         return false;
     }
@@ -1540,10 +1540,10 @@ bool Hub::setOpen(SessionId id, const std::string& text) {
             return false;
         }
         open_.erase(it);
-    } else if (it != open_.end() && it->second->text == text) {
+    } else if (it != open_.end() && it->second->text == text && it->second->continues == continues) {
         return false;
     } else {
-        open_[id] = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::AI, text, false});
+        open_[id] = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::AI, text, false, 0, 0, false, continues});
     }
     refresh(id);
     return true;

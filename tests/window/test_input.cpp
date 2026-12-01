@@ -5379,6 +5379,200 @@ void hideModeChangesWithoutFlicker() {
     }
 }
 
+// A reply the server cut where a message was taken into the turn (its block closed there, the message below it, and
+// the text after it marked as going on that block, Entry::continues): in hide mode, where the message is hidden, the
+// pieces draw as one text, so a link the cut fell inside draws whole, in its paragraph, with no `[` or `](` of its
+// Markdown on screen (2026-11-30: an Antigravity reply drew `... in [board-trial-set.sh` and `](file:///...), all 100%
+// proven` two paragraphs apart). A link to a local file shows its text alone and opens nothing; a web address is a
+// link. With hide mode off the message stands between the pieces, where it was taken in, as before. A double-click
+// quotes the paragraph whole.
+void aReplyCutByATakenMessageDrawsWhole() {
+    const std::string head = "Cards staged off-board in [board-trial-set.sh";
+    for (const bool web : {false, true}) {
+        const std::string url = web ? "https://example.test/scratch/board-trial-set.sh" :
+            "file:///Users/someone/scratch/trial-set-v1/board-trial-set.sh";
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::Person, "Stage the trial set."});
+        h.model.append(0, Entry{EntryKind::AI, head});
+        h.model.append(0, Entry{EntryKind::Bus, "sage\nCard 12 is yours."});
+        Entry rest{EntryKind::AI, "](" + url + "), all 100% proven."};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 2);     // the person's message, and one reply
+        CHECK(!h.findTextStarting(h.window(), "Cards staged off-board in [") && !h.findTextStarting(h.window(), "]("));
+        if (web) {
+            const auto before = h.findText(h.window(), "Cards staged off-board in ");
+            const auto link = h.findText(h.window(), "board-trial-set.sh");
+            const auto after = h.findText(h.window(), ", all 100% proven.");
+            CHECK(before && link && after);
+            if (before && link && after) {
+                CHECK(near(h.bounds(before).top, h.bounds(link).top) && near(h.bounds(link).top, h.bounds(after).top));
+            }
+        } else {
+            CHECK(h.hasText(h.window(), "Cards staged off-board in board-trial-set.sh, all 100% proven."));
+        }
+        // A double-click quotes the paragraph, whole.
+        FrameHost host;
+        host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+        const auto leaf = h.findTextStarting(h.window(), "Cards staged off-board in ");
+        CHECK(leaf);
+        if (leaf) {
+            const auto rect = h.bounds(leaf);
+            auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.left + 4, (rect.top + rect.bottom) / 2});
+            e.pointer.clicks = 2;
+            CHECK(host.event(e)); e.kind = PrAppEventKind_PointerUp; host.event(e); h.frame();
+            CHECK(h.model.tab(0).draft == "> Cards staged off-board in board-trial-set.sh, all 100% proven.\n\n");
+        }
+        // Hide mode off: the message stands where it was taken in, between the pieces.
+        h.model.set_draft(0, "");
+        h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+        h.frame();
+        CHECK(!h.view.hideMode && h.entries().size() == 4);
+        CHECK(h.hasText(h.window(), "Card 12 is yours.") && h.hasText(h.window(), head));
+    }
+    // Pieces cut at the entry limit stand side by side: one text in both modes.
+    for (const bool hide : {false, true}) {
+        Harness h;
+        h.view.hideMode = hide;
+        h.model.append(0, Entry{EntryKind::AI, "Cards staged in [board-trial-"});
+        Entry rest{EntryKind::AI, "set.sh](https://example.test/b.sh), all proven."};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 1 && h.hasText(h.window(), "board-trial-set.sh") &&
+              !h.findTextStarting(h.window(), "Cards staged in [") && !h.findTextStarting(h.window(), "set.sh]("));
+    }
+    // An AI text that does not go on the block before it (a block of its own) stands a paragraph below it, as before.
+    {
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::AI, "Let me look."});
+        h.model.append(0, Entry{EntryKind::Tool, "Bash: uptime"});
+        h.model.append(0, Entry{EntryKind::AI, "It is up."});
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 2 && h.hasText(h.window(), "Let me look.") && h.hasText(h.window(), "It is up."));
+    }
+}
+
+// Bold, a code span and a code block cut the same way draw whole too: none leaves its markers on screen.
+void markupCutByATakenMessageDrawsWhole() {
+    struct Cut { std::string first, rest, shown; std::vector<std::string> notShown; };
+    const std::vector<Cut> cuts = {
+        {"A **bo", "ld** word.", "bold", {"A **bo", "ld** word.", "**"}},
+        {"Run `ls -", "la` now.", "ls -la", {"Run `ls -", "la` now.", "`"}},
+        {"Then:\n\n```\nlet a = 1;\n", "let b = 2;\n```\n\nDone.", "let a = 1;\nlet b = 2;", {"```", "let b = 2;\n```"}},
+    };
+    for (const auto& cut : cuts) {
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::AI, cut.first});
+        h.model.append(0, Entry{EntryKind::Bus, "sage\nA note."});
+        Entry rest{EntryKind::AI, cut.rest};
+        rest.continues = true;
+        h.model.append(0, rest);
+        h.frame();
+        h.frame();
+        CHECK(h.entries().size() == 1);
+        CHECK(h.findTextStarting(h.window(), cut.shown));
+        for (const auto& text : cut.notShown) CHECK(!h.findTextStarting(h.window(), text));
+    }
+}
+
+// The rest of a cut link arriving late, as the AI's text still growing: the link draws whole as soon as its `)` is in,
+// in the reply it goes on (not a reply of its own under it), and nothing jumps: the paragraph keeps its top and left
+// edge while the rest streams in, and the frames as the growing text closes into its entry, and after, are the same
+// frame (drawn offscreen at 2x). Text streamed in pieces within one block draws the same way: no raw brackets once
+// the link is whole.
+void aLinkCompletingLateDoesNotJump() {
+    for (const bool cut : {true, false}) {
+        Harness h;
+        h.extent = h.view.extent = {1200, 900};    // one line: a line added would move the text up a line
+        h.view.hideMode = true;
+        std::string growing;
+        bool continues = cut;
+        h.view.growing = [&](std::size_t id) -> const std::string* {
+            return id == h.model.tab(0).id && !growing.empty() ? &growing : nullptr;
+        };
+        h.view.growingContinues = [&](std::size_t id) { return id == h.model.tab(0).id && continues; };
+        h.model.append(0, Entry{EntryKind::Person, "Stage the trial set."});
+        const std::string head = "Cards staged off-board in [board-trial-set.sh";
+        const std::string tail = "](https://example.test/b.sh), all 100% proven.";
+        if (cut) {
+            h.model.append(0, Entry{EntryKind::AI, head});
+            h.model.append(0, Entry{EntryKind::Bus, "sage\nCard 12 is yours."});
+        }
+        h.frame();
+        OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 4; ++i) shot.frame();
+        // The text's top and left edge as it first shows.
+        std::optional<PrRect> first;
+        const auto textEdge = [&]() -> std::optional<PrRect> {
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            std::function<PrLayoutNode(PrLayoutNode)> find = [&](PrLayoutNode n) -> PrLayoutNode {
+                if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
+                    const PrStringView t = prLayoutNodeText(tree, n);
+                    return t.data && std::string_view(t.data, t.size).starts_with("Cards staged") ? n : kPrLayoutNodeNone;
+                }
+                for (auto c = prLayoutNodeFirstChild(tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+                    if (const auto f = find(c)) return f;
+                return kPrLayoutNodeNone;
+            };
+            const auto leaf = find(prLayoutTreeRoot(tree));
+            if (!leaf) return std::nullopt;
+            return prLayoutRectToPx(prLayoutNodeBounds(tree, leaf, PrLayoutCoordinates_Viewport));
+        };
+        const auto shows = [&](const std::string& prefix) {
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            std::function<bool(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+                if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
+                    const PrStringView t = prLayoutNodeText(tree, n);
+                    return t.data && std::string_view(t.data, t.size).find(prefix) != std::string_view::npos;
+                }
+                for (auto c = prLayoutNodeFirstChild(tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c))
+                    if (walk(c)) return true;
+                return false;
+            };
+            return walk(prLayoutTreeRoot(tree));
+        };
+        const std::string all = cut ? tail : head + tail;
+        const std::size_t whole = all.find(')') + 1;    // the link is whole from here on
+        for (std::size_t n = cut ? 1 : 13; n <= all.size(); n += 3) {
+            growing = all.substr(0, n);
+            shot.frame();
+            if (!first) first = textEdge();
+            const auto now = textEdge();
+            CHECK(first && now);
+            if (first && now && !(near(now->top, first->top) && near(now->left, first->left)))
+                std::fprintf(stderr, "  %s, %zu bytes: text at %.1f,%.1f, was %.1f,%.1f\n", cut ? "cut" : "one block", n,
+                    double(now->left), double(now->top), double(first->left), double(first->top));
+            if (first && now) CHECK(near(now->top, first->top) && near(now->left, first->left));
+            if (n >= whole) CHECK(!shows("[board") && !shows("](") && shows("board-trial-set.sh"));
+        }
+        growing = all;
+        for (int i = 0; i < 4; ++i) shot.frame();
+        CHECK(!shows("[board") && !shows("]("));
+        const auto settled = transcriptRows(shot, h.view, h.extent);
+        CHECK(!settled.empty());
+        // It closes: the growing text is now the entry, marked as going on the block when it was cut.
+        growing.clear();
+        Entry closed{EntryKind::AI, all};
+        closed.continues = cut;
+        h.model.append(0, closed);
+        int moved = 0;
+        for (int still = 0; still < 6; ++still) {
+            shot.frame();
+            moved += transcriptRows(shot, h.view, h.extent) != settled;
+        }
+        if (moved) std::fprintf(stderr, "  %s: %d of 6 frames after the close differ\n", cut ? "cut" : "one block", moved);
+        CHECK(moved == 0);
+    }
+}
+
 // `nexus_input_tests --hide-shot DIR`: one transcript (Glenn's messages, the AI's prose, commands and tool lines, a
 // wake's notice, a card from another AI) drawn at 2x with hide mode off and on, written to DIR/hide-off.png and
 // DIR/hide-on.png. Exits 1 if either could not be written.
@@ -11422,6 +11616,12 @@ int main(int argc, char** argv) {
         aDoubleClickQuotesEveryKindOfBlock();
         return failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--cut-replies") {
+        aReplyCutByATakenMessageDrawsWhole();
+        markupCutByATakenMessageDrawsWhole();
+        aLinkCompletingLateDoesNotJump();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
         hideModeClassificationIsPolicy();
@@ -12102,6 +12302,9 @@ int main(int argc, char** argv) {
     commandHTogglesHideMode();
     hideModeKeepsTheTopEntryInPlace();
     hideModeChangesWithoutFlicker();
+    aReplyCutByATakenMessageDrawsWhole();
+    markupCutByATakenMessageDrawsWhole();
+    aLinkCompletingLateDoesNotJump();
     growingTextShowsAfterTheTranscript();
     stateCursorUnderTheLastText();
     lostDrawsTheOutlineNotTheIdleSquare();
