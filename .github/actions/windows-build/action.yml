@@ -133,6 +133,16 @@ runs:
         $head = git -C $prax rev-parse HEAD
         if ($LASTEXITCODE -ne 0 -or $head -ne $pin) { throw "the Prax checkout at $prax is at '$head', not $pin" }
         "PRAX_SOURCE=$prax" >> $env:GITHUB_ENV
+        # Prax's dependencies as another pin fetched and patched them in this build directory: with Prax's source at
+        # another pin's directory, FetchContent runs each patch step again (QuickJS's, from Prax's patches/quickjs), which
+        # fails on a source already patched ("patch does not apply", run 46690620968). They are fetched afresh instead.
+        $pinFile = "$env:NEXUS_BUILD\.nexus-prax-pin"
+        $built = if (Test-Path $pinFile) { (Get-Content -Raw $pinFile).Trim() } else { '' }
+        if ($built -ne $pin) {
+          if (Test-Path "$env:NEXUS_BUILD\_deps") { Remove-Item -Recurse -Force "$env:NEXUS_BUILD\_deps" }
+          New-Item -ItemType Directory -Force -Path $env:NEXUS_BUILD | Out-Null
+          Set-Content -NoNewline -Path $pinFile -Value $pin
+        }
         $deps = Get-Content -Raw "$prax\cmake\slang.cmake"
         $asset = 'windows-x86_64.zip'
         $hash = [regex]::Match($deps, '_pr_slang_asset ' + [regex]::Escape($asset) + '\)\s+set\(_pr_slang_hash ([0-9a-f]{64})').Groups[1].Value
