@@ -5,6 +5,7 @@ child's os._exit at one of the helper's steps.
 
   python3 -I claude_auth_renewal_test.py <nexus-claude-auth>
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -363,6 +364,34 @@ class Renewal(unittest.TestCase):
             self.assertEqual(g["renew"](self.claude, self.account, dfd, EMAIL, False, False), "renewed")
         at = events.index("store-written")
         self.assertEqual(events[at - 2:at], ["file", "dir"])
+
+    def test_a_sign_in_whose_lock_is_not_free_in_time_is_given_up(self):
+        # A sign-in's save waits a bounded time for the account's lock (its own, or the account the login is filed
+        # under), then gives up with 13, which the runner reads as an enroll that could not keep its login: the login
+        # kept nowhere, nothing told filed.
+        g = self.g
+        g["ENROLL_LOCK_TRIES"] = g["FILE_LOCK_TRIES"] = 2
+        g["pause"] = lambda: None
+        other = self.root / "accounts" / "other"
+        other.mkdir(mode=0o700)
+        scratch = self.account / ".signin"
+        scratch.mkdir(mode=0o700)
+        grant = {"accessToken": access_of(7), "refreshToken": refresh_of(7), "expiresAt": T0 + LIFE,
+                 "scopes": ["user:profile", "user:inference"]}
+        before = (self.account / "verified-claude.json").read_bytes()
+        for held, hint, email in ((self.account, EMAIL, EMAIL), (other, EMAIL, "other@example.test")):
+            with self.subTest(held=held.name):
+                fd = os.open(held / "verified-claude.lock", os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    with self.assertRaises(g["Refusal"]) as refused:
+                        g["file_login"](scratch, self.account, hint, [("other@example.test", other)], email, grant)
+                    self.assertEqual(refused.exception.code, 13)
+                finally:
+                    os.close(fd)
+                self.assertEqual((self.account / "verified-claude.json").read_bytes(), before)
+                self.assertFalse((other / "verified-claude.json").exists())
+                self.assertFalse((scratch / "signed-in-account").exists())
 
     def test_a_5xx_is_an_unknown_outcome(self):
         self.now = T0 + LIFE // 2

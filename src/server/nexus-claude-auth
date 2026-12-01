@@ -361,23 +361,26 @@ def file_login(scratch, account, hint, others, email, grant):
     # login. An identity that is no account here cannot be kept anywhere it would be read from: refused, naming who
     # signed in.
     if hint is None or address(email) == address(hint):
-        with locked_account(account, ENROLL_LOCK_TRIES) as dfd:
-            keep_sign_in(dfd, account, email, grant, clock())
+        keep_under(account, ENROLL_LOCK_TRIES, email, grant)
         return
     tell_signed_in(scratch, email)
     for other_email, other in others:
         if other_email != address(email) or other.parent != account.parent or other == account:
             continue
-        try:
-            with locked_account(other, FILE_LOCK_TRIES) as other_dfd:
-                keep_sign_in(other_dfd, other, email, grant, clock())
-        except Refusal as refusal:
-            # That account's lock was not free in time: the sign-in is given up, as it was before the waits were
-            # bounded (13), the login kept nowhere.
-            raise Refusal(13) if refusal.code == 15 else refusal
+        keep_under(other, FILE_LOCK_TRIES, email, grant)
         tell(scratch, FILED_UNDER, other.name)
         return
     raise Refusal(11)
+
+
+def keep_under(account, tries, email, grant):
+    # A sign-in's save under the account's lock. A lock not free in time gives the sign-in up (13, as the runner reads
+    # an enroll that could not keep its login), the login kept nowhere.
+    try:
+        with locked_account(account, tries) as dfd:
+            keep_sign_in(dfd, account, email, grant, clock())
+    except Refusal as refusal:
+        raise Refusal(13) if refusal.code == 15 else refusal
 
 
 def included_windows(data):
@@ -876,6 +879,10 @@ def main():
         scratch = Path(os.environ["CLAUDE_CONFIG_DIR"])
         if scratch != account / ".signin" or scratch.is_symlink() or not scratch.is_dir():
             raise Refusal(13)
+        # The account's directory is checked (its owner, mode, no link) before the browser opens, not after a
+        # completed sign-in.
+        with locked_account(account):
+            pass
         (scratch / SIGNED_IN).unlink(missing_ok=True)
         (scratch / FILED_UNDER).unlink(missing_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch, prefix="login-") as raw:
