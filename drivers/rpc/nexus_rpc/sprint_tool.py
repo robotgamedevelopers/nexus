@@ -2,10 +2,11 @@
 from .tool_helper import call as call_helper
 
 NAME = "nexus_sprint"
-# A nova-sprint verb: one to three lowercase words, as `nova-sprint help` lists them, never the server's service verbs
-# (run, worker, dash). tools/sprint/main.go is the authority; nova-sprint refuses a verb it does not know, so a verb it
-# adds needs no change here.
-VERB = r"^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
+# A nova-sprint verb: one to three lowercase words, as `nova-sprint help` lists them. tools/sprint/main.go is the
+# authority and refuses the server's service verbs (run, worker, dash); nova-sprint refuses a verb it does not know, so a
+# verb it adds needs no change here. The pattern is advertised to every harness, and Antigravity compiles it with Go's
+# regexp (RE2): no lookaround, no backreference, or the AI's whole toolbox fails to build (2026-12-01).
+VERB = r"^[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
 TOOL = {
     "name": NAME,
     "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (Nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. It runs only the verb you ask for and never hooks you, takes a seat or picks a role for you: when a verb needs your sprint hook and yours is not current (you unhooked, or your bus hook started again), it is refused with the hook call to make yourself if you mean to act; show, queue, check and next need no hook. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. stdin is the bus message for wake. show (no record) and queue return a summary unless full is true; identity with no flags reads the sprint's identity for any AI.",
