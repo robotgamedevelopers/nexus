@@ -40,7 +40,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `macos`: macOS Debug.
 - `linux`: Linux (nexus-server, the link, the window's logic).
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
-- `server-policy`: the Python tests.
+- `server-policy`: the Python tests, the harness review's among them, and on a pull request which harnesses' AIs review it, in the job summary ([harness-review.md](harness-review.md); it informs and never blocks).
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
 - `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.

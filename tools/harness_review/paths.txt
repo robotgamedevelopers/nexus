@@ -1,0 +1,48 @@
+# Which harnesses' AIs review a change (docs/harness-review.md). Read by tools/harness_review/harness_review.py.
+#
+#   path <glob> <harness>...   a changed path the glob matches names these harnesses; the first path line that
+#                              matches decides, so a narrower glob comes before a wider one
+#   schema <glob>              a file that defines tool schemas a driver advertises: a change to one of its schema
+#                              lines (harness_review.py SCHEMA_LINE) names all five, whichever driver it is in, as the
+#                              drivers advertise the same tools and one schema a harness refuses stops that AI whole
+#
+# Harnesses: claude codex grok antigravity muse; `rpc` is the four drivers/rpc runs (codex grok antigravity muse) and
+# `all` is the five. A glob's `**` matches across directories, `*` and `?` within one. A path no line matches names
+# none. Which AI runs which harness is the server's ais.json, never this repository: the lander gives it at run time.
+
+# The shared contract: every driver speaks it, or every harness is checked against it (PR #577's tool-schema check).
+path src/driver/protocol.*                          all
+path docs/driver-protocol.md                        all
+path src/server/driver_table.*                      all
+path tests/driver/tool_cases.json                   all
+path tools/schemacheck/**                           all
+path .github/tool-schemas.sh                        all
+path drivers/rpc/tool_schemas.py                    all
+path drivers/claude/test/dump-tools.ts              all
+
+# The Claude driver (TypeScript, the Claude Agent SDK): Claude alone runs it.
+path drivers/claude/**                              claude
+
+# drivers/rpc: one Python driver for Codex, Grok, Antigravity and Muse (nexus_rpc/backends.py BACKENDS). Each
+# harness's own account module, its tests, walks and recorded fixtures name that harness alone.
+path drivers/rpc/nexus_rpc/codex_account.py         codex
+path drivers/rpc/nexus_rpc/grok_account.py          grok
+path drivers/rpc/nexus_rpc/antigravity_account.py   antigravity
+path drivers/rpc/nexus_rpc/muse_account.py          muse
+path drivers/rpc/*codex*                            codex
+path drivers/rpc/*grok*                             grok
+path drivers/rpc/*antigravity*                      antigravity
+path drivers/rpc/*muse*                             muse
+path drivers/rpc/fixtures/codex-*                   codex
+path drivers/rpc/fixtures/grok-*                    grok
+path drivers/rpc/fixtures/antigravity-*             antigravity
+path drivers/rpc/fixtures/muse-*                    muse
+# Everything else in it every rpc harness runs: driver.py, backends.py, catalog.py, account_runtime.py, enroll.py,
+# project_tools.py and the *_tool.py tools, tool_helper.py, toolkit.py, git_grant.py, the package and its tests.
+path drivers/rpc/**                                 rpc
+
+# The files that define the tools' schemas, in both drivers.
+schema drivers/rpc/nexus_rpc/*_tool.py
+schema drivers/rpc/nexus_rpc/*_tools.py
+schema drivers/rpc/nexus_rpc/toolkit.py
+schema drivers/claude/src/*.ts

@@ -159,9 +159,20 @@ jobs:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
+      # Depth 2: a pull request's merge commit and its first parent, the base it is diffed against below.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
+      # Which harnesses' AIs review this change before it merges (docs/harness-review.md), written to the job summary.
+      # It informs and never blocks: the step fails only when the script itself fails, and the merge waits at most
+      # one hour for a verdict.
+      - name: Harness review owed
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: python3 tools/harness_review/harness_review.py affected --base HEAD^1 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The harness review's unit tests
+        run: python3 .github/python-tests.py --tier pr --start tools/harness_review
       - name: The Python runner fails on a skip, as planted
         run: bash .github/python-tests-selftest.sh
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
