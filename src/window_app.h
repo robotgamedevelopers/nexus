@@ -64,7 +64,6 @@ struct PromptStyle {
 };
 
 bool uiChord(std::string_view name, PrAppKey& key, PrAppModifierFlags& modifiers);
-
 PrAppHotkey overlayBinding(policy::Host& host, std::string& why);
 
 // The client lock's idle timeout in seconds (client_lock.h), from the client policy's `lock` event: {"idle_minutes": N},
@@ -149,6 +148,23 @@ struct TranscriptStyle {
             if (text.find(fragment) != text.npos) return false;
         return true;
     }
+    // Hide mode's classification (transcript_style.hide_mode; docs/policy.md "Hide mode"; Glenn, 2026-11-30: "OK so hide
+    // mode does not apply to informational responses", "It's meant to hide AI to AI talk and chatter" and "and AI
+    // command line stuffs"): the kinds it hides (stock: tool, the AI's commands, their output and every tool call,
+    // sub-agent traffic among them; bus, messages between AIs) and the notices it hides as chatter, by fragment (stock:
+    // none). Everything aimed at the person shows: the AI's prose, the person's messages, every other notice (answers,
+    // refusals, errors, sign-in, credits, account switches), and always an answer the server marked.
+    std::vector<EntryKind> hideModeKinds{EntryKind::Tool, EntryKind::Bus};
+    std::vector<std::string> hideModeNoticeFragments;
+    bool hideModeHides(EntryKind kind, std::string_view text, bool answer) const {
+        if (answer || kind == EntryKind::AI || kind == EntryKind::Person) return false;
+        for (const EntryKind k : hideModeKinds)
+            if (k == kind) return true;
+        if (kind == EntryKind::Notice)
+            for (const auto& fragment : hideModeNoticeFragments)
+                if (text.find(fragment) != text.npos) return true;
+        return false;
+    }
     bool showTools = true;
     std::map<std::string, std::string, std::less<>> toolPrompts, toolPreviews;
     std::map<std::string, unsigned, std::less<>> toolInks;
@@ -169,6 +185,9 @@ struct TranscriptStyle {
     bool conversationPanel = true;
     bool operator==(const TranscriptStyle&) const = default;
 };
+
+// A transcript_style object, as the window policy gives it (docs/policy.md): false, with the reason, when malformed.
+bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why);
 
 struct SignInAccount {
     std::string name, label, email, provider{}, aiName{};

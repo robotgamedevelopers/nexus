@@ -1392,6 +1392,7 @@ void hideModeTranscript(Model& model, std::size_t tab);
 void switchNoticeBubble() {
     Harness h;
     hideModeTranscript(h.model, 0);
+    h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});   // where a notice's text starts
     const std::string prefix(kAccountSwitchPrefix);
     const std::string email = "subscriber@example.test";
     const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
@@ -1402,7 +1403,7 @@ void switchNoticeBubble() {
         h.view.hideMode = false;
         h.frame();
         h.frame();
-        return h.bounds(h.findText(h.window(), "The agent you started finished."));
+        return h.bounds(h.findText(h.window(), "Usage limit reached."));
     }();
     for (const bool hide : {true, false}) {
         h.view.hideMode = hide;
@@ -3239,26 +3240,85 @@ void longUnbrokenTextWraps() {
 }
 
 // Hide mode (docs/policy.md, "Hide mode"; Glenn, 2026-11-30: "implement a mode where I can toggle hide for all non-AI
-// responses", "Hide all the AI notes from other AIs"): it keeps the AI's own prose and the person's messages, and hides
-// tool lines (commands and their output), notices and bus messages (from another AI). Off, every kind stays.
+// responses", "Hide all the AI notes from other AIs", then "OK so hide mode does not apply to informational
+// responses", "It's meant to hide AI to AI talk and chatter" and "and AI command line stuffs"): with the shipped
+// classification (policy/rules/config.json transcript_style.hide_mode), one case per category. Off, every entry stays.
+// Plant: "notice" back in the shipped hide_mode kinds, or hideModeHides ignoring its kinds, and this goes red.
 void hideModeKeepsOnlyProseKinds() {
+    Harness h;
+    const TranscriptStyle& shipped = h.look.transcriptStyle;
+    const auto keeps = [&](EntryKind kind, const char* text, bool hide, bool answer = false) {
+        Entry e{kind, text};
+        e.answer = answer;
+        return hideModeKeeps(shipped, e, hide);
+    };
     for (const bool hide : {false, true}) {
-        CHECK(hideModeKeeps(EntryKind::AI, false, hide));
-        CHECK(hideModeKeeps(EntryKind::Person, false, hide));
-        CHECK(hideModeKeeps(EntryKind::Tool, false, hide) == !hide);
-        CHECK(hideModeKeeps(EntryKind::Notice, false, hide) == !hide);
-        CHECK(hideModeKeeps(EntryKind::Bus, false, hide) == !hide);
+        // The conversation itself.
+        CHECK(keeps(EntryKind::AI, "The bench is up.", hide));
+        CHECK(keeps(EntryKind::Person, "Can you check the bench?", hide));
+        // AI-to-AI talk, hidden: a message between AIs, and sub-agent traffic.
+        CHECK(keeps(EntryKind::Bus, "sage\nCard 12 is yours: fix the flaky ring test.", hide) == !hide);
+        CHECK(keeps(EntryKind::Tool, "Agent: check the bench", hide) == !hide);
+        CHECK(keeps(EntryKind::Tool, "SendMessage: sage", hide) == !hide);
+        // The AI's command-line activity, hidden: a command it runs, its output, another tool call.
+        CHECK(keeps(EntryKind::Tool, "Bash: ssh -o ConnectTimeout=10 hetzner1 uptime", hide) == !hide);
+        CHECK(keeps(EntryKind::Tool, "Bash: uptime\n 10:01  up 3 days, load averages: 0.40", hide) == !hide);
+        CHECK(keeps(EntryKind::Tool, "Read: /srv/bench/status.txt", hide) == !hide);
+        // Informational, aimed at the person, shown: an answer, a refusal, an error, sign-in, an account switch, a
+        // model fallback.
+        CHECK(keeps(EntryKind::Notice, "**Session info**\n\n- **AI:** ada", hide, true));
+        CHECK(keeps(EntryKind::Notice, "Unknown model ` gpt `. The choices: ` opus `.", hide, true));
+        CHECK(keeps(EntryKind::Notice, "Ada's driver reports: the harness exited.", hide));
+        CHECK(keeps(EntryKind::Notice, "Sign in to ada@example.test in Nexus before sending a prompt.", hide));
+        CHECK(keeps(EntryKind::Notice, "Switched to ada@example.test (work)", hide));
+        CHECK(keeps(EntryKind::Notice, "Switched to model claude-sonnet-5", hide));
+    }
+    // Chatter is the policy's to name: a notice the profile's hide_mode.notice_fragments names is hidden in hide mode,
+    // shown with it off; an answer is never hidden; a profile may hide every notice with the kind "notice".
+    TranscriptStyle style = shipped;
+    style.hideModeNoticeFragments = {"background command finished"};
+    Entry chatter{EntryKind::Notice, "1 background command finished."};
+    CHECK(!hideModeKeeps(style, chatter, true) && hideModeKeeps(style, chatter, false));
+    CHECK(hideModeKeeps(style, Entry{EntryKind::Notice, "Ada's driver reports: the harness exited."}, true));
+    chatter.answer = true;
+    CHECK(hideModeKeeps(style, chatter, true));
+    style.hideModeKinds.push_back(EntryKind::Notice);
+    CHECK(!hideModeKeeps(style, Entry{EntryKind::Notice, "Ada's driver reports: the harness exited."}, true));
+}
+
+// transcript_style.hide_mode is read from the profile: its kinds and notice fragments, and a malformed one is refused
+// with the reason ("ai" and "person" are no kinds it takes: the conversation is never hidden).
+void hideModeClassificationIsPolicy() {
+    const auto read = [](const char* json, TranscriptStyle& style, std::string& why) {
+        return readTranscriptStyleJson(json, style, why);
+    };
+    TranscriptStyle style;
+    std::string why;
+    CHECK(read(R"({"hide_mode": {"kinds": ["bus"], "notice_fragments": ["finished."]}})", style, why));
+    CHECK(style.hideModeKinds == std::vector<EntryKind>{EntryKind::Bus});
+    CHECK(style.hideModeNoticeFragments == std::vector<std::string>{"finished."});
+    CHECK(read(R"({})", style, why) && style.hideModeKinds == (std::vector<EntryKind>{EntryKind::Tool, EntryKind::Bus}));
+    for (const char* bad : {R"({"hide_mode": {"kinds": ["ai"]}})", R"({"hide_mode": {"kinds": ["person"]}})",
+                            R"({"hide_mode": {"notice_fragments": [""]}})", R"({"hide_mode": {"chatter": []}})",
+                            R"({"hide_mode": []})"}) {
+        why.clear();
+        CHECK(!read(bad, style, why) && why.find("hide_mode") != std::string::npos);
     }
 }
 
 // The cause of "/info didn't work" (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"): the
 // server answers /info, /usage, /model, /effort, /goal and a setting's change as a notice, and hide mode, on by default,
 // hid every notice, so the answer never showed and the command looked dead. An answer to the person's own command is no
-// note from another AI: the server marks it (Entry::answer, Hub::applyMessage), and hide mode shows it. Other notices
-// stay hidden. Plant: hideModeKeeps ignoring `answer` (view.h), and the answer goes missing in hide mode.
+// note from another AI: the server marks it (Entry::answer, Hub::applyMessage), and hide mode shows it, even under a
+// profile that hides every other notice (hide_mode kinds "notice"). Plant: hideModeHides ignoring `answer`
+// (window_app.h), and the answer goes missing in hide mode.
 void commandAnswersShowInHideMode() {
-    CHECK(hideModeKeeps(EntryKind::Notice, true, true));
-    CHECK(!hideModeKeeps(EntryKind::Notice, false, true));
+    TranscriptStyle notices;
+    notices.hideModeKinds = {EntryKind::Notice};
+    Entry answer{EntryKind::Notice, "**Session info**"};
+    answer.answer = true;
+    CHECK(hideModeKeeps(notices, answer, true));
+    CHECK(!hideModeKeeps(notices, Entry{EntryKind::Notice, "**Session info**"}, true));
     // Busy too (Glenn, 2026-11-30: "Rowan was busy. Typing "/info" did nothing."): the answer shows mid-turn.
     for (const bool hide : {true, false})
     for (const CursorState state : {CursorState::Idle, CursorState::Busy}) {
@@ -3266,7 +3326,7 @@ void commandAnswersShowInHideMode() {
         h.view.hideMode = hide;
         h.view.cursor = [state](std::size_t) { return state; };
         h.model.append(0, Entry{EntryKind::AI, "The bench is up."});
-        h.model.append(0, Entry{EntryKind::Notice, "The agent you started finished."});
+        h.model.append(0, Entry{EntryKind::Bus, "scout\nThe agent you started finished."});
         Entry info{EntryKind::Notice, "**Session info**\n\n- **AI:** ada"};
         info.answer = true;
         h.model.append(0, info);
@@ -3277,13 +3337,13 @@ void commandAnswersShowInHideMode() {
 }
 
 // A transcript of the kinds hide mode hides between the AI's prose and the person's messages: a command, a tool line,
-// a wake's notice and a card from another AI.
+// a sub-agent's report and a card from another AI (AI-to-AI talk and the AI's command-line activity).
 void hideModeTranscript(Model& model, std::size_t tab) {
     model.append(tab, Entry{EntryKind::Person, "Can you check the bench is up?"});
     model.append(tab, Entry{EntryKind::AI, "Let me look at the bench."});
     model.append(tab, Entry{EntryKind::Tool, "Bash: ssh -o ConnectTimeout=10 hetzner1 uptime"});
     model.append(tab, Entry{EntryKind::Tool, "Read: /srv/bench/status.txt"});
-    model.append(tab, Entry{EntryKind::Notice, "The agent you started finished."});
+    model.append(tab, Entry{EntryKind::Bus, "scout\nThe agent you started finished."});
     model.append(tab, Entry{EntryKind::Bus, "sage\nCard 12 is yours: fix the flaky ring test."});
     model.append(tab, Entry{EntryKind::AI, "The bench is up, with a load of 0.4."});
     model.append(tab, Entry{EntryKind::Person, "Thanks."});
@@ -3298,6 +3358,7 @@ void hideModeTranscript(Model& model, std::size_t tab) {
 void outOfCreditsBubbleShowsInHideMode() {
     Harness h;
     hideModeTranscript(h.model, 0);
+    h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});   // where a notice's text starts
     std::optional<CreditsShown> credits;
     h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
     CursorState state = CursorState::Idle;
@@ -3316,7 +3377,7 @@ void outOfCreditsBubbleShowsInHideMode() {
         return walk(h.window());
     };
     h.frame();
-    const PrRect notice = h.bounds(h.findText(h.window(), "The agent you started finished."));
+    const PrRect notice = h.bounds(h.findText(h.window(), "Usage limit reached."));
     CHECK(count("Out of credits") == 0);
     const std::uint64_t at = 1796090400;
     const std::string resets = resetsAtLine(at);
@@ -8238,6 +8299,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
+        hideModeClassificationIsPolicy();
         commandAnswersShowInHideMode();
         commandHTogglesHideMode();
         hideModeKeepsTheTopEntryInPlace();
@@ -8884,6 +8946,7 @@ int main(int argc, char** argv) {
     aDoubleClickOnAWorkGroupDrawsNoPopup();
     aDoubleClickQuotesEveryKindOfBlock();
     hideModeKeepsOnlyProseKinds();
+    hideModeClassificationIsPolicy();
     commandAnswersShowInHideMode();
     commandHTogglesHideMode();
     hideModeKeepsTheTopEntryInPlace();
