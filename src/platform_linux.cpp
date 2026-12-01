@@ -16,6 +16,9 @@ std::string startErrorLog(const std::string&) {
 // Nothing more than the line on stderr, which the caller has written already.
 void showLaunchError(const std::string&) {}
 
+// The keyboard is the compositor's to give and to take: a Wayland client can do neither.
+void protectOverlayFocus(const PrSurface&, bool, bool) {}
+
 // True for a Wayland surface: the compositor gives a fullscreen surface its whole output, panels included, and main.cpp
 // has asked for that state. False for any other surface, which nexus on Linux never has.
 bool coverScreen(const PrSurface& surface) {

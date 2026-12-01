@@ -55,7 +55,9 @@ scrolling) are shown by show and refused by set, unset and undo, with the rule n
 Exit 0 when done, 1 when refused (the reason on stderr), 2 for a bad command line.
 )";
 
-std::string quoted(std::string_view text) {
+// Not named `quoted`: with a std::string argument that name also finds std::quoted (<iomanip>, by argument-dependent
+// lookup), which libstdc++ prefers to this one's conversion to a string_view.
+std::string jsonQuoted(std::string_view text) {
     std::string out = "\"";
     for (const unsigned char c : text) {
         if (c == '"' || c == '\\') {
@@ -80,7 +82,7 @@ bool parses(const std::string& text) {
 }
 
 // A value as typed: JSON when it parses as JSON, else the bare word as a string.
-std::string valueJson(const std::string& text) { return parses(text) ? text : quoted(text); }
+std::string valueJson(const std::string& text) { return parses(text) ? text : jsonQuoted(text); }
 
 // Whether the layer's answer says ok.
 bool answeredOk(const std::string& answer) {
@@ -127,16 +129,16 @@ int nexusUiMain(int argc, char** argv) {
     const auto& verb = words[0];
     std::string request;
     if (verb == "show" && words.size() <= 2) {
-        request = "{\"verb\":\"show\"" + (words.size() == 2 ? ",\"key\":" + quoted(words[1]) : std::string()) + "}";
+        request = "{\"verb\":\"show\"" + (words.size() == 2 ? ",\"key\":" + jsonQuoted(words[1]) : std::string()) + "}";
     } else if (verb == "history" && words.size() == 1) {
         request = R"({"verb":"history"})";
     } else if (verb == "set" || verb == "unset" || verb == "undo") {
         const std::size_t want = verb == "set" ? 3 : verb == "unset" ? 2 : 1;
         if (words.size() != want) return usage("wrong number of arguments");
         if (who.empty()) return usage("say who asked for the change: --who <person>");
-        request = "{\"verb\":" + quoted(verb) + ",\"who\":" + quoted(who) + ",\"ai\":" + quoted(ai) +
-            ",\"time\":" + quoted(now());
-        if (want >= 2) request += ",\"key\":" + quoted(words[1]);
+        request = "{\"verb\":" + jsonQuoted(verb) + ",\"who\":" + jsonQuoted(who) + ",\"ai\":" + jsonQuoted(ai) +
+            ",\"time\":" + jsonQuoted(now());
+        if (want >= 2) request += ",\"key\":" + jsonQuoted(words[1]);
         if (want == 3) request += ",\"value\":" + valueJson(words[2]);
         request += "}";
     } else {

@@ -50,7 +50,8 @@ PrRect displayNotch(const PrSurface& surface);
 // Desktop overlay only: block unsolicited focus changes where the OS supports it, or recover the keyboard.
 // `restore` is true only after this showing has owned the keyboard. Hidden windows never acquire focus.
 // Disable before an intentional hide, external browser handoff, or shutdown.
-#if NEXUS_MACOS || defined(_WIN32)
+// On Linux nothing: a Wayland client can neither refuse nor take the keyboard, which is the compositor's to give.
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 #endif
 
