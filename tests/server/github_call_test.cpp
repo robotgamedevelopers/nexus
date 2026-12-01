@@ -33,10 +33,10 @@ std::string show(const Args& args) {
     return out + "]";
 }
 
-nexus::policy::Host& host() {
-    static nexus::policy::Host server("server");
-    return server;
-}
+// The server policy host, made in main: it ends before the program's exit handlers run.
+nexus::policy::Host* server = nullptr;
+
+nexus::policy::Host& host() { return *server; }
 
 GithubDecision call(const Args& args, bool home = true) {
     return nexus::server::githubCall(host(), "no-such-bundle.json", args, home);
@@ -71,6 +71,8 @@ bool anyStarts(const std::vector<std::string>& env, const std::string& prefix) {
 } // namespace
 
 int main() {
+    nexus::policy::Host policy("server");
+    server = &policy;
     // test_gh_runs_on_the_persons_login_but_never_reaches_a_credential
     allowed({"pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"}, "pr create with an @ in the body");
     for (const Args& bad : std::vector<Args>{{"auth", "token"}, {"auth", "status", "--show-token"},
