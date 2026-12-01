@@ -15,6 +15,7 @@ struct ChatRun {
     std::string href;
     bool inlineCode = false;
     bool decoration = false;    // drawn for the source's markup (a quote's bar), not text of the source
+    bool emphasized = false;    // strong and emphasis at once (`***both***`): the Strong role, drawn italic as well
 };
 
 // A table cell: its runs in their own looks (a header cell's too: the bubble draws the header heavier), and its column's
@@ -69,6 +70,7 @@ struct ChatSourceRun {
     PrKitTextRole role;
     bool inlineCode;
     std::string href;
+    bool emphasized = false;    // ChatRun::emphasized
 };
 std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source);
 std::vector<ChatSourceRun> chatSourceRuns(std::string_view source, bool preserveBreaks);

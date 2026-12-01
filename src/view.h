@@ -376,11 +376,20 @@ struct View {
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
-    std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
-    // The prompt's text while it holds a quote: a buffer of the view's own, so a quote's text is a style run of it (the
-    // regular weight, quoteLook); with no quote the area edits the value, as it always did.
+    // Faces a run's look needs that no kit role has (the prompt's bold, bold italic for emphasis in bold text), each
+    // made once for its family and style (madeFace).
+    struct MadeFace {
+        const PrFontFamily* family;
+        std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> font;
+    };
+    std::vector<MadeFace> madeFaces;
+    // The prompt's text while it holds a quote or Markdown that sets a face (emphasis, strong, inline code): a buffer
+    // of the view's own, so each is a style run of it (promptStyledBuffer); with neither the area edits the value, as
+    // it always did.
     std::unique_ptr<PrTextEditBuffer, decltype(&prTextEditBufferDestroy)> promptBuffer{nullptr, prTextEditBufferDestroy};
     double promptBufferMade = -1;   // the frame time that made it
+    std::size_t promptStyledTab = 0;    // the tab (Tab::id) whose prompt the last round styled
+    std::uint64_t promptRestyles = 0;   // the key of the point read to run one more round (promptRestyleRound)
     ChatSelection selection;
     bool promptPointerDown = false;
     std::optional<uint32_t> marginAnchor;

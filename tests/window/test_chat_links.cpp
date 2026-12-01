@@ -174,6 +174,14 @@ void markdownInTheSource() {
     CHECK(markup("```\nlet a = *b*;\n```") == (List{"```", "```"}));
     CHECK(markup("~~strike~~").empty());                      // not one of the bubble's extensions
     CHECK(markup("***both*** and **bold _in_ it**") == (List{"***", "***", "**", "_", "_", "**"}));
+    // Strong emphasis is the Strong role, marked emphasized, so a bubble and the prompt draw it bold italic.
+    List emphasized;
+    for (const auto& run : chatSourceRuns("***both*** and **bold _in_ it** and *only*", true))
+        if (run.emphasized) emphasized.push_back(std::string("***both*** and **bold _in_ it** and *only*").substr(run.start, run.end - run.start));
+    CHECK((emphasized == List{"both", "in"}));
+    ChatParagraph table;
+    table.tableRows = {{ChatCell{{ChatRun{"both", PrKitTextRole_Strong, {}, false, false, true}}}}};
+    CHECK(chatTableMarkdown(table) == "| ***both*** |\n| --- |");
     CHECK(markup("a *half").empty());                         // unclosed: text
     CHECK(markup("a **half*").size() <= 2);
     CHECK(markup("a `half").empty());

@@ -42,9 +42,12 @@ struct Writer {
         const auto role = code || codeBlock ? PrKitTextRole_Mono : heading == 1 ? PrKitTextRole_Title :
             heading ? PrKitTextRole_Heading : strong ? PrKitTextRole_Strong :
             emphasis ? PrKitTextRole_BodyItalic : PrKitTextRole_Body;
+        const bool emphasized = role == PrKitTextRole_Strong && emphasis > 0;
         auto& runs = inTable ? paragraphs.back().tableRows.back().back().runs : paragraphs.back().runs;
-        if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href && runs.back().inlineCode == (code > 0)) runs.back().text.append(text);
-        else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0});
+        if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href &&
+                runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized)
+            runs.back().text.append(text);
+        else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
     }
 
     void visit(const PrMarkdownStep& s) {
@@ -164,7 +167,7 @@ std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::s
     std::vector<ChatSourceRun> out;
     size_t at = 0;
     const auto add = [&](size_t start, size_t end, const ChatRun& run) {
-        if (start < end) out.push_back({start, end, run.role, run.inlineCode, run.href});
+        if (start < end) out.push_back({start, end, run.role, run.inlineCode, run.href, run.emphasized});
     };
     const auto place = [&](const std::vector<ChatRun>& runs) {
         for (const auto& run : runs) {
@@ -236,7 +239,7 @@ std::string chatTableMarkdown(const ChatParagraph& table) {
                 words += c == '\n' ? ' ' : c;
             }
             if (run.inlineCode) words = "`" + words + "`";
-            else if (run.role == PrKitTextRole_Strong) words = "**" + words + "**";
+            else if (run.role == PrKitTextRole_Strong) words = (run.emphasized ? "***" : "**") + words + (run.emphasized ? "***" : "**");
             else if (run.role == PrKitTextRole_BodyItalic) words = "*" + words + "*";
             if (!run.href.empty() && run.href != run.text) words = "[" + words + "](" + run.href + ")";
             text += words;

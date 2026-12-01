@@ -56,6 +56,8 @@ window_functional_cursor_states            pr       NEXUS_WINDOW        # Lost i
 window_functional_out_of_credits           pr       NEXUS_WINDOW        # one dark red "Out of credits" bubble, in hide mode too, never stacked
 window_functional_work_groups              pr       NEXUS_WINDOW        # work groups: latest three lines, a double-click quotes every line, no popup
 window_functional_prompt_quotes            pr       NEXUS_WINDOW        # the prompt's quotes rendered, each one unit; the same bytes sent; the transcript's quotes the same bar
+window_functional_prompt_markdown          pr       NEXUS_WINDOW        # Markdown renders in the prompt as typed, as the bubble draws it; no jump; the caret exact
+window_functional_prompt_markdown_shot     pr       NEXUS_WINDOW        # the owner's sentence in the bubble and the prompt, drawn offscreen at 2x
 window_functional_no_ais                   pr       NEXUS_WINDOW        # no AIs: the notice alone, in the whole window's middle
 window_functional_problem_tab              pr       NEXUS_WINDOW        # an error shows on its own session's tab only
 window_functional_ui_config                pr       NEXUS_WINDOW
