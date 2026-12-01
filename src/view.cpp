@@ -744,9 +744,10 @@ struct ScannerLamp {
     PrColor body, core;
 };
 
-ScannerLamp scannerLamp(const Look& look, uint8_t level, uint16_t peak, uint8_t activity) {
+// `ink` is the lamp's colour lit: the scanner's blue, or the prompt caret's orange (Builder::promptCaret).
+ScannerLamp scannerLamp(const Look& look, uint8_t level, uint16_t peak, uint8_t activity, std::optional<unsigned> ink = {}) {
     const auto off = rgb(look.prompt.fill);
-    const auto on = rgb(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill));
+    const auto on = rgb(ink.value_or(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill)));
     const double light = level / 255.0;
     const double gain = std::lerp(double(look.ui.scanner_dim_gain), peak / 64.0, light * light);
     const double hot = std::clamp(double(look.ui.scanner_core), 0.0, 1.0) * light * light * light;
@@ -774,6 +775,30 @@ struct ScannerLight {
         radius(d, look.prompt.caretRadius * look.ui.scale(steps));
     }
 };
+
+// A lamp's glow and rim (Builder::glowAround), `cell` px wide: its glow (ui_style scanner_glow_radius,
+// scanner_glow_strength) cools with the lamp, the square of its light, so the head blooms and the tail's glow goes
+// before its colour does; an unlit lamp has none. As the strip settles to the stopped cell (`activity` falling), the
+// glow becomes the cursor's (cursor_glow_*). The rim is the lamp's colour inside its edge, round the core burning toward
+// white; `hot` says the core is whiter than the rim, so the rim shows. The scanner's lamps and the prompt's caret are
+// both drawn with it.
+struct LampGlow {
+    double strength = 0;
+    float reach = 0;
+    PrLayoutShadow rim{};
+    bool hot = false;
+};
+
+LampGlow lampGlow(const Look& look, const ScannerLamp& lamp, uint8_t level, uint8_t activity, float cell, float k) {
+    const double l = level / 255.0, a = activity / 255.0;
+    LampGlow out;
+    out.strength = std::lerp(double(look.ui.cursor_glow_strength), look.ui.scanner_glow_strength * l * l, a);
+    out.reach = std::lerp(look.ui.cursor_glow_radius, look.ui.scanner_glow_radius, float(a)) * k;
+    const auto body = prColor16FromColor(lamp.body), core = prColor16FromColor(lamp.core);
+    out.rim = PrLayoutShadow{.blur = cell * 0.55f, .spread = cell * 0.06f, .color = body, .inset = true};
+    out.hot = std::memcmp(&body, &core, sizeof body) != 0;
+    return out;
+}
 
 PrLayoutStyleIndex cursorStyle(PrUi* ui, const Look& look, CursorState state, int level) {
     int16_t s = static_cast<int16_t>(look.textSteps);
@@ -3526,7 +3551,7 @@ struct Builder {
             for (unsigned i = 0; i < (outline ? 0u : lamps); ++i) {
                 const double distance = (i - head) / look.ui.scanner_spread; // Gaussian width in lamp spacings
                 const double light = span == 1
-                    ? (reduced ? 1.0 : std::lerp(double(settings.scannerPulseFloor), 1.0, sweep)) * std::exp(-0.5 * distance * distance)
+                    ? (reduced ? 1.0 : pipPulse().light(running)) * std::exp(-0.5 * distance * distance)
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto level = uint8_t(std::lround(light * 255)), lit = uint8_t(std::lround(activity * 255));
@@ -3540,19 +3565,10 @@ struct Builder {
                     place.margin.left = (scanner.spread * (cellWidth + settings.scannerGap) - cellWidth) * k();
                     prKitPlace(kit, cell, place);
                 }
-                // Its glow (ui_style scanner_glow_radius, scanner_glow_strength), which cools with the lamp: the square
-                // of its light, so the head blooms and the tail's glow goes before its colour does; an unlit lamp has
-                // none. As the strip settles to the stopped cell, the glow becomes the cursor's (cursor_glow_*).
+                // Its glow and rim (lampGlow), which cool with the lamp.
                 const auto lamp = scannerLamp(look, level, peak, lit);
-                const double l = level / 255.0, a = lit / 255.0;
-                const double strength = std::lerp(double(look.ui.cursor_glow_strength), look.ui.scanner_glow_strength * l * l, a);
-                const float reach = std::lerp(look.ui.cursor_glow_radius, look.ui.scanner_glow_radius, float(a)) * k();
-                // The rim: the lamp's colour inside its edge, round the core burning toward white.
-                const auto body = prColor16FromColor(lamp.body), core = prColor16FromColor(lamp.core);
-                const PrLayoutShadow rim{.blur = cellWidth * k() * 0.55f, .spread = cellWidth * k() * 0.06f, .color = body,
-                    .inset = true};
-                const bool hot = std::memcmp(&body, &core, sizeof body) != 0;
-                glowAround(cell, lamp.body, strength, reach, hot ? &rim : nullptr, level >> 5);
+                const auto glowed = lampGlow(look, lamp, level, lit, cellWidth * k(), k());
+                glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
             if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
         } else if (drawn == CursorLook::Red || drawn == CursorLook::RedPulse) {
@@ -3833,6 +3849,20 @@ struct Builder {
         return gain;
     }
 
+    // The one-pip scanner's pulse (scanner_glow.h PipPulse), from the transcript style: its curve, cycle and floor.
+    PipPulse pipPulse() const {
+        const auto& settings = look.transcriptStyle;
+        return PipPulse{&settings.scannerCurve, settings.scannerSeconds, settings.scannerPulseFloor};
+    }
+
+    // The scanner's clock for the tab showing: seconds since its AI began working (View::scanners), the same `running`
+    // its strip is drawn at while it works, and running on when it stops. A tab with no scanner yet: the frame's time.
+    double scannerClock() const {
+        if (model.tab_count() == 0) return view.time;
+        const auto found = view.scanners.find(model.tab(model.active()).id);
+        return found == view.scanners.end() ? view.time : view.time - found->second.started;
+    }
+
     PrColor promptPulse(bool visible, double amplitude) {
         return linearGain(rgb(look.prompt.caretInk), promptPulseGain(visible, amplitude));
     }
@@ -3896,16 +3926,23 @@ struct Builder {
             std::max(field.left, field.right - drawnWidth)) - origin.left - look.ui.prompt_border_width);
         const float alignedTop = std::clamp(top + look.prompt.caretOffsetY * k(), field.top, field.bottom - height);
         box.inset[PrRectSide_Top] = px(alignedTop - origin.top - 1);
+        // A one-pip scanner lamp in the caret's orange (Glenn, 2026-11-30: "make the prompt orange equivalent to a one
+        // pip knight rider bar (but have it out of phase, thanks!)"): the scanner's lamp (scannerLamp, lampGlow), its
+        // light the one-pip pulse half a cycle from the blue pip's on the same clock (PipPulse::opposite,
+        // scannerClock), at the scanner's peak; reduced motion holds it lit, as it holds the blue pip.
+        const bool animate = idleAnimation(view.lastInput);
+        view.energyAnimating |= animate;
+        const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
+        const auto level = uint8_t(std::lround(light * 255));
+        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
+        const auto glowed = lampGlow(look, lamp, level, 255, drawnWidth, k());
         auto decoration = prLayoutDecorationStyleDefault();
-        decoration.background = prColor16FromColor(promptPulse(true, 1.0));
+        decoration.background = prColor16FromColor(lamp.core);
         radius(decoration, look.prompt.caretRadius * k());
-        // Its glow (ui_style cursor_glow_radius, cursor_glow_strength; glowShadows) breathes with its pulse,
-        // from half at the pulse's floor to whole at its peak; reduced motion holds the pulse, and the glow with it.
-        const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.caretPeak);
-        const double pulse = std::clamp((promptPulseGain(true, 1.0) - look.ui.caret_floor) / std::max(1e-3, peak - look.ui.caret_floor), 0.0, 1.0);
-        PrLayoutShadow shadows[2]{};
-        const uint32_t shadowCount = glowShadows(shadows, promptPulse(true, 1.0),
-            look.ui.cursor_glow_strength * (0.5 + 0.5 * pulse), look.ui.cursor_glow_radius * k());
+        PrLayoutShadow shadows[3]{};
+        uint32_t shadowCount = glowShadows(shadows, lamp.body, glowed.strength, glowed.reach);
+        if (glowed.hot) shadows[shadowCount++] = glowed.rim;
         decoration.shadows = prLayoutShadowIntern(tree, shadows, shadowCount);
         auto hit = prLayoutColorStyleDefault();
         hit.pointerEvents = PrLayoutPointerEvents_None;
