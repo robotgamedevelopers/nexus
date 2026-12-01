@@ -1,4 +1,4 @@
-package main
+package secrets
 
 // fakeKey builds a fake Tailscale key from parts so secret scanners do not
 // match the literal key prefix in source.

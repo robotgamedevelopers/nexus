@@ -3,7 +3,7 @@
 // that command alone, in its environment. Values travel stdin -> sops -> the
 // child's environment only: never an argument, a log line, an error or a file in
 // the clear. sops and age-keygen do the cryptography.
-package main
+package secrets
 
 import (
 	"bytes"
@@ -135,7 +135,9 @@ type tool struct {
 	lookPath func(name string) (string, error)
 }
 
-func main() {
+// Main is nexus-secrets (nova-secrets' verbs, and the MCP vault's mcp-call and popup): the verb secrets of the one
+// program (tools/nexusgo), run with os.Args as the helper's own. It exits the process or returns when done.
+func Main() {
 	if len(os.Args) >= 2 && os.Args[1] == "mcp-call" {
 		if err := mcpVault(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -1,4 +1,4 @@
-package main
+package secrets
 
 import (
 	"go/parser"
@@ -14,8 +14,10 @@ import (
 
 // TestSelfContained holds secrets to the standard library, golang.org/x/sys (system calls) and
 // gopkg.in/yaml.v3 (seat add's .sops.yaml rewrite), so it can
-// be lifted out of this repository as it is: it reads the imports of every
-// .go file here; the tests may also import testify.
+// be lifted out of this repository as it is, beside the two small packages of
+// nexus's own it needs (nexus.local/capabilities, and nexus.local/program, the
+// one program it is a verb of): it reads the imports of every .go file here;
+// the tests may also import testify and nexus.local/program/programtest.
 func TestSelfContained(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("*.go")
@@ -36,7 +38,8 @@ func TestSelfContained(t *testing.T) {
 func allowed(path string, test bool) bool {
 	under := func(mod string) bool { return path == mod || strings.HasPrefix(path, mod+"/") }
 	std := !strings.Contains(strings.SplitN(path, "/", 2)[0], ".")
-	return std || path == "nexus.local/capabilities" || under("golang.org/x/sys") || under("gopkg.in/yaml.v3") || (test && under("github.com/stretchr/testify"))
+	return std || path == "nexus.local/capabilities" || path == "nexus.local/program" || under("golang.org/x/sys") ||
+		under("gopkg.in/yaml.v3") || (test && (under("github.com/stretchr/testify") || path == "nexus.local/program/programtest"))
 }
 
 // TestAllowedRefusesTheRepository is the rule's reversed witness.
@@ -48,4 +51,6 @@ func TestAllowedRefusesTheRepository(t *testing.T) {
 	assert.True(t, allowed("golang.org/x/sys/unix", false))
 	assert.False(t, allowed("github.com/redis/go-redis/v9", false))
 	assert.True(t, allowed("net/http", false))
+	assert.False(t, allowed("nexus.local/program/programtest", false))
+	assert.True(t, allowed("nexus.local/program/programtest", true))
 }

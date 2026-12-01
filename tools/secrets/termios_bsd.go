@@ -1,6 +1,6 @@
 //go:build darwin || freebsd || openbsd || netbsd
 
-package main
+package secrets
 
 import "golang.org/x/sys/unix"
 

@@ -1,4 +1,4 @@
-package main
+package secrets
 
 // nexus_registry's permission, through mcpVaultOn as a driver calls it: ais.json's admin (adminAI) runs nova-config as
 // before; any other AI runs the calls that only read, and a write only with its registry.<kind>.<op> capability. The

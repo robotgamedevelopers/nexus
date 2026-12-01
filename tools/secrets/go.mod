@@ -12,6 +12,12 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 )
 
-require nexus.local/capabilities v0.0.0
+require (
+	nexus.local/capabilities v0.0.0
+	nexus.local/program v0.0.0
+)
 
-replace nexus.local/capabilities => ../capabilities
+replace (
+	nexus.local/capabilities => ../capabilities
+	nexus.local/program => ../program
+)

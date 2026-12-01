@@ -1,8 +1,9 @@
 //go:build functional
 
-package main
+package secrets
 
 import (
+	"nexus.local/program/programtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,10 +28,7 @@ func TestARealStore(t *testing.T) {
 		t.Skip("age-keygen not on PATH")
 	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "nova-secrets")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Stderr = os.Stderr
-	require.NoError(t, build.Run())
+	bin := programtest.Helper(t, dir, "secrets") // nexus-secrets, a link to the one program's Go half
 	keys, store := filepath.Join(dir, "keys"), filepath.Join(dir, "store")
 	require.NoError(t, os.Mkdir(keys, 0o700))
 	require.NoError(t, os.Mkdir(store, 0o755))
@@ -138,10 +136,7 @@ func TestARealFleet(t *testing.T) {
 		t.Skip("age-keygen not on PATH")
 	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "nova-secrets")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Stderr = os.Stderr
-	require.NoError(t, build.Run())
+	bin := programtest.Helper(t, dir, "secrets") // nexus-secrets, a link to the one program's Go half
 	keys, store, pins := filepath.Join(dir, "keys"), filepath.Join(dir, "store"), filepath.Join(dir, "pins")
 	require.NoError(t, os.Mkdir(keys, 0o700))
 	env := append(os.Environ(), "HOME="+dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",

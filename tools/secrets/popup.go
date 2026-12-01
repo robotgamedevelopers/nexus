@@ -1,4 +1,4 @@
-package main
+package secrets
 
 import (
 	"errors"
@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"nexus.local/program"
 )
 
 var slotName = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$")
@@ -42,15 +44,11 @@ func lockedSlot(root, ai, account string, write bool, input io.Reader, fn func(t
 	if !filepath.IsAbs(root) || !slotName.MatchString(ai) || !slotName.MatchString(account) {
 		return errors.New("invalid vault binding")
 	}
-	bin, err := os.Executable()
+	// nexus-sops and nexus-age-keygen are in the build's bin/ (tools/program), beside the link this helper runs as.
+	bin, err := program.BinDir()
 	if err != nil {
 		return err
 	}
-	bin, err = filepath.EvalSymlinks(bin)
-	if err != nil {
-		return err
-	}
-	bin = filepath.Dir(bin)
 	dir := root
 	for _, part := range []string{"vault", ai, account} {
 		dir = filepath.Join(dir, part)

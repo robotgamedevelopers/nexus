@@ -1,4 +1,4 @@
-package main
+package secrets
 
 // nexus_registry: nova-config for an AI inside Nexus, against the fleet's registry (PostgreSQL). It is nexus_secrets
 // exec of one command: nova-config with the arguments the AI gives, the registry's address in NOVA_PG_DSN, its password

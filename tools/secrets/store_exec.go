@@ -1,4 +1,4 @@
-package main
+package secrets
 
 // nexus_secrets exec: nova-secrets exec for an AI inside Nexus. The command runs on the server's side, as nexus-server's
 // login, against that login's own store and seat (the defaults nova-secrets exec takes: ~/.config/nova-secrets/store,
@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"nexus.local/program"
 )
 
 const (
@@ -220,11 +221,9 @@ func serverHost() (storeExecHost, error) {
 	}
 	environ := []string{"HOME=" + home, "PATH=" + path, "LANG=en_US.UTF-8", "USER=" + login.Username, "LOGNAME=" + login.Username}
 	host := storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram, ""}
-	if self, err := os.Executable(); err == nil {
-		if self, err = filepath.EvalSymlinks(self); err == nil {
-			if bundled := filepath.Join(filepath.Dir(self), "nexus-sops"); unix.Access(bundled, unix.X_OK) == nil {
-				host.sopsPath = bundled
-			}
+	if bin, err := program.BinDir(); err == nil && bin != "" {
+		if bundled := filepath.Join(bin, "nexus-sops"); unix.Access(bundled, unix.X_OK) == nil {
+			host.sopsPath = bundled
 		}
 	}
 	return host, nil

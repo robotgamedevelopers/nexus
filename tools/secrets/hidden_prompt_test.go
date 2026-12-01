@@ -1,11 +1,12 @@
 //go:build functional && (darwin || linux)
 
-package main
+package secrets
 
 import (
 	"bytes"
 	"errors"
 	"io"
+	"nexus.local/program/programtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,11 +79,8 @@ func TestFunctionalCtrlCAtTheHiddenPromptPutsEchoBack(t *testing.T) {
 	}
 	defer func() { _, _ = master.Close(), slave.Close() }() // ignored: test cleanup
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "nova-secrets")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Stderr = os.Stderr
-	require.NoError(t, build.Run())
-	tools := filepath.Join(dir, "tools") // set asks for its value only when it could finish: stand-ins that answer yes
+	bin := programtest.Helper(t, dir, "secrets") // nexus-secrets, a link to the one program's Go half
+	tools := filepath.Join(dir, "tools")         // set asks for its value only when it could finish: stand-ins that answer yes
 	require.NoError(t, os.Mkdir(tools, 0o755))
 	for _, name := range []string{"sops", "age-keygen", "git"} {
 		require.NoError(t, os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))

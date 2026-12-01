@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package secrets
 
 import "golang.org/x/sys/unix"
 

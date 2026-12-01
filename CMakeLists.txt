@@ -549,9 +549,9 @@ if(NEXUS_LINK)
     # The Go helpers folded into the program (tools/nexusgo): one c-archive, linked into nexus below; each is a verb of
     # nexus and a link bin/nexus-<verb> to it (launch_mode.h kGoVerbs), made with the program's other names.
     include(cmake/nexusgo.cmake)
-    set(NEXUS_GO_VERBS reserve nova sprint)
+    set(NEXUS_GO_VERBS reserve nova sprint secrets)
 
-    foreach(helper IN ITEMS tools sandbox secrets config)
+    foreach(helper IN ITEMS tools sandbox config)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
@@ -578,8 +578,8 @@ if(NEXUS_LINK)
                 ${NEXUS_GO} build -mod=readonly -trimpath -ldflags=-s\ -w -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep} ${package}
             WORKING_DIRECTORY ${vault_deps}
             DEPENDS ${vault_deps}/go.mod ${vault_deps}/go.sum VERBATIM)
+        # A dependency of nexus_secrets_tool, nexus-secrets' link (below): the vault runs them from bin/.
         add_custom_target(nexus_${dep}_bin DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep})
-        add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
     endforeach()
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
@@ -739,7 +739,7 @@ if(TARGET nexus)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
         add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_tools_tool nexus_sandbox_tool
-            nexus_secrets_tool nexus_config_tool)
+            nexus_config_tool)
         # The Go helpers (tools/nexusgo): one Go runtime in the program, whose nexus_go_main runs a helper by its verb or
         # name (launch_mode.h kGoVerbs).
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_GO=1)
@@ -774,6 +774,10 @@ if(TARGET nexus)
                 COMMAND ${CMAKE_COMMAND} -E create_symlink "${nexus_program_in_tree}" "${CMAKE_BINARY_DIR}/nexus-${verb}"
                 VERBATIM)
             add_dependencies(nexus_${verb}_tool nexus)
+            if(verb STREQUAL "secrets")
+                # The vault's sops and age-keygen, third-party Go programs (tools/secrets/deps), beside it in bin/.
+                add_dependencies(nexus_secrets_tool nexus_sops_bin nexus_age-keygen_bin)
+            endif()
             if(NEXUS_PROGRAM_CLIENT AND APPLE)
                 add_dependencies(nexus_${verb}_tool nexus_tree_bin)
             endif()
