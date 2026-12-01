@@ -4,6 +4,7 @@ import contextlib
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,60 @@ class GrokQuota(unittest.TestCase):
                         None):
             with self.subTest(billing=billing):
                 self.assertEqual(self.read(billing), [])
+
+
+class CleanExit(unittest.IsolatedAsyncioTestCase):
+    """A harness whose turn ended well is asked to end (SIGTERM) before it is killed, and Antigravity is given time to
+    exit by itself first: agy marks a conversation whose process was killed as cut by a "server restart", and its next
+    load tells the AI its sub-agents and background tasks were stopped (Emma, 2026-12-01: on nearly every turn)."""
+
+    class Proc:
+        def __init__(self, ends_on):
+            self.pid = 4242
+            self.returncode = None
+            self.ends_on = ends_on
+            self.ended = asyncio.Event()
+            self.stdin = self
+            self.signals = []
+
+        def close(self):
+            if self.ends_on == "eof":
+                self.ended.set()
+
+        async def communicate(self):
+            await self.ended.wait()
+            self.returncode = 0
+            return b"", b""
+
+        def killpg(self, pid, sig):
+            assert pid == self.pid
+            self.signals.append(sig)
+            if sig == signal.SIGKILL or (sig == signal.SIGTERM and self.ends_on == "term"):
+                self.ended.set()
+
+    async def reap(self, ends_on, **kwargs):
+        proc = self.Proc(ends_on)
+        real = asyncio.timeout
+        # No real time: every wait for the harness's own exit runs out at once.
+        with patch("asyncio.timeout", lambda _: real(0)), patch("os.killpg", proc.killpg), \
+                patch.object(driver, "end_tree", lambda *a, **k: None):
+            await driver.reap(proc, None, **kwargs)
+        return proc.signals
+
+    async def test_well_ended_harness_is_asked_to_end_before_it_is_killed(self):
+        self.assertEqual(await self.reap("term", stopped=False), [signal.SIGTERM])
+
+    async def test_one_that_does_not_end_is_killed(self):
+        self.assertEqual(await self.reap("never", stopped=False), [signal.SIGTERM, signal.SIGKILL])
+
+    async def test_a_stopped_turn_is_killed_at_once(self):
+        self.assertEqual(await self.reap("term", stopped=True), [signal.SIGKILL])
+
+    def test_antigravity_gets_time_to_exit_after_a_turn_that_ended_well(self):
+        self.assertGreaterEqual(driver.exit_grace("antigravity", stopped=False), 10)
+        self.assertEqual(driver.exit_grace("antigravity", stopped=True), 1)
+        for harness in ("codex", "grok", "muse"):
+            self.assertEqual(driver.exit_grace(harness, stopped=False), 1)
 
 
 class Protocol(unittest.TestCase):

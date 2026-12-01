@@ -645,8 +645,9 @@ class Turn:
                 self.host = None
                 self.resources = None
                 if proc is not None:
+                    stopped = outcome != "ok" or self.abandoned
                     await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
-                               interrupt=outcome == "stopped")
+                               interrupt=outcome == "stopped", grace=exit_grace(self.harness, stopped=stopped))
                 await resources.aclose()
             if not self.abandoned:
                 # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
@@ -666,10 +667,26 @@ class Turn:
         return fatal
 
 
-async def reap(proc, rpc, *, stopped, interrupt=False):
+# How long a harness is given to exit by itself once its input is closed, in seconds. Antigravity, after a turn that
+# ended well, gets longer: agy marks a conversation whose process was killed as cut by a "server restart", and its next
+# load puts "[Notice] All your subagents and background tasks have been stopped due to server restart" in front of the
+# AI's prompt (the format is in agy 1.5.20's binary). Its turns are reaped after every turn, so a kill one second after
+# its input closed told the AI that on nearly every turn, a restart that never happened (Emma, 2026-12-01).
+QUICK_EXIT = 1
+CLEAN_EXIT = {"antigravity": 15}
+
+
+def exit_grace(harness, *, stopped):
+    """The time reap gives the harness to exit by itself: the turn stopped, ended in an error or the driver is
+    exiting, quick; one that ended well, what its harness needs to end cleanly."""
+    return QUICK_EXIT if stopped else CLEAN_EXIT.get(harness, QUICK_EXIT)
+
+
+async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
     """Ends the harness. A stopped turn ends its tool commands too: the harness's processes are read while it still
     holds them, and every group among them is ended once the harness is, so that a shell command running in a group of
-    its own does not outlive the turn (models/TurnStop.tla StopEndsTools)."""
+    its own does not outlive the turn (models/TurnStop.tla StopEndsTools). One not stopped that does not exit by itself
+    within `grace` is asked to (SIGTERM) before it is killed: a kill leaves no harness its clean end."""
     tree = {}
     if stopped:
         try:
@@ -678,12 +695,15 @@ async def reap(proc, rpc, *, stopped, interrupt=False):
             tree = {}
     # Allow the provider to persist a completed or interrupted turn before reaping it.
     try:
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(grace):
             if interrupt and rpc is not None and rpc.interrupt:
                 await rpc.write(rpc.interrupt)
             proc.stdin.close()
             await proc.communicate()
     except (OSError, TimeoutError):
+        if not stopped and await asked_to_end(proc):
+            end_tree(tree, keep=(os.getpgrp(),))
+            return
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -699,6 +719,20 @@ async def reap(proc, rpc, *, stopped, interrupt=False):
             # ends without waiting for that.
             proc._transport.close()
     end_tree(tree, keep=(os.getpgrp(),))
+
+
+async def asked_to_end(proc):
+    """SIGTERM to the harness's group, and whether it then ended within two seconds."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        async with asyncio.timeout(2):
+            await proc.communicate()
+        return True
+    except (OSError, TimeoutError):
+        return False
 
 
 def broker_binding(harness, project, ai, cwd, vault):
