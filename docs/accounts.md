@@ -483,7 +483,9 @@ the field existed: under the token wall (docs/secrets.md), but free to read the 
   AI's `limit` set to `true`, or its account's `billing` set to `"api"`), a turn running on a driver started
   without the limit is stopped at once, as the stop button stops it (the driver has the stop's deadline to finish, then
   it is killed), the transcript says why, and the next turn starts limited: an old, weaker limit never lasts past that
-  stop. When a reload lifts the limit, the open turn finishes as it started, and the next starts unlimited. A change of
+  stop. The stop is the server's, not the person's, so the AI is told to go on: the next driver, started limited, is
+  sent "The session was interrupted. Please continue" as its first turn, with nothing for anyone to do (a stop of the
+  person's while the server's is under way takes that back). Taking `admin` away does the same. When a reload lifts the limit, the open turn finishes as it started, and the next starts unlimited. A change of
   an AI's `limit` is also told in each of its sessions' transcripts; a change of an account's `billing` is told only
   where it stops a turn (the server's reply and log list it either way).
 - **A driver must say it supports the limit.** A limited session runs only on a driver whose hello lists the `limit`

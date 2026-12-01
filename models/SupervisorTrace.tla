@@ -125,6 +125,8 @@ StartsOnSetting == L!StartsOnSetting
 NoSendWithoutCredential == L!NoSendWithoutCredential
 StopForOpen == L!StopForOpen
 StopEndsWhatRuns == L!StopEndsWhatRuns
+ServerStopTold == L!ServerStopTold
+PersonStopNotResumed == L!PersonStopNotResumed
 NoLatchedStop == L!NoLatchedStop
 TakesAtTurnEnd == L!TakesAtTurnEnd
 WrittenWithSetting == L!WrittenWithSetting

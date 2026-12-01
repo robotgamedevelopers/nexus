@@ -16,6 +16,10 @@ NoRecovering == FALSE
 \* WSupOwedWorkLost.cfg).
 NoKeepsOwedWork == FALSE
 
+\* For the witness of the server's stop of a turn that leaves the AI untold (`LimitStopTells <- NoLimitStopTells`:
+\* WSupLimitStopUntold.cfg).
+NoLimitStopTells == FALSE
+
 \* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE

@@ -1304,7 +1304,7 @@ bool Hub::settleOne(SessionId id, std::vector<std::string>* report, const std::s
     if (frBefore != nullptr && fr->limit != frBefore->limit) {
         instanceNotice += std::string(instanceNotice.empty() ? "" : " ") + info.aiName + " is " +
             (fr->limit ? "now limited to its directory" : "no longer limited to its directory") + " (" + cause +
-            "): this session's driver restarts " + (fr->limit ? "limited; a turn already open is stopped now." :
+            "): this session's driver restarts " + (fr->limit ? "limited; a turn already open is stopped now and told to go on." :
             "unlimited once no turn is open; a turn already open finishes as it started.");
         if (report != nullptr) {
             report->push_back("session " + std::to_string(id) + " (" + info.aiName + "): limit " +
@@ -1322,7 +1322,7 @@ bool Hub::settleOne(SessionId id, std::vector<std::string>* report, const std::s
         }
         instanceNotice += std::string(instanceNotice.empty() ? "" : " ") + "The directories a limited AI is "
             "kept out of, on top of its own, are now " + (dirs.empty() ? std::string("none") : dirs) + " (" + cause +
-            "): this session's driver restarts keeping them out; a turn already open is stopped now if more are "
+            "): this session's driver restarts keeping them out; a turn already open is stopped now, and told to go on, if more are "
             "kept out, and otherwise finishes as it started.";
     }
     const std::string was = info.account;
