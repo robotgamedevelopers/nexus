@@ -994,7 +994,8 @@ struct Builder {
             if (chord.empty() || !uiChord(chord, key, modifiers) || (modifiers & style::kCommand) == 0) continue;
             if (!prUiKeyCaptured(ui, box, key, modifiers)) continue;
             const auto control = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Control);
-            for (const PrAppEventKind kind : {PrAppEventKind_KeyDown, PrAppEventKind_KeyUp}) {
+            const PrAppEventKind kinds[] = {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)};
+            for (const PrAppEventKind kind : kinds) {
                 PrAppEvent e{};
                 e.kind = kind;
                 e.time = view.time;
