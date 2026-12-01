@@ -228,6 +228,16 @@ for line in sys.stdin:
         with open(home / "closed.jsonl", "a") as f:
             f.write(json.dumps(p["subagentId"]) + "\n")
         result = {"commandId": p["commandId"], "status": "accepted"}
+    elif m == "mcpServer/reconnect" and mode == "muse":
+        # The driver's answer to a forfeit (tool_link): recorded for the test; refused while reconnect-refuse exists.
+        assert p["sessionId"] == session and p["server"] == "nexus"
+        with open(home / "reconnects.jsonl", "a") as f:
+            f.write(json.dumps(p) + "\n")
+        if (home / "reconnect-refuse").exists():
+            print(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "server failed to start"}}),
+                  flush=True)
+            continue
+        result = {"reconnected": True}
     elif m == "session/set_model" or m == "session/setModel":
         chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
