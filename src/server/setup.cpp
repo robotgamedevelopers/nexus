@@ -726,7 +726,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     } else {
         r.out.push_back("next: this machine runs the server only (Linux has no window). On your Mac, ask your AI to "
                         "connect Nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
-                        "` (docs/setup.md \"A server on another machine\"), then sign in to your " + harness +
+                        "` (docs/setup.md, Linux, step 4), then sign in to your " + harness +
                         " account (" + acct + ") in the card Nexus shows.");
         if (o.loginItem)
             r.out.push_back("to keep it running while you are logged out: `loginctl enable-linger` (the one step that "

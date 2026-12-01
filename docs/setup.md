@@ -45,6 +45,9 @@ brew --version
   source "$HOME/.cargo/env"
   ```
 
+  If `brew install` stops at `Fetching downloads` and never finishes, you are probably running it over ssh. Homebrew 7
+  hung there on a Mac reached by ssh. Run the `brew install` line in Terminal on the Mac itself, or ask the person to.
+
 Your own harness is already installed: `claude` (or `codex`) is on your PATH.
 
 ### 2. Build
