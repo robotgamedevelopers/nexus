@@ -238,8 +238,8 @@ build/nexus-server setup                           # the first install on this m
 
 On macOS the build is `build/Nexus.app`, the window and the server (`build/nexus-server` is a link to its program).
 On Linux, and inside WSL2 on Windows, the same commands build the server, `build/nexus`, the drivers and their tests,
-but not the window: nexus has no Linux window yet. Prax's X11 and Wayland backends and its fontconfig fonts are at
-the pinned commit, and the build leaves them out with the window (`NEXUS_WINDOW`), so a server needs none of their
+but not the window: nexus has no Linux window yet. Prax's Wayland backend and its fontconfig fonts are at the
+pinned commit, and the build leaves them out with the window (`NEXUS_WINDOW`), so a server needs none of their
 packages. It builds with clang and lld, which the configure picks where they are installed. The window and the server
 use Rust and Cargo (the dependency versions locked in `policy/native/Cargo.lock`) to embed Starlark, and Go for the
 Tailscale shim and the helpers.

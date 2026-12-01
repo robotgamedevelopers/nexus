@@ -78,8 +78,9 @@ set(PR_CHARSET_LEGACY OFF CACHE BOOL "" FORCE)
 
 # Prax's Linux desktop backends (lib/app's X11 and Wayland, lib/font's fontconfig; on by default in Prax on Linux) link
 # the system's xcb, xkbcommon, Wayland, libdecor and fontconfig, which its configure requires through pkg-config. Only
-# the window uses them, so they follow NEXUS_WINDOW (off by default on Linux, below): a configure without the window (a
-# server, CI's Linux jobs, WSL2) leaves them out and needs none of those packages. NEXUS_WINDOW is read here before its
+# the window uses them, so Wayland and fontconfig follow NEXUS_WINDOW (off by default on Linux, below): a configure
+# without the window (a server, CI's Linux jobs, WSL2) leaves them out and needs none of those packages. The X11 backend
+# is never built: nexus on Linux is Wayland only (AGENTS.md, "Platform targets"). NEXUS_WINDOW is read here before its
 # option is declared: not yet set means its Linux default, off. Set on every configure, so that turning the window on
 # or off in a build tree that exists turns them with it.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -88,7 +89,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     else()
         set(nexus_linux_desktop OFF)
     endif()
-    set(PR_APP_X11 ${nexus_linux_desktop} CACHE BOOL "lib/app's X11 backend (follows NEXUS_WINDOW)" FORCE)
+    set(PR_APP_X11 OFF CACHE BOOL "lib/app's X11 backend (never: nexus on Linux is Wayland only)" FORCE)
     set(PR_APP_WAYLAND ${nexus_linux_desktop} CACHE BOOL "lib/app's Wayland backend (follows NEXUS_WINDOW)" FORCE)
     set(PR_FONT_FONTCONFIG ${nexus_linux_desktop} CACHE BOOL "lib/font's fontconfig backend (follows NEXUS_WINDOW)" FORCE)
 endif()
