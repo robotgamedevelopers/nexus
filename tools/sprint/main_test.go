@@ -202,31 +202,55 @@ func TestExitAndTextPassThrough(t *testing.T) {
 	}
 }
 
-func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
-	refused := result{Output: []byte("SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
-	takeHelp := result{Output: []byte("who: worker or coordinator\n")}
-	f := &fake{answers: []result{refused, takeHelp, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
-	r, err := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
-	if err != nil || r.Code != 0 || len(f.calls) != 4 {
-		t.Fatalf("%v %+v (%d runs)", err, r, len(f.calls))
-	}
-	if tail := f.calls[2].argv[len(f.calls[2].argv)-5:]; !slices.Equal(tail, []string{"hook", "--role", "worker", "--as", "stella"}) {
-		t.Fatalf("hook argv %q", f.calls[2].argv)
-	}
-	if !slices.Equal(f.calls[3].argv, f.calls[0].argv) {
-		t.Fatalf("retry %q", f.calls[3].argv)
-	}
-	for _, s := range []string{"bus hook had started again", "HOOKED stella role=worker", "TAKEN c1@1"} {
-		if !strings.Contains(string(r.Output), s) {
-			t.Fatalf("output lacks %q:\n%s", s, r.Output)
+// ranVerb is whether any run of f was nova-sprint's verb v (its first words after nova-sprint's path).
+func ranVerb(f *fake, v string) bool {
+	for _, c := range f.calls {
+		for i, a := range c.argv {
+			if filepath.Base(a) == "nova-sprint" && i+1 < len(c.argv) && c.argv[i+1] == v {
+				return true
+			}
 		}
 	}
+	return false
+}
 
-	// A refused hook is returned, with the first refusal, and the verb is not run again.
-	f = &fake{answers: []result{refused, takeHelp, {Output: []byte("SPRINT REFUSED hook: stella is not on the bus\n"), Code: 1}}}
-	r, err = callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
-	if err != nil || r.Code != 1 || len(f.calls) != 3 || !strings.Contains(string(r.Output), "not on the bus") {
-		t.Fatalf("refused hook: %v %+v (%d runs)", err, r, len(f.calls))
+// Nexus never acts as an AI without the AI asking (the AIs living in Nexus, 2026-12-01: Rowan and Emma were each
+// hooked in as coordinator by a read, mid-handover, after an explicit unhook). A "hook in first" refusal is returned
+// with the call that fixes it, for the AI to make: no hook is run, the verb is not run again, and no role is chosen.
+func TestHookInFirstIsTheAIsToMake(t *testing.T) {
+	for _, c := range []struct {
+		verb, args, role string
+		help             *result
+	}{
+		{"take", `["c1@1"]`, "worker", &result{Output: []byte("who: worker or coordinator\n")}},
+		{"hold", `["kim","--reason","y"]`, "coordinator", nil},
+		{"judge", `["j1","retry","--reason","y"]`, "coordinator", nil},
+		{"show", `[]`, "coordinator", nil},
+		{"queue", `[]`, "coordinator", nil},
+		{"check", `[]`, "coordinator", nil},
+		{"next", `[]`, "coordinator", nil},
+		{"show", `[]`, "worker", &result{Output: []byte("who: cold (no sprint hook needed)\n")}},
+	} {
+		refusal := "SPRINT REFUSED " + c.verb + ": hook in first: nova-sprint hook --as rowan --role " + c.role + "\n"
+		answers := []result{{Output: []byte(refusal), Code: 1}}
+		if c.help != nil {
+			answers = append(answers, *c.help)
+		}
+		f := &fake{answers: answers}
+		r, err := callWith(t, f, "rowan", `{"action":"`+c.verb+`","args":`+c.args+`}`)
+		if err != nil || r.Code != 1 {
+			t.Fatalf("%s as %s: %v %+v", c.verb, c.role, err, r)
+		}
+		if ranVerb(f, "hook") || len(f.calls) != len(answers) {
+			t.Fatalf("%s as %s: a hook or a second run: %d runs %q", c.verb, c.role, len(f.calls), f.calls)
+		}
+		out := string(r.Output)
+		fix := `nexus_sprint {"action":"hook","args":["--role","` + c.role + `"]}`
+		for _, s := range []string{refusal, "Nexus did not hook you in", fix} {
+			if !strings.Contains(out, s) {
+				t.Fatalf("%s as %s: output lacks %q:\n%s", c.verb, c.role, s, out)
+			}
+		}
 	}
 
 	// A refusal naming another row's hook, or another role word, is passed through untouched.
@@ -234,16 +258,18 @@ func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
 		"SPRINT REFUSED take: hook in first: nova-sprint hook --as kim --role worker\n",
 		"SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role boss\n",
 	} {
-		f = &fake{answers: []result{{Output: []byte(text), Code: 1}}}
-		r, _ = callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
+		f := &fake{answers: []result{{Output: []byte(text), Code: 1}}}
+		r, _ := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`)
 		if len(f.calls) != 1 || string(r.Output) != text {
 			t.Fatalf("%q: %d runs, %q", text, len(f.calls), r.Output)
 		}
 	}
-	// hook itself is never retried.
-	f = &fake{answers: []result{refused}}
-	if _, _ = callWith(t, f, "stella", `{"action":"hook","args":["--role","worker"]}`); len(f.calls) != 1 {
-		t.Fatalf("hook retried: %d runs", len(f.calls))
+	// hook and unhook are the AI's own and run once, as asked, whatever they answer.
+	for _, body := range []string{`{"action":"hook","args":["--role","worker"]}`, `{"action":"unhook"}`} {
+		f := &fake{answers: []result{{Output: []byte("SPRINT REFUSED x: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}}}
+		if _, _ = callWith(t, f, "stella", body); len(f.calls) != 1 {
+			t.Fatalf("%s: %d runs", body, len(f.calls))
+		}
 	}
 }
 
@@ -415,9 +441,9 @@ func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
 	for _, verb := range []string{"hold", "stream add", "land"} {
 		f := &fake{answers: []result{asWorker, coordinatorHelp}}
 		r, err := callWith(t, f, "stella", `{"action":"`+verb+`","args":["x","--reason","y"]}`)
-		// Refused in words that ask for no hook: Nexus keeps the AI's bus hook (the 2026-12-01 dogfood).
+		// Refused in words that never ask it to hook in as a worker, which would not let it run the verb.
 		if err != nil || r.Code != 1 || !strings.Contains(string(r.Output), "is the coordinator's verb") ||
-			strings.Contains(string(r.Output), "hook in first") || strings.Contains(string(r.Output), "nova-sprint hook") {
+			strings.Contains(string(r.Output), "hook in first") || strings.Contains(string(r.Output), `"--role","worker"`) {
 			t.Fatalf("%s: %v %q", verb, err, r.Output)
 		}
 		for _, c := range f.calls {
@@ -431,25 +457,10 @@ func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
 		}
 	}
 
-	// A coordinator whose own bus hook started again is hooked in again as the coordinator, as before.
-	asCoordinator := result{Output: []byte("SPRINT REFUSED hold: hook in first: nova-sprint hook --as emma --role coordinator\n"), Code: 1}
-	f := &fake{answers: []result{asCoordinator, {Output: []byte("HOOKED emma role=coordinator\n")}, {Output: []byte("HELD kim\n")}}}
-	r, err := callWith(t, f, "emma", `{"action":"hold","args":["kim","--reason","y"]}`)
-	if err != nil || r.Code != 0 || !strings.Contains(string(r.Output), "HELD kim") || len(f.calls) != 3 {
-		t.Fatalf("coordinator: %v %+v (%d runs)", err, r, len(f.calls))
-	}
-
-	// A worker's verb still hooks the worker in, once nova-sprint's help says a worker runs it.
-	workerHelp := result{Output: []byte("nova-sprint take <card>@<gen> --as <row>\nwho: worker or coordinator\n")}
-	asTaker := result{Output: []byte("SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
-	f = &fake{answers: []result{asTaker, workerHelp, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
-	if r, err := callWith(t, f, "stella", `{"action":"take","args":["c1@1"]}`); err != nil || r.Code != 0 || !strings.Contains(string(r.Output), "TAKEN c1@1") {
-		t.Fatalf("worker: %v %+v", err, r)
-	}
-
-	// A help that does not say who the verb is for hooks no one in.
-	f = &fake{answers: []result{asWorker, {Output: []byte("SPRINT REFUSED help: no verb hold\n"), Code: 1}}}
-	if r, _ := callWith(t, f, "stella", `{"action":"hold","args":["x"]}`); len(f.calls) != 2 || string(r.Output) != string(asWorker.Output) {
+	// A help that does not say who the verb is for hooks no one in either: the refusal and the AI's own fix.
+	f := &fake{answers: []result{asWorker, {Output: []byte("SPRINT REFUSED help: no verb hold\n"), Code: 1}}}
+	if r, _ := callWith(t, f, "stella", `{"action":"hold","args":["x"]}`); len(f.calls) != 2 || ranVerb(f, "hook") ||
+		!strings.HasPrefix(string(r.Output), string(asWorker.Output)) || !strings.Contains(string(r.Output), "Nexus did not hook you in") {
 		t.Fatalf("no who: %d runs, %q", len(f.calls), r.Output)
 	}
 }

@@ -1404,6 +1404,8 @@ void switchNoticeBubble() {
     const std::string email = "subscriber@example.test";
     const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
     h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+    // The person's prompt between them: each switch is then its own event (switchRunIsOneBubble has the run).
+    h.model.append(0, Entry{EntryKind::Person, "carry on"});
     h.model.append(0, Entry{EntryKind::Notice, prefix + "spare", static_cast<std::uint32_t>(prefix.size())});
     const std::string line = prefix + email;
     const PrRect notice = [&] {
@@ -1431,6 +1433,49 @@ void switchNoticeBubble() {
                   std::abs(fill.b - 0.690f) < 0.004f && fill.a == 1);
             CHECK(near(h.bounds(h.findText(h.window(), text)).left, notice.left));
         }
+    }
+}
+
+// A run of account switches with nothing shown between them is one bubble, the latest (Glenn, 2026-12-01, of ten
+// "Switched to ..." bubbles stacked from going back and forth: "can you make them just a status notification that
+// replaces the previous one, not stacking like this?"). A switch the person then works after stays in the history
+// ("if I actually type some stuff and engage with the AI and the AI works then yes, sure stick it in the history").
+// Plant: drop the pop in itemsOf; every switch of the run shows.
+void switchRunIsOneBubble() {
+    const std::string prefix(kAccountSwitchPrefix);
+    for (const bool hide : {true, false}) {
+        Harness h;
+        h.view.hideMode = hide;
+        const auto switched = [&](const std::string& email) {
+            const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
+            h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+        };
+        const auto shows = [&](const std::string& email) {
+            return h.findText(h.window(), prefix + email) != kPrLayoutNodeNone;
+        };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        h.model.append(0, Entry{EntryKind::Person, "hello"});
+        switched("a@example.test");
+        frames();
+        CHECK(shows("a@example.test"));
+        // Back and forth, one at a time as the person does it: each replaces the one before.
+        switched("b@example.test");
+        frames();
+        CHECK(!shows("a@example.test") && shows("b@example.test"));
+        switched("a@example.test");
+        switched("c@example.test");
+        frames();
+        CHECK(!shows("a@example.test") && !shows("b@example.test") && shows("c@example.test"));
+        // The person types and the AI works: that switch is history now, and the next one is a bubble of its own.
+        h.model.append(0, Entry{EntryKind::Person, "do it"});
+        h.model.append(0, Entry{EntryKind::AI, "done"});
+        switched("d@example.test");
+        frames();
+        CHECK(shows("c@example.test") && shows("d@example.test"));
+        switched("e@example.test");
+        frames();
+        CHECK(shows("c@example.test") && !shows("d@example.test") && shows("e@example.test"));
+        CHECK(h.findText(h.window(), "do it") != kPrLayoutNodeNone && h.findText(h.window(), "done") != kPrLayoutNodeNone);
     }
 }
 
@@ -3463,6 +3508,79 @@ void outOfCreditsBubbleShowsInHideMode() {
         state = CursorState::Busy;
         h.frame();
         CHECK(count(first) == 0 && count(account) == 0);
+    }
+}
+
+// The check at a switch, frame by frame (Glenn, 2026-12-01: "when you switch, could you please check to see if the
+// account has credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red
+// dialog for the latest selected account."; and his standing rule, no flicker ever). The server's states of a session
+// scrubbed through its accounts, as the hub sends them (sync/credit_checks.h: the bubble only ever the current
+// account's, nothing while a lookup runs): every frame draws exactly the state it was given. The bubble of the account
+// just left is gone in the very frame the state changes (nothing fades, nothing lingers over the new account), the new
+// account's bubble is whole in the frame its state arrives, with its own email and its own reset time, and a state
+// with no bubble draws the cursor again at once.
+void switchChecksCreditsFrameByFrame() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    std::optional<CreditsShown> credits;
+    h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
+    CursorState state = CursorState::Idle;
+    h.view.cursor = [&](std::size_t) { return state; };
+    const auto count = [&](const std::string& text) {
+        std::function<int(PrLayoutNode)> walk = [&](PrLayoutNode node) {
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                return t.data && std::string_view(t.data, t.size) == text ? 1 : 0;
+            }
+            int n = 0;
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone;
+                 c = prLayoutNodeNextSibling(h.tree, c)) n += walk(c);
+            return n;
+        };
+        return walk(h.window());
+    };
+    const std::string first(kOutOfCredits);
+    const std::string a = "work@example.com", b = "home@example.com", c = "spare@example.com";
+    const std::uint64_t atA = 1796090400, atB = 1796176800;
+    const std::string resetsA = resetsAtLine(atA), resetsB = resetsAtLine(atB);
+    CHECK(!resetsA.empty() && !resetsB.empty() && resetsA != resetsB);
+    // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
+    const auto shows = [&](const std::optional<CreditsShown>& now) {
+        credits = now;
+        // The server shows a session out of credits with no cursor, and one with credits idle (sync::withCredits).
+        state = now ? CursorState::None : CursorState::Idle;
+        for (int frame = 0; frame < 3; ++frame) {
+            h.frame();
+            CHECK(count(first) == (now ? 1 : 0));
+            for (const std::string& account : {a, b, c}) {
+                CHECK(count(account) == (now && now->account == account ? 1 : 0));
+            }
+            CHECK(count(resetsA) == (now && now->resetAt == atA ? 1 : 0));
+            CHECK(count(resetsB) == (now && now->resetAt == atB ? 1 : 0));
+            CHECK(!h.view.breathing);       // nothing animates in or out
+        }
+        return h.entries().size();
+    };
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide;
+        // On a, out: its bubble. The rows under the transcript with a bubble and with the idle cursor, to compare.
+        const std::size_t withBubble = shows(CreditsShown{atA, a});
+        // The person presses Down: on b, its lookup running. No bubble at all: a's is gone this frame, the cursor back.
+        const std::size_t ready = shows(std::nullopt);
+        // b's answer: out, with b's own email and reset time.
+        CHECK(shows(CreditsShown{atB, b}) == withBubble);
+        // Down again: c has credits (or nothing is known of it): ready, the blue cursor, no bubble.
+        CHECK(shows(std::nullopt) == ready);
+        // Scrubbing back and forth with everything known: each state at once, never the other account's.
+        for (int i = 0; i < 4; ++i) {
+            CHECK(shows(CreditsShown{atA, a}) == withBubble);
+            CHECK(shows(CreditsShown{atB, b}) == withBubble);
+            CHECK(shows(std::nullopt) == ready);
+        }
+        // Out with no reset time said: no "Resets at" line is made up.
+        shows(CreditsShown{0, c});
+        CHECK(!h.findTextStarting(h.window(), "Resets at"));
+        shows(std::nullopt);
     }
 }
 
@@ -8493,6 +8611,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
         outOfCreditsBubbleShowsInHideMode();
+        switchChecksCreditsFrameByFrame();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--cursor-states") {
@@ -8767,15 +8886,15 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
-        // The runner's refusal names the email that signed in beside the account's (signin_runner.cpp claudeEmailDiffers).
+        // The card carries no status text (Glenn, 2026-12-01: "Stop showing me status text in the popup"): a sign-in's
+        // failure is a notice in the conversation, never a caption in the card.
         const std::string failure = "Could not sign in to c@example.test. You signed in to Claude as other@example.test, "
-                                    "but this account is c@example.test. In the browser, switch Claude to c@example.test "
-                                    "(claude.ai \u203a your initials \u203a Log out, or switch account), then pick the "
-                                    "account again.";
+                                    "and no account here has that email.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
         h.model.append(h.model.active(), {EntryKind::Notice, "c needs signing in: try again"});
         h.frame();
-        CHECK(h.hasText(h.view.accountMenu, failure));
+        CHECK(h.view.accountMenu != kPrLayoutNodeNone && !h.hasText(h.view.accountMenu, failure));
+        CHECK(!h.hasText(h.view.accountMenu, "Could not sign in") && !h.hasText(h.view.accountMenu, "Signing in to"));
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
         CHECK(h.active().draft == "draft kept again" && h.view.accountMenu != kPrLayoutNodeNone);
@@ -9130,6 +9249,7 @@ int main(int argc, char** argv) {
     aPromptShownFirstIsBoldInItsFirstFrame();
     noModelUnderThePrompt();
     switchNoticeBubble();
+    switchRunIsOneBubble();
     noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();

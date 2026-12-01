@@ -557,6 +557,92 @@ void signInNoticeEndsOnTheNextKey() {
     CHECK(w.view.signInFeedback(owner).empty());
 }
 
+// A sign-in that ends as another account is no failure (Glenn, 2026-12-01: "nexus says 'sign in with this account', i
+// go to the browser and sign in to that account. the end."): the person signed in as "third" in the browser while
+// "second" was the one picked, the server kept the login under third and moved the conversation there
+// (Hub::signInEnrolledAs), and the window says nothing of a sign-in that "did not finish". Plant: drop landedElsewhere
+// in FrameHost::settleLogin; the "did not finish" notice shows.
+void signInAsAnotherAccountSaysNothing() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    bool thirdNeeds = true;
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", true},
+                                                {"third", "Third", thirdNeeds}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    publish();
+    CHECK(w.model.select_tab(w.tabOf("chat")));
+    const auto owner = w.model.tab(w.tabOf("chat")).id;
+    w.view.selectAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    // The server: second's sign-in ended, third is signed in, and the conversation is on third.
+    chat->info.account = "third";
+    thirdNeeds = false;
+    publish();
+    CHECK(w.view.signInFeedback(owner).empty());
+    publish();
+    CHECK(w.view.signInFeedback(owner).empty());
+}
+
+// Claude's authorize page takes whichever account the browser is signed in to Claude as, and says so only in small
+// print (Glenn, 2026-12-01, of "Logged in as glenn@mas-bandwidth.com" under an Authorize meant for
+// glenn.fiedler@gmail.com: "it's a footgun"). A Claude sign-in opened while another of the AI's accounts is signed in
+// already goes to Claude's choose-the-account page with the wanted email, not straight to Authorize; a first account's
+// sign-in, another harness's, and the try after one that asked and did not finish open the address as it is. Plant:
+// return {} from FrameHost::chooseAccountFirst; the first check fails.
+void claudeSignInAsksForTheAccount() {
+    const std::string url = "https://claude.com/cai/oauth/authorize?code=true&client_id=c1&redirect_uri=http%3A%2F%2F"
+                            "localhost%3A49862%2Fcallback&state=S1&login_hint=second%40example.test";
+    const std::string asked = "https://claude.ai/login?email=second%40example.test&selectAccount=true&returnTo="
+                              "%2Foauth%2Fauthorize%3Fcode%3Dtrue%26client_id%3Dc1%26redirect_uri%3Dhttp%253A%252F"
+                              "%252Flocalhost%253A49862%252Fcallback%26state%3DS1";
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    bool firstNeeds = false;
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", firstNeeds, "first@example.test"},
+                                                {"second", "Second", true, "second@example.test"},
+                                                {"bare", "Bare", true}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    publish();
+    CHECK(w.model.select_tab(w.tabOf("chat")));
+    // first is signed in, second is being signed in: the browser is asked for second's account.
+    CHECK(w.host.signIn.browserUrl("claude", "second", url) == asked);
+    // Not for another harness's page, nor an account with no email to ask for.
+    CHECK(w.host.signIn.browserUrl("codex", "second", url) == url);
+    CHECK(w.host.signIn.browserUrl("claude", "bare", url) == url);
+    // No other account signed in: nothing in the browser to mistake, so the address as it is.
+    firstNeeds = true;
+    publish();
+    CHECK(w.host.signIn.browserUrl("claude", "second", url) == url);
+    firstNeeds = false;
+    publish();
+    // A try that asked and did not finish: the next try opens the address as it is, and the one after asks again.
+    w.view.selectAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+    CHECK(w.host.signIn.browserUrl("claude", "second", url) == asked);
+    publish();      // the server took the claim and opened no sign-in: it failed
+    CHECK(w.host.signIn.browserUrl("claude", "second", url) == url);
+    w.view.selectAccount("second");
+    publish();      // and the plain try failed too
+    CHECK(w.host.signIn.browserUrl("claude", "second", url) == asked);
+}
+
 // A progress notice ends with what it describes, with no action: the account it was signing in to is unlinked from the
 // AI while its sign-in runs, the login is dropped, and "Signing in to ..." goes with it. Plant: drop the sweep in
 // FrameHost::pollBackground; the notice stays.
@@ -700,6 +786,80 @@ void aFreshPrimaryConversationHasItsSignInCard() {
     chat->info.account = "other";
     publish();
     CHECK(!w.view.previewAccounts(0).has_value());
+// A sign-in that reopened a flow this window held ends with that flow (models/WindowLogin.tla FlowLive, witness
+// WLoginReopen). Before, the flow ending unsigned left it pending for good: "Signing in to" highlighted, and once the
+// account was signed in some other way, the conversation was switched to it long after the person had given up.
+// Plant: drop `login.flow = offer->id` from FrameHost::startLogin; signingIn stays "second" and a switch is sent.
+void reopenedSignInEndsWithItsFlow() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    bool secondNeeds = true;
+    std::vector<sync::SignInOffer> offers;
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", secondNeeds},
+                                                {"third", "Third", true}}}});
+        w.link.state.sessions.setOffers(offers);
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    publish();
+    const auto mine = w.host.signIn.opener.token();
+    w.view.selectAccount("second");                     // claims "second"; the server opens its flow for this window
+    offers = {sync::SignInOffer{.id = 41, .account = "second", .provider = "claude", .opener = mine}};
+    publish();
+    w.view.loginAccount("third");                       // a newer pick: "second"'s claim is dropped, its flow stays
+    w.view.selectAccount("second");                     // back again: it reopens flow 41, sending nothing
+    CHECK(w.host.signingIn(37) == "second");
+    CHECK(w.host.loginTrace(37).action == 0 && w.host.loginTrace(37).flow == 41);
+    offers = {sync::SignInOffer{.id = 42, .account = "second", .provider = "claude", .opener = ""}};
+    publish();                                          // flow 41 expired; the server offers a fresh one to any window
+    CHECK(w.host.signingIn(37).empty());
+    const auto sent = w.link.sent.size();
+    secondNeeds = false;
+    offers.clear();
+    publish();                                          // "second" signed in another way: nothing moves
+    CHECK(w.link.sent.size() == sent);
+    for (std::size_t i = sent; i < w.link.sent.size(); ++i) CHECK(w.link.sent[i].kind != sync::ActionKind::SetAccount);
+}
+
+// A switch the native window's relay cut never reaches the server, so the tab stops waiting for it (models/
+// WindowLogin.tla SelectionSettles, witness WLoginStuckCut). Before, the account menu, picker and card stayed hidden
+// until some later action happened to be applied. Plant: drop the erase in FrameHost::pollLink's cut handling.
+void cutSwitchIsNotWaitedFor() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    auto publish = [&](std::uint64_t next) {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.cut.clear();
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", false}}}});
+        w.link.state.sessions.setNextAction(next);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    publish(1);
+    w.view.switchAccount("second");
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::SetAccount);
+    const auto number = w.link.sent.size();
+    CHECK(w.host.loginTrace(37).selection == number);
+    CHECK(!w.view.accountMenuRows());                   // hidden while the switch is in flight
+    LinkState lost = w.link.state;
+    lost.phase = sync::LinkPhase::Failed;
+    lost.problem = "nexus-link-relay in WSL2 ended (exit 1)";
+    lost.cut = {number};
+    w.link.state = lost;
+    w.link.changed = true;
+    w.host.pollLink();
+    publish(number);                                    // back: the server never applied it
+    CHECK(w.host.loginTrace(37).selection == 0);
+    CHECK(w.view.accountMenuRows().has_value());
 }
 
 void enterDuringAccountSwitchWaitsForServerState() {
@@ -1108,10 +1268,14 @@ int main() {
     remoteSignInCardClaimsTheSelectedAccount();
     signInFeedbackStaysInItsSession();
     signInNoticeEndsOnTheNextKey();
+    signInAsAnotherAccountSaysNothing();
+    claudeSignInAsksForTheAccount();
     signInProgressEndsWithItsFlow();
     pickingAnotherAccountReplacesThePendingSignIn();
     signInCardHighlightsTheAccountBeingSignedIn();
     aFreshPrimaryConversationHasItsSignInCard();
+    reopenedSignInEndsWithItsFlow();
+    cutSwitchIsNotWaitedFor();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();

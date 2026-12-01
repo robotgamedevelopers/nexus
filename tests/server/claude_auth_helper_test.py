@@ -78,12 +78,69 @@ class Helper(unittest.TestCase):
                     "ANTHROPIC_API_KEY":"synthetic-no", "HTTP_PROXY":"synthetic-no"}
         self.env["TMPDIR"] = str(self.root)
 
-    def call(self, op, mode="match", email=EMAIL, account=None, timeout=30):
+    def call(self, op, mode="match", email=EMAIL, account=None, timeout=30, file=()):
         cli = self.root / mode
         cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
         cli.chmod(0o700)
+        filed = [x for pair in file for x in ("--file", pair)]
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
-                               "--email",email], capture_output=True, env=self.env, timeout=timeout)
+                               "--email",email,*filed], capture_output=True, env=self.env, timeout=timeout)
+
+    def other_account(self, name="other"):
+        other = self.account.parent / name
+        other.mkdir(mode=0o700)
+        other.chmod(0o700)
+        return other
+
+    def test_a_login_for_another_account_is_kept_under_that_account(self):
+        # Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account.
+        # the end." and "Stop with the silly cross-account shit.": the person signed in as another account nexus
+        # knows. Nothing is refused: the login is that account's, saved there, and the runner is told which.
+        other = self.other_account()
+        out = self.call("enroll","wrong",file=["OTHER@example.test=" + str(other)])
+        self.assertEqual((out.returncode,out.stdout,out.stderr),(0,b"",b""))
+        store = json.loads((other / "verified-claude.json").read_bytes())
+        self.assertEqual(store["email"], "other@example.test")
+        self.assertEqual(stat.S_IMODE((other / "verified-claude.json").stat().st_mode),0o600)
+        # The account the sign-in was started for holds nothing of it.
+        self.assertFalse(self.path.exists())
+        self.assertEqual((self.scratch / "signed-in-account").read_bytes(), b"other\n")
+        self.assertEqual((self.scratch / "signed-in-email").read_bytes(), b"other@example.test\n")
+        self.assertEqual(stat.S_IMODE((self.scratch / "signed-in-account").stat().st_mode), 0o600)
+        # The login is read as the account it is, and only as that one.
+        self.assertEqual(self.call("access",email="other@example.test",account=other).stdout,b"fake-access\n")
+        self.assertEqual(self.call("access").returncode,12)
+
+    def test_a_login_for_another_account_keeps_what_the_asked_account_had(self):
+        self.assertEqual(self.call("enroll").returncode,0)
+        prior = self.path.read_bytes()
+        other = self.other_account()
+        self.assertEqual(self.call("enroll","wrong",file=["other@example.test=" + str(other)]).returncode,0)
+        self.assertEqual(self.path.read_bytes(), prior)
+        self.assertEqual(json.loads((other / "verified-claude.json").read_bytes())["email"], "other@example.test")
+
+    def test_a_login_for_no_account_here_is_refused_by_name(self):
+        # Another account's directory is never written for an email that is not its own, and one outside this
+        # accounts directory is never written at all.
+        other = self.other_account()
+        outside = self.root / "elsewhere"
+        outside.mkdir(mode=0o700)
+        for file in (["third@example.test=" + str(other)], ["other@example.test=" + str(outside)], []):
+            with self.subTest(file=file):
+                out = self.call("enroll","wrong",file=file)
+                self.assertEqual((out.returncode,out.stdout,out.stderr),(11,b"",b""))
+                self.assertEqual(list(other.iterdir()), [])
+                self.assertEqual(list(outside.iterdir()), [])
+                self.assertFalse(self.path.exists())
+                self.assertEqual((self.scratch / "signed-in-email").read_bytes(), b"other@example.test\n")
+                self.assertFalse((self.scratch / "signed-in-account").exists())
+
+    def test_the_filed_line_is_fresh_each_login(self):
+        other = self.other_account()
+        self.assertEqual(self.call("enroll","wrong",file=["other@example.test=" + str(other)]).returncode,0)
+        self.assertTrue((self.scratch / "signed-in-account").exists())
+        self.assertEqual(self.call("enroll").returncode,0)
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_subscription_windows(self):
         import runpy
@@ -94,6 +151,48 @@ class Helper(unittest.TestCase):
         self.assertEqual(windows({"limits": [dict(scoped, percent=0)]}), (-1, 0, -1))
         self.assertEqual(windows({"seven_day": {"utilization": 100}}), (100, -1, -1))
         self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, -1, -1))
+
+    def test_usage_reading_is_five_numbers(self):
+        # What a usage lookup prints for the credits check at a switch of account (Glenn, 2026-12-01): the three
+        # percentages, whether extra usage is on, and the reset time of a used-up window as a number, and nothing else
+        # of the answer. Made-up answers; nothing reaches the network.
+        import runpy
+        helper = runpy.run_path(str(HELPER))
+        reading, instant = helper["usage_reading"], helper["reset_instant"]
+        # Nothing used up: no reset time, whatever the answer carries.
+        self.assertEqual(reading({"seven_day": {"utilization": 27, "resets_at": "2026-12-05T10:00:00+00:00"},
+                                  "five_hour": {"utilization": 3, "resets_at": 1796090400}}), (27, -1, 3, 0, 0))
+        # The five-hour window used up: its reset, from an ISO instant or a number of seconds.
+        self.assertEqual(reading({"seven_day": {"utilization": 40},
+                                  "five_hour": {"utilization": 100, "resets_at": "2026-12-01T18:00:00Z"}}),
+                         (40, -1, 100, 0, 1796148000))
+        self.assertEqual(reading({"five_hour": {"utilization": 100, "resets_at": 1796090400}}),
+                         (-1, -1, 100, 0, 1796090400))
+        # Both used up: the later reset is when the credits come back.
+        self.assertEqual(reading({"seven_day": {"utilization": 100, "resets_at": "2026-12-05T10:00:00.123456789+00:00"},
+                                  "five_hour": {"utilization": 100, "resets_at": "2026-12-01T18:00:00+00:00"}}),
+                         (100, -1, 100, 0, 1796464801))
+        # Used up with no time, or one that is no time: 0, so no "Resets at" line is drawn.
+        for at in (None, "soon", "", -5, 0, True, [1796090400], {"at": 1}, float("nan"), 2 ** 60, "9" * 80):
+            with self.subTest(at=at):
+                self.assertEqual(reading({"five_hour": {"utilization": 100, "resets_at": at}}), (-1, -1, 100, 0, 0))
+        # Extra usage on: said, so nothing is claimed of the credits. Only True is on.
+        self.assertEqual(reading({"five_hour": {"utilization": 100}, "extra_usage": {"is_enabled": True}})[3], 1)
+        for extra in (None, {}, {"is_enabled": False}, {"is_enabled": "yes"}, {"is_enabled": 1}, "on"):
+            with self.subTest(extra=extra):
+                self.assertEqual(reading({"five_hour": {"utilization": 100}, "extra_usage": extra})[3], 0)
+        # A Fable-only limit is a model limit: it gives no reset.
+        scoped = {"kind": "weekly_scoped", "scope": {"model": {"display_name": "Fable"}}, "percent": 100,
+                  "resets_at": 1796090400}
+        self.assertEqual(reading({"seven_day": {"utilization": 10}, "limits": [scoped]}), (10, 100, -1, 0, 0))
+        # The weekly limit as a `limits` row.
+        self.assertEqual(reading({"limits": [{"kind": "weekly_all", "percent": 100, "resets_at": 1796090400}]}),
+                         (100, -1, -1, 0, 1796090400))
+        self.assertEqual(instant("2026-12-01T18:00:00"), 1796148000)    # no zone reads as UTC
+        # Only whole numbers leave the helper.
+        for value in reading({"seven_day": {"utilization": 99.5, "resets_at": 1796090400.25},
+                              "five_hour": {"utilization": 100, "resets_at": 1796090400.25}}):
+            self.assertIs(type(value), int)
 
     def test_enroll(self):
         out = self.call("enroll",email="WORK@example.test")

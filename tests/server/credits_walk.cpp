@@ -8,8 +8,20 @@
 // server restarting. No real time, no process, no socket: the driver's lines are given to the supervisor as messages,
 // both clocks are made up.
 //
+// And the hub over it (src/sync/hub.h with sync/credit_checks.h), as Drivers and the server wire the two: the check of
+// an account's credits at a person's switch (Glenn, 2026-12-01). The session is the hub's, in a MemoryStore; a switch
+// is the person's SetAccount (pinned, or the choice of Auto) or the hub's own rotation, and the supervisor is told the
+// account as the hub tells the driver layer (Responder::configured). What the supervisor says of a turn's limit and of
+// a turn answered reaches the hub as Drivers passes it (Output::limitResetAt, Output::answeredOn), with its activity
+// and its credits. The walk plays the server's lookups: each account the hub hands over (takeUsageAsked) is in flight
+// until the walk answers it, in any order and however late (Hub::usageLooked: out with or without a reset time,
+// available, nothing readable, extra usage, failed), or is answered at once as one that could not start. The person
+// asks /usage; time passes to a known reset time and past the reuse time (Hub::creditsTick). The record's bubble and
+// look are what the hub sends a window (Hub::state).
+//
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
-//                                          --faulty-lost | --faulty-switch | --faulty-red]
+//                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
+//                                          --faulty-blind | --faulty-reset]
 //
 // Writes OutOfCreditsTraceData.tla: one record per step, the state after it. Each --faulty mode plants one of the bugs
 // OutOfCredits.tla's witnesses reproduce (a bubble per limit; the limit told in the transcript while out; the bubble
@@ -17,12 +29,18 @@
 // hold took a bus message; a limit with no time writing 0 over the known reset time, as Credits::limitReported did,
 // planted by adopting the supervisor's snapshot with the time cleared; a switch keeping the old account's credits and
 // hold, as Supervisor::setAccount did, planted the same way); the cursor red while out, pulsing while a turn checks, as the window drew it before
-// Glenn's "No cursor is fine"). TLC rejects each.
+// Glenn's "No cursor is fine"); a lookup's result given to whatever account the session is on by then (stale); the
+// window before the check, which drew no bubble from what was known (blind); the reset times never looked at, so an
+// "out" answer and its bubble stay past theirs (reset). TLC rejects each.
 
+#include "accounts/registry.h"
 #include "cursor.h"
 #include "driver/protocol.h"
 #include "server/supervisor.h"
+#include "sync/actions.h"
 #include "sync/client.h"
+#include "sync/credit_checks.h"
+#include "sync/hub.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -30,7 +48,9 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -86,10 +106,31 @@ const char* lookName(CursorLook l) {
 
 std::string flag(bool b) { return b ? "TRUE" : "FALSE"; }
 
+const char* const kAccounts[] = {"first", "second"};
+
+// The driver layer, as the hub tells it: the session's settings as last configured, for the walk to give its supervisor.
+struct Layer : sync::Responder {
+    std::optional<sync::SessionInfo> told;
+    sync::SessionInfo defaults(const std::string& aiName) const override {
+        return sync::SessionInfo{aiName, sync::kDefaultHarness, "", "", ""};
+    }
+    std::vector<sync::SessionChange> send(sync::SessionId, const std::string&) override { return {}; }
+    std::vector<sync::SessionChange> queue(sync::SessionId, const std::string&) override { return {}; }
+    std::vector<sync::SessionChange> stop(sync::SessionId) override { return {}; }
+    void sent(sync::SessionId, bool) override {}
+    void configured(sync::SessionId, const sync::SessionInfo& info) override { told = info; }
+};
+
+[[noreturn]] void fail(const std::string& why) {
+    std::fprintf(stderr, "credits_walk: %s\n", why.c_str());
+    std::exit(1);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
+    bool staleFault = false, blind = false, resetFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -99,11 +140,15 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-lost") == 0) lost = true;
         else if (std::strcmp(argv[i], "--faulty-switch") == 0) switchFault = true;
         else if (std::strcmp(argv[i], "--faulty-red") == 0) red = true;
+        else if (std::strcmp(argv[i], "--faulty-stale") == 0) staleFault = true;
+        else if (std::strcmp(argv[i], "--faulty-blind") == 0) blind = true;
+        else if (std::strcmp(argv[i], "--faulty-reset") == 0) resetFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red]\n");
+            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
+            "--faulty-blind | --faulty-reset]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -117,8 +162,44 @@ int main(int argc, char** argv) {
     Output o;
     std::string account = "first";
     bool automatic = false;
+    // The hub, over a store that outlives it: a restart makes it again, knowing nothing of any account's credits.
+    sync::MemoryStore store;
+    Layer layer;
+    std::unique_ptr<sync::Hub> hub;
+    sync::SessionId sid = 0;
+    const auto makeHub = [&] {
+        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, &layer);
+        hub->goalsWith([] { return gWall; });
+        std::string why;
+        if (store.ids().empty()) {
+            sync::Action ensure;
+            ensure.kind = sync::ActionKind::Ensure;
+            ensure.aiName = "ada";
+            if (!hub->apply(ensure, &why)) fail("ensure: " + why);
+        }
+        // first is a verified Claude subscription, whose usage is looked up at a switch; second is a Grok one, which
+        // has no lookup and shows only what its own turns said.
+        accounts::Registry registry;
+        registry.accounts.push_back(accounts::Account{"first", "claude"});
+        registry.accounts.back().email = "first@example.test";
+        registry.accounts.push_back(accounts::Account{"second", "grok"});
+        registry.ais = {accounts::AI{"ada", {"first", "second"}, "first"}};
+        hub->probeSignInWith([](const accounts::Account&) { return true; });
+        hub->useAccounts(registry, nullptr);
+        hub->adoptDefaults();
+        for (const char* name : kAccounts) hub->reportSignedIn(name, true);
+        sid = store.ids().front();
+        if (store.find(sid)->info.account != account) fail("the hub's session is on " + store.find(sid)->info.account);
+        layer.told.reset();
+    };
+    makeHub();
     std::optional<Supervisor> sup;
     sup.emplace(config(account, automatic), sync::DriverState{}, now, &o);
+    // The lookups the walk, as the server, has in flight.
+    std::set<std::string> inFlight;
+    int asks = 0, refusedStarts = 0, reused = 0, resultsOut = 0, resultsHave = 0, resultsNone = 0, lateResults = 0,
+        painted = 0, knownResets = 0, aged = 0, rotations = 0, rotationsRefused = 0, personSwitches = 0, usages = 0,
+        keptPastReuse = 0;
     // A fault planted in the real supervisor: its snapshot, changed by plant, adopted in its place.
     const auto adoptChanged = [&](const std::function<void(Supervisor::Snapshot&)>& plant) {
         Supervisor::Snapshot snap = sup->snapshot();
@@ -139,19 +220,46 @@ int main(int argc, char** argv) {
             // --faulty-said: the server before the rotation's notice went to the log, which told every limit.
             if (wasOut && aboutCredits && (said || shownInTranscript(e))) ++told;
         }
+        // What a turn says of its account's credits, as Drivers passes it to the hub.
+        if (out.usageLimit) hub->reportLimit(out.account, out.limitResetAt);
+        if (out.answeredOn) hub->reportAnswered(sid, *out.answeredOn);
+    };
+    // The bubble the hub sends a window: the supervisor's own, or the one drawn from what is known of the account.
+    const auto sentCredits = [&] {
+        const auto view = hub->state().find(sid);
+        return view ? view->credits : sync::Credits{};
+    };
+    // After each step, as the server's pass does: the supervisor's activity and credits to the hub, and the lookups
+    // the hub handed over started, or answered at once as ones that could not start.
+    const auto pass = [&] {
+        hub->setActivity(sid, sup->shownActivity(), 0);
+        hub->setCredits(sid, sup->credits());
+        for (const std::string& name : hub->takeUsageAsked()) {
+            ++asks;
+            // second has no lookup (Server::usageCommand gives none for Grok): answered at once, as one that could
+            // not start is.
+            if (name != "first" || rng.below(5) == 0) {
+                ++refusedStarts;
+                hub->usageLooked(name, std::nullopt);
+            } else {
+                inFlight.insert(name);
+            }
+        }
     };
     const auto running = [&] {
         const sync::Activity a = sup->shownActivity();
         return a == sync::Activity::Busy || a == sync::Activity::Working;
     };
     const auto look = [&] {
+        // --faulty-blind: the window before the check, which knew only the supervisor's own bubble.
+        const sync::Credits shown = blind ? sup->credits() : sentCredits();
         // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
-        if (red && sup->credits().out)
+        if (red && shown.out)
             return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
                 ? std::string("redpulse") : std::string("red");
         const sync::Activity a = sup->shownActivity();
         return std::string(lookName(cursorLook(sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &a),
-            sup->credits()))));
+            shown))));
     };
     const auto resetName = [&](std::uint64_t at) { return at == 0 ? "none" : at * 1000 > gWall ? "ahead" : "past"; };
     // The account the bubble names, and the one whose limit holds starting: "none", or a name the spec does not know
@@ -164,6 +272,41 @@ int main(int argc, char** argv) {
         if (!sup->held()) return std::string("none");
         return sup->credits().out ? sup->credits().account : std::string("stray");
     };
+    // What the hub knows, watches, draws and has in flight (OutOfCredits' known, kreset, fresh, watch, shownOn,
+    // flying), as it holds them: nothing here is checked against the time but the names "ahead" and "past".
+    const auto hubRecord = [&] {
+        const sync::CreditChecks& c = hub->creditChecks();
+        const auto verdict = [&](const char* name) {
+            switch (c.known(name).verdict) {
+                case sync::CreditVerdict::Available: return "have";
+                case sync::CreditVerdict::Out: return "out";
+                case sync::CreditVerdict::Unknown: break;
+            }
+            return "unknown";
+        };
+        const auto kreset = [&](const char* name) {
+            const auto k = c.known(name);
+            return k.verdict == sync::CreditVerdict::Out ? resetName(k.resetAt) : "none";
+        };
+        const auto setOf = [&](const std::function<bool(const char*)>& in) {
+            std::string out = "{";
+            for (const char* name : kAccounts) {
+                if (in(name)) out += std::string(out.size() > 1 ? ", " : "") + "\"" + name + "\"";
+            }
+            return out + "}";
+        };
+        const std::string watch = c.watching(sid);
+        // --faulty-blind: the window before the check drew nothing from what was known.
+        const auto shown = blind ? std::nullopt : c.shownRaw(sid);
+        std::ostringstream r;
+        r << ", known |-> [first |-> \"" << verdict("first") << "\", second |-> \"" << verdict("second")
+          << "\"], kreset |-> [first |-> \"" << kreset("first") << "\", second |-> \"" << kreset("second")
+          << "\"], fresh |-> " << setOf([&](const char* name) { return c.fresh(name, gWall); })
+          << ", watch |-> \"" << (watch.empty() ? "none" : watch) << "\", shownOn |-> \""
+          << (shown ? shown->account : "none") << "\", shownReset |-> \"" << (shown ? resetName(shown->resetAt) : "none")
+          << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); });
+        return r.str();
+    };
     const auto record = [&] {
         std::ostringstream r;
         r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->creditsHeld())
@@ -172,9 +315,32 @@ int main(int argc, char** argv) {
           << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", reset |-> \""
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
-          << look() << "\"]";
+          << look() << "\"" << hubRecord() << "]";
         return r.str();
     };
+    // The hub told the driver layer the session's account (a person's switch, or the rotation): the supervisor takes
+    // it, as Drivers::configured gives it. True when the account changed.
+    const auto configure = [&](bool wasOut) {
+        if (!layer.told) return false;
+        const sync::SessionInfo info = *std::exchange(layer.told, std::nullopt);
+        const bool moved = info.account != account;
+        const Supervisor::Snapshot before = sup->snapshot();
+        account = info.account;
+        automatic = info.autoAccount;
+        take(sup->setAccount(account, now, automatic), wasOut);
+        // --faulty-switch: Supervisor::setAccount before the fix, which kept the old account's credits, the limit's
+        // hold on starting and its red.
+        if (moved && switchFault)
+            adoptChanged([&](Supervisor::Snapshot& s) {
+                s.creditsShown = before.creditsShown;
+                s.creditsReported = before.creditsReported;
+                s.creditsAccount = before.creditsAccount;
+                s.held = before.held;
+                s.turnErrored = before.turnErrored;
+            });
+        return moved;
+    };
+    const auto other = [&] { return account == "first" ? std::string("second") : std::string("first"); };
     // A driver ended quietly (an account changed, a limit stopped the work for the rotation) exits, and one starting
     // says hello: what the server's loop does between the walk's steps.
     const auto settle = [&] {
@@ -189,6 +355,7 @@ int main(int argc, char** argv) {
         return s.openTurn == 0 && s.waiting.empty() && sup->phase() != Phase::Starting;
     };
 
+    pass();
     std::vector<std::string> trace{record()};
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0;
@@ -196,7 +363,7 @@ int main(int argc, char** argv) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
         const bool wasOut = sup->credits().out;
-        switch (rng.below(10)) {
+        switch (rng.below(16)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
                 if (idle()) {
@@ -225,7 +392,7 @@ int main(int argc, char** argv) {
                     // The reset time, when given, is ahead of the clock or (rarely) already passed.
                     std::optional<std::uint64_t> resetAt;
                     const std::size_t kind = rng.below(4);
-                    if (kind < 2) resetAt = gWall / 1000 + 60 + rng.below(1000);
+                    if (kind < 2) resetAt = gWall / 1000 + 60 + rng.below(4000);
                     else if (kind == 2) resetAt = gWall / 1000 - 1;
                     const bool knew = wasOut && sup->credits().resetAt != 0;
                     take(sup->message(Error{"usage limit reached", "wait", open, ErrorCode::UsageLimit, resetAt}, now),
@@ -269,31 +436,99 @@ int main(int argc, char** argv) {
                 if (sup->creditsHeld()) {
                     gWall = sup->credits().resetAt * 1000;
                     ++resets;
+                    // --faulty-reset: the hub that never looked at the reset times.
+                    if (!resetFault) hub->creditsTick();
                 }
                 break;
-            case 9:
-                // The session's account changes while nothing runs: the person's /select (pinned) or the server's
-                // rotation (automatic). --faulty-switch: Supervisor::setAccount before the fix, which kept the old
-                // account's credits, the limit's hold on starting and its red.
+            case 9: case 10: case 11:
+                // The session's account changes while nothing runs. The person's switch (/select, the arrows: pinned),
+                // the person's choice of Auto (the first signed-in account, which may be the one it is on), or the
+                // server's rotation of a session in Auto, which never goes to an account known to be out.
                 if (idle()) {
-                    const Supervisor::Snapshot before = sup->snapshot();
-                    account = account == "first" ? "second" : "first";
-                    automatic = rng.below(2) == 0;
-                    ++switches;
-                    switchesOut += wasOut;
-                    take(sup->setAccount(account, now, automatic), wasOut);
-                    if (switchFault)
-                        adoptChanged([&](Supervisor::Snapshot& s) {
-                            s.creditsShown = before.creditsShown;
-                            s.creditsReported = before.creditsReported;
-                            s.creditsAccount = before.creditsAccount;
-                            s.held = before.held;
-                            s.turnErrored = before.turnErrored;
-                        });
+                    const std::size_t kind = rng.below(6);
+                    const bool otherOut = hub->creditChecks().known(other()).verdict == sync::CreditVerdict::Out;
+                    const bool freshOut = hub->creditChecks().fresh(other(), gWall) && otherOut;
+                    std::string why;
+                    if (kind < 2 && automatic) {
+                        bool noEligible = false;
+                        if (hub->rotate(sid, &why, {}, &noEligible)) ++rotations;
+                        else ++rotationsRefused;
+                    } else {
+                        sync::Action choose;
+                        choose.kind = sync::ActionKind::SetAccount;
+                        choose.session = sid;
+                        choose.text = kind == 2 || kind == 3 ? std::string(sync::kAutoAccountTarget) : other();
+                        if (!hub->apply(choose, &why)) fail("the person's switch: " + why);
+                        ++personSwitches;
+                    }
+                    if (configure(wasOut)) {
+                        ++switches;
+                        switchesOut += wasOut;
+                        if (freshOut && hub->creditChecks().shownRaw(sid)) ++reused;
+                        // An account with no lookup, out until a reset time ahead, shown past the reuse time.
+                        if (!freshOut && otherOut && hub->creditChecks().shownRaw(sid)) ++keptPastReuse;
+                    }
                     settle();
                     bubbles = sup->credits().out ? 1 : 0;
                 }
                 break;
+            case 12: case 13:
+                // A lookup in flight ends, in any order and however late: out (the short window used up, with a reset
+                // time ahead or none), available, nothing readable, extra usage on (nothing claimed), or failed.
+                if (!inFlight.empty()) {
+                    auto it = inFlight.begin();
+                    std::advance(it, static_cast<long>(rng.below(inFlight.size())));
+                    const std::string name = *it;
+                    inFlight.erase(it);
+                    std::optional<sync::UsageReading> reading;
+                    const std::size_t kind = rng.below(8);
+                    if (kind < 3) reading = sync::UsageReading{40, -1, 100, false, kind == 0 ? 0 : gWall / 1000 + 30 + rng.below(900)};
+                    else if (kind < 5) reading = sync::UsageReading{40, 100, 12, false, 0};
+                    else if (kind == 5) reading = sync::UsageReading{-1, -1, -1, false, 0};
+                    else if (kind == 6) reading = sync::UsageReading{100, -1, 3, true, gWall / 1000 + 500};
+                    const bool wasShown = hub->creditChecks().shownRaw(sid).has_value();
+                    hub->usageLooked(name, reading);
+                    // --faulty-stale: a result kept per session and applied when it lands, to whatever account the
+                    // session is on by then.
+                    if (staleFault && name != account && kind < 3) hub->reportLimit(account, reading->resetAt);
+                    resultsOut += kind < 3;
+                    resultsHave += kind >= 3 && kind < 5;
+                    resultsNone += kind >= 5;
+                    lateResults += name != account;
+                    painted += !wasShown && hub->creditChecks().shownRaw(sid).has_value();
+                }
+                break;
+            case 14:
+                // The person asks for the account's usage: one lookup, when the rule lets it start.
+                if (idle()) {
+                    sync::Action ask;
+                    ask.kind = sync::ActionKind::Send;
+                    ask.session = sid;
+                    ask.text = "/usage";
+                    std::string why;
+                    if (!hub->apply(ask, &why)) fail("/usage: " + why);
+                    ++usages;
+                }
+                break;
+            case 15: {
+                // Time passes: to the reset time of an account known to be out, or past the reuse time.
+                std::uint64_t at = 0;
+                for (const char* name : kAccounts) {
+                    const auto k = hub->creditChecks().known(name);
+                    if (k.verdict == sync::CreditVerdict::Out && k.resetAt * 1000 > gWall && (at == 0 || k.resetAt < at))
+                        at = k.resetAt;
+                }
+                if (at != 0 && rng.below(4) == 0) {
+                    gWall = at * 1000;
+                    ++knownResets;
+                } else {
+                    gWall += hub->creditChecks().reuse();
+                    ++aged;
+                }
+                // --faulty-reset: the hub that never looked at the reset times.
+                if (!resetFault) hub->creditsTick();
+                break;
+            }
             default:
                 if (open != 0) {
                     take(sup->stop(now), wasOut);
@@ -301,6 +536,8 @@ int main(int argc, char** argv) {
                 } else if (idle() && rng.below(3) == 0) {
                     const sync::DriverState durable = sup->state();
                     sup.reset();
+                    makeHub();
+                    inFlight.clear();
                     sup.emplace(config(account, automatic), durable, now, &o);
                     settle();
                     bubbles = sup->credits().out ? 1 : 0;
@@ -309,6 +546,7 @@ int main(int argc, char** argv) {
                 break;
         }
         if (!sup->credits().out) givenAt = 0;     // the credits back, a restart or a switch: no time given since
+        pass();
         trace.push_back(record());
         // A faulty walk stops once its bug shows: the counters stay within the spec's small bounds.
         const bool faulty = stack || said || stays || sentFault || lost || switchFault;
@@ -325,7 +563,8 @@ int main(int argc, char** argv) {
     out << "\\* Written by tests/server/credits_walk: seed " << seed << ", " << steps << " steps"
         << (stack ? ", faulty-stack" : "") << (said ? ", faulty-said" : "") << (stays ? ", faulty-stays" : "")
         << (sentFault ? ", faulty-sent" : "") << (lost ? ", faulty-lost" : "")
-        << (switchFault ? ", faulty-switch" : "") << ".\n";
+        << (switchFault ? ", faulty-switch" : "") << (staleFault ? ", faulty-stale" : "")
+        << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
@@ -333,6 +572,20 @@ int main(int argc, char** argv) {
         "answered, %d restarts, %d server turns held, %d resets, %d switches (%d while out), %d limits holding "
         "starting\n", trace.size(), limits, outLimits, kept, answers, restarts, heldTries, resets, switches, switchesOut,
         blocked);
+    std::printf("credits_walk: the check at a switch: %d person's switches (%d drawing the bubble at once from a fresh "
+        "answer), %d rotations (%d refused), %d lookups asked for (%d that could not start), results: %d out, %d "
+        "available, %d claiming nothing; %d for an account the session had left; %d drew the bubble; %d /usage; %d "
+        "known reset times arrived, %d times the reuse time passed; %d switches to an account with no lookup drew "
+        "its bubble past the reuse time\n", personSwitches, reused, rotations,
+        rotationsRefused, asks, refusedStarts, resultsOut, resultsHave, resultsNone, lateResults, painted, usages,
+        knownResets, aged, keptPastReuse);
+    if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault) &&
+            steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
+            resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
+            knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
+        std::fprintf(stderr, "credits_walk: the walk reached too little of the check at a switch\n");
+        return 1;
+    }
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
     // time come checks too little: say so loudly.
     if (!(stack || said || stays || sentFault || lost || switchFault) && steps >= 500 && (limits == 0 ||

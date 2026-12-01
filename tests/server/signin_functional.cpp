@@ -148,6 +148,9 @@ struct Run {
     std::string enrolledProvider;
     std::uint64_t enrolledId = 0;
     int enrollmentCount = 0;
+    int enrolledAsCount = 0;        // logins kept under another account than the one the sign-in was started for
+    std::string enrolledAsAccount;  // the account the sign-in was started for
+    std::string enrolledAsActual;   // the account the login was kept under
     sync::SecretValue url;
     bool gotToken = false;
     sync::SecretValue token;
@@ -191,7 +194,15 @@ void setUp(Run& r, const std::string& mode) {
         r.enrolledProvider = provider;
         r.enrolledId = id;
     };
-    e.printed = [&r](const std::string&, const sync::SecretValue& token) {
+    e.enrolledAs = [&r](const std::string& account, const std::string& actual, const std::string& provider,
+                        std::uint64_t id) {
+        ++r.enrolledAsCount;
+        r.enrolledAsAccount = account;
+        r.enrolledAsActual = actual;
+        r.enrolledProvider = provider;
+        r.enrolledId = id;
+    };
+    e.printed =[&r](const std::string&, const sync::SecretValue& token) {
         r.gotToken = true;
         r.token = token;
     };
@@ -764,17 +775,17 @@ void caseEnrollmentFailure() {
                         "; exit " + std::to_string(code)});
         CHECK(pump(r, [&] { return !r.runner->running("personal"); }));
         CHECK(!r.gotToken && r.enrollmentCount == (code == 0 ? 1 : 0) && r.exited == (code != 0));
-        if (code == 11) CHECK(r.why.find("different email") != std::string::npos);
+        if (code == 11) CHECK(r.why.find("no account's here") != std::string::npos);
         if (code == 12) CHECK(r.why.find("confirm the email") != std::string::npos);
+        CHECK(r.enrolledAsCount == 0);
         checkClean(r);
     }
-    // A refused email names the one that signed in (the helper's signed-in-email line) beside the account's, so the
-    // person knows which browser login to end; a line that is not an address by the runner's rules is never shown.
-    const std::string fix = "In the browser, switch Claude to work@example.test (claude.ai \u203a your initials \u203a "
-                            "Log out, or switch account), then pick the account again.";
-    const std::string named = "You signed in to Claude as other@example.test, but this account is work@example.test. " +
-                              fix;
-    const std::string unnamed = "Claude signed in with a different email than this account (work@example.test). " + fix;
+    // A login is refused for its email only when that email is no account's here (Glenn, 2026-12-01: "Stop with the
+    // silly cross-account shit."), and the refusal names the one that signed in (the helper's signed-in-email line); a
+    // line that is not an address by the runner's rules is never shown.
+    const std::string named = "You signed in to Claude as other@example.test, and no account here has that email.";
+    const std::string unnamed = "Claude signed in with an email that is no account's here (this one is "
+                                "work@example.test).";
     const std::string tooLong = std::string(250, 'a') + "@example.test";
     for (const auto& [line, why] : std::vector<std::pair<std::string, std::string>>{
              {"other@example.test\\n", named}, {"", unnamed}, {"other@example.test", unnamed},
@@ -791,6 +802,35 @@ void caseEnrollmentFailure() {
         if (r.why != why) {
             std::fprintf(stderr, "for the line \"%s\": %s\n", line.c_str(), r.why.c_str());
             CHECK(false);
+        }
+        CHECK(!std::filesystem::exists(r.accounts + "/personal/.signin"));
+        checkClean(r);
+    }
+    // The person signed in as another account here, and the helper kept the login under it (its signed-in-account
+    // line, exit 0): the runner reports that account as the one signed in, never a refusal. A line that is not an
+    // account's name by the runner's rules, or names the asked account itself, is not taken: the sign-in is then the
+    // asked account's own, as an exit 0 always was.
+    for (const auto& [line, actual] : std::vector<std::pair<std::string, std::string>>{
+             {"mas\\n", "mas"}, {"work-2.b_c\\n", "work-2.b_c"}, {"", ""}, {"mas", ""}, {"../mas\\n", ""},
+             {".mas\\n", ""}, {"mas other\\n", ""}, {"mas\\nother\\n", ""}, {"personal\\n", ""},
+             {std::string(65, 'a') + "\\n", ""}}) {
+        Run r;
+        setUp(r, "silent");
+        const std::string write = line.empty() ? ":" :
+            "printf '" + line + "' > \"$CLAUDE_CONFIG_DIR/signed-in-account\"; "
+            "printf 'other@example.test\\n' > \"$CLAUDE_CONFIG_DIR/signed-in-email\"";
+        r.runner->start(9, "personal", "claude", {"/bin/sh", "-c", write + "; exit 0", "sh", "--email",
+                                                  "work@example.test"});
+        CHECK(pump(r, [&] { return !r.runner->running("personal"); }));
+        CHECK(!r.exited);
+        if (actual.empty()) {
+            if (r.enrollmentCount != 1 || r.enrolledAsCount != 0) {
+                std::fprintf(stderr, "for the account line \"%s\": taken as %s\n", line.c_str(), r.enrolledAsActual.c_str());
+                CHECK(false);
+            }
+        } else {
+            CHECK(r.enrollmentCount == 0 && r.enrolledAsCount == 1 && r.enrolledId == 9);
+            CHECK(r.enrolledAsAccount == "personal" && r.enrolledAsActual == actual && r.enrolledProvider == "claude");
         }
         CHECK(!std::filesystem::exists(r.accounts + "/personal/.signin"));
         checkClean(r);

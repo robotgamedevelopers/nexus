@@ -255,6 +255,33 @@ notice keeps its full text, `Switched to <email> (<label>)`, and a fork that set
 notices its own way still can; its colours are `kSwitchFill` and `kSwitchOutline` in `src/credits_bubble.h`.
 When the account has no configured email, the bubble shows its short name.
 
+### Credits at a switch
+
+Switching a conversation's account yourself (`/switch`, `/select`, Up or Down on an empty prompt, the picker) checks
+the new account's credits (Glenn, 2026-12-01: "when you switch, could you please check to see if the account has
+credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for
+the latest selected account."). An account with credits is ready: the blue cursor, no bubble. An account that is out
+shows the red "Out of credits" bubble at once, with its email and its own reset time, before any prompt is sent. So
+when one subscription runs out you can scrub through the others with the arrows and stop on one that has credits.
+
+| Account | Checked at a switch | Ready when | "Out of credits" when |
+|---|---|---|---|
+| Claude subscription with a verified email | looked up (the login is never renewed for it) | the five-hour and weekly windows have room, or extra usage is on, or the lookup fails | the five-hour or the weekly window is used up; a Fable-only limit is a model limit, not this |
+| Codex subscription on the standard RPC driver | looked up | its windows have room, or it has credits, or the lookup fails | a window is used up and it has no credits |
+| Claude slot with no email, Grok, Muse, Antigravity | never looked up | always, unless one of its own turns reached its limit | one of its own turns reached its usage limit, until the reset time it gave, or for five minutes when it gave none |
+| API-billed account | never | always | never |
+
+What the server learns is used again for five minutes (`credits.reuse_seconds` in the server policy's config), so
+going back to an account shows its state at once with no new lookup, and an account is looked up at most once in five
+minutes. An account known to be out stops being so at its reset time: the bubble goes then, and the next switch to it
+looks it up again. While a lookup runs, and whenever nothing is known, the tab is ready: Nexus never shows "Out of
+credits" on a guess. The bubble is always the current account's: a late answer for an account you have left draws
+nothing. It holds nothing back either: your prompt always goes, and an answer with no error removes the bubble.
+
+The automatic switch at a usage limit (Auto) asks nothing: it uses what is already known, skips accounts known to be
+out, and with all of them out leaves the conversation out of credits and says so once in the server log, with the
+soonest reset known (docs/policy.md, "Credits at a switch").
+
 ### Continuing after a usage limit
 
 Choosing another account manually keeps the transcript and lets an open turn finish on its original
@@ -277,13 +304,24 @@ automatic selections get this choice. Forks can set `fable_fallback_model` in se
 
 ### Signing in to the right Claude account
 
-Type `/login` in an AI’s prompt and press Enter to open the account picker. Choose the address you want to use. If the browser completes sign-in with a different email, Nexus shows the verification failure in the sign-in window.
+Type `/login` in an AI’s prompt and press Enter to open the account picker, or `/login <email>` to sign in to that
+account directly. Choose the address you want to use and sign in in the browser. That is all there is to it (Glenn,
+2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.").
 
-Use the email on the centered sign-in card to choose the matching identity in Claude's browser page.
-Your browser may already be signed in to a different Claude account. Select the intended account,
-or sign out of Claude in that browser and sign in with the displayed email. Nexus accepts the grant
-only when Claude reports that email for the login just completed. A mismatch or missing identity
-leaves the selected slot awaiting sign-in.
+The account's email only fills in Claude's login page. The login is kept under the account whose email Claude reports
+for the login just completed, whichever account the sign-in was started for (Glenn, 2026-12-01: "Stop with the silly
+cross-account shit."):
+
+- the account you chose: it is signed in, and the conversation uses it;
+- another of the accounts here (your browser was signed in to Claude as it): the login is that account's, saved under
+  it, and the conversation moves to that account, so the account menu and the "Signed in to … as …" line show which
+  account the browser gave. Nothing is refused, and the account you chose is as it was;
+- an email that is no account's here: there is nowhere to keep that login, so it is refused in one line that names
+  the email that signed in.
+
+The sign-in card carries no status text: the row being signed in is the highlighted one, and the card goes when the
+login is there (Glenn, 2026-12-01: "Stop showing me status text in the popup"). `models/LoginSwitch.tla` holds the
+rule (SignInAs, LoginIsItsAccounts), and `link_e2e_verified_claude` runs it through the real server, helper and link.
 
 ### The server's login switch
 
@@ -317,7 +355,7 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 With an empty prompt or with output focused, Up/Down cycles through this AI’s signed-in accounts for the current conversation. With a draft in focus, Up/Down moves the cursor between displayed lines.
 
-Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits, as Up and Down on an empty prompt do: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account. An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
+Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits, as Up and Down on an empty prompt do: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
@@ -905,4 +943,4 @@ An AI with `"admin": true` in ais.json (above, "admin") runs commands with the o
 Nexus checks the AI registry in the background (normally every 30 seconds).
 
 Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
-Nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks with `/usage` in a session using it, at most once per account per five minutes; never on a timer, at a start, a swap or a deploy, so an account no session uses is never contacted. The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.
+Nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.

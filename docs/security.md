@@ -56,6 +56,7 @@ GitHub login and ssh keys; the AI never reads a key or a token: its sandbox read
 `~/.ssh/config` but no key in `~/.ssh`, the walled shell's ssh view links only public keys, and `gh` runs only an
 allowlist of commands, subcommands and API endpoints and methods (the work of pull requests, issues, reviews, runs and
 releases; never a credential, key, hook, collaborator, secret or setting) and reads no local file but a release's
-files from the AI's home. Each call is one `nexus broker:` line in the server
+files from the AI's home (an `@` argument is a file to gh, so it is refused, except exactly `@me` as the value of
+`--author` or `--assignee`, gh's name for the login). Each call is one `nexus broker:` line in the server
 log. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).

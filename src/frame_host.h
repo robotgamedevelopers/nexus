@@ -126,6 +126,15 @@ public:
     bool loopback = false;              // established by the transport, independent of names in server offers
     std::optional<std::string> activeAccount; // roster-aware windows claim only on explicit input
     std::function<void(const std::string& url)> openUrl;    // empty: nothing is opened (the frame test)
+    // The email to ask Claude's page for before it authorizes, for a sign-in of this account that should choose its
+    // account first (FrameHost::chooseAccountFirst); empty or unset: the address is opened as the server gave it.
+    std::function<std::string(const std::string& account)> chooseAccount;
+    // The address the browser is sent to for a sign-in of `account`: the offered one, or its choose-the-account form.
+    std::string browserUrl(const std::string& provider, const std::string& account, const std::string& url) const {
+        if (provider != "claude" || !chooseAccount) return url;
+        const std::string email = chooseAccount(account);
+        return email.empty() ? url : sync::claudeChooseAccountUrl(url, email);
+    }
     std::function<void()> wake;         // post an app wake when the browser callback arrives, even while hidden
     // Where the gate comes from: a test seam; empty: a SignInGate.
     std::function<std::unique_ptr<SignInGate>(const sync::SignInTarget&)> openGate;
@@ -381,6 +390,17 @@ struct FrameHost {
         const auto login = pendingLogins_.find(session);
         return login == pendingLogins_.end() ? std::string() : login->second.account;
     }
+    // The window's own account state for `session`, for the trace walk (tests/window/window_login_walk.cpp,
+    // models/WindowLogin.tla): its pending sign-in (account, the account it switches from, "-" for none, its claim's
+    // action and the flow it reopened), each account's claim (its flow and action), the accounts the tab claimed, and
+    // the action number of the switch it waits for.
+    struct LoginTrace {
+        std::string account, from = "-";
+        std::uint64_t action = 0, flow = 0, selection = 0;
+        std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> claims;
+        std::vector<std::string> owned;
+    };
+    LoginTrace loginTrace(sync::SessionId session) const;
 
 private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
@@ -442,6 +462,7 @@ private:
         std::string account;
         std::optional<std::string> switchFrom;
         std::uint64_t action = 0;
+        std::uint64_t flow = 0;     // the flow it reopened, this window's already (action 0): it ends with that flow
     };
     std::map<sync::SessionId, PendingLogin> pendingLogins_;
     const sync::ServerAI* rosterOf(sync::SessionId session) const;
@@ -450,6 +471,11 @@ private:
     void startLogin(const std::string& account, bool select = false);
     void settleLogin();
     void settleLogin(sync::SessionId id);
+    // The email a sign-in of this account asks Claude's page for before it authorizes, or empty for the address as it
+    // is (LinkSignIn::chooseAccount; frame_host.cpp).
+    std::string chooseAccountFirst(const std::string& account);
+    std::set<std::string> askedForAccount_;     // the accounts whose running sign-in asked Claude's page for the account
+    std::set<std::string> plainNext_;           // the accounts whose next sign-in opens the address as it is
     void wireAccountMenu();
     const sync::AccountChoice* activeChoice() const;
     const sync::SignInOffer* offerFor(const std::string& account) const;

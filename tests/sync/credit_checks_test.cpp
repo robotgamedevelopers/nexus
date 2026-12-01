@@ -1,0 +1,590 @@
+// Unit tests of the credits check at a switch of account (src/sync/credit_checks.h, models/OutOfCredits.tla) and the
+// hub's part in it (Hub::set, Hub::usageLooked, Hub::reportLimit, Hub::reportAnswered, Hub::creditsTick,
+// Hub::rotate). Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and
+// if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest
+// selected account."
+//
+// Logic only: the clock is an argument, the store is in memory, the lookups are the test's (no process, no socket, no
+// network: the test plays the server and answers each account the hub hands over).
+
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "accounts/registry.h"
+#include "policy/host.h"
+#include "sync/actions.h"
+#include "sync/credit_checks.h"
+#include "sync/hub.h"
+#include "sync/sessions.h"
+
+namespace {
+
+using namespace nexus;
+using namespace nexus::sync;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+using Names = std::set<std::string>;
+using Ids = std::vector<SessionId>;
+
+constexpr std::uint64_t kNow = 1796090000ull * 1000;    // the made-up time the tests start at, in milliseconds
+constexpr std::uint64_t kReset = 1796090000ull + 3600;  // a reset time an hour on, in Unix seconds
+constexpr std::uint64_t kFive = CreditChecks::kLookupEveryMs;
+
+// ---- The rules alone (CreditChecks) ----
+
+// A switch to an account with credits is ready: one lookup, no bubble while it runs, none when it says available.
+void switch_to_an_account_with_credits_is_ready() {
+    CreditChecks c;
+    c.switched(1, "a", true, true, kNow);
+    CHECK(c.takeAsked() == Names{"a"} && c.takeAsked().empty());
+    CHECK(c.flying() == Names{"a"});
+    CHECK(!c.shown(1, "a", kNow));                     // while it runs: nothing claimed
+    CHECK(c.answered("a", CreditVerdict::Available, 0, kNow + 400, true).empty());
+    CHECK(c.flying().empty() && !c.shown(1, "a", kNow + 400));
+    CHECK(c.known("a").verdict == CreditVerdict::Available);
+}
+
+// A switch to an account that is out shows its bubble as soon as the lookup says so, with that account and its own
+// reset time; no prompt is needed.
+void switch_to_an_account_that_is_out_shows_it() {
+    CreditChecks c;
+    c.switched(1, "a", true, true, kNow);
+    CHECK(c.takeAsked() == Names{"a"});
+    CHECK(c.answered("a", CreditVerdict::Out, kReset, kNow + 400, true) == Ids{1});
+    CHECK(c.shown(1, "a", kNow + 400) == (CreditChecks::Shown{"a", kReset}));
+    // The same answer again changes nothing; a newer reset time replaces the old; one with none keeps the known one.
+    CHECK(c.answered("a", CreditVerdict::Out, kReset, kNow + 500, false).empty());
+    CHECK(c.answered("a", CreditVerdict::Out, kReset + 60, kNow + 600, false) == Ids{1});
+    CHECK(c.answered("a", CreditVerdict::Out, 0, kNow + 700, false).empty());
+    CHECK(c.shown(1, "a", kNow + 700) == (CreditChecks::Shown{"a", kReset + 60}));
+    // A later answer that the account has credits takes the bubble away.
+    CHECK(c.answered("a", CreditVerdict::Available, 0, kNow + 800, false) == Ids{1});
+    CHECK(!c.shown(1, "a", kNow + 800));
+}
+
+// Unknown claims nothing: a lookup that failed, or an account with no lookup, leaves the session ready, and never
+// takes away a bubble an earlier answer drew.
+void unknown_claims_nothing() {
+    CreditChecks c;
+    c.switched(1, "a", true, true, kNow);
+    c.takeAsked();
+    CHECK(c.answered("a", CreditVerdict::Unknown, kReset, kNow + 400, true).empty());
+    CHECK(c.flying().empty() && !c.shown(1, "a", kNow + 400) && c.known("a").verdict == CreditVerdict::Unknown);
+    // No lookup for the account (Grok, Muse, Antigravity, an API-billed one): nothing asked, nothing shown.
+    c.switched(1, "g", true, false, kNow + 500);
+    CHECK(c.takeAsked().empty() && c.flying().empty() && !c.shown(1, "g", kNow + 500));
+    // What a turn said of it is still used: it reached the limit a minute ago.
+    c.answered("g", CreditVerdict::Out, kReset, kNow + 600, false);
+    CHECK(c.shown(1, "g", kNow + 600) == (CreditChecks::Shown{"g", kReset}));
+    CHECK(c.answered("g", CreditVerdict::Unknown, 0, kNow + 700, true).empty());
+    CHECK(c.shown(1, "g", kNow + 700).has_value());
+}
+
+// Scrubbing a, b, a, b fast, the results arriving late and out of order: at every step the bubble is the current
+// account's or none. A result for the account just left never paints the session, and leaving takes the bubble away
+// in the same step.
+void scrubbing_never_shows_another_accounts_bubble() {
+    CreditChecks c;
+    std::string on;
+    std::uint64_t now = kNow;
+    const auto frame = [&] {
+        for (const char* other : {"a", "b"}) {
+            if (on != other) CHECK(!c.shown(1, other, now));       // never the account it is not on
+        }
+        const auto raw = c.shownRaw(1);
+        CHECK(!raw || raw->account == on);
+    };
+    const auto to = [&](const char* account) {
+        on = account;
+        c.switched(1, account, true, true, now += 50);
+        frame();
+    };
+    to("a");
+    to("b");
+    to("a");
+    to("b");
+    CHECK(c.takeAsked() == (Names{"a", "b"}));           // one lookup each, whatever the scrubbing
+    CHECK(!c.shown(1, "b", now));
+    // a's answer lands while the session is on b: nothing is painted.
+    CHECK(c.answered("a", CreditVerdict::Out, kReset, now += 300, true).empty());
+    frame();
+    CHECK(!c.shown(1, "b", now) && !c.shownRaw(1));
+    // Back on a: the answer is known, so the bubble is there at once, with no second lookup.
+    to("a");
+    CHECK(c.shown(1, "a", now) == (CreditChecks::Shown{"a", kReset}) && c.takeAsked().empty());
+    // Onto b again: a's bubble is gone in the same step, and b's own answer (available) draws none.
+    to("b");
+    CHECK(!c.shownRaw(1));
+    CHECK(c.answered("b", CreditVerdict::Available, 0, now += 300, true).empty());
+    frame();
+    to("a");
+    CHECK(c.shown(1, "a", now).has_value());
+    to("b");
+    CHECK(!c.shownRaw(1) && c.takeAsked().empty());
+    // Two sessions: an answer reaches only the one on that account.
+    c.switched(2, "a", true, true, now += 50);
+    CHECK(c.shown(2, "a", now).has_value() && !c.shown(1, "b", now));
+    CHECK(c.answered("b", CreditVerdict::Out, 0, now += 50, false) == Ids{1});
+    CHECK(c.shown(1, "b", now) == (CreditChecks::Shown{"b", 0}) && c.shown(2, "a", now)->account == "a");
+}
+
+// An answer is used again for the reuse time, and a lookup starts at most once per account per five minutes, one in
+// flight at a time.
+void answers_are_reused_and_lookups_are_rare() {
+    CreditChecks c;
+    c.switched(1, "a", true, true, kNow);
+    CHECK(c.takeAsked() == Names{"a"});
+    // Asked again while it is in flight (a second session, /usage): the same lookup, not another.
+    c.switched(2, "a", true, true, kNow + 10);
+    CHECK(c.ask("a", kNow + 20) && c.takeAsked().empty() && c.flying() == Names{"a"});
+    CHECK(c.answered("a", CreditVerdict::Out, 0, kNow + 1000, true) == (Ids{1, 2}));
+    // Within the reuse time: shown at once, nothing asked.
+    c.switched(1, "b", true, false, kNow + 2000);
+    c.switched(1, "a", true, true, kNow + 1000 + kFive - 1);
+    CHECK(c.shown(1, "a", kNow + 1000 + kFive - 1).has_value() && c.takeAsked().empty());
+    // Past it: asked again, and nothing shown until the answer.
+    c.switched(1, "b", true, false, kNow + 1000 + kFive);
+    c.switched(1, "a", true, true, kNow + 1000 + kFive);
+    CHECK(!c.shown(1, "a", kNow + 1000 + kFive) && c.takeAsked() == Names{"a"});
+    // That lookup failed: nothing is known, and the next one waits for its five minutes.
+    c.answered("a", CreditVerdict::Unknown, 0, kNow + 2000 + kFive, true);
+    c.switched(1, "b", true, false, kNow + 3000 + kFive);
+    c.switched(1, "a", true, true, kNow + 3000 + kFive);
+    CHECK(c.takeAsked().empty() && !c.ask("a", kNow + 4000 + kFive) && c.flying().empty());
+    CHECK(c.ask("a", kNow + 1000 + 2 * kFive) && c.takeAsked() == Names{"a"});
+    // A shorter reuse time uses an answer again for less, and never makes a lookup more often.
+    CreditChecks quick;
+    quick.reuseFor(60 * 1000);
+    quick.switched(1, "a", true, true, kNow);
+    quick.takeAsked();
+    quick.answered("a", CreditVerdict::Out, 0, kNow + 100, true);
+    quick.switched(1, "b", true, false, kNow + 200);
+    quick.switched(1, "a", true, true, kNow + 100 + 60 * 1000);
+    CHECK(!quick.shown(1, "a", kNow + 100 + 60 * 1000) && quick.takeAsked().empty());
+    quick.switched(1, "a", true, true, kNow + kFive);
+    CHECK(quick.takeAsked() == Names{"a"});
+    // A bubble already shown stays past the reuse time: only a newer answer, a switch or the reset time takes it.
+    CreditChecks kept;
+    kept.switched(1, "a", true, true, kNow);
+    kept.takeAsked();
+    kept.answered("a", CreditVerdict::Out, 0, kNow + 100, true);
+    CHECK(kept.shown(1, "a", kNow + 3 * kFive).has_value() && kept.tick(kNow + 3 * kFive).empty());
+}
+
+// The reset time (Glenn, 2026-12-01: "the exception being I think if the account reset time has arrived!"): one
+// second before it the "out" answer is used again; at it the bubble is gone, the account is unknown, and the next
+// switch looks it up again, once, inside the five minutes.
+void an_out_answer_ends_at_its_reset_time() {
+    const std::uint64_t reset = kNow / 1000 + 120;      // two minutes on: well inside the reuse time
+    CreditChecks c;
+    c.switched(1, "a", true, true, kNow);
+    CHECK(c.takeAsked() == Names{"a"});
+    c.answered("a", CreditVerdict::Out, reset, kNow + 500, true);
+    c.switched(1, "b", true, false, kNow + 600);
+    // At resetAt - 1 s: reused, the bubble at once, no lookup.
+    c.switched(1, "a", true, true, reset * 1000 - 1000);
+    CHECK(c.shown(1, "a", reset * 1000 - 1000) == (CreditChecks::Shown{"a", reset}) && c.takeAsked().empty());
+    CHECK(c.fresh("a", reset * 1000 - 1) && c.knownOut("a", reset * 1000 - 1));
+    // At resetAt: the bubble is gone without a switch, ticked or not, and the answer stands no more.
+    CHECK(!c.shown(1, "a", reset * 1000));
+    CHECK(c.tick(reset * 1000) == Ids{1});
+    CHECK(!c.shownRaw(1) && c.known("a").verdict == CreditVerdict::Unknown);
+    CHECK(!c.fresh("a", reset * 1000) && !c.knownOut("a", reset * 1000));
+    // The next switch to it looks it up again, inside the five minutes since the last lookup: once.
+    c.switched(1, "b", true, false, reset * 1000 + 10);
+    c.switched(1, "a", true, true, reset * 1000 + 20);
+    CHECK(c.takeAsked() == Names{"a"});
+    c.answered("a", CreditVerdict::Unknown, 0, reset * 1000 + 500, true);
+    c.switched(1, "b", true, false, reset * 1000 + 600);
+    c.switched(1, "a", true, true, reset * 1000 + 700);
+    CHECK(c.takeAsked().empty());                       // the exception was for one lookup
+    // An answer whose reset time has already come is "out" with no time: the plain reuse time.
+    CreditChecks late;
+    late.switched(1, "a", true, true, kNow);
+    late.takeAsked();
+    CHECK(late.answered("a", CreditVerdict::Out, kNow / 1000 - 5, kNow + 100, true) == Ids{1});
+    CHECK(late.shown(1, "a", kNow + 100) == (CreditChecks::Shown{"a", 0}));
+    // "Out" with no reset time keeps the plain five-minute rule: no exception.
+    CreditChecks plain;
+    plain.switched(1, "a", true, true, kNow);
+    plain.takeAsked();
+    plain.answered("a", CreditVerdict::Out, 0, kNow + 100, true);
+    CHECK(plain.tick(kNow + 100 + kFive - 1).empty() && plain.knownOut("a", kNow + 100 + kFive - 1));
+    CHECK(!plain.knownOut("a", kNow + 100 + kFive));
+    plain.switched(1, "b", true, false, kNow + 200);
+    plain.switched(1, "a", true, true, kNow + kFive - 1);
+    CHECK(plain.takeAsked().empty());
+}
+
+// A turn that opens with no bubble is the check: the watch ends, and a late "out" paints nothing over work that runs.
+// A bubble shown stays through the turn, and goes when the turn is answered.
+void a_turn_is_the_check() {
+    CreditChecks c;
+    c.switched(1, "a", true, true, kNow);
+    c.takeAsked();
+    c.turnOpened(1);
+    CHECK(c.watching(1).empty());
+    CHECK(c.answered("a", CreditVerdict::Out, kReset, kNow + 400, true).empty() && !c.shown(1, "a", kNow + 400));
+    // Shown first, then the person prompts: it stays while the turn checks.
+    c.switched(2, "a", true, true, kNow + 500);
+    CHECK(c.shown(2, "a", kNow + 500).has_value());
+    c.turnOpened(2);
+    CHECK(c.watching(2) == "a" && c.shown(2, "a", kNow + 600).has_value());
+    // Answered with no error: the account has credits; the bubble goes, for every session that showed it.
+    c.switched(3, "a", true, true, kNow + 700);
+    CHECK(c.turnAnswered(2, "a", kNow + 800) == (Ids{2, 3}));
+    CHECK(!c.shown(2, "a", kNow + 800) && !c.shown(3, "a", kNow + 800) && c.watching(2).empty());
+    CHECK(c.known("a").verdict == CreditVerdict::Available);
+    // A switch with a turn open claims nothing and asks nothing: that turn runs on the account it started on.
+    c.switched(4, "b", false, true, kNow + 900);
+    CHECK(c.watching(4).empty() && c.takeAsked().empty());
+    // The supervisor's own bubble (its turn reached the limit) is the one bubble.
+    c.switched(5, "c", true, true, kNow + 1000);
+    c.answered("c", CreditVerdict::Out, 0, kNow + 1100, true);
+    CHECK(c.superseded(5) && !c.shownRaw(5) && c.watching(5).empty());
+    // An account gone or signed out: nothing known of it, nothing shown.
+    c.switched(6, "d", true, true, kNow + 1200);
+    c.answered("d", CreditVerdict::Out, kReset, kNow + 1300, true);
+    CHECK(c.forget("d") == Ids{6} && !c.shownRaw(6) && c.known("d").verdict == CreditVerdict::Unknown);
+}
+
+// A lookup's line: three percentages, then whether the account runs on past its included usage, then the reset time.
+void a_lookups_line_reads_as_numbers_only() {
+    CHECK(readUsage("27 11 3\n") == (UsageReading{27, 11, 3, false, 0}));
+    CHECK(readUsage("-1 -1 37 1") == (UsageReading{-1, -1, 37, true, 0}));
+    CHECK(readUsage("40 -1 100 0 1796093600\n") == (UsageReading{40, -1, 100, false, 1796093600}));
+    CHECK(readUsage("101 200 -7 0 0") == (UsageReading{-1, -1, -1, false, 0}));     // out of range: not read
+    CHECK(readUsage("40 -1 100 2 soon") == (UsageReading{40, -1, 100, false, 0}));  // not 1, not a number: defaults
+    CHECK(readUsage("40 -1 100 0 -5") == (UsageReading{40, -1, 100, false, 0}));
+    for (const char* bad : {"", "40", "40 50", "a b c", "40 50 x", "1 2 3 4 5 6", "sk-ant-oat01 2 3"}) {
+        CHECK(!readUsage(bad));
+    }
+}
+
+// ---- The hub ----
+
+Action act(ActionKind kind, SessionId session, std::string text) {
+    Action a;
+    a.kind = kind;
+    a.session = session;
+    a.text = std::move(text);
+    return a;
+}
+
+accounts::Account account(const char* name, const char* provider, const char* email = "",
+                          accounts::Billing billing = accounts::Billing::Subscription) {
+    accounts::Account a;
+    a.name = name;
+    a.provider = provider;
+    a.email = email;
+    a.billing = billing;
+    return a;
+}
+
+// AI ada with two verified Claude subscriptions (one, two), a Codex one, a Grok one, a Muse one, an Antigravity one, a
+// legacy Claude slot with no email and an API-billed Claude account; AI bea on Claude account one too. Sessions: 1 is
+// ada's, 2 is bea's. Every account is signed in. The hub's clock is `now`.
+struct World {
+    MemoryStore store;
+    Hub hub{store};
+    std::uint64_t now = kNow;
+
+    World() {
+        hub.goalsWith([this] { return now; });
+        hub.probeSignInWith([](const accounts::Account&) { return true; });
+        for (const char* ai : {"ada", "bea"}) {
+            Action ensure;
+            ensure.kind = ActionKind::Ensure;
+            ensure.aiName = ai;
+            CHECK(hub.apply(ensure));
+        }
+        accounts::Registry registry;
+        registry.accounts = {account("one", "claude", "one@example.test"), account("two", "claude", "two@example.test"),
+            account("cx", "codex", "cx@example.test"), account("grok", "grok"), account("muse", "muse"),
+            account("agy", "antigravity"), account("legacy", "claude"),
+            account("api", "claude", "api@example.test", accounts::Billing::Api)};
+        registry.ais = {accounts::AI{"ada", {"one", "two", "cx", "grok", "muse", "agy", "legacy", "api"}, "one"},
+                        accounts::AI{"bea", {"one", "two"}, "one"}};
+        hub.useAccounts(registry, nullptr);
+        hub.adoptDefaults();
+        for (const auto& a : registry.accounts) hub.reportSignedIn(a.name, true);
+        CHECK(store.find(1)->info.account == "one" && store.find(2)->info.account == "one");
+        hub.takeUsageAsked();
+    }
+    bool to(SessionId id, const char* name) { return hub.apply(act(ActionKind::SetAccount, id, name)); }
+    Credits credits(SessionId id) { return hub.state().find(id)->credits; }
+    std::string last(SessionId id) { return store.find(id)->transcript.back()->text; }
+    // Every frame a window could get: the bubble, if any, names the session's own account.
+    void frame(SessionId id) {
+        const Credits c = credits(id);
+        const std::string on = store.find(id)->info.account;
+        CHECK(!c.out || c.account == on + "@example.test" || c.account == on);
+    }
+};
+
+// The person's switch asks for the new account's credits: ready while the lookup runs, ready when it has credits.
+void hub_switch_with_credits_is_ready() {
+    World w;
+    CHECK(w.to(1, "two") && w.store.find(1)->info.account == "two");
+    CHECK(w.last(1).starts_with("Switched to two@example.test"));
+    CHECK(w.hub.takeUsageAsked() == Names{"two"} && w.hub.takeUsageAsked().empty());
+    CHECK(w.credits(1) == Credits{});                                       // checking: ready, no bubble
+    CHECK(!w.hub.usageLooked("two", UsageReading{40, 100, 12, false, 0}));  // Fable-only at 100% is no credit limit
+    CHECK(w.credits(1) == Credits{});
+    // /usage shows what the lookup read, as before.
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(w.last(1).find("Weekly 60% left") != std::string::npos);
+    CHECK(w.hub.takeUsageAsked().empty());      // looked up a moment ago: not again within five minutes
+    // The reuse time is the shipped server policy's (config.json credits.reuse_seconds): 300 s.
+    policy::Host server("server");
+    CHECK(policy::creditsReuseSeconds(server, {}) == policy::kDefaultCreditsReuseSeconds);
+    CHECK(w.hub.creditChecks().reuse() == 300 * 1000);
+}
+
+// Out: the bubble shows for the newly selected account, with its email and its own reset time, with no prompt sent.
+void hub_switch_to_an_out_account_shows_its_bubble() {
+    World w;
+    CHECK(w.to(1, "two"));
+    CHECK(w.hub.takeUsageAsked() == Names{"two"});
+    const std::size_t entries = w.store.find(1)->transcript.size();
+    CHECK(w.hub.usageLooked("two", UsageReading{40, -1, 100, false, kReset}));
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    CHECK(w.store.find(1)->transcript.size() == entries);      // a state, never an entry
+    CHECK(w.credits(2) == Credits{});                           // bea, on account one, shows nothing of it
+    // The weekly window used up is out too; so is Codex with no credits.
+    CHECK(w.to(2, "two") && w.credits(2) == (Credits{true, kReset, "two@example.test"}));   // known: at once
+    CHECK(w.to(1, "cx") && w.credits(1) == Credits{});          // the bubble of the account just left is gone
+    CHECK(w.hub.takeUsageAsked() == Names{"cx"});
+    CHECK(w.hub.usageLooked("cx", UsageReading{100, -1, 30, false, 0}));
+    CHECK(w.credits(1) == (Credits{true, 0, "cx@example.test"}));    // no reset time said: no "Resets at" line
+    // Switching away takes the red away, as ever; switching back within the reuse time shows it at once, unasked.
+    CHECK(w.to(1, "one") && w.credits(1) == Credits{});
+    w.hub.usageLooked("one", UsageReading{5, -1, 5, false, 0});
+    CHECK(w.to(1, "cx") && w.credits(1) == (Credits{true, 0, "cx@example.test"}));
+    CHECK(w.hub.takeUsageAsked() == Names{"one"});
+}
+
+// Unknown, and every harness with no lookup: no claim either way, the ready state, never a false "Out of credits".
+void hub_unknown_is_ready() {
+    World w;
+    CHECK(w.to(1, "two"));
+    CHECK(w.hub.takeUsageAsked() == Names{"two"});
+    CHECK(!w.hub.usageLooked("two", std::nullopt) && w.credits(1) == Credits{});                 // the lookup failed
+    w.now += kFive;
+    CHECK(w.to(1, "one") && w.to(1, "two") && w.hub.takeUsageAsked() == (Names{"one", "two"}));
+    CHECK(!w.hub.usageLooked("two", UsageReading{-1, -1, -1, false, kReset}));                   // nothing readable
+    CHECK(!w.hub.usageLooked("one", UsageReading{100, -1, 100, true, kReset}));                  // Claude extra usage
+    CHECK(w.credits(1) == Credits{});
+    // Codex past its included usage with credits still runs: available, no bubble.
+    CHECK(w.to(1, "cx") && w.hub.takeUsageAsked() == Names{"cx"});
+    CHECK(!w.hub.usageLooked("cx", UsageReading{100, -1, 100, true, kReset}) && w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("cx").verdict == CreditVerdict::Available);
+    // Grok, Muse, Antigravity, a Claude slot with no email and an API-billed account are never looked up at a switch.
+    for (const char* name : {"grok", "muse", "agy", "legacy", "api"}) {
+        CHECK(w.to(1, name) && w.hub.takeUsageAsked().empty() && w.credits(1) == Credits{});
+    }
+    // What its own turns said is used: Grok reached its limit in another session, so ada's switch to it shows it,
+    // and, nothing newer to be had without a turn, until the reset time it gave, past the reuse time too.
+    CHECK(w.to(1, "one"));
+    w.hub.reportLimit("grok", kReset);
+    CHECK(w.to(1, "grok") && w.credits(1) == (Credits{true, kReset, "grok"}) && w.hub.takeUsageAsked().empty());
+    w.now += 2 * kFive;
+    CHECK(w.to(1, "one") && w.to(1, "grok") && w.credits(1) == (Credits{true, kReset, "grok"}));
+    CHECK(w.hub.takeUsageAsked() == Names{"one"});      // one is looked up again; Grok never
+    w.now = kReset * 1000;
+    CHECK(w.hub.creditsTick() && w.credits(1) == Credits{});
+    CHECK(w.to(1, "one") && w.to(1, "grok") && w.credits(1) == Credits{} && w.hub.takeUsageAsked().empty());
+    // With no reset time given (Muse, Antigravity), for the reuse time only.
+    w.hub.reportLimit("muse", 0);
+    CHECK(w.to(1, "muse") && w.credits(1) == (Credits{true, 0, "muse"}));
+    w.now += kFive;
+    CHECK(w.to(1, "one") && w.to(1, "muse") && w.credits(1) == Credits{});
+    // /usage in a session on a Claude slot with no email is handed to the server as before, which answers at once
+    // (it has no lookup): nothing is claimed.
+    CHECK(w.to(1, "legacy") && w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(w.hub.takeUsageAsked() == Names{"legacy"} && !w.hub.usageLooked("legacy", std::nullopt));
+    CHECK(w.credits(1) == Credits{});
+    // An API-billed account has no included usage to run out of.
+    w.hub.reportLimit("api", kReset);
+    CHECK(w.to(1, "api") && w.credits(1) == Credits{});
+}
+
+// Scrubbing one, two, one, two fast, with the results arriving late and out of order: every frame's bubble belongs to
+// the current account, the old account's never lingers, and a run of switches asks for one lookup an account.
+void hub_scrubbing_shows_only_the_current_accounts_bubble() {
+    World w;
+    const char* order[] = {"two", "one", "two", "one", "two"};
+    for (const char* name : order) {
+        CHECK(w.to(1, name));
+        w.frame(1);
+        CHECK(w.credits(1) == Credits{});       // nothing known yet: no bubble for a few frames, none at all
+        w.now += 40;
+    }
+    CHECK(w.hub.takeUsageAsked() == (Names{"one", "two"}));
+    // one's answer (out) lands while the session is on two: no frame shows it.
+    CHECK(!w.hub.usageLooked("one", UsageReading{100, -1, 20, false, kReset}));
+    w.frame(1);
+    CHECK(w.credits(1) == Credits{});
+    // two's answer (out, another reset time) lands: two's bubble, two's time.
+    CHECK(w.hub.usageLooked("two", UsageReading{30, -1, 100, false, kReset + 7}));
+    CHECK(w.credits(1) == (Credits{true, kReset + 7, "two@example.test"}));
+    // Back and forth: each frame is the current account's own state, at once, with nothing more asked.
+    for (int i = 0; i < 6; ++i) {
+        const bool one = i % 2 == 0;
+        CHECK(w.to(1, one ? "one" : "two"));
+        w.frame(1);
+        CHECK(w.credits(1) == (one ? Credits{true, kReset, "one@example.test"}
+                                   : Credits{true, kReset + 7, "two@example.test"}));
+        w.now += 40;
+    }
+    CHECK(w.hub.takeUsageAsked().empty());
+    // The supervisor's own bubble of the account just left never rides onto the new one.
+    CHECK(w.hub.setCredits(2, Credits{true, kReset, "one"}));
+    CHECK(w.credits(2) == (Credits{true, kReset, "one@example.test"}));
+    CHECK(w.to(2, "two"));
+    w.frame(2);
+    CHECK(w.credits(2) == (Credits{true, kReset + 7, "two@example.test"}));      // two's own, never one's
+}
+
+// The reset time at the hub: one second before it the answer is reused; at it the bubble is gone and the next switch
+// looks the account up again, once.
+void hub_reset_time_ends_the_answer() {
+    World w;
+    const std::uint64_t reset = kNow / 1000 + 120;
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    CHECK(w.hub.usageLooked("two", UsageReading{20, -1, 100, false, reset}));
+    w.now = reset * 1000 - 1000;
+    CHECK(w.to(1, "one") && w.to(1, "two"));
+    CHECK(w.credits(1) == (Credits{true, reset, "two@example.test"}) && w.hub.takeUsageAsked() == Names{"one"});
+    CHECK(!w.hub.creditsTick() && w.credits(1).out);
+    w.now = reset * 1000;
+    CHECK(w.hub.creditsTick() && w.credits(1) == Credits{});     // gone at the reset time, with no switch
+    CHECK(!w.hub.creditsTick());
+    CHECK(w.to(1, "one") && w.to(1, "two"));
+    CHECK(w.hub.takeUsageAsked() == Names{"two"});               // looked up again, inside the five minutes
+    w.hub.usageLooked("two", std::nullopt);
+    CHECK(w.to(1, "one") && w.to(1, "two") && w.hub.takeUsageAsked().empty());      // once
+}
+
+// A turn is the check, and its own evidence is knowledge: a session that prompts before the answer is never painted
+// over, a turn answered takes the bubble away, and a bubble shown puts no hold on the person's prompt.
+void hub_turns_and_answers() {
+    World w;
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    w.hub.setActivity(1, Activity::Busy, 0);                        // the person prompted before the lookup landed
+    CHECK(!w.hub.usageLooked("two", UsageReading{20, -1, 100, false, kReset}) && w.credits(1) == Credits{});
+    w.hub.setActivity(1, Activity::Idle, 0);
+    CHECK(w.credits(1) == Credits{});
+    // bea switches to two: known out, shown at once. Her prompt runs (the check); answered, the bubble goes.
+    CHECK(w.to(2, "two") && w.credits(2).out);
+    w.hub.setActivity(2, Activity::Busy, 0);
+    CHECK(w.credits(2).out);                                        // it stays while the turn checks
+    CHECK(w.hub.reportAnswered(2, "two") && w.credits(2) == Credits{});
+    CHECK(w.hub.creditChecks().known("two").verdict == CreditVerdict::Available);
+    // The session's own turn reaching the limit is the supervisor's bubble: one bubble, the same account.
+    CHECK(w.to(1, "one") && w.to(1, "two") && w.credits(1) == Credits{});
+    w.hub.reportLimit("two", kReset);
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    CHECK(!w.hub.setCredits(1, Credits{true, kReset, "two"}) || w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    CHECK(!w.hub.creditChecks().shownRaw(1));
+    // A switch with a turn open asks nothing and claims nothing.
+    w.hub.setActivity(2, Activity::Working, 0);
+    w.hub.takeUsageAsked();
+    w.now += kFive;
+    CHECK(w.to(2, "one") && w.hub.takeUsageAsked().empty() && w.credits(2) == Credits{});
+    CHECK(w.hub.creditChecks().watching(2).empty());
+}
+
+// The server's own switch at a limit uses what is known: never to an account known to be out, no lookup of the one
+// it moves to; with every account out it says so once, with the soonest reset known.
+void hub_rotation_skips_accounts_known_out() {
+    World w;
+    CHECK(w.hub.apply(act(ActionKind::SetAccount, 2, kAutoAccountTarget)));
+    CHECK(w.store.find(2)->info.autoAccount && w.store.find(2)->info.account == "one");
+    w.hub.takeUsageAsked();
+    // two is known out (ada's turn reached its limit): bea's rotation from one finds no account.
+    w.hub.reportLimit("two", kReset + 600);
+    w.hub.reportLimit("one", kReset);
+    std::string why;
+    bool noEligible = false;
+    CHECK(!w.hub.rotate(2, &why, {}, &noEligible) && noEligible && w.store.find(2)->info.account == "one");
+    CHECK(why.find("every account of bea is known to be out of credits") != std::string::npos);
+    CHECK(why.find("the soonest reset is one@example.test at 2026-12-01 02:53 UTC") != std::string::npos);
+    const std::size_t entries = w.store.find(2)->transcript.size();
+    CHECK(!w.hub.rotate(2, &why, {}, &noEligible) && why.find("every account") == std::string::npos);   // said once
+    CHECK(w.store.find(2)->transcript.size() == entries);       // and never in the transcript
+    // two's reset time arrives: it is unknown again, so the rotation moves there, and asks nothing of it.
+    w.now = (kReset + 600) * 1000;
+    w.hub.creditsTick();
+    CHECK(w.hub.rotate(2, &why, {}, &noEligible) && w.store.find(2)->info.account == "two");
+    CHECK(w.hub.takeUsageAsked().empty() && w.credits(2) == Credits{});
+    // With no reset time, an account known out is passed over for the reuse time, then tried again.
+    w.hub.reportLimit("one", 0);
+    CHECK(!w.hub.rotate(2, &why, {}, &noEligible));
+    w.now += kFive;
+    CHECK(w.hub.rotate(2, &why, {}, &noEligible) && w.store.find(2)->info.account == "one");
+}
+
+// /usage is as before: the account of the session that asks is looked up, at most once in five minutes.
+void hub_usage_still_asks() {
+    World w;
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(w.last(1).starts_with("**Usage**"));
+    CHECK(w.hub.takeUsageAsked() == Names{"one"});
+    CHECK(w.hub.usageLooked("one", UsageReading{63, 82, 10, false, 0}) == false);
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(w.last(1).find("Weekly 37% left") != std::string::npos && w.last(1).find("Fable 18% left") != std::string::npos);
+    CHECK(w.hub.takeUsageAsked().empty());
+    w.now += kFive;
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"one"});
+    // A lookup that says the account a session is on is out does not paint a session nobody switched there.
+    CHECK(!w.hub.usageLooked("one", UsageReading{100, -1, 10, false, kReset}) && w.credits(1) == Credits{});
+}
+
+struct Case {
+    const char* name;
+    void (*fn)();
+};
+
+const Case kCases[] = {
+    {"switch_to_an_account_with_credits_is_ready", switch_to_an_account_with_credits_is_ready},
+    {"switch_to_an_account_that_is_out_shows_it", switch_to_an_account_that_is_out_shows_it},
+    {"unknown_claims_nothing", unknown_claims_nothing},
+    {"scrubbing_never_shows_another_accounts_bubble", scrubbing_never_shows_another_accounts_bubble},
+    {"answers_are_reused_and_lookups_are_rare", answers_are_reused_and_lookups_are_rare},
+    {"an_out_answer_ends_at_its_reset_time", an_out_answer_ends_at_its_reset_time},
+    {"a_turn_is_the_check", a_turn_is_the_check},
+    {"a_lookups_line_reads_as_numbers_only", a_lookups_line_reads_as_numbers_only},
+    {"hub_switch_with_credits_is_ready", hub_switch_with_credits_is_ready},
+    {"hub_switch_to_an_out_account_shows_its_bubble", hub_switch_to_an_out_account_shows_its_bubble},
+    {"hub_unknown_is_ready", hub_unknown_is_ready},
+    {"hub_scrubbing_shows_only_the_current_accounts_bubble", hub_scrubbing_shows_only_the_current_accounts_bubble},
+    {"hub_reset_time_ends_the_answer", hub_reset_time_ends_the_answer},
+    {"hub_turns_and_answers", hub_turns_and_answers},
+    {"hub_rotation_skips_accounts_known_out", hub_rotation_skips_accounts_known_out},
+    {"hub_usage_still_asks", hub_usage_still_asks},
+};
+
+} // namespace
+
+int main() {
+    for (const Case& c : kCases) {
+        const int before = failures;
+        c.fn();
+        std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", c.name);
+    }
+    return failures == 0 ? 0 : 1;
+}
