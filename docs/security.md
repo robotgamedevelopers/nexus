@@ -72,3 +72,17 @@ machine; one whose exit was never returned stays.
 
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
+
+### The push guard
+
+The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
+refuses a push that sends a commit an AI made under a guarded person's address, and each other hook runs the
+repository's own hook of that name. Nexus gives it to every AI by construction, whatever the harness: it is installed
+in one place, `~/.nexus/server/push-guard` (a directory of the server's user that no one else can change, or a link to
+one, holding `git-hooks/`), and the launcher every AI's driver line runs through (`nexus_policy ai-driver`) adds
+`core.hooksPath` naming its `git-hooks` to the driver's environment, after the git settings already there
+(`GIT_CONFIG_COUNT` and its pairs). The Claude driver passes it to Claude's commands; the Codex, Antigravity, Grok and
+Muse drivers give it to the AI's walled shell and to Codex's shell after the GitHub grant's own settings, with the
+guard's directory (its hooks and the programs and rules they run) readable in the wall. With nothing installed there,
+the AI starts as before and the server log says, at each start, that no push guard is installed and where it goes; a
+guard another user owns or could change refuses the start.

@@ -4,6 +4,7 @@
 // against the real Claude, is the functional test (test/functional/wall.test.ts).
 
 import assert from 'node:assert/strict';
+import { withoutCredentials } from '../../src/env.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -770,6 +771,13 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
         GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_2: 'dirty' });
     assert.equal(hardenedGitEnv({})['GIT_CONFIG_COUNT'], String(kGitHardening.length));
     assert.throws(() => hardenedGitEnv({ GIT_CONFIG_COUNT: '-1' }), /Invalid Git config count/);
+    // The push guard the launcher gives every AI's driver (nexus_policy push_guard) stays first, and reaches the AI's git
+    // through the credential scrub.
+    const guarded = withoutCredentials(hardenedGitEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath',
+        GIT_CONFIG_VALUE_0: '/guard/git-hooks' })).env;
+    assert.equal(guarded['GIT_CONFIG_KEY_0'], 'core.hooksPath');
+    assert.equal(guarded['GIT_CONFIG_VALUE_0'], '/guard/git-hooks');
+    assert.equal(guarded['GIT_CONFIG_COUNT'], String(1 + kGitHardening.length));
 });
 
 // nova-bus takes a mark under ~/.config/nova-bus (`nexus-server`) as word that its caller is the Nexus server: an AI

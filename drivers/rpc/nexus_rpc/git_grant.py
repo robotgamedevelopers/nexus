@@ -103,6 +103,30 @@ def _install_helper(directory):
         os.close(fd)
 
 
+def push_guard(environ):
+    """The push guard's git-hooks directory the launcher gave this driver (nexus_policy push_guard: core.hooksPath
+    among its GIT_CONFIG pairs), the last one named, or None."""
+    try:
+        count = int(environ.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        return None
+    hooks = None
+    for i in range(count):
+        if environ.get(f"GIT_CONFIG_KEY_{i}") == "core.hooksPath" and os.path.isabs(environ.get(f"GIT_CONFIG_VALUE_{i}", "")):
+            hooks = environ[f"GIT_CONFIG_VALUE_{i}"]
+    return hooks
+
+
+def with_push_guard(env, hooks):
+    """`env` with core.hooksPath = `hooks` added after the git settings it already gives, so an AI's own git runs the
+    push guard (docs/security.md, "The push guard")."""
+    if not hooks:
+        return dict(env)
+    i = int(env.get("GIT_CONFIG_COUNT", "0"))
+    return {**env, f"GIT_CONFIG_KEY_{i}": "core.hooksPath", f"GIT_CONFIG_VALUE_{i}": hooks,
+            "GIT_CONFIG_COUNT": str(i + 1)}
+
+
 class GitGrant:
     """Serves the two sockets while open (`async with`); `directory`, `sockets` and `env` are what the sandbox gets."""
 

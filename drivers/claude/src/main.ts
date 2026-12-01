@@ -116,9 +116,12 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.noSandbox && configuredRoutes) {
         const routes = JSON.parse(configuredRoutes) as {ghConfig: string; githubAlias: string; repository: string};
         childEnv['GH_CONFIG_DIR'] = routes.ghConfig;
-        childEnv['GIT_CONFIG_COUNT'] = '1';
-        childEnv['GIT_CONFIG_KEY_0'] = 'url.git@' + routes.githubAlias + ':' + routes.repository + '.git.insteadOf';
-        childEnv['GIT_CONFIG_VALUE_0'] = 'git@github.com:' + routes.repository + '.git';
+        // After the git settings the environment already gives: the launcher's push guard among them (nexus_policy).
+        const i = Number(childEnv['GIT_CONFIG_COUNT'] ?? 0);
+        if (!Number.isSafeInteger(i) || i < 0) throw new Error('Invalid Git config count');
+        childEnv['GIT_CONFIG_COUNT'] = String(i + 1);
+        childEnv['GIT_CONFIG_KEY_' + String(i)] = 'url.git@' + routes.githubAlias + ':' + routes.repository + '.git.insteadOf';
+        childEnv['GIT_CONFIG_VALUE_' + String(i)] = 'git@github.com:' + routes.repository + '.git';
     }
     // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
     if (wall) childEnv = hardenedGitEnv(childEnv);
