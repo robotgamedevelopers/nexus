@@ -1038,6 +1038,9 @@ void conversation_commands() {
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
     hub.reportQuota("three", 10080, 0);
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
+    // No reading for a window (here Fable, -1) reads "0% left", never a longer word.
+    CHECK(store.find(1)->transcript.back()->text.find("Fable 0% left") != std::string::npos);
+    CHECK(store.find(1)->transcript.back()->text.find("unavailable") == std::string::npos);
     CHECK(store.find(1)->transcript.back()->text.find("Using API Rate") == std::string::npos);
     hub.setVerifiedQuota("one", 50, -1, 27, true);
     CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));

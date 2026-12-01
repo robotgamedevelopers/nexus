@@ -58,7 +58,9 @@ def _command(state):
                     label = row["model"] or {300: "5-hour", 10080: "Weekly", 43200: "Monthly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
                     windows[label] = "%d%% left" % max(0, 100 - row["percent"])
             labels = ["Weekly", "Fable"] if rows[0]["harness"] == "claude" else sorted(windows)
-            lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
+            # A window the account reports no reading for reads "0% left": the short answer (Glenn, 2026-12-01: "i would
+            # strongly prefer if you just said \"0% left\" (SHORTER!!!)").
+            lines += [_text(label) + " " + windows.get(label, "0% left") for label in labels]
             if not labels:
                 # Antigravity's ACP gives its tier and no quota (drivers/rpc backends.acp): it is said so, not
                 # left to read as a reading that has not come yet.
