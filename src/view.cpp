@@ -203,6 +203,7 @@ enum class Part : unsigned char {
     Paragraphs,
     ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
+    SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
 };
 
 // The height of the kit text area with one line at text scale `k`, which the plus beside it centres on: the line, the
@@ -397,6 +398,7 @@ struct BoxRecipe {
                 break;
             case Part::CaptionBubble:
             case Part::CreditsBubble:
+            case Part::SwitchBubble:
                 box.display = PrLayoutDisplay_Block;
                 box.maxWidth = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 padding(box, look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k,
@@ -544,6 +546,16 @@ struct DecorationRecipe {
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
                 d.outlineColor = prColor16FromColor(oklchColor(kCreditsOutline));
+                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineOffset = -d.outlineWidth;
+                break;
+            }
+            case Part::SwitchBubble: {
+                // The account-switch bubble: the same shape in light blue, outlined in a lighter blue (credits_bubble.h).
+                d.background = prColor16FromColor(oklchColor(kSwitchFill));
+                radius(d, look.transcriptStyle.radius * k);
+                d.outlineStyle = PrDrawBorderStyle_Solid;
+                d.outlineColor = prColor16FromColor(oklchColor(kSwitchOutline));
                 d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
@@ -2555,6 +2567,9 @@ struct Builder {
     bool hiddenEntry(const Entry& e) const { return hiddenEntry(e, view.hideMode); }
     // In hide mode (`hide`), every entry but the AI's prose and the person's messages too (hideModeKeeps).
     bool hiddenEntry(const Entry& e, bool hide) const {
+        // An account switch shows in its blue bubble in hide mode too, whatever the profile hides (Glenn, 2026-11-30:
+        // "If you auto switch to another account, show it to me").
+        if (!switchLine(e).empty()) return false;
         return !hideModeKeeps(e.kind, e.answer, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
                     e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
                     e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
@@ -3036,9 +3051,15 @@ struct Builder {
             case EntryKind::Notice: {
                 PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry :
                     continues(items, i) ? Part::ContinuedReply : Part::ReplyRow, 0, key);
+                const std::string_view switched = switchLine(e);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
-                    e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) : element(entry, Part::CaptionBubble);
-                if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
+                    e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) :
+                    element(entry, switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
+                if (!switched.empty()) {
+                    // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
+                    // 2026-11-30: "light blue, bold white text", "Switched to <account email>").
+                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), 0xffffffu);
+                } else if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
                 } else if (e.kind == EntryKind::Notice && e.detailStart) {
                     detailNotice(bubble, tab, items.first[i], e);

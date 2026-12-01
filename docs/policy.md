@@ -364,7 +364,7 @@ appearance by tab. The shipped profile uses these defaults:
 `fill` colors the sender’s bubble and `ink` colors the reply text. The conversation panel uses the tab strip fill and the prompt width. Set `reply_width` to a percentage from 1 to 100 (default two thirds). Set `conversation_panel` or `markdown` to false to disable the panel or Markdown rendering. Set `person_ink` to give sent and queued
 messages their own text color. Omitting it uses `ink` for both speakers. `notice_ink` sets the notice color and
 `status_ink` sets the status text color, including the words around the address in an account-switch notice.
-`switch_email_ink` sets the address color in that notice. Colors accept six hexadecimal digits after `#`. The corner radius
+`switch_email_ink` set the address color in that notice; the shipped window now draws an account switch as a light blue bubble in bold white (docs/accounts.md), so it no longer applies. Colors accept six hexadecimal digits after `#`. The corner radius
 accepts 0–64 logical points before keyboard zoom. All fields are optional. Set `show_notices` or `show_tools`
 to `false` to hide those transcript entries in the client. Their history stays available when you enable them
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32

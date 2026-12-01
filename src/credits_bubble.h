@@ -39,6 +39,15 @@ constexpr Oklch kCreditsOutline{0.62f, 0.21f, 27};
 // The outline's width, in points before zoom.
 constexpr float kCreditsOutlinePoints = 1.0f;
 
+// The account-switch bubble beside it (Glenn, 2026-11-30: "If you auto switch to another account, show it to me", in
+// "light blue, bold white text", whose words are "Switched to <account email>"): a transcript entry, the server's
+// switch notice, drawn in this bubble's shape and place, one line in bold white, "Switched to <email>" (its name where
+// no email is configured), shown in hide mode too. It is an event, so it stays in the transcript; the red bubble is a
+// state at the transcript's foot. Its fill, a light blue: white text on it is 4.8:1 (WCAG AA; sRGB #1479b0).
+constexpr Oklch kSwitchFill{0.55f, 0.12f, 240};
+// Its outline, a lighter blue of the same hue (sRGB #5cb4ef), as wide as the red one's, inside its rounded edge.
+constexpr Oklch kSwitchOutline{0.74f, 0.12f, 240};
+
 // The second line, regular weight, white: "Resets at <date and time>" in the local time `local`, short and readable,
 // as "Resets at Mon 1 Dec, 4:00 AM".
 std::string resetsAtLine(const std::tm& local);

@@ -321,6 +321,7 @@ Tabs
   including old sign-in timeouts and harness-account reset notices. Keep the durable history, actionable failures
   and requested command responses. Visible app responses are compact left-aligned dark conversation bubbles with
   white text and Markdown formatting, including `/model`, `/info` and `/help` (owner, 2026-11-27).
+- An account switch is shown (Glenn, 2026-11-30, changing the rule above for this one case: "If you auto switch to another account, show it to me", "light blue, bold white text", "Switched to <account email>"): every switch of a session's account, automatic or the person's, is one light blue bubble in the transcript, left-aligned, its one line "Switched to <email>" in bold white (the account's name where no email is configured), in hide mode too; the shipped profile no longer hides "Switched to " (`switchLine` in `src/model.h`, `kSwitchFill` in `src/credits_bubble.h`; `window_input` `switchNoticeBubble`). It is an event and stays where it happened; the "Out of credits" bubble is the session's state at the transcript's foot and goes when the account changes.
 - Enter or Command–Enter on a prepared message returns the transcript immediately to its newest content, including
   when Enter holds the message. Shift–Enter inserts a newline without changing the transcript position.
 - Work-operation text uses the scanner's bright blue without HDR, with separate shell and per-tool color settings. Tool colors, work chevrons,

@@ -1381,26 +1381,49 @@ PrLayoutNode checkTextPaint(const Harness& h, const std::string& text, unsigned 
 
 // In the see-through overlay only the window background and the tab strip's fill let what is behind show through:
 // the prompt box, its border, the bubbles (the queued one too) and all text are opaque.
+void hideModeTranscript(Model& model, std::size_t tab);
+
+// An account switch, automatic or the person's (Glenn, 2026-11-30: "If you auto switch to another account, show it to
+// me", "light blue, bold white text", "Switched to <account email>"): in the shipped profile, in hide mode and out of
+// it, one bubble on the AI's left edge where a notice's text starts, light blue (credits_bubble.h kSwitchFill) with
+// one line in bold white, "Switched to <email>", the label after the email left out; "Switched to <label>" where no
+// email is configured. One bubble per switch: an event in the transcript, never repeated by a redraw. Plant: the
+// profile's "Switched to " fragment back, or hiddenEntry without its switch exception.
 void switchNoticeBubble() {
     Harness h;
-    // Forks can still opt into the detailed account history.
-    h.view.windowApp.transcriptStyle.hiddenNoticeFragments.clear();
+    hideModeTranscript(h.model, 0);
     const std::string prefix(kAccountSwitchPrefix);
     const std::string email = "subscriber@example.test";
-    const std::string suffix = " (work)";
     const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
-    h.model.append(0, Entry{EntryKind::Notice, prefix + email + suffix, end});
-    h.frame();
-    h.frame();
-    const TranscriptStyle& shipped = h.look.transcriptStyle;
-    const auto bubble = checkTextPaint(h, prefix, shipped.statusInk, shipped.fill);
-    CHECK(bubble == checkTextPaint(h, email, shipped.switchEmailInk, shipped.fill));
-    CHECK(bubble == checkTextPaint(h, suffix, shipped.statusInk, shipped.fill));
-    const auto prefixBounds = h.bounds(h.findText(h.window(), prefix));
-    const auto emailBounds = h.bounds(h.findText(h.window(), email));
-    const auto suffixBounds = h.bounds(h.findText(h.window(), suffix));
-    CHECK(near(prefixBounds.top, emailBounds.top) && near(emailBounds.top, suffixBounds.top));
-    CHECK(prefixBounds.right <= emailBounds.left + 1 && emailBounds.right <= suffixBounds.left + 1);
+    h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+    h.model.append(0, Entry{EntryKind::Notice, prefix + "spare", static_cast<std::uint32_t>(prefix.size())});
+    const std::string line = prefix + email;
+    const PrRect notice = [&] {
+        h.view.hideMode = false;
+        h.frame();
+        h.frame();
+        return h.bounds(h.findText(h.window(), "The agent you started finished."));
+    }();
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide;
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.findText(h.window(), line) != kPrLayoutNodeNone);
+        CHECK(!h.findTextStarting(h.window(), line + " ("));
+        CHECK(h.findText(h.window(), prefix + "spare") != kPrLayoutNodeNone);
+        for (const std::string& text : {line, prefix + "spare"}) {
+            const auto label = prLayoutNodeParent(h.tree, h.findText(h.window(), text));
+            const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, label));
+            const PrColor ink = prColorFromColor16(prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color);
+            CHECK(ink.r == 1 && ink.g == 1 && ink.b == 1);
+            CHECK(prTextFontStyle(prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font).weight >= 600);
+            PrColor fill{};
+            for (auto n = label; n != h.window() && fill.a == 0; n = prLayoutNodeParent(h.tree, n)) fill = fillOf(h, n);
+            // oklch(0.55 0.12 240) in sRGB: 0.077, 0.475, 0.690 (#1479b0).
+            CHECK(std::abs(fill.r - 0.077f) < 0.004f && std::abs(fill.g - 0.475f) < 0.004f &&
+                  std::abs(fill.b - 0.690f) < 0.004f && fill.a == 1);
+            CHECK(near(h.bounds(h.findText(h.window(), text)).left, notice.left));
+        }
+    }
 }
 
 void copyMarkdownConversation() {
