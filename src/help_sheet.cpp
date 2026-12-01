@@ -165,11 +165,12 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
         out.sections.push_back(std::move(section));
     }
     if (const auto b = member(d, 0, "banner"); b != kPrJsonMissing) {
-        if (prJsonKind(d, b) != PrJsonKind_Bool) {
+        const auto kind = prJsonKind(d, b);
+        if (kind != PrJsonKind_True && kind != PrJsonKind_False) {
             why = "help.banner is true or false";
             return false;
         }
-        out.banner = prJsonBool(d, b, true);
+        out.banner = kind == PrJsonKind_True;
     }
     if (!readStrings(d, member(d, 0, "ungrouped"), out.ungrouped)) {
         why = "help: ungrouped is a list of row ids";
