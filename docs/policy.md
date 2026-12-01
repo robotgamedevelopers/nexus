@@ -767,14 +767,23 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   rotation's "no other signed-in account" goes to the server log.
 - **The cursor.** Red while out. A prompt, or a wake, runs a turn: that is the check, and the red cell breathes while
   it runs; still out, it stops, red.
+- **Held until the reset time.** The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting
+  to circumvent any limits or try to put any additional load onto anthropic's services." While out with a reset time
+  the harness gave that has not come, only the person's own prompt runs a turn on the account (it is the check). A
+  wake is dropped (the driver gives its next turn what it held), a bus message is refused and stays in its inbox to
+  be delivered again, a goal reminder is skipped, and a recovery waits; at the reset time
+  they go on. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
+  the check, as above (`Supervisor::creditsHeld`).
 - **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
 
 It is held in memory, like the activity: a server that starts again shows no bubble until a turn reaches the limit
 again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
-`PulseWhileChecking`, `RedWhileOut`), with a reversed witness for each of the first three (`WCreditsStack`,
-`WCreditsSaid`, `WCreditsStays`), bound to the code by `OutOfCreditsTrace.tla` (`credits_walk`);
-`supervisor_unit_out_of_credits`, `sync_unit` `out_of_credits_reaches_the_window` and
-`window_functional_out_of_credits` test it.
+`PulseWhileChecking`, `RedWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`), with a reversed witness for each of
+`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut` and `NothingSentWhileHeld` (`WCreditsStack`, `WCreditsSaid`,
+`WCreditsStays`, `WCreditsSent`), bound to the code by `OutOfCreditsTrace.tla` (`credits_walk`);
+`supervisor_unit_out_of_credits`, `supervisor_unit_credits_held`, `sync_unit` `out_of_credits_reaches_the_window` and
+`window_functional_out_of_credits` test it. The hold is in memory too: a swap keeps it (the reset time travels with
+the credits), a restart forgets it with the bubble.
 
 ### Editing motion in the client profile
 

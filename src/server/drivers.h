@@ -145,6 +145,9 @@ public:
         BusRelay::Runner busRun{};
         BusRelay::Spawn busSpawn{};     // a walk's or a test's: empty, std::async
         std::size_t maxInput = kMaxDriverInput;  // kMaxDriverInput; smaller in the tests
+        // The time now in milliseconds since 1970 (Config::wallMs), for a usage limit's reset time: empty, nothing is
+        // held for one. The server's system clock.
+        std::function<std::uint64_t()> wall{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -162,6 +165,9 @@ public:
     // sync::Responder: a send, a queue (Command-Enter) and a stop (Command-Escape) of the person's, each committed by
     // the hub with the window's action before anything is written to a driver.
     std::vector<sync::SessionChange> send(sync::SessionId id, const std::string& prompt) override;
+    // A goal reminder (/goal): the server's prompt, not the person's, so it is skipped while the session's credits
+    // are held (Supervisor::creditsHeld): nothing changes, and the next reminder comes at its time.
+    std::vector<sync::SessionChange> remind(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
     std::vector<sync::SessionChange> queue(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
@@ -294,7 +300,9 @@ private:
     Output syncSlot(sync::SessionId id, Supervisor& sup, Millis now);
     bool run(sync::SessionId id, Output out, Millis now, bool committed, bool* changed = nullptr);
     Supervisor& pending(sync::SessionId id, const ResolvedDriver& driver, Millis now);
-    std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal);
+    // `person`: typed by the person (a send), or the server's (a bus message, a goal reminder: Supervisor::prompt).
+    std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
+                                                   bool person);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
     std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;

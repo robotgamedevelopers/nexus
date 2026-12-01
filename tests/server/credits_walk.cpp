@@ -2,14 +2,16 @@
 // server/credits.h), what reaches the transcript of its effects (shownInTranscript) and the window's cursor over it
 // (sync::withCredits, cursorFrom, cursorLook), driven by a seeded random walk: the person's prompts and stops, turns
 // answered, ended in an error or at the account's usage limit with no account to take the work (Drivers then calls
-// rotationExhausted), and the server restarting. No real time, no process, no socket: the driver's lines are given to
-// the supervisor as messages, the clock is made up.
+// rotationExhausted), turns the person did not type (a wake, a prompt of the server's: a bus message or a goal
+// reminder), the reset time the harness gave coming, and the server restarting. No real time, no process, no socket:
+// the driver's lines are given to the supervisor as messages, both clocks are made up.
 //
-//   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays]
+//   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent]
 //
 // Writes OutOfCreditsTraceData.tla: one record per step, the state after it. Each --faulty mode plants one of the bugs
 // OutOfCredits.tla's witnesses reproduce (a bubble per limit; the limit told in the transcript while out; the bubble
-// kept once a turn is answered). TLC rejects each.
+// kept once a turn is answered; a prompt of the server's taken as the person's while held, as the server before the
+// hold took a bus message). TLC rejects each.
 
 #include "cursor.h"
 #include "driver/protocol.h"
@@ -43,6 +45,10 @@ struct Rng {
     std::size_t below(std::size_t n) { return std::size_t(next() % n); }
 };
 
+// The system clock the walk makes up, in milliseconds since 1970 (Config::wallMs): it moves only when a reset time
+// comes.
+std::uint64_t gWall = 1796090000ull * 1000;
+
 Config config() {
     Config c;
     c.name = "ada";
@@ -56,6 +62,7 @@ Config config() {
     c.account = "first";        // pinned: no other account takes the work, so a usage limit is out of credits
     c.autoAccount = false;
     c.maxRecoveries = 0;        // no recovery of a broken session (Supervisor.tla has them)
+    c.wallMs = [] { return gWall; };
     return c;
 }
 
@@ -76,17 +83,18 @@ std::string flag(bool b) { return b ? "TRUE" : "FALSE"; }
 } // namespace
 
 int main(int argc, char** argv) {
-    bool stack = false, said = false, stays = false;
+    bool stack = false, said = false, stays = false, sentFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
         else if (std::strcmp(argv[i], "--faulty-said") == 0) said = true;
         else if (std::strcmp(argv[i], "--faulty-stays") == 0) stays = true;
+        else if (std::strcmp(argv[i], "--faulty-sent") == 0) sentFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays]\n");
+            "--faulty-stays | --faulty-sent]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -103,7 +111,8 @@ int main(int argc, char** argv) {
 
     // What the window shows: the bubbles drawn (one while the server says out, view.cpp), and the transcript entries
     // about credits added while out (each effect shownInTranscript lets through).
-    unsigned bubbles = 0, told = 0;
+    // And the turns the person did not type that opened while held.
+    unsigned bubbles = 0, told = 0, sent = 0;
     const auto take = [&](const Output& out, bool wasOut) {
         for (const Effect& e : out.effects) {
             const bool aboutCredits = e.problemCode == "usage-limit";
@@ -121,9 +130,9 @@ int main(int argc, char** argv) {
     };
     const auto record = [&] {
         std::ostringstream r;
-        r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", open |-> " << flag(running())
-          << ", errored |-> " << flag(sup->turnErrored()) << ", bubbles |-> " << bubbles << ", said |-> " << told
-          << ", look |-> \"" << lookName(look()) << "\"]";
+        r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->creditsHeld())
+          << ", open |-> " << flag(running()) << ", errored |-> " << flag(sup->turnErrored()) << ", bubbles |-> "
+          << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", look |-> \"" << lookName(look()) << "\"]";
         return r.str();
     };
     const auto idle = [&] {
@@ -132,12 +141,12 @@ int main(int argc, char** argv) {
     };
 
     std::vector<std::string> trace{record()};
-    int limits = 0, outLimits = 0, answers = 0, restarts = 0;
+    int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
         const bool wasOut = sup->credits().out;
-        switch (rng.below(7)) {
+        switch (rng.below(9)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
                 if (idle()) {
@@ -163,9 +172,12 @@ int main(int argc, char** argv) {
                 if (open != 0) {
                     // The account's usage limit, sometimes with when it resets; no account can take the work, so the
                     // drivers' rotation finds none and says so (Drivers: rotationExhausted).
-                    std::optional<std::uint64_t> resets;
-                    if (rng.below(2) == 0) resets = 1796090400 + rng.below(1000);
-                    take(sup->message(Error{"usage limit reached", "wait", open, ErrorCode::UsageLimit, resets}, now),
+                    // The reset time, when given, is ahead of the clock or (rarely) already passed.
+                    std::optional<std::uint64_t> resetAt;
+                    const std::size_t kind = rng.below(4);
+                    if (kind < 2) resetAt = gWall / 1000 + 60 + rng.below(1000);
+                    else if (kind == 2) resetAt = gWall / 1000 - 1;
+                    take(sup->message(Error{"usage limit reached", "wait", open, ErrorCode::UsageLimit, resetAt}, now),
                          wasOut);
                     take(sup->message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now), wasOut);
                     take(sup->rotationExhausted(), wasOut);
@@ -173,6 +185,29 @@ int main(int argc, char** argv) {
                     outLimits += wasOut;
                     // --faulty-stack: a bubble per limit, as a transcript entry would stack.
                     bubbles = stack ? bubbles + 1 : (sup->credits().out ? 1 : 0);
+                }
+                break;
+            case 7:
+                // A turn the person did not type: the harness's wake to an idle driver, or a prompt of the server's
+                // (a bus message, a goal reminder: Drivers passes person false). --faulty-sent: the server before the
+                // hold, which took the server's prompt as the person's.
+                if (idle()) {
+                    const bool heldBefore = sup->creditsHeld();
+                    heldTries += heldBefore;
+                    if (sup->phase() == Phase::Idle && rng.below(2) == 0) {
+                        take(sup->message(Wake{"agents finished"}, now), wasOut);
+                    } else {
+                        take(sup->prompt("bus " + std::to_string(k % 10), now, sentFault), wasOut);
+                        if (sup->phase() == Phase::Starting) take(sup->message(Hello{1, "h"}, now), wasOut);
+                    }
+                    if (heldBefore && sup->state().openTurn != 0) ++sent;
+                }
+                break;
+            case 8:
+                // The reset time the harness gave comes.
+                if (sup->creditsHeld()) {
+                    gWall = sup->credits().resetAt * 1000;
+                    ++resets;
                 }
                 break;
             default:
@@ -190,7 +225,8 @@ int main(int argc, char** argv) {
         }
         trace.push_back(record());
         // A faulty walk stops once its bug shows: the counters stay within the spec's small bounds.
-        if ((stack || said || stays) && (bubbles > 1 || told > 0 || (bubbles > 0) != sup->credits().out)) break;
+        if ((stack || said || stays || sentFault) &&
+            (bubbles > 1 || told > 0 || sent > 0 || (bubbles > 0) != sup->credits().out)) break;
     }
     std::ofstream out(args[2]);
     if (!out) {
@@ -199,16 +235,19 @@ int main(int argc, char** argv) {
     }
     out << "---- MODULE OutOfCreditsTraceData ----\n";
     out << "\\* Written by tests/server/credits_walk: seed " << seed << ", " << steps << " steps"
-        << (stack ? ", faulty-stack" : "") << (said ? ", faulty-said" : "") << (stays ? ", faulty-stays" : "") << ".\n";
+        << (stack ? ", faulty-stack" : "") << (said ? ", faulty-said" : "") << (stays ? ", faulty-stays" : "")
+        << (sentFault ? ", faulty-sent" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
-    std::printf("credits_walk: %zu records, %d limits (%d while out), %d answered, %d restarts\n", trace.size(), limits,
-        outLimits, answers, restarts);
-    // A walk that never runs out, checks while out, comes back or restarts checks too little: say so loudly.
-    if (!(stack || said || stays) && steps >= 500 && (limits == 0 || outLimits == 0 || answers == 0 || restarts == 0)) {
+    std::printf("credits_walk: %zu records, %d limits (%d while out), %d answered, %d restarts, %d server turns held, "
+        "%d resets\n", trace.size(), limits, outLimits, answers, restarts, heldTries, resets);
+    // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
+    // time come checks too little: say so loudly.
+    if (!(stack || said || stays || sentFault) && steps >= 500 && (limits == 0 || outLimits == 0 || answers == 0 ||
+            restarts == 0 || heldTries == 0 || resets == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little (limits %d, while out %d, answered %d, "
-            "restarts %d)\n", limits, outLimits, answers, restarts);
+            "restarts %d, held %d, resets %d)\n", limits, outLimits, answers, restarts, heldTries, resets);
         return 1;
     }
     return 0;

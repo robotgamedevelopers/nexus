@@ -12,7 +12,12 @@
 // solid red after it. In memory only, as the activity is: a server that starts again knows nothing of it until the
 // next turn's limit.
 //
-// No OS, no time.
+// Held (the owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits
+// or try to put any additional load onto anthropic's services."): out, with a reset time the harness gave that has not
+// come, nothing but the person's own prompts (sent or queued) go to the account (holds()): a wake, a bus message,
+// a goal reminder and a recovery wait for the reset time. With no reset time, a prompt or a wake is the check, as above.
+//
+// No OS, no time: the time now is an argument.
 
 #pragma once
 
@@ -25,6 +30,9 @@ namespace nexus::server {
 
 class Credits {
 public:
+    // The latest reset time read as one (2^53 seconds, as the drivers bound it): its milliseconds fit 64 bits.
+    static constexpr std::uint64_t kMaxResetAt = std::uint64_t{1} << 53;
+
     // The harness reported the account's usage limit on the open turn: when it said the credits come back (none: it
     // did not say). Kept for out(), which comes once the rotation has been tried.
     void limitReported(std::optional<std::uint64_t> resetAt) { reported_ = resetAt.value_or(0); }
@@ -43,6 +51,10 @@ public:
     }
 
     bool out() const { return shown_.out; }
+    // Out, and the reset time the harness gave (Unix seconds) is after `wallMs` (milliseconds since 1970).
+    bool holds(std::uint64_t wallMs) const {
+        return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 > wallMs;
+    }
     const sync::Credits& shown() const { return shown_; }
     std::uint64_t reported() const { return reported_; }
 

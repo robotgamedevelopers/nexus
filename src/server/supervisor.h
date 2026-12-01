@@ -151,6 +151,9 @@ struct Config {
     int maxRecoveries = kMaxRecoveries;
     Millis recoveryWindow = kRecoveryWindow;
     std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
+    // The time now in milliseconds since 1970, for the reset time a harness gives with a usage limit (creditsHeld):
+    // unset, no reset time is ever known to lie ahead, and nothing is held for one.
+    std::function<std::uint64_t()> wallMs{};
 };
 
 // The model's phases: no driver; started, waiting for its hello; idle; a turn open; a stop written for the open turn,
@@ -221,7 +224,9 @@ public:
     // The person sent `text`: it is shown and waits, and is written as the next turn as soon as a driver is idle (a
     // driver is started for it if none is alive). Any number may wait, of any total size; refused with a notice only
     // if it cannot be written as a protocol line. A prompt lifts the hold that failed starts put on starting drivers.
-    Output prompt(const std::string& text, Millis now);
+    // `person` false: the prompt is the server's, not typed by the person (a goal reminder, a bus message): while the
+    // credits are held (creditsHeld) it is not taken: nothing changes, and the caller tries it again later.
+    Output prompt(const std::string& text, Millis now, bool person = true);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
     Output queued(const std::string& text, Millis now);
@@ -380,6 +385,11 @@ public:
     // bubble while it is. Out at rotationExhausted after a usage limit; back when a turn is answered with no error.
     // While out, shownActivity is Down when idle; a turn that runs is the check (the window pulses the cursor red).
     const sync::Credits& credits() const { return credits_.shown(); }
+    // Out of credits with a reset time the harness gave that has not come (Credits::holds; OutOfCredits.tla Held): no
+    // turn but the person's own prompt opens on the account. A wake is dropped (the driver gives its turn what it held),
+    // a queued prompt stays queued (and lifts no hold), a recovery owed waits, a prompt of the server's is not taken
+    // (Drivers refuses a bus message, which stays in its inbox and is delivered again later, and skips a goal reminder).
+    bool creditsHeld() const;
 
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has

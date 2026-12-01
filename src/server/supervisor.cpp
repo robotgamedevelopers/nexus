@@ -422,7 +422,8 @@ sync::Activity Supervisor::activity() const {
     // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
     if (state_.openTurn != 0 || harnessBusy_ || ((!state_.waiting.empty() || !state_.continuationPrompt.empty()) &&
             !state_.modelLimitPending && config_.here && config_.present) ||
-        phase_ == Phase::Starting || (owed_ && !config_.command.empty() && config_.here && config_.present)) {
+        phase_ == Phase::Starting || (owed_ && !creditsHeld() && !config_.command.empty() && config_.here &&
+                                      config_.present)) {
         return sync::Activity::Busy;
     }
     // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing
@@ -460,13 +461,18 @@ std::optional<Millis> Supervisor::deadline() const {
     return soonest;
 }
 
-// models/Supervisor.tla Recover: owed, no driver or an idle one, and nothing that keeps drivers from starting.
+// models/Supervisor.tla Recover: owed, no driver or an idle one, and nothing that keeps drivers from starting. A
+// recovery is a turn the person did not type: while the credits are held it waits for their reset time.
 std::optional<Millis> Supervisor::recoveryDue() const {
     if (!owed_ || (phase_ != Phase::None && phase_ != Phase::Idle) || held_ || down_ || !config_.here ||
-        !config_.present || config_.command.empty()) {
+        !config_.present || config_.command.empty() || creditsHeld()) {
         return std::nullopt;
     }
     return recoverAt_;
+}
+
+bool Supervisor::creditsHeld() const {
+    return config_.wallMs && credits_.holds(config_.wallMs());
 }
 
 // models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
@@ -477,7 +483,10 @@ std::optional<Millis> Supervisor::forgetDue() const {
     return forgetAt_;
 }
 
-Output Supervisor::prompt(const std::string& text, Millis now) {
+Output Supervisor::prompt(const std::string& text, Millis now, bool person) {
+    if (!person && creditsHeld()) {
+        return finish();    // not taken: the caller tries it again after the reset time (OutOfCredits.tla Held)
+    }
     const Encoded line = encode(sendOf(state_.nextTurn, text));
     const std::string notSent = "A prompt to " + config_.name + " was not sent: ";
     if (!line.error.empty()) {
@@ -766,8 +775,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // idle) is dropped: the driver gives that turn what it held (docs/driver-protocol.md, "Waking the AI").
         // models/RpcWake.tla, SReadWith("idle"): OneTurn and Woken; nothing waits on anyone remembering to check back
         // (docs/policy.md, "Nothing depends on remembering").
+        // While the credits are held (creditsHeld) it is dropped too: before the reset time the harness gave, a wake is
+        // no check of the credits, only the person's own prompt is (OutOfCredits.tla Held).
         if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
-            !held_ && !down_ && config_.here && config_.present &&
+            !held_ && !down_ && !creditsHeld() && config_.here && config_.present &&
             encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
             // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's turn.
             putFirst(w->prompt);

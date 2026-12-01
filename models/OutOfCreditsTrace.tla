@@ -15,23 +15,25 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
-VARIABLES credits, open, errored, bubbles, said, l
+VARIABLES credits, held, open, errored, bubbles, said, sent, l
 
 C == INSTANCE OutOfCredits
 
-specVars == <<credits, open, errored, bubbles, said>>
-traceVars == <<credits, open, errored, bubbles, said, l>>
+specVars == <<credits, held, open, errored, bubbles, said, sent>>
+traceVars == <<credits, held, open, errored, bubbles, said, sent, l>>
 
 Sound(r) == r.look = C!LookOf(r.credits, r.open, r.errored)
 
 Is(k) ==
     LET r == Trace[k] IN
-    /\ credits = r.credits /\ open = r.open /\ errored = r.errored /\ bubbles = r.bubbles /\ said = r.said
+    /\ credits = r.credits /\ held = r.held /\ open = r.open /\ errored = r.errored /\ bubbles = r.bubbles
+    /\ said = r.said /\ sent = r.sent
     /\ Sound(r)
 
 Becomes(k) ==
     LET r == Trace[k] IN
-    /\ credits' = r.credits /\ open' = r.open /\ errored' = r.errored /\ bubbles' = r.bubbles /\ said' = r.said
+    /\ credits' = r.credits /\ held' = r.held /\ open' = r.open /\ errored' = r.errored /\ bubbles' = r.bubbles
+    /\ said' = r.said /\ sent' = r.sent
     /\ Sound(r)
 
 TraceMatches == Is(l)
@@ -55,5 +57,7 @@ BubbleOnlyWhileOut == C!BubbleOnlyWhileOut
 NothingSaidWhileOut == C!NothingSaidWhileOut
 PulseWhileChecking == C!PulseWhileChecking
 RedWhileOut == C!RedWhileOut
+HeldOnlyWhileOut == C!HeldOnlyWhileOut
+NothingSentWhileHeld == C!NothingSentWhileHeld
 
 =============================================================================
