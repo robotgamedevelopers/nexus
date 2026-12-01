@@ -68,11 +68,13 @@ public:
         bool inOpen = true;
         driver::ServerReader reader;
         std::string out;
-        std::vector<driver::ServerMessage> got;
+        std::vector<driver::ServerMessage> got;  // every message, for the tests that read their fields
     };
 
     bool frozen = false;
-    std::vector<std::string> events;  // every send and stop, in order: what the drivers were told
+    // Every line the drivers were told, in order: a send or a stop by its turn (and prompt), any other line by its
+    // kind, so a line a swap adds or drops shows in the comparisons below.
+    std::vector<std::string> events;
 
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* out, std::string* why) override {
         if (argv.empty()) {
@@ -112,6 +114,8 @@ public:
                 events.push_back("send " + std::to_string(s->turn) + " " + s->prompt);
             else if (const auto* st = std::get_if<driver::Stop>(&*item.message))
                 events.push_back("stop " + std::to_string(st->turn));
+            else
+                events.push_back("line " + std::to_string(item.message->index()));
         }
         *err = 0;
         return static_cast<ssize_t>(size);
