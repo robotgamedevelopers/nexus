@@ -860,7 +860,8 @@ struct Server {
     Runner runner;
     std::uint64_t now = 1000;
 
-    Server(store::MemFs& fs, sync::SecretKeeper& keeper, std::function<bool()> signInTakers = {}) {
+    Server(store::MemFs& fs, sync::SecretKeeper& keeper, std::function<bool()> signInTakers = {},
+           bool refuseA1 = true) {
         std::string why;
         CHECK(store.open(fs, "store", &why));
         hub = std::make_unique<sync::Hub>(store, sync::Limits{}, &responder);
@@ -888,6 +889,9 @@ struct Server {
         };
         hooks.takers = std::move(signInTakers);
         hub->signInWith(std::move(hooks), "studio.local");
+        // a1 starts refused, as if its vendor refused a turn: the flows these tests drive. A restart refuses nothing
+        // (hub_restart_no_card).
+        if (refuseA1) hub->reportSignedIn("a1", false);
     }
 
     std::string transcript(sync::SessionId id) const {
@@ -1197,6 +1201,36 @@ void hub() {
         h.reportSignedIn("a1", false);
         CHECK(h.state().requests().size() == 1 && h.state().offers().empty());
     }
+}
+
+// Owner, 2026-11-30: "Stop false signing in please. That's the bug." An account is signed in unless its vendor refused
+// a turn for it in this run: after a restart (or a swap, or a reload) the server has heard nothing yet, and that is
+// never a reason to show a sign-in card, offer a flow or refuse a prompt. a1 is stored with no login the probe sees;
+// the restart offers nothing, the card is not up, the AI's first turn goes; only the vendor's refusal of a turn asks,
+// and even then nothing starts until a window claims (models/SignIn.tla UnknownIsSignedIn, WSignInUnknownAsked).
+void hub_restart_no_card() {
+    store::MemFs fs;
+    Keeper k;
+    { Server first(fs, k); }
+    Server s(fs, k, {}, false);   // the restart: the same store, a new hub that has heard from no driver
+    CHECK(s.hub->state().offers().empty() && s.runner.started.empty());
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
+    sync::Action prompt;
+    prompt.kind = sync::ActionKind::Send;
+    prompt.session = 1;
+    prompt.text = "hi";
+    prompt.num = ++s.num;
+    std::string why;
+    CHECK(s.hub->apply(prompt, &why, "c1"));
+    CHECK(!holds(s.transcript(1), "Sign in to"));
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn && s.hub->state().offers().empty());
+    // The vendor refused the turn for its login: now, and only now, the card is up and a flow waits for a claim.
+    s.hub->reportSignedIn("a1", false);
+    CHECK(s.hub->state().ais().front().accounts.front().needsSignIn);
+    CHECK(s.hub->state().offers().size() == 1 && s.runner.started.empty());
+    // Signed in again: the card goes.
+    s.hub->reportSignedIn("a1", true);
+    CHECK(!s.hub->state().ais().front().accounts.front().needsSignIn);
 }
 
 // A provider confirms an account through its own durable receipt. A returned process or another account's
@@ -1985,7 +2019,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", hubSwitch}, {"hub_late", hub_late}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", hubSwitch}, {"hub_late", hub_late}, {"hub_older", hub_older}, {"hub_restart_no_card", hub_restart_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

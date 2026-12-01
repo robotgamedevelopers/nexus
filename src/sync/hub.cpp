@@ -375,7 +375,7 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
         if (pool.size() < 2)
             return counted(action, "Automatic account selection needs two linked subscriptions.", why, client);
         if (!from || from->info.aiName != info.aiName || !from->info.autoAccount ||
-                !signedIn_.contains(info.account) || std::find(pool.begin(), pool.end(), info.account) == pool.end())
+                !usable(info.account) || std::find(pool.begin(), pool.end(), info.account) == pool.end())
             info.account = firstAutoAccount(pool);
     }
     if (info.model.size() > limits_.setting || info.effort.size() > limits_.setting ||
@@ -505,7 +505,7 @@ std::optional<AccountChoice> Hub::primaryChoice() const {
     const auto* account = accounts_->account(store_.find(*primary_)->info.account);
     if (!account) return {};
     return AccountChoice{account->name, account->label,
-                         signsIn(account->name) && !signedIn_.contains(account->name), account->email};
+                         signsIn(account->name) && refused_.contains(account->name), account->email};
 }
 
 bool Hub::hasBusReceipt(const std::string& recipient, const std::string& id) const {
@@ -681,7 +681,7 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     }
     const auto& session = *store_.find(sessionId);
     const auto* account = accounts_->account(session.info.account);
-    if (account && (needsVerifiedLogin(*account) || !signedIn_.contains(account->name)))
+    if (account && (needsVerifiedLogin(*account) || !usable(account->name)))
         return refuse("Sign in to the recipient's account to receive this message.");
     if (!session.queue.empty())
         return refuse("The recipient has older queued prompts. Delivery will retry after they are taken.");
@@ -735,7 +735,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             responder_ ? responder_->catalog(session.info) : std::string{}};
         if (const auto* account = accounts_ ? accounts_->account(session.info.account) : nullptr) {
             state.accountEmail = account->email;
-            state.loginState = signedIn_.contains(account->name) ? "signed in" :
+            state.loginState = usable(account->name) ? "signed in" :
                 (signsIn(account->name) ? "signed out" : "unconfirmed");
         }
         const auto start = text->find_first_not_of(" \t\r\n");
@@ -869,7 +869,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const auto* a = accounts_->account(session.info.account);
         if (a && needsVerifiedLogin(*a)) {
             refused = "Sign in to " + a->email + " (" + a->name + ") in Nexus before sending a prompt.";
-        } else if (a && isPrimary(action.session) && signsIn(a->name) && !signedIn_.contains(a->name)) {
+        } else if (a && isPrimary(action.session) && signsIn(a->name) && !usable(a->name)) {
             refused = "Sign in to " + a->name + " in Nexus before sending a prompt.";
         }
     }
@@ -979,7 +979,7 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     SessionInfo info = session->info;
     std::string account = action.text;
     if (action.kind == ActionKind::SetAccount && !action.account.empty() &&
-            (session->info.account != action.account || (signsIn(account) && !signedIn_.contains(account))))
+            (session->info.account != action.account || (signsIn(account) && !usable(account))))
         return counted(action, "The active account or saved login changed. Choose a signed-in account again.", why, client);
     const bool chooseAuto = action.kind == ActionKind::SetAccount && account == kAutoAccountTarget;
     if (refused.empty() && chooseAuto) {
@@ -1168,7 +1168,7 @@ std::vector<std::string> Hub::subscriptionsFor(const std::string& aiName) const 
 
 std::string Hub::firstAutoAccount(const std::vector<std::string>& pool) const {
     for (const auto& name : pool)
-        if (signedIn_.contains(name)) return name;
+        if (usable(name)) return name;
     // With no usable login, the concrete first choice can show its sign-in card.
     return pool.empty() ? std::string{} : pool.front();
 }
@@ -1342,7 +1342,7 @@ bool Hub::settleOne(SessionId id, std::vector<std::string>* report, const std::s
                 "The selected subscription account is now " + info.account + ".";
         }
     } else if (!was.empty() && !accounts_->linked(info.aiName, was)) {
-        info.account = accounts::landing(*accounts_, signedIn_, info.aiName);
+        info.account = accounts::landing(*accounts_, usableAccounts(), info.aiName);
         info.harness = harnessOf(info.account, info.harness);
         notice = "The account " + was + " is no longer one of " + info.aiName + "'s accounts (" + cause +
             "), so this session now runs on " + (info.account.empty() ? std::string("no account (the harness's own "
@@ -1391,7 +1391,7 @@ AccountIndex indexAccounts(const accounts::Registry& registry) {
 }
 
 std::vector<ServerAI> windowRoster(const accounts::Registry& registry, const AccountIndex& index,
-                                      const std::set<std::string>* signedIn = nullptr, bool canSignIn = false,
+                                      const std::set<std::string>* refused = nullptr, bool canSignIn = false,
                                       const std::optional<AccountRoutes>& routes = {},
                                       const std::map<std::string, Hub::Health>* health = nullptr) {
     std::vector<ServerAI> ais;
@@ -1412,8 +1412,9 @@ std::vector<ServerAI> windowRoster(const accounts::Registry& registry, const Acc
         for (const auto& name : f.accounts) {
             if (const auto a = index.find(name); a != index.end()) {
                 // Measure admission with every optional sign-in bit set.
-                const bool needs = !signedIn || (canSignIn && hasSignIn(a->second->provider) &&
-                                                  !signedIn->contains(name));
+                // Needs a sign-in only once its vendor refused it in this run (Hub::refused_): unknown is signed in.
+                const bool needs = !refused || (canSignIn && hasSignIn(a->second->provider) &&
+                                                 refused->contains(name));
                 row.accounts.push_back({name, a->second->label, needs, a->second->email});
                 if (a->second->billing == accounts::Billing::Subscription && canRoute(routes, f.name, a->second->provider))
                     ++subscriptions;
@@ -1543,6 +1544,12 @@ void Hub::take(accounts::Registry next) {
         it = !current || (previous && !sameLogin(previous, *current))
             ? signedIn_.erase(it) : std::next(it);
     }
+    // A refusal of an account removed, or now another login, is forgotten: the new login is unknown, so signed in.
+    std::erase_if(refused_, [&](const std::string& name) {
+        const auto* current = accounts_->account(name);
+        const auto* previous = was ? was->account(name) : nullptr;
+        return !current || (previous && !sameLogin(previous, *current));
+    });
     for (const accounts::Account& a : accounts_->accounts) {
         const accounts::Account* before = was ? was->account(a.name) : nullptr;
         if (sameLogin(before, a)) {
@@ -1565,9 +1572,19 @@ void Hub::take(accounts::Registry next) {
     needAll();
 }
 
+std::set<std::string> Hub::usableAccounts() const {
+    std::set<std::string> out;
+    if (accounts_) {
+        for (const accounts::Account& a : accounts_->accounts) {
+            if (!refused_.contains(a.name)) out.insert(a.name);
+        }
+    }
+    return out;
+}
+
 bool Hub::needsVerifiedLogin(const accounts::Account& account) {
     if (!account.requiresVerifiedEmail()) return false;
-    if (signedIn_.contains(account.name) && probe_ && probe_(account)) return false;
+    if (!refused_.contains(account.name) && probe_ && probe_(account)) return false;
     reportSignedIn(account.name, false);
     return true;
 }
@@ -1605,7 +1622,8 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
         signedIn = probe_ && probe_(*accountRow);
     }
     if (signedIn) {
-        if (signedIn_.insert(account).second && accounts_) stateAIs();
+        const bool cleared = refused_.erase(account) > 0;
+        if ((signedIn_.insert(account).second || cleared) && accounts_) stateAIs();
         switchSignedIn(account);
         // Signed in otherwise (a paste, its driver): a flow for it ends, its process ended.
         if (signIns_.live(account)) {
@@ -1615,7 +1633,8 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     }
     creditsAvailable_.erase(account);
     quota_.erase(account);
-    if (signedIn_.erase(account) && accounts_) stateAIs();
+    const bool refusedNow = refused_.insert(account).second;
+    if ((signedIn_.erase(account) || refusedNow) && accounts_) stateAIs();
     // An account whose provider signs in in the app: a flow, one browser sign-in, unless one is live or a login for it
     // is held already.
     if (signsIn(account)) {
@@ -1644,7 +1663,8 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     }
     creditsAvailable_.erase(account);
     quota_.erase(account);
-    if (signedIn_.erase(account) && accounts_) stateAIs();
+    const bool refusedNow = refused_.insert(account).second;
+    if ((signedIn_.erase(account) || refusedNow) && accounts_) stateAIs();
     if (signsIn(account)) {
         needSignIn(account);
         return;
@@ -1676,7 +1696,7 @@ void Hub::needAll() {
         return;
     }
     for (const accounts::Account& a : accounts_->accounts) {
-        if (!a.signInOnUse && signedIn_.count(a.name) == 0 && signsIn(a.name)) {
+        if (!a.signInOnUse && refused_.contains(a.name) && signedIn_.count(a.name) == 0 && signsIn(a.name)) {
             needSignIn(a.name);
         }
     }
@@ -1981,6 +2001,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     if (error.empty()) {
         quota_.erase(name);
         signedIn_.erase(name);
+        refused_.insert(name);    // signed out in Nexus: known not signed in
         stateAIs();
     }
     const auto message = error.empty() ? "Signed out of " + name + " in Nexus." : error;
@@ -2458,7 +2479,7 @@ std::string Hub::nextSubscription(SessionId id, const std::vector<std::string>& 
     const auto& current = session->info.account;
     std::vector<std::string> eligible;
     for (const auto& name : subscriptionsFor(who->name)) {
-        if ((provider.empty() || harnessOf(name, {}) == provider) && name != current && signedIn_.contains(name) &&
+        if ((provider.empty() || harnessOf(name, {}) == provider) && name != current && usable(name) &&
                 std::find(exhausted.begin(), exhausted.end(), name) == exhausted.end())
             eligible.push_back(name);
     }
@@ -2722,7 +2743,7 @@ void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo&
         return;
     std::string reason;
     info.limitAccount = nextSubscription(id, driver.exhaustedAccounts, reason, info.harness);
-    if (!accounts_->linked(info.aiName, info.account) || !signedIn_.count(info.account))
+    if (!accounts_->linked(info.aiName, info.account) || !usable(info.account))
         return;
     auto model = policy::modelAfterLimit(application_, bundlePath_(), info.aiName, info.account, info.model);
     if (!model.empty() && model != info.model && model.size() <= limits_.setting && printable(model))
@@ -2901,7 +2922,7 @@ bool Hub::setHealth(const std::string& ai, Health health) {
 }
 
 void Hub::stateAIs() {
-    auto ais = windowRoster(*accounts_, indexAccounts(*accounts_), &signedIn_,
+    auto ais = windowRoster(*accounts_, indexAccounts(*accounts_), &refused_,
                                 signInHooks_.has_value() && secretKeeper_ != nullptr,
                                 responder_ ? responder_->accountRoutes() : std::nullopt, &health_);
     if (!state_.aisKnown() || state_.ais() != ais) {
