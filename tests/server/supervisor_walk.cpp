@@ -433,11 +433,17 @@ private:
     }
 
     // The session's limit changes (its AI's "limit", or its account's billing, on a reload): tightened, an open
-    // turn on a driver started without it is stopped; loosened, the turn finishes as it started.
+    // turn on a driver started without it is stopped, and the server's prompt to go on put first, the model's
+    // LimitStopOf(switches); loosened, the turn finishes as it started.
     bool limit() {
         ++switches_;
         limited_ = !limited_;
-        return take("limit", "", 0, limited_ ? "on" : "off", sup_->setLimited(limited_, now_));
+        const std::size_t before = resumesWaiting(sup_->state());
+        Output out = sup_->setLimited(limited_, now_);
+        if (resumesWaiting(sup_->state()) > before) {
+            resumeId = -static_cast<long long>(kMaxRestarts + switches_);
+        }
+        return take("limit", "", 0, limited_ ? "on" : "off", std::move(out));
     }
 
     bool setting(Rng& rng) {
@@ -489,7 +495,7 @@ private:
         Output out = sup_->tick(now_);
         ++recovered_;
         if (resumesWaiting(sup_->state()) > before) {
-            resumeId = -static_cast<long long>(kMaxRestarts + recovered_);
+            resumeId = -static_cast<long long>(kMaxRestarts + kMaxSwitches + recovered_);
             ++told_;
         }
         return take("recover", "", 0, "", std::move(out));

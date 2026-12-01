@@ -4,12 +4,13 @@
 // random walk, and writes the trace as ResumeInterruptedTraceData.tla, for TLC to check against
 // models/ResumeInterrupted.tla (models/ResumeInterruptedTrace.tla).
 //
-//   resume_walk <seed> <steps> <out.tla> [--faulty-stop-clears | --faulty-keep-mark]
+//   resume_walk <seed> <steps> <out.tla> [--faulty-stop-clears | --faulty-keep-mark | --faulty-untold]
 //
 // The seams, where the walk plays a part: the driver processes are an in-memory Drivers::Host, and the walk writes
 // each driver's output (its hello, child agents, a turn's done) and ends it (its output closes, as a driver that
 // exits); the clock is the walk's counter; a crash is MemFs::crash, and a crash between two sessions' restores is a
-// store write that fails (MemFs::fail_at) inside Drivers::start; a reload is the hub given ais.json again.
+// store write that fails (MemFs::fail_at) inside Drivers::start; a reload is the hub given ais.json again, with one
+// AI's "limit" changed or none (the AIs start limited, as an AI added is); the person's stop is the hub's Stop action.
 //
 // The steps it records, each with the code's state after it (whether the server serves, the sessions restored, and per
 // session the open turn, the background agents, the committed mark, the server's prompt waiting, a recovery owed for
@@ -20,7 +21,10 @@
 //   agentsdone the driver reports its child agents ended
 //   exit       the driver exits while the server runs
 //   recover    the clock passes the backoff of a recovery owed for work, which runs
-//   reload     ais.json is read again
+//   reload     ais.json is read again, with session k's AI's limit as the record's lim says (Supervisor::setLimited:
+//              tightened under a turn on a driver started without it, that turn is stopped and the AI told to go on)
+//   personstop the person stops the open turn (the hub's Stop action)
+//   tick       the clock moves and nothing of the spec's does
 //   stop       the server stops: cleanly (Drivers::shutdown) or by a crash (MemFs::crash), and is read back from disk
 //   start      a server starts on the store
 //   restore    it restores a session (Drivers::start; one record per session, in the order it commits them)
@@ -29,6 +33,8 @@
 //   --faulty-stop-clears  a clean stop commits each mark cleared as its drivers end (a supervisor that kept writing
 //                         the mark once the server was stopping): an AI stopped mid-turn is not told
 //   --faulty-keep-mark    the restore writes the prompt in but the mark is committed set again: told twice
+//   --faulty-untold       a reload's stop of a turn is committed with the prompt to go on taken out again, as the
+//                         code before 2026-11-30 wrote none: a turn the server stopped is not told
 
 #include <errno.h>
 
@@ -64,7 +70,7 @@ constexpr Millis kTick = 150'000;      // past every recovery backoff (5 s, 30 s
 const std::vector<std::string> kAIs{"ada", "bea"};
 const std::vector<std::string> kNames{"a", "b"};   // the spec's sessions, for sessions 1 and 2
 
-enum class Fault { None, StopClears, KeepMark };
+enum class Fault { None, StopClears, KeepMark, Untold };
 
 [[noreturn]] void fail(const std::string& why) {
     std::fprintf(stderr, "resume_walk: %s\n", why.c_str());
@@ -206,9 +212,10 @@ public:
                 if (o.agents) ops.insert(ops.end(), 2, {"agentsdone", k});
                 const Supervisor* other = drivers_->supervisor(ids_[1 - k]);
                 if ((o.turn || o.agents) && !(other && other->owed())) ops.push_back({"exit", k});
+                if (p == Phase::Working || (p == Phase::Stopping && o.pending)) ops.push_back({"personstop", k});
+                ops.push_back({"reload", k});
             }
             ops.push_back({"tick", 0});
-            ops.push_back({"reload", 0});
             ops.push_back({"stop", 0});
             const auto [op, k] = ops[rng_.below(ops.size())];
             step(op, k);
@@ -219,14 +226,16 @@ public:
     bool fired() const {
         if (fault_ != Fault::None) return fired_;
         return cleanStops_ > 0 && crashes_ > 0 && partial_ > 0 && agentsOnlyTold_ > 0 && exitsOwed_ > 0 &&
-               exitsSpent_ > 0 && recovers_ > 0 && reloads_ > 0 && told_[0] > 0 && told_[1] > 0;
+               exitsSpent_ > 0 && recovers_ > 0 && reloads_ > 0 && told_[0] > 0 && told_[1] > 0 && serverStops_ > 0 &&
+               serverStopsResumed_ > 0 && personStops_ > 0 && takenBack_ > 0;
     }
 
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         out << "---- MODULE ResumeInterruptedTraceData ----\n"
             << "\\* Written by tests/server/resume_walk.cpp, seed " << seed
-            << (fault_ == Fault::StopClears ? ", --faulty-stop-clears" : fault_ == Fault::KeepMark ? ", --faulty-keep-mark" : "")
+            << (fault_ == Fault::StopClears ? ", --faulty-stop-clears" : fault_ == Fault::KeepMark ? ", --faulty-keep-mark"
+                : fault_ == Fault::Untold ? ", --faulty-untold" : "")
             << ".\nEXTENDS Naturals, Sequences, TLC\nTraceS == {\"a\", \"b\"}\nTraceMaxStops == " << std::max<std::size_t>(1, stops_)
             << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
@@ -263,9 +272,13 @@ private:
         up_ = true;
     }
 
-    static accounts::Registry registry() {
+    accounts::Registry registry() const {
         accounts::Registry reg;
-        for (const std::string& ai : kAIs) reg.ais.push_back(accounts::AI{ai, {}, std::string()});
+        for (std::size_t k = 0; k < kAIs.size(); ++k) {
+            accounts::AI ai{kAIs[k], {}, std::string()};
+            ai.limit = lims_[k];
+            reg.ais.push_back(ai);
+        }
         return reg;
     }
 
@@ -308,6 +321,10 @@ private:
     void step(const std::string& op, std::size_t k) {
         const std::vector<Obs> before{obs(0), obs(1)};
         if (op == "begin") {
+            if (before[k].pending && resumeOwed_[k]) {
+                ++serverStopsResumed_;
+                resumeOwed_[k] = false;
+            }
             const Supervisor* sup = drivers_->supervisor(ids_[k]);
             if (sup == nullptr || sup->phase() != Phase::Starting) {
                 sync::Action a;
@@ -328,6 +345,10 @@ private:
         } else if (op == "endturn") {
             say(k, driver::Done{drivers_->supervisor(ids_[k])->state().openTurn, driver::Outcome::Ok, std::nullopt,
                                 std::nullopt});
+            if (resumeOwed_[k] && obs(k).turn && !obs(k).pending) {
+                ++serverStopsResumed_;      // the driver kept: the prompt to go on written as the turn's done came
+                resumeOwed_[k] = false;
+            }
         } else if (op == "exit") {
             const bool turn = before[k].turn;
             proc(k)->alive = false;
@@ -351,13 +372,41 @@ private:
                 ++recovers_;
                 record("recover", *ran);
             } else {
-                record("reload", 0);     // the clock moved and nothing of the spec's did: a stutter
+                record("tick", 0);     // the clock moved and nothing of the spec's did: a stutter
             }
             return;
         } else if (op == "reload") {
+            if (rng_.chance(3)) lims_[k] = !lims_[k];     // else ais.json read again as it was
+            const Supervisor* sup = drivers_->supervisor(ids_[k]);
+            const bool working = sup != nullptr && sup->phase() == Phase::Working;
             hub_->useAccounts(registry(), nullptr);
             serve();
             ++reloads_;
+            sup = drivers_->supervisor(ids_[k]);
+            if (working && sup != nullptr && sup->phase() == Phase::Stopping) {
+                ++serverStops_;
+                resumeOwed_[k] = true;
+                if (fault_ == Fault::Untold) {
+                    sync::DriverState st = store_.find(ids_[k])->driver;
+                    st.waiting.erase(std::remove(st.waiting.begin(), st.waiting.end(), std::string(kInterruptedPrompt)),
+                                     st.waiting.end());
+                    sync::SessionChange c;
+                    c.driver = st;
+                    std::string why;
+                    if (!store_.commit(ids_[k], {c}, std::string(), 0, &why)) fail("fault commit: " + why);
+                    fired_ = true;
+                }
+            }
+        } else if (op == "personstop") {
+            const Supervisor* sup = drivers_->supervisor(ids_[k]);
+            if (sup != nullptr && sup->phase() == Phase::Stopping && before[k].pending) ++takenBack_;
+            sync::Action a;
+            a.kind = sync::ActionKind::Stop;
+            a.session = ids_[k];
+            if (!hub_->apply(a)) fail("the hub refused a stop");
+            serve();
+            ++personStops_;
+            resumeOwed_[k] = false;
         } else if (op == "stop") {
             stop(before);
             return;
@@ -490,7 +539,8 @@ private:
           << ", agents |-> " << fn([](const Obs& x) { return x.agents; })
           << ", mark |-> " << fn([](const Obs& x) { return x.mark; })
           << ", pending |-> " << fn([](const Obs& x) { return x.pending; })
-          << ", rec |-> " << fn([](const Obs& x) { return x.rec; }) << "]";
+          << ", rec |-> " << fn([](const Obs& x) { return x.rec; })
+          << ", lim |-> (\"a\" :> " << b(lims_[0]) << " @@ \"b\" :> " << b(lims_[1]) << ")]";
         trace_.push_back(r.str());
     }
 
@@ -509,6 +559,9 @@ private:
     std::size_t stops_ = 0, cleanStops_ = 0, crashes_ = 0, partial_ = 0, agentsOnlyTold_ = 0;
     std::size_t exitsOwed_ = 0, exitsSpent_ = 0, recovers_ = 0, reloads_ = 0;
     std::size_t told_[2] = {0, 0};
+    bool lims_[2] = {true, true};           // each AI's "limit" in the ais.json the hub is given
+    bool resumeOwed_[2] = {false, false};   // the server stopped session k's turn, and it has not gone on yet
+    std::size_t serverStops_ = 0, serverStopsResumed_ = 0, personStops_ = 0, takenBack_ = 0;
     bool fired_ = false;
     std::vector<std::string> trace_;
 };
@@ -517,16 +570,19 @@ private:
 
 int main(int argc, char** argv) {
     const bool faultArg = argc == 5 && (std::strcmp(argv[4], "--faulty-stop-clears") == 0 ||
-                                        std::strcmp(argv[4], "--faulty-keep-mark") == 0);
+                                        std::strcmp(argv[4], "--faulty-keep-mark") == 0 ||
+                                        std::strcmp(argv[4], "--faulty-untold") == 0);
     if (argc < 4 || argc > 5 || (argc == 5 && !faultArg)) {
         std::fprintf(stderr,
-                     "usage: resume_walk <seed> <steps> <out.tla> [--faulty-stop-clears | --faulty-keep-mark]\n");
+                     "usage: resume_walk <seed> <steps> <out.tla> [--faulty-stop-clears | --faulty-keep-mark | "
+                     "--faulty-untold]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const Fault fault = argc < 5 ? Fault::None
-        : std::strcmp(argv[4], "--faulty-stop-clears") == 0 ? Fault::StopClears : Fault::KeepMark;
+        : std::strcmp(argv[4], "--faulty-stop-clears") == 0 ? Fault::StopClears
+        : std::strcmp(argv[4], "--faulty-keep-mark") == 0 ? Fault::KeepMark : Fault::Untold;
     // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
     // one does.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {

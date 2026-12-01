@@ -148,7 +148,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -439,6 +439,9 @@ tlc_test(tlc_supervisor_witness_summary_lost WSupSummaryLost WSupSummaryLost.cfg
 tlc_test(tlc_supervisor_witness_limit_not_retired WSupLimitNotRetired WSupLimitNotRetired.cfg invariant
          PROPERTY NeverWeaker)
 tlc_test(tlc_supervisor_witness_limit_no_stop WSupLimitNoStop WSupLimitNoStop.cfg invariant PROPERTY NeverWeaker)
+# The server's stop under a tightened limit that writes nothing to tell the AI to go on (the code before 2026-11-30).
+tlc_test(tlc_supervisor_witness_limit_stop_untold WSupLimitStopUntold WSupLimitStopUntold.cfg action
+         PROPERTY ServerStopTold)
 tlc_test(tlc_supervisor_witness_adopt_keeps_weaker WSupAdoptKeepsWeaker WSupAdoptKeepsWeaker.cfg invariant
          PROPERTY NeverWeaker)
 # The state cursor's activity (ActivityOf): idle while a prompt waits, a crash shown as idle, and down that turns idle
@@ -518,6 +521,17 @@ tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeeps
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
          PROPERTY NeverIdleTold)
 tlc_test(tlc_resume_interrupted_witness_stop_clears WResumeStopClears WResumeStopClears.cfg invariant PROPERTY Debt)
+# The server's own stops (Glenn, 2026-11-30: "We aim not to interrupt AIs, and when we do, ask them to please
+# continue."): a reload stops a turn only to keep the limit, that turn is told to go on, with nobody's nudge (Resumed,
+# under LiveSpec), and the person's stop never is; and their reversed witnesses: the server's stop telling nothing (the
+# code before), the person's stop told to go on, a reload that stops a turn for any change of the limit.
+tlc_test(tlc_resume_interrupted_live ResumeInterrupted ResumeInterruptedLive.cfg pass)
+tlc_test(tlc_resume_interrupted_witness_server_stop_untold WResumeServerStopUntold WResumeServerStopUntold.cfg invariant
+         PROPERTY ServerStopResumed)
+tlc_test(tlc_resume_interrupted_witness_person_stop_told WResumePersonStopTold WResumePersonStopTold.cfg invariant
+         PROPERTY PersonStopNotResumed)
+tlc_test(tlc_resume_interrupted_witness_reload_stops_turn WReloadStopsTurn WReloadStopsTurn.cfg action
+         PROPERTY ReloadStopsOnlyWeaker)
 # Bound to the code: the server's walks (resume_walk: Drivers' restore, the supervisors' mark and recovery, the hub and
 # the store, with clean stops, crashes, a crash between two sessions' restores, background agents with no turn open,
 # a driver's own exit, a reload), each a behaviour of the spec; a stop that clears the mark, and a restore that keeps
@@ -526,7 +540,7 @@ foreach(seed 1 2 3)
     tlc_test(tlc_resume_interrupted_trace_seed_${seed} ResumeInterruptedTrace ResumeInterruptedTrace.cfg pass
              SIMPLEWALK resume_walk DATA ResumeInterruptedTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault stop-clears keep-mark)
+foreach(fault stop-clears keep-mark untold)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_resume_interrupted_trace_faulty_${name}_rejected ResumeInterruptedTrace ResumeInterruptedTrace.cfg
              deadlock SIMPLEWALK resume_walk DATA ResumeInterruptedTraceData SEED 1 STEPS 600 FAULTY ${fault})
