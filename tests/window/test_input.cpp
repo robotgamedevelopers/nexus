@@ -4592,6 +4592,10 @@ void stateCursorUnderTheLastText() {
     agents = 4;
     state = CursorState::Working;
     h.frame();
+    // A change of the agents shows once it has held for scanner_count_hold (ScannerCount): until then the one lamp.
+    CHECK(lamps().size() == 1);
+    const double heard = h.time;
+    while (h.time < heard + h.look.transcriptStyle.scannerCountHold + 1.0 / 60) h.frame();
     CHECK(lamps().size() == agents);
     // The agents came mid-cycle: the cycle under way finishes over the one lamp, and the next crosses all four
     // (scanner_glow.h), so phases count from the next cycle.
@@ -4994,13 +4998,15 @@ int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell, 
 // lamps already there are where they were. Changes come at several moments of a cycle, the head at the far end among
 // them (on the lamp removed), and are read at once and later in the same cycle. The next cycle crosses the lamps
 // there are. Plants: the head's span rescaled at once (the old (lamps - 1) * sweep), the spacing eased in from
-// squeezed (the old scannerSpread tween).
+// squeezed (the old scannerSpread tween). A change shows once it has held for scanner_count_hold (0.25 s, 15 frames:
+// scannerCountThatComesAndGoesDrawsNothing), so each is read from the frame after it showed.
 void scannerPipsComeAndGoWhole() {
     const int cycle = 90;   // frames in a cycle, scanner_seconds 1.5 at 60 Hz
+    const int hold = 16;    // the frames until a change has held for scanner_count_hold, and one more
     for (const unsigned n : {1u, 3u}) {
-        for (const int change : {cycle + 20, cycle + 47, cycle + 75}) {
+        for (const int change : {cycle + 20 - hold, cycle + 47 - hold, cycle + 75 - hold}) {
             for (const int later : {0, 12}) {
-                const int at = std::min(change + later, 2 * cycle - 1);
+                const int at = std::min(change + hold + later, 2 * cycle - 1);
                 const auto steady = scannerFrame([n](int) { return n; }, at);
                 const auto added = scannerFrame([n, change](int f) { return f < change ? n : n + 1; }, at);
                 const auto full = scannerFrame([n](int) { return n + 1; }, at);
@@ -5037,6 +5043,107 @@ void scannerPipsComeAndGoWhole() {
         std::printf("next cycle, head at the far end: lamp 0 %d, added lamp %d\n", blue(next.lamps[0]), blue(next.lamps[3]));
         CHECK(blue(next.lamps[3]) > blue(next.lamps[0]) + 60);
     }
+}
+
+// The working scanner of an AI with `agents(frame)` agents drawn frame by frame at `hz` from the moment it starts
+// working, `frames` frames, and the pixels of frames `from` on read back, each with its lamps. `hold` is
+// transcript_style scanner_count_hold where it is given (the shipped one otherwise).
+std::vector<ScannerFrame> scannerFrames(const std::function<unsigned(int)>& agents, double hz, int frames, int from,
+                                        float hold = -1) {
+    const PrVec2 extent{520, 400};
+    const float ratio = 2;
+    Harness h;
+    h.extent = h.view.extent = extent;
+    // The offscreen frame draws with the harness's look as it stands (no beginWindowFrame): the setting goes there.
+    if (hold >= 0) h.look.transcriptStyle.scannerCountHold = h.view.windowApp.transcriptStyle.scannerCountHold = hold;
+    h.model.append(0, Entry{EntryKind::AI, "Working with the agents."});
+    unsigned count = agents(0);
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [&count](std::size_t) { return count; };
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    std::vector<ScannerFrame> out;
+    for (int f = 0; f < frames; ++f) {
+        count = agents(f);
+        shot.frameAt(1000 + f / hz, 1 / hz);
+        if (f < from) continue;
+        ScannerFrame frame;
+        frame.width = uint32_t(extent.x * ratio);
+        frame.height = uint32_t(extent.y * ratio);
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        PrLayoutNode last = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            last = n;
+        for (auto n = prLayoutNodeFirstChild(tree, last); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+            const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+            frame.lamps.push_back({r.left * ratio, r.top * ratio, r.right * ratio, r.bottom * ratio});
+        }
+        if (!shot.pixels(frame.bytes, false)) frame.bytes.clear();
+        out.push_back(std::move(frame));
+    }
+    return out;
+}
+
+// Glenn, 2026-12-01: "In Stella I am still seeing phantom flashes of cells in the knight rider bar for a few frames",
+// "The cells are always to the right.", "I really want this to be fixed. It looks terrible.": the agents working rise
+// by one for 1, 2 or 5 frames and fall back (a count that comes and goes), at 60 Hz and at 120 Hz, and every frame
+// drawn, through the blip and after it, is pixel for pixel the frame of the run with no change: no lamp shows for a
+// moment at the strip's end. A dip for a moment is the same. Plant: the strip that draws every count at once (the window
+// before scanner_count_hold), which drew the phantom lamp.
+void scannerCountThatComesAndGoesDrawsNothing() {
+    for (const double hz : {60.0, 120.0}) {
+        const int blip = int(1.3 * hz), frames = blip + int(0.45 * hz), from = blip - 2;
+        const auto steady = scannerFrames([](int) { return 3u; }, hz, frames, from);
+        for (const int length : {1, 2, 5}) {
+            for (const unsigned other : {4u, 2u}) {
+                const auto blipped = scannerFrames([=](int f) { return f >= blip && f < blip + length ? other : 3u; },
+                                                   hz, frames, from);
+                CHECK(blipped.size() == steady.size());
+                int differing = 0, lampsDiffer = 0;
+                for (std::size_t i = 0; i < std::min(blipped.size(), steady.size()); ++i) {
+                    if (blipped[i].lamps.size() != steady[i].lamps.size()) ++lampsDiffer;
+                    if (blipped[i].bytes.empty() || blipped[i].bytes != steady[i].bytes) ++differing;
+                }
+                if (differing || lampsDiffer)
+                    std::fprintf(stderr, "%.0f Hz, 3 -> %u agents for %d frame(s): %d frame(s) drawn differently, %d with "
+                        "other lamps\n", hz, other, length, differing, lampsDiffer);
+                CHECK(differing == 0 && lampsDiffer == 0);
+            }
+        }
+        // The plant: with no hold the one frame's rise is a lamp at the strip's right end on that frame.
+        const auto unheld = scannerFrames([=](int f) { return f == blip ? 4u : 3u; }, hz, frames, from, 0);
+        const auto unheldSteady = scannerFrames([](int) { return 3u; }, hz, frames, from, 0);
+        CHECK(unheld.size() > 2 && unheld[2].lamps.size() == 4 && unheld[2].bytes != unheldSteady[2].bytes);
+    }
+}
+
+// The tabs not showing keep the same hold (view.cpp's tabs-not-showing loop): an AI whose agents rise just before its
+// tab shows again draws the count that held, not the moment's, and one whose change held while away shows it at once
+// when it comes back. Plant: a strip that takes the count it hears on the first frame it shows.
+void scannerAwayKeepsTheHold() {
+    const auto lamps = [](unsigned during, int frames) {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Hello."});
+        h.model.append(1, Entry{EntryKind::AI, "Hello from emma."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        unsigned count = 2;
+        h.view.activeAgents = [&count](std::size_t) { return count; };
+        h.frame();
+        const double start = h.time;
+        while (h.time < start + 0.5) h.frame();
+        h.commandDigit(2);
+        while (h.time < start + 1.0) h.frame();
+        count = during;
+        for (int f = 1; f < frames; ++f) h.frame();
+        h.commandDigit(1);
+        h.frame();
+        CHECK(h.model.active() == 0);
+        std::size_t out = 0;
+        for (auto n = prLayoutNodeFirstChild(h.tree, h.entries().back()); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(h.tree, n)) ++out;
+        return out;
+    };
+    CHECK(lamps(5, 2) == 2);    // five agents for the last two frames before it shows: still two lamps
+    CHECK(lamps(5, 30) == 5);   // five held half a second while away: five lamps as it shows
 }
 
 // The sweep is a function of the time since the AI began working, not of when its tab was last shown (Glenn,
@@ -5701,6 +5808,47 @@ int nudgeShot(const char* dir) {
     const std::string path = std::string(dir) + "/nudge-strip.png";
     if (!writePng(strip, {cw, ch * 4}, path.c_str())) return 1;
     std::printf("wrote %s: before, at, mid-fade, end, top to bottom\n", path.c_str());
+    return 0;
+}
+
+// `nexus_input_tests --scanner-blip-shot DIR`: the scanner of an AI working with three agents whose count rises to four
+// for two frames and falls back (Glenn, 2026-12-01: "phantom flashes of cells in the knight rider bar for a few
+// frames"), drawn at 2x, 60 Hz made-up time, from the frame before the rise to three after it: DIR/blip-before.png with
+// no hold (the window before scanner_count_hold: the phantom lamp at the right end), DIR/blip-after.png with the shipped
+// hold, each the frames stacked top to bottom, and DIR/blip-before-N.png, DIR/blip-after-N.png for each frame.
+int scannerBlipShot(const char* dir) {
+    const double hz = 60;
+    const int blip = int(1.3 * hz), first = blip - 1, frames = blip + 4;
+    for (const bool held : {false, true}) {
+        const auto drawn = scannerFrames([=](int f) { return f >= blip && f < blip + 2 ? 4u : 3u; }, hz, frames, first,
+                                         held ? -1.f : 0.f);
+        if (drawn.empty() || drawn[0].bytes.empty() || drawn[0].lamps.empty()) return 1;
+        const uint32_t w = drawn[0].width;
+        // Room for four lamps, whichever frame: the first lamp's left to the fourth's place, and the glow round them.
+        const PrRect a = drawn[0].lamps.front(), b = drawn[0].lamps.back();
+        const float pitch = drawn[0].lamps.size() > 1 ? drawn[0].lamps[1].left - a.left : (a.right - a.left) * 1.2f;
+        const float pad = 48;
+        const uint32_t x0 = uint32_t(std::max(0.f, a.left - pad)), y0 = uint32_t(std::max(0.f, a.top - pad));
+        const uint32_t cw = std::min(w - x0, uint32_t(b.right + pitch * 2 - a.left + 2 * pad)) & ~1u;
+        const uint32_t ch = std::min(drawn[0].height - y0, uint32_t(a.bottom - a.top + 2 * pad)) & ~1u;
+        std::vector<uint8_t> strip;
+        for (std::size_t i = 0; i < drawn.size(); ++i) {
+            std::vector<uint8_t> crop(size_t(cw) * ch * 4);
+            for (uint32_t y = 0; y < ch; ++y)
+                std::memcpy(&crop[size_t(y) * cw * 4], &drawn[i].bytes[(size_t(y0 + y) * w + x0) * 4], size_t(cw) * 4);
+            // A one-pixel grey rule under each frame, so the stacked frames read apart.
+            for (uint32_t x = 0; x < cw; ++x) std::memset(&crop[(size_t(ch - 1) * cw + x) * 4], 0x60, 4);
+            strip.insert(strip.end(), crop.begin(), crop.end());
+            const std::string path = std::string(dir) + "/blip-" + (held ? "after" : "before") + "-" +
+                std::to_string(int(first + i) - blip) + ".png";
+            if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
+            std::printf("wrote %s: %zu lamps\n", path.c_str(), drawn[i].lamps.size());
+        }
+        const std::string path = std::string(dir) + "/blip-" + (held ? "after" : "before") + ".png";
+        if (!writePng(strip, {cw, ch * uint32_t(drawn.size())}, path.c_str())) return 1;
+        std::printf("wrote %s: frames %d to %d around the rise, top to bottom\n", path.c_str(), first - blip,
+                    frames - 1 - blip);
+    }
     return 0;
 }
 
@@ -8366,6 +8514,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--scanner-blip-shot") return scannerBlipShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
         scannerGlowPixelsAroundTheLitLamps();
@@ -8380,6 +8529,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--scanner") {
         scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();
+        scannerCountThatComesAndGoesDrawsNothing();
+        scannerAwayKeepsTheHold();
         scannerKeepsItsTimeAcrossTabs();
         return failures ? 1 : 0;
     }
@@ -9082,6 +9233,8 @@ int main(int argc, char** argv) {
     stateCursorChangesNeverFlicker();
     scannerDecaySettingIsDrawn();
     scannerPipsComeAndGoWhole();
+    scannerCountThatComesAndGoesDrawsNothing();
+    scannerAwayKeepsTheHold();
     scannerKeepsItsTimeAcrossTabs();
     scannerLampsGlowWithTheirLight();
     scannerGlowPixelsAroundTheLitLamps();
