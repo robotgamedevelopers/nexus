@@ -36,7 +36,7 @@
      ("fa-spill" "A tool output too large for the turn is readable inside the AI's own wall (Emma)")
      ("fa-one-home" "One home: the Nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan)")
      ("fa-subagent-cwd" "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)")
-     ("fa-registry-filter" "nexus_registry inventory can be asked for one host or group (Rowan)")
+     ("fa-registry-filter" "nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan)")
      ("fa-sandbox-probe" "nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora)")
      ("fa-one-name" "One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny)")
      ("fa-housekeeping" "Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01)")
@@ -100,7 +100,8 @@
   (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :todo)
   (:id "t-fa-one-home" :type :task :title "One home: the Nexus workspace is the AI's canonical checkout, and session cairns land in the AI's" :state :todo)
   (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :todo)
-  (:id "t-fa-registry-filter" :type :task :title "nexus_registry inventory can be asked for one host or group (Rowan)" :state :todo)
+  (:id "t-fa-registry-filter" :type :task :title "nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan)" :state :done
+   :evidence ("tools/secrets/registry_inventory_test.go: go test ./tools/secrets" "tools/toolkit/answer_test.go: go test ./tools/toolkit" "tests/driver/tool_cases.json: the nexus_tools full cases"))
   (:id "t-fa-sandbox-probe" :type :task :title "nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora)" :state :todo)
   (:id "t-fa-one-name" :type :task :title "One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny)" :state :todo)
   (:id "t-fa-housekeeping" :type :task :title "Nexus keeps house itself, on a timer; no AI ever cleans up by hand" :state :todo)
