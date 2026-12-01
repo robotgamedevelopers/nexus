@@ -117,6 +117,90 @@ void book() {
     CHECK(u.find("ada")->shown == Readiness::Unknown);
 }
 
+// A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
+// the recheck's clock (the owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to
+// circumvent any limits or try to put any additional load onto anthropic's services."; models/AIReadiness.tla
+// ContactsOnEvents). The clock here is the test's: an hour of rechecks, one second at a time.
+void providerChecks() {
+    const Verdict refused{Readiness::NotReady, "Muse refused to start a session", "sign in again", kProviderCheck};
+    ReadinessBook b;
+    b.track({"muse"});
+    int deep = 0;
+    Millis now = 1000;
+    auto run = [&](const Verdict& found) {
+        for (const Ticket& t : b.due(3)) {
+            deep += t.deep ? 1 : 0;
+            b.finish(t, found, now);
+        }
+    };
+    auto hour = [&](const Verdict& found) {
+        for (const Millis end = now + 3'600'000; now < end; now += 1000) {
+            b.tick(now);
+            run(found);
+        }
+    };
+    run(kReady);                    // added, as at a server start: one
+    CHECK(deep == 1);
+    hour(kReady);                   // an hour of rechecks: none
+    CHECK(deep == 1 && b.find("muse")->shown == Readiness::Ready);
+    b.changed("muse");              // a sign-in, the drivers file, its entry: one each
+    run(kReady);
+    CHECK(deep == 2);
+    b.changedAll();                 // check-ais
+    run(kReady);
+    CHECK(deep == 3);
+    CHECK(!b.prompted("muse"));     // a prompt to an AI shown ready: none
+    run(kReady);
+    CHECK(deep == 3);
+    // The provider refuses: the refusal stands through an hour of rechecks that look only at what is local...
+    b.changed("muse");
+    run(refused);
+    CHECK(deep == 4 && b.find("muse")->shown == Readiness::NotReady);
+    hour(kReady);
+    CHECK(deep == 4 && b.find("muse")->shown == Readiness::NotReady && b.find("muse")->verdict.check == kProviderCheck);
+    // ...until the person prompts it: one.
+    CHECK(b.prompted("muse"));
+    run(kReady);
+    CHECK(deep == 5 && b.find("muse")->shown == Readiness::Ready);
+    // Stopped at a local problem before the provider's step, a recheck may go as far: it stops there again unless the
+    // problem is gone, and once it got past it, rechecks look only locally again.
+    b.changed("muse");
+    run(notReady("home unreadable"));
+    CHECK(deep == 6 && !b.find("muse")->reached);
+    now += kNotReadyRecheckMs;
+    b.tick(now);
+    run(kReady);
+    CHECK(deep == 7 && b.find("muse")->reached && b.find("muse")->shown == Readiness::Ready);
+    hour(kReady);
+    CHECK(deep == 7);
+
+    // The book of the reversed witness, every recheck reaching the provider: an hour opens sessions.
+    ReadinessBook timed;
+    timed.fault = ReadinessBook::Fault::TimedSession;
+    timed.track({"muse"});
+    int timedDeep = 0;
+    for (const Ticket& t : timed.due(1)) timed.finish(t, kReady, 0);
+    for (Millis at = 0; at < 3'600'000; at += 1000) {
+        timed.tick(at);
+        for (const Ticket& t : timed.due(1)) {
+            timedDeep += t.deep ? 1 : 0;
+            timed.finish(t, kReady, at);
+        }
+    }
+    CHECK(timedDeep >= 3);
+
+    // Only a deep check of a harness whose check can reach its provider asks the driver to go that far.
+    health::Subject m;
+    m.name = "mo";
+    m.harness = "muse";
+    m.command = {"/drv", "--account", "muse-main"};
+    m.cwd = "/w";
+    CHECK(health::probeArgv(m, true).back() == "--check-provider");
+    CHECK(health::probeArgv(m, false).back() == "--check");
+    m.harness = "grok";
+    CHECK(health::probeArgv(m, true).back() == "--check");
+}
+
 class FakeFiles : public health::FileLook {
 public:
     std::map<std::string, int> dirs;           // path: errno (absent: 0)
@@ -528,6 +612,7 @@ void defaults() {
 
 int main() {
     book();
+    providerChecks();
     subjects();
     before();
     judge();

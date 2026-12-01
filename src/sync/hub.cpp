@@ -885,6 +885,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         }
         return false;
     }
+    // The person's prompt: an AI the health check shows not ready is checked again, as far as its provider
+    // (ReadinessBook::prompted), never on a clock.
+    if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) prompted_.insert(session.info.aiName);
     std::vector<SessionChange> changes;
     if (kind == ActionKind::Send && responder_ != nullptr) {
         changes = goalReminder ? responder_->remind(action.session, *text) : responder_->send(action.session, *text);

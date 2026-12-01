@@ -1478,6 +1478,8 @@ void Server::healthScan(Millis now) {
     }
     healthPrints_ = std::move(prints);
     const std::size_t room = health::kProbesAtOnce > probes_->running() ? health::kProbesAtOnce - probes_->running() : 0;
+    // The person prompted an AI shown not ready: it is checked again, as far as the provider (ReadinessBook::prompted).
+    for (const std::string& ai : hub_->takePrompted()) book_.prompted(ai);
     book_.tick(now);
     for (const Ticket& t : book_.due(room)) {
         const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == t.ai; });
@@ -1487,7 +1489,7 @@ void Server::healthScan(Millis now) {
             continue;
         }
         probing_[t.ai] = *s;
-        probes_->start(t, health::probeArgv(*s), now);
+        probes_->start(t, health::probeArgv(*s, t.deep), now);
     }
 }
 
@@ -3048,7 +3050,8 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
                 "driver was not started (--static)", "Run `nexus-server check-ais` without --static to start it.",
                 "static"};
         } else {
-            probes.start(Ticket{s.name, ++generation}, health::probeArgv(s), static_cast<Millis>(nowMs()));
+            // A person asked (check-ais): the check goes as far as the provider.
+            probes.start(Ticket{s.name, ++generation, true}, health::probeArgv(s, true), static_cast<Millis>(nowMs()));
         }
     }
     while (probes.running() > 0) {

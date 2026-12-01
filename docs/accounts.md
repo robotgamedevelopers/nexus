@@ -41,7 +41,12 @@ should not lock down so that every AI added by default is completely broken").
 nexus-server checks every AI in ais.json at its start, at every reload or restore (what changed shows "checking" at
 once), when the drivers file or a sign-in changes, on `nexus-server check-ais`, and again every half minute for an AI
 that is not ready (a privacy grant given in System Settings is seen within that) and every fifteen minutes for one that
-is. A check never needs a prompt, starts no model and spends nothing. In order, it looks at:
+is. A check never needs a prompt, starts no model and spends nothing. A check that reaches the provider (Muse's
+session step) runs only once per event that could change its answer: the AI added (a server start too), a change
+the server sees (a sign-in or sign-out, the drivers file, its entry), `check-ais`, the person's prompt to an AI shown
+not ready, or a recheck while the last such check stopped at a local problem before that step. The half-minute and
+fifteen-minute rechecks otherwise look only at what is local, and the provider's last answer stands. In order, it
+looks at:
 
 1. its instance is on this machine;
 2. the drivers file gives it a driver (its `ai` line's harness, or its account's provider, and that harness's

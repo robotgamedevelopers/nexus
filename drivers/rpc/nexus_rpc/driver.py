@@ -1083,6 +1083,8 @@ def main():
     parser.add_argument("--effort")
     parser.add_argument("--check", action="store_true",
                         help="Check that the driver can start, reaching no model, and exit (no session)")
+    parser.add_argument("--check-provider", action="store_true",
+                        help="With --check: go as far as the provider where the harness can (Muse: start a session)")
     context = parser.add_mutually_exclusive_group(required=True)
     context.add_argument("--startup-context-fd", type=int)
     context.add_argument("--primary-context-fd", type=int)
@@ -1144,11 +1146,15 @@ def main():
         if not ready:
             raise Failure("The named account needs a provider sign-in.", "no-credential")
         if args.check:
-            # Nothing past here binds, writes, reads standard input or reaches a model or a network service.
+            # Nothing past here binds, writes, reads standard input or reaches a model or a network service, but the
+            # session step with --check-provider.
             check_cwd(args.cwd)
             check_harness(args, provider, supports_limit)
             check_commit(args, provider)
-            check_session(args, provider)
+            # The provider only when the server asks: once per event that could change the answer, never on its
+            # recheck's clock (src/server/ai_readiness.h; the owner, 2026-11-30).
+            if args.check_provider:
+                check_session(args, provider)
             emit("ready")
             return 0
         return asyncio.run(serve(args))

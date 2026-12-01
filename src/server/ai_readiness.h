@@ -11,6 +11,15 @@
 // privacy grant given or taken back, a volume mounted) is caught by rechecking: an AI not ready every
 // kNotReadyRecheckMs, a ready one every kReadyRecheckMs; a recheck leaves what shows until its verdict comes.
 //
+// A check that reaches the provider (Muse: a real session; the step kProviderCheck) runs only once per event that
+// could change its answer (models/AIReadiness.tla ContactsOnEvents; the owner, 2026-11-30: "I'd like to use use the
+// account ethically, without attempting to circumvent any limits or try to put any additional load onto
+// anthropic's services."): the AI added (a server start too), a change the server sees (a sign-in or sign-out, the
+// drivers file, its entry, check-ais), the person's prompt to an AI shown not ready (prompted), and a recheck while
+// the last such check stopped at a local problem before the provider's step, which stops there again unless the
+// problem is gone. Any other recheck is shallow (Ticket::deep false): it looks at what is local, and the provider's
+// answer the last deep check gave stands. A refusal the provider starts on its own is met by the next turn.
+//
 // Pure: no clock (time is an argument), no processes, no files.
 
 #pragma once
@@ -18,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +44,9 @@ constexpr Millis kNotReadyRecheckMs = 30 * 1000;
 // fails says so in its session as well, so this only spares a person the failed first prompt.
 constexpr Millis kReadyRecheckMs = 15 * 60 * 1000;
 
+// The check step a driver names when the provider refused what the check asked of it there (Muse: session/start).
+inline constexpr char kProviderCheck[] = "session";
+
 // What a check found: Ready, or NotReady with the plain reason and the one action that fixes it. `check` names what
 // failed ("driver", "home", "cwd", "account", "limit", "harness", ...), for `check-ais` and the tests.
 struct Verdict {
@@ -48,6 +61,7 @@ struct Verdict {
 struct Ticket {
     std::string ai;
     std::uint64_t generation = 0;
+    bool deep = false;      // it may reach the provider: the driver is started with --check-provider
     bool operator==(const Ticket&) const = default;
 };
 
@@ -63,11 +77,16 @@ public:
         bool wanted = true;                 // a check should start (a change, a recheck's time, or asked)
         Millis recheckAt = 0;               // with a verdict: when the next recheck is due
         bool judged = false;                // a verdict was taken since it was added
+        bool deepWanted = true;             // the check wanted may reach the provider (an event asked for it)
+        bool runDeep = false;               // with running: the check may reach the provider
+        bool reached = false;               // the last deep check taken got as far as the provider's step
+        std::optional<Verdict> provider;    // with reached: the provider's refusal it found, which stands
     };
 
     // Test-only broken book for the reversed witness (models/witnesses/WReadyStale): it takes a verdict whatever
     // generation its check started at.
-    enum class Fault { None, TakesStale };
+    // TimedSession: every recheck may reach the provider (models/witnesses/WReadyTimedSession).
+    enum class Fault { None, TakesStale, TimedSession };
     Fault fault = Fault::None;
 
     // The AIs the server holds now: one not held before is added, Unknown, and wanted; one no longer held is dropped
@@ -87,6 +106,9 @@ public:
     // The rechecks whose time has come are wanted (models AIReadiness Recheck), and named. What shows stays until the
     // verdict.
     std::vector<std::string> tick(Millis now);
+    // The person prompted `ai`: shown not ready, it is checked again as far as the provider (models AIReadiness
+    // Prompt). True when a check is wanted.
+    bool prompted(const std::string& ai);
 
     const std::map<std::string, Entry>& entries() const { return entries_; }
     const Entry* find(const std::string& ai) const;

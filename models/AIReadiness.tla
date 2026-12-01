@@ -15,6 +15,19 @@
 \*   NotReadyTruthful a not-ready AI's reason is a problem it has (the same exception)
 \*   DefaultsWork    an AI added with every default is ready on a normal Mac (witness: a default that is not)
 \*   Settles, DriftCaught  every check ends in a verdict, and a change no one saw is caught by a recheck
+\*   ContactsOnEvents a check reaches the provider (Muse: a real session) only once per event that could change its
+\*                   answer: the AI added, a change the server sees (a sign-in or sign-out, the drivers file, its
+\*                   entry, a server start, check-ais), the person's prompt to an AI shown not ready, or a change no
+\*                   one saw that a recheck found; never on the clock (the owner, 2026-11-30: "I'd like to use use
+\*                   the account ethically, without attempting to circumvent any limits or try to put any additional
+\*                   load onto anthropic's services."; witness: a recheck that reaches the provider)
+\*
+\* The provider's step (Provider: the problems only a check that reaches the provider finds) is last before "old" in
+\* Order, and a check stops at the first problem, so a check reaches it only when nothing local stops the AI. A
+\* deep check (deepWanted) may reach it: one wanted by an event, or a recheck while the last deep check did not get
+\* that far (reached), which then stops at the local problem unless that is gone. Any other recheck is shallow: it
+\* looks at the local problems only, and the provider's answer the last deep check gave (seen) stands. Provider
+\* problems change only by a change the server sees: one the provider makes alone is met by the next turn.
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS AIs,          \* the AIs that may be held
@@ -23,7 +36,9 @@ CONSTANTS AIs,          \* the AIs that may be held
           DefaultFacts, \* the problems of an AI added with every default: none, on a normal Mac
           MaxSerial,    \* the most generations handed out (adds and changes): bounds the state space
           MaxDrift,     \* the most changes the server cannot see
-          Fault         \* "none", or a reversed witness: "stale", "silent", "norecheck"
+          Fault,        \* "none", or a reversed witness: "stale", "silent", "norecheck", "timed"
+          Provider,     \* the problems only a check that reaches the provider finds ({} : none)
+          MaxPrompts    \* the most prompts to an AI shown not ready
 
 Problems == {Order[i] : i \in 1..Len(Order)}
 None == "none"
@@ -43,16 +58,31 @@ VARIABLES present,      \* the AI is held (in ais.json)
           drift,        \* a change no one could see since the shown verdict's check began
           runDrift,     \* with running: a change no one could see since this check began
           untouched,    \* added with every default, and nothing changed since
-          drifts        \* changes no one could see, so far
+          drifts,       \* changes no one could see, so far
+          deepWanted,   \* the check wanted may reach the provider
+          runDeep,      \* with running: the check may reach the provider
+          reached,      \* the last deep check taken got as far as the provider's step
+          seen,         \* the provider problems it found
+          events,       \* the events that may change the answer, so far (a ghost for ContactsOnEvents)
+          contacts,     \* the checks that reached the provider, so far (a ghost)
+          prompts       \* the prompts to an AI shown not ready, so far
 
 vars == <<present, shown, judged, gen, serial, running, runGen, wanted, reason, facts, snap, drift, runDrift,
-          untouched, drifts>>
+          untouched, drifts, deepWanted, runDeep, reached, seen, events, contacts, prompts>>
 
 \* What a check finds from the facts it saw: ready with none, unknown when only a too-old driver stands in the way,
 \* else not ready; and the problem it names (any but "old" when there is one).
 Found(f) == IF f = {} THEN "ready" ELSE IF f = {"old"} THEN "unknown" ELSE "notready"
 Named(f) == IF f = {} THEN None
             ELSE Order[CHOOSE i \in 1..Len(Order) : Order[i] \in f /\ \A j \in 1..(i - 1) : Order[j] \notin f]
+
+\* Nothing local stops it: a check that may reach the provider does.
+Reaches(f) == f = {} \/ Named(f) \in Provider
+
+\* The ghosts count, and a check is deep, only where a check can reach the provider: an instance with no Provider keeps
+\* the states it had.
+Bump(n) == IF Provider = {} THEN n ELSE n + 1
+Deep == Provider # {}
 
 TypeOK ==
     /\ present \in [AIs -> BOOLEAN]
@@ -70,6 +100,13 @@ TypeOK ==
     /\ runDrift \in [AIs -> BOOLEAN]
     /\ untouched \in [AIs -> BOOLEAN]
     /\ drifts \in 0..MaxDrift
+    /\ deepWanted \in [AIs -> BOOLEAN]
+    /\ runDeep \in [AIs -> BOOLEAN]
+    /\ reached \in [AIs -> BOOLEAN]
+    /\ seen \in [AIs -> SUBSET Provider]
+    /\ events \in [AIs -> Nat]
+    /\ contacts \in [AIs -> Nat]
+    /\ prompts \in 0..MaxPrompts
 
 Init ==
     /\ present = [a \in AIs |-> FALSE]
@@ -87,6 +124,13 @@ Init ==
     /\ runDrift = [a \in AIs |-> FALSE]
     /\ untouched = [a \in AIs |-> FALSE]
     /\ drifts = 0
+    /\ deepWanted = [a \in AIs |-> FALSE]
+    /\ runDeep = [a \in AIs |-> FALSE]
+    /\ reached = [a \in AIs |-> FALSE]
+    /\ seen = [a \in AIs |-> {}]
+    /\ events = [a \in AIs |-> 0]
+    /\ contacts = [a \in AIs |-> 0]
+    /\ prompts = 0
 
 \* The AI added (ReadinessBook::track): unknown, a new generation, and a check wanted. `default`: with every default.
 Add(a, f, default) ==
@@ -104,7 +148,11 @@ Add(a, f, default) ==
     /\ drift' = [drift EXCEPT ![a] = FALSE]
     /\ runDrift' = [runDrift EXCEPT ![a] = FALSE]
     /\ untouched' = [untouched EXCEPT ![a] = default]
-    /\ UNCHANGED <<snap, drifts>>
+    /\ deepWanted' = [deepWanted EXCEPT ![a] = Deep]
+    /\ reached' = [reached EXCEPT ![a] = FALSE]
+    /\ seen' = [seen EXCEPT ![a] = {}]
+    /\ events' = [events EXCEPT ![a] = Bump(@)]
+    /\ UNCHANGED <<snap, drifts, runDeep, contacts, prompts>>
 
 \* The AI taken out (ReadinessBook::track): its entry and any check of it go.
 Remove(a) ==
@@ -116,7 +164,9 @@ Remove(a) ==
     /\ wanted' = [wanted EXCEPT ![a] = FALSE]
     /\ reason' = [reason EXCEPT ![a] = None]
     /\ untouched' = [untouched EXCEPT ![a] = FALSE]
-    /\ UNCHANGED <<gen, serial, runGen, facts, snap, drift, runDrift, drifts>>
+    /\ deepWanted' = [deepWanted EXCEPT ![a] = FALSE]
+    /\ UNCHANGED <<gen, serial, runGen, facts, snap, drift, runDrift, drifts, runDeep, reached, seen, events, contacts,
+                   prompts>>
 
 \* A change the server sees (ReadinessBook::changed): a new generation, checking shown at once, a check wanted.
 Change(a, f) ==
@@ -127,17 +177,22 @@ Change(a, f) ==
     /\ shown' = IF Fault = "silent" THEN shown ELSE [shown EXCEPT ![a] = "checking"]
     /\ wanted' = [wanted EXCEPT ![a] = TRUE]
     /\ untouched' = [untouched EXCEPT ![a] = FALSE]
-    /\ UNCHANGED <<present, judged, running, runGen, reason, snap, drift, runDrift, drifts>>
+    /\ deepWanted' = [deepWanted EXCEPT ![a] = Deep]
+    /\ events' = [events EXCEPT ![a] = Bump(@)]
+    /\ UNCHANGED <<present, judged, running, runGen, reason, snap, drift, runDrift, drifts, runDeep, reached, seen,
+                   contacts, prompts>>
 
 \* A change no one can see: the facts move, nothing in the book does.
 Drift(a, f) ==
-    /\ present[a] /\ drifts < MaxDrift /\ f # facts[a]
+    /\ present[a] /\ drifts < MaxDrift /\ f # facts[a] /\ f \cap Provider = facts[a] \cap Provider
     /\ facts' = [facts EXCEPT ![a] = f]
     /\ drift' = [drift EXCEPT ![a] = TRUE]
     /\ runDrift' = [runDrift EXCEPT ![a] = running[a] \/ runDrift[a]]
     /\ untouched' = [untouched EXCEPT ![a] = FALSE]
     /\ drifts' = drifts + 1
-    /\ UNCHANGED <<present, shown, judged, gen, serial, running, runGen, wanted, reason, snap>>
+    /\ events' = [events EXCEPT ![a] = Bump(@)]
+    /\ UNCHANGED <<present, shown, judged, gen, serial, running, runGen, wanted, reason, snap, deepWanted, runDeep,
+                   reached, seen, contacts, prompts>>
 
 \* A check starts (ReadinessBook::due): it sees the facts as they are.
 Start(a) ==
@@ -145,25 +200,35 @@ Start(a) ==
     /\ running' = [running EXCEPT ![a] = TRUE]
     /\ runGen' = [runGen EXCEPT ![a] = gen[a]]
     /\ wanted' = [wanted EXCEPT ![a] = FALSE]
-    /\ snap' = [snap EXCEPT ![a] = facts[a]]
+    /\ snap' = [snap EXCEPT ![a] = IF deepWanted[a] THEN facts[a] ELSE facts[a] \ Provider]
+    /\ runDeep' = [runDeep EXCEPT ![a] = deepWanted[a]]
+    /\ deepWanted' = [deepWanted EXCEPT ![a] = FALSE]
+    /\ contacts' = [contacts EXCEPT ![a] = IF deepWanted[a] /\ Reaches(facts[a]) THEN Bump(@) ELSE @]
     /\ runDrift' = [runDrift EXCEPT ![a] = FALSE]
     /\ shown' = IF judged[a] THEN shown ELSE [shown EXCEPT ![a] = "checking"]
-    /\ UNCHANGED <<present, judged, gen, serial, reason, facts, drift, untouched, drifts>>
+    /\ UNCHANGED <<present, judged, gen, serial, reason, facts, drift, untouched, drifts, reached, seen, events,
+                   prompts>>
 
 \* A check ends (ReadinessBook::finish): its verdict is taken when its generation is still the AI's, else dropped and
 \* the AI checked again.
 Finish(a) ==
     /\ present[a] /\ running[a]
     /\ running' = [running EXCEPT ![a] = FALSE]
-    /\ IF runGen[a] = gen[a] \/ Fault = "stale"
-       THEN /\ shown' = [shown EXCEPT ![a] = Found(snap[a])]
+    /\ LET eff == IF runDeep[a] THEN snap[a] ELSE snap[a] \cup seen[a] IN
+       IF runGen[a] = gen[a] \/ Fault = "stale"
+       THEN /\ shown' = [shown EXCEPT ![a] = Found(eff)]
             /\ judged' = [judged EXCEPT ![a] = TRUE]
-            /\ reason' = [reason EXCEPT ![a] = Named(snap[a])]
+            /\ reason' = [reason EXCEPT ![a] = Named(eff)]
             /\ drift' = [drift EXCEPT ![a] = runDrift[a]]
-            /\ UNCHANGED wanted
+            /\ reached' = IF runDeep[a] THEN [reached EXCEPT ![a] = Deep /\ Reaches(snap[a])] ELSE reached
+            /\ seen' = IF runDeep[a] THEN [seen EXCEPT ![a] = IF Reaches(snap[a]) THEN snap[a] \cap Provider ELSE {}]
+                       ELSE seen
+            /\ UNCHANGED <<wanted, deepWanted>>
        ELSE /\ wanted' = [wanted EXCEPT ![a] = TRUE]
-            /\ UNCHANGED <<shown, judged, reason, drift>>
-    /\ UNCHANGED <<present, gen, serial, runGen, facts, snap, runDrift, untouched, drifts>>
+            /\ deepWanted' = [deepWanted EXCEPT ![a] = @ \/ runDeep[a]]
+            /\ UNCHANGED <<shown, judged, reason, drift, reached, seen>>
+    /\ UNCHANGED <<present, gen, serial, runGen, facts, snap, runDrift, untouched, drifts, runDeep, events, contacts,
+                   prompts>>
 
 \* The rechecks whose time has come (ReadinessBook::tick): each of `s`, judged and idle, is wanted; what shows stays.
 Tick(s) ==
@@ -171,8 +236,20 @@ Tick(s) ==
     /\ s # {}
     /\ \A a \in s : present[a] /\ judged[a] /\ ~running[a] /\ ~wanted[a] /\ shown[a] # "checking"
     /\ wanted' = [a \in AIs |-> IF a \in s THEN TRUE ELSE wanted[a]]
+    \* Deep only while the last deep check stopped before the provider's step: it stops there again unless that is gone.
+    /\ deepWanted' = [a \in AIs |-> IF a \in s THEN Deep /\ (Fault = "timed" \/ ~reached[a]) ELSE deepWanted[a]]
     /\ UNCHANGED <<present, shown, judged, gen, serial, running, runGen, reason, facts, snap, drift, runDrift,
-                   untouched, drifts>>
+                   untouched, drifts, runDeep, reached, seen, events, contacts, prompts>>
+
+\* The person prompts an AI shown not ready (ReadinessBook::prompted): it is checked again, as far as the provider.
+Prompt(a) ==
+    /\ present[a] /\ shown[a] = "notready" /\ prompts < MaxPrompts
+    /\ wanted' = [wanted EXCEPT ![a] = TRUE]
+    /\ deepWanted' = [deepWanted EXCEPT ![a] = Deep]
+    /\ events' = [events EXCEPT ![a] = Bump(@)]
+    /\ prompts' = prompts + 1
+    /\ UNCHANGED <<present, shown, judged, gen, serial, running, runGen, reason, facts, snap, drift, runDrift,
+                   untouched, drifts, runDeep, reached, seen, contacts>>
 
 Next ==
     \/ \E a \in AIs, f \in SUBSET Problems, d \in BOOLEAN : Add(a, f, d)
@@ -182,6 +259,7 @@ Next ==
     \/ \E a \in AIs : Start(a)
     \/ \E a \in AIs : Finish(a)
     \/ \E a \in AIs : Tick({a})
+    \/ \E a \in AIs : Prompt(a)
 
 Fairness == \A a \in AIs : WF_vars(Start(a)) /\ WF_vars(Finish(a)) /\ WF_vars(Tick({a}))
 
@@ -203,6 +281,9 @@ ChangeShowsChecking == [][\A a \in AIs : present[a] /\ present'[a] /\ gen'[a] # 
 
 Settles == \A a \in AIs : (present[a] /\ shown[a] = "checking") ~>
                               (~present[a] \/ shown[a] \in {"ready", "notready", "unknown"})
+
+\* A check reaches the provider at most once for each event that could change its answer, never on the clock.
+ContactsOnEvents == \A a \in AIs : contacts[a] <= events[a]
 
 DriftCaught == \A a \in AIs : (present[a] /\ drift[a]) ~> (~present[a] \/ ~drift[a])
 

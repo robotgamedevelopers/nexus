@@ -476,7 +476,7 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
     return std::nullopt;
 }
 
-std::vector<std::string> probeArgv(const Subject& s) {
+std::vector<std::string> probeArgv(const Subject& s, bool deep) {
     std::vector<std::string> argv = s.command;
     argv.insert(argv.end(), {"--cwd", s.cwd});
     if (s.limited) {
@@ -486,6 +486,7 @@ std::vector<std::string> probeArgv(const Subject& s) {
         argv.push_back("--no-sandbox");
     }
     argv.push_back("--check");
+    if (deep && kProviderCheckHarnesses.contains(s.harness)) argv.push_back("--check-provider");
     return argv;
 }
 

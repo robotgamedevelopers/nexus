@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 namespace nexus::server {
 
@@ -26,6 +27,7 @@ void ReadinessBook::changed(const std::string& ai) {                            
     e.generation = ++serial_;
     e.shown = Readiness::Checking;
     e.wanted = true;
+    e.deepWanted = true;
 }
 
 void ReadinessBook::changedAll() {
@@ -40,8 +42,9 @@ std::vector<Ticket> ReadinessBook::due(std::size_t room) {                      
         e.wanted = false;
         e.running = true;
         e.runGeneration = e.generation;
+        e.runDeep = std::exchange(e.deepWanted, false);
         if (!e.judged) e.shown = Readiness::Checking;
-        out.push_back(Ticket{ai, e.generation});
+        out.push_back(Ticket{ai, e.generation, e.runDeep});
     }
     return out;
 }
@@ -54,14 +57,23 @@ bool ReadinessBook::finish(const Ticket& ticket, const Verdict& verdict, Millis 
     e.running = false;
     if (ticket.generation != e.generation && fault != Fault::TakesStale) {
         e.wanted = true;                          // started before a change: dropped, and checked again
+        e.deepWanted = e.deepWanted || e.runDeep;
         return false;
     }
     const Readiness before = e.shown;
     const Verdict was = e.verdict;
     e.verdict = verdict;
+    if (e.runDeep) {
+        // How far it got: ready, or refused at the provider's step, is as far as the provider (Reaches).
+        const bool refused = verdict.state == Readiness::NotReady && verdict.check == kProviderCheck;
+        e.reached = verdict.state == Readiness::Ready || refused;
+        e.provider = refused ? std::optional<Verdict>(verdict) : std::nullopt;
+    } else if (e.provider && verdict.state != Readiness::NotReady) {
+        e.verdict = *e.provider;                  // nothing local stops it: the provider's refusal stands
+    }
     e.judged = true;
     // Ready, Unknown (a driver too old to say), or else NotReady: a verdict never shows Checking.
-    e.shown = verdict.state == Readiness::Ready || verdict.state == Readiness::Unknown ? verdict.state :
+    e.shown = e.verdict.state == Readiness::Ready || e.verdict.state == Readiness::Unknown ? e.verdict.state :
         Readiness::NotReady;
     e.verdict.state = e.shown;
     if (e.shown == Readiness::Ready) e.verdict = Verdict{Readiness::Ready, {}, {}, {}};
@@ -74,10 +86,20 @@ std::vector<std::string> ReadinessBook::tick(Millis now) {                      
     for (auto& [ai, e] : entries_) {
         if (!e.running && !e.wanted && e.judged && e.shown != Readiness::Checking && now >= e.recheckAt) {
             e.wanted = true;
+            // Deep only while the last deep check stopped before the provider's step (models AIReadiness Tick).
+            e.deepWanted = e.deepWanted || !e.reached || fault == Fault::TimedSession;
             wanted.push_back(ai);
         }
     }
     return wanted;
+}
+
+bool ReadinessBook::prompted(const std::string& ai) {                          // Prompt
+    auto it = entries_.find(ai);
+    if (it == entries_.end() || it->second.shown != Readiness::NotReady) return false;
+    it->second.wanted = true;
+    it->second.deepWanted = true;
+    return true;
 }
 
 const ReadinessBook::Entry* ReadinessBook::find(const std::string& ai) const {

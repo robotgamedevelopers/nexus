@@ -72,10 +72,13 @@ class Check(unittest.TestCase):
             except OSError:
                 pass
             # The commit probe makes and removes a lock file in .git, which moves the directory's own time only; Muse's
-            # session probe starts a session as a turn would, and Muse keeps it in the account's own state.
+            # session probe (--check-provider only) starts a session as a turn would, and Muse keeps it in the account's
+            # own state.
+            provider = harness == "muse" and "--check-provider" in args
+
             def kept(found):
                 return {p: v for p, v in found.items() if p != str(workspace / ".git")
-                        and not (harness == "muse" and (p == str(account) or p.startswith(str(account) + os.sep)))}
+                        and not (provider and (p == str(account) or p.startswith(str(account) + os.sep)))}
             self.assertEqual(kept(tree(root)), kept(before), "a check writes no file")
             lines = [json.loads(line) for line in run.stdout.splitlines()]
             self.assertEqual(lines[0]["kind"], "hello", run.stdout + run.stderr)
@@ -93,8 +96,18 @@ class Check(unittest.TestCase):
     def test_muse_refusing_session_start_is_named(self):
         # Muse starts a session with no model turn: the check starts one as a turn would, and a refusal says Muse's
         # own reason (2026-11-29: a turn said only that Muse refused session/start).
-        line = self.failed("muse", "session", session="refuse")
+        line = self.failed("muse", "session", "--check-provider", session="refuse")
         self.assertIn("workspace root is not allowed", line["cause"])
+
+    def test_a_check_reaches_the_provider_only_when_asked(self):
+        # The server's rechecks run on a clock, so they never reach the provider: without --check-provider no check
+        # starts a session or touches the account's state, and a Muse that would refuse one is still ready here (the
+        # owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits
+        # or try to put any additional load onto anthropic's services."; src/server/ai_readiness.h).
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                _, line, status = self.check(harness, session="refuse")
+                self.assertEqual((line, status), ({"kind": "ready"}, 0))
 
     def test_a_refusal_carries_the_harness_words(self):
         from nexus_rpc.driver import refused
