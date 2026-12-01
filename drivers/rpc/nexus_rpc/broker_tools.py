@@ -31,36 +31,9 @@ from .git_grant import log
 
 GITHUB = "nexus_github"
 SSH = "nexus_ssh"
-TOOLS = [
-    {"name": GITHUB,
-     "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and "
-                    "checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the "
-                    "subcommand right after the command, and name the repository with --repo owner/name. A "
-                    "release's files are paths in your home; a body goes inline. Plain git pull and git push in your "
-                    "home already work.",
-     "inputSchema": {"type": "object", "required": ["args"], "additionalProperties": False, "properties": {
-         "args": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
-    {"name": SSH,
-     "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or "
-                    "from one (copy_from). A run is a job on the machine that outlives the call: the call waits up "
-                    "to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; "
-                    "if the command is still running then, it returns its job id and the command goes on, never "
-                    "stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns "
-                    "the exit code once it has one. Keep timeoutSeconds under your harness's own limit on one tool "
-                    "call. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a "
-                    "relative path is taken from your work directory. copy_to makes the remote folder if it is missing.",
-     "inputSchema": {"type": "object", "required": ["action", "host"], "additionalProperties": False, "properties": {
-         "action": {"type": "string", "enum": ["run", "wait", "copy_to", "copy_from"]},
-         "host": {"type": "string"},
-         "command": {"type": "string", "description": "For run: the shell command on the machine"},
-         "job": {"type": "string", "description": "For wait: the job id a run returned"},
-         "timeoutSeconds": {"type": "integer", "minimum": 0, "maximum": 3600,
-                            "description": "For run and wait: how long the call waits for the exit code (default "
-                                           "150); the command keeps running past it"},
-         "path": {"type": "string", "description": "For copy_to: the file to send. For copy_from: where it lands, a file "
-                                                   "or a folder (ending in / or existing) that keeps the remote name"},
-         "remote": {"type": "string", "description": "For copy_to and copy_from: the path on the machine"}}}},
-]
+# The two tools' names, descriptions and input schemas, in one file that both drivers read: this one, and the Claude
+# driver (drivers/claude/src/broker.ts, which runs `mcp-call` below), so neither lists a copy that could drift.
+TOOLS = json.loads(Path(__file__).with_name("broker_tools.json").read_text(encoding="utf-8"))
 NAMES = {tool["name"] for tool in TOOLS}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
@@ -796,3 +769,41 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
     log(ai, name, target, command, f"exit {code}")
     output, truncated = output[:LIMIT], truncated or len(output) > LIMIT
     return text(code, output, truncated)
+
+
+# The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
+# ({"name", "arguments", "ai", "home", "registry": [helper, store, project] or null}), its result as a JSON object on
+# standard output, and the call's one line for the server log on standard error, which the driver passes on.
+CALL_LIMIT = 1024 * 1024
+
+
+def mcp_call(stdin=None, stdout=None, *, call_tool=None):
+    stdin, stdout = stdin or sys.stdin.buffer, stdout or sys.stdout
+    data = stdin.read(CALL_LIMIT + 1)
+    try:
+        if len(data) > CALL_LIMIT:
+            raise ValueError("The tool request exceeds 1 MiB.")
+        request = json.loads(data)
+        if not isinstance(request, dict) or request.get("name") not in NAMES:
+            raise ValueError("Name nexus_github or nexus_ssh.")
+        ai, home, registry = request.get("ai"), request.get("home"), request.get("registry")
+        if not isinstance(ai, str) or not isinstance(home, str) or not (home == "" or os.path.isabs(home)):
+            raise ValueError("The call's AI and home are invalid.")
+        if registry is not None and (not isinstance(registry, list) or not registry
+                                     or not all(isinstance(p, str) and os.path.isabs(p) for p in registry)):
+            raise ValueError("The call's registry binding is invalid.")
+    except ValueError as error:
+        result = refused(str(error))
+    else:
+        result = asyncio.run((call_tool or call)(request["name"], request.get("arguments"), ai=ai, home=home or None,
+                                                 registry=tuple(registry) if registry else None))
+    json.dump(result, stdout)
+    stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["mcp-call"]:
+        print("usage: python -I -m nexus_rpc.broker_tools mcp-call < request.json", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(mcp_call())
