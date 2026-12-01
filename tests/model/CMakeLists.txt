@@ -224,6 +224,8 @@ add_dependencies(model_checks reply_images_test)
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
+# With SPRINTWALK, it is nexus_sprint's walk (tools/sprint walk_test.go TestTraceWalk, run with the local Go: the module
+# has no dependency), and FAULTY autohook its one fault.
 # With PYWALK, it is a walk of the rpc driver, run under python3 from its directory, which needs nothing installed: the
 # wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py or child_agents_walk.py, writing DATA), and
 # FAULTY one of its faults. Called from tests/driver.
@@ -236,7 +238,7 @@ function(tlc_test name module cfg expect)
         return()
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
-        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
+        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
@@ -339,6 +341,9 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
+             -DSTEPS=${T_STEPS})
+    elseif(T_SPRINTWALK)
+        list(APPEND defs -DSPRINTWALK=${PROJECT_SOURCE_DIR}/tools/sprint -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
     elseif(T_SIGNWALK)
         list(APPEND defs -DSIGNWALK=$<TARGET_FILE:signin_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
@@ -880,6 +885,19 @@ tlc_test(tlc_secrets_witness_retire_silent WSecRetireSilent WSecRetireSilent.cfg
 tlc_test(tlc_reserve_spec Reserve Reserve.cfg pass)
 tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg invariant PROPERTY WithinCapacity)
 tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
+
+# nexus_sprint never acts as an AI without the AI asking (tools/sprint/main.go call, models/SprintHook.tla): the spec;
+# the two reversed witnesses, the helper before 2026-12-01 that hooked the AI in on "hook in first" (OnlyTheAIHooks,
+# and UnhookStays: it hooked an AI in again after its own unhook); the code's walk checked against the spec over
+# several seeds; and the walk of the old helper rejected.
+tlc_test(tlc_sprint_hook_spec SprintHook SprintHook.cfg pass)
+tlc_test(tlc_sprint_hook_witness_auto SprintHook witnesses/WSprintHookAuto.cfg action PROPERTY OnlyTheAIHooks)
+tlc_test(tlc_sprint_hook_witness_unhook SprintHook witnesses/WSprintHookUnhook.cfg action PROPERTY UnhookStays)
+foreach(seed 1 2 3)
+    tlc_test(tlc_sprint_hook_trace_seed_${seed} SprintHookTrace SprintHookTrace.cfg pass SEED ${seed} STEPS 600 SPRINTWALK)
+endforeach()
+tlc_test(tlc_sprint_hook_trace_faulty_autohook_rejected SprintHookTrace SprintHookTrace.cfg deadlock SEED 1 STEPS 600
+         SPRINTWALK FAULTY autohook)
 
 tlc_test(tlc_tailscale_spec Tailscale MCTailscale.cfg pass WORKERS 8 SHARD NODEADLOCK)
 tlc_test(tlc_tailscale_spec_keys Tailscale MCTailscaleKeys.cfg pass WORKERS 8 SHARD NODEADLOCK)

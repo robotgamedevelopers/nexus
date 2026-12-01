@@ -78,7 +78,10 @@
 #               (./walk) runs under GO, offline, with the local toolchain (the module needs no other); it is run
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down, stale, sticky
-#   GO          with TSWALK: a go command, 1.21 or newer
+#   GO          with TSWALK or SPRINTWALK: a go command, 1.21 or newer (SPRINTWALK: 1.23)
+#   SPRINTWALK  optional, in place of WALK: tools/sprint, whose walk (walk_test.go TestTraceWalk) runs under GO, offline;
+#               it is run first and writes SprintHookTraceData.tla into WORK, with SEED and STEPS, and FAULTY autohook
+#               for the helper before 2026-12-01, which hooked the AI in on its own
 #   READYWALK   optional, in place of WALK: tests/model's readiness_walk; it is run first and writes
 #               AIReadinessTraceData.tla into WORK, with SEED and STEPS, and FAULTY stale for the book that takes a
 #               verdict whatever generation its check started at, or timed for the book whose every recheck reaches
@@ -288,6 +291,28 @@ elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
     endif()
     if(NOT EXISTS "${WORK}/${DATA}.tla")
         message(FATAL_ERROR "${PYWALK} wrote no ${DATA}.tla into ${WORK}")
+    endif()
+elseif(DEFINED SPRINTWALK AND NOT "${SPRINTWALK}" STREQUAL "")
+    if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. nexus_sprint's trace checks "
+            "run its walk (tools/sprint walk_test.go) with Go 1.23 or newer: install it, configure again.")
+    endif()
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY STREQUAL "autohook")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook")
+    endif()
+    # The module has no dependency: nothing is fetched, and the local Go builds it, with the user's own build cache.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOENV=off GOFLAGS=-mod=mod
+            "NEXUS_SPRINT_HOOK_TRACE=${WORK}/SprintHookTraceData.tla" "NEXUS_TRACE_SEED=${SEED}" "NEXUS_TRACE_STEPS=${STEPS}"
+            "NEXUS_TRACE_FAULTY=${FAULTY}" "${GO}" test -count=1 -run "^TestTraceWalk$" .
+        WORKING_DIRECTORY "${SPRINTWALK}"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "nexus_sprint's walk failed (${walk_rc}): ${walk_out}")
+    endif()
+    if(NOT EXISTS "${WORK}/SprintHookTraceData.tla")
+        message(FATAL_ERROR "nexus_sprint's walk wrote no SprintHookTraceData.tla into ${WORK}")
     endif()
 elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")

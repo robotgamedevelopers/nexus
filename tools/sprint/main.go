@@ -14,13 +14,12 @@
 // calling AI's name and the server's services.json, and the AI's own directory (its --cwd). A host path an argument
 // names must be inside that directory, unless the caller is the admin (confine).
 //
-// It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. The
-// one thing it adds is the bus presence of an AI that lives in Nexus: the server keeps the AI's nova-bus hook, and when
-// that hook has been started again nova-sprint refuses with "hook in first"; the helper then runs the hook verb it
-// names for the caller (its role as nova-sprint named it) and the verb once more, and says so in the output. It never
-// hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (whoRuns): a coordinator's verb from
-// a worker's row is refused in words that ask for no hook, and identity with no flags is read from show's snapshot.
-// show and queue return a summary unless the request says full (shape.go).
+// It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. It
+// runs the one verb the AI asked for and never acts as the AI without the AI asking (models/SprintHook.tla): no hook,
+// no seat, no role. When the server has started the AI's nova-bus hook again, or the AI unhooked, nova-sprint refuses
+// an acting verb with "hook in first"; the refusal goes back with the call that fixes it (hookFix), for the AI to make.
+// A coordinator's verb from a worker's row is refused in words that name no worker's hook (whoRuns), and identity with
+// no flags is read from show's snapshot. show and queue return a summary unless the request says full (shape.go).
 package main
 
 import (
@@ -357,7 +356,11 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	if first.Code == 0 && !r.Full {
 		first.Output = shaped(r.Verb, args, first.Output)
 	}
-	if first.Code != 1 || r.Verb == "hook" {
+	// Nexus never acts as the AI without the AI asking (models/SprintHook.tla, OnlyTheAIHooks): it runs the one verb
+	// asked, and a "hook in first" refusal goes back with the call that fixes it, for the AI to make or not. Its sprint
+	// hook, its seat and its role are the AI's own: a hook run here took a coordinator's seat back mid-handover, by a
+	// read, after the AI had unhooked (Rowan and Emma, 2026-12-01).
+	if first.Code != 1 || r.Verb == "hook" || r.Verb == "unhook" {
 		return first, nil
 	}
 	role := hookIn(first.Output, ai)
@@ -365,41 +368,27 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 		return first, nil
 	}
 	if r.Verb == "identity" && len(args) == 0 {
-		// Reading the identity is a read, on any row: it is in the snapshot show prints, which needs no hook. A hook run
-		// for it would enrol a worker on a coordinator's verb, or be refused on a coordinator's row, whose bus hook
-		// Nexus keeps.
+		// Reading the identity is a read, on any row: it is in the snapshot show prints, which needs no hook.
 		return identityFromShow(ctx, l, ai, env, run, first)
 	}
-	if role == "worker" {
-		switch who := whoRuns(ctx, l, r.Verb, run); {
-		case slices.Contains(who, "worker"):
-		case slices.Equal(who, []string{"coordinator"}):
-			// A coordinator's verb from a worker's row: hooking it in would enrol it as a worker and nova-sprint would
-			// refuse the verb anyway. Nexus keeps the AI's bus hook, so the refusal never asks it to hook in by hand.
-			return result{Output: []byte(fmt.Sprintf("SPRINT REFUSED %s: %s is the coordinator's verb (nova-sprint help %s: "+
-				"who: coordinator) and your sprint row is a worker's; Nexus keeps your bus hook, so there is nothing for you "+
-				"to hook in. Ask the coordinator, or read the record with nexus_sprint show.\n", r.Verb, r.Verb, r.Verb)), Code: 1}, nil
-		default:
-			return first, nil
-		}
+	if role == "worker" && slices.Equal(whoRuns(ctx, l, r.Verb, run), []string{"coordinator"}) {
+		// A coordinator's verb from a worker's row: nova-sprint names the row's role, and hooking in as a worker would
+		// not let the AI run it, so the refusal names no hook.
+		return result{Output: []byte(fmt.Sprintf("SPRINT REFUSED %s: %s is the coordinator's verb (nova-sprint help %s: "+
+			"who: coordinator) and your sprint row is a worker's, so hooking in as a worker would not let you run it. "+
+			"Ask the coordinator, or read the record with nexus_sprint show.\n", r.Verb, r.Verb, r.Verb)), Code: 1}, nil
 	}
-	hooked, err := run(ctx, l.argv(ai, "hook", []string{"--role", role}), env, l.Dir, nil)
-	if err != nil {
-		return first, err
-	}
-	if hooked.Code != 0 {
-		return result{Output: append(append(first.Output, "\nnexus: the hook it names was run for you, and refused:\n"...), hooked.Output...), Code: hooked.Code}, nil
-	}
-	again, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
-	if err != nil {
-		return again, err
-	}
-	if again.Code == 0 && !r.Full {
-		again.Output = shaped(r.Verb, args, again.Output)
-	}
-	note := fmt.Sprintf("nexus: your Nexus session's bus hook had started again, so nova-sprint hook --as %s --role %s was run first:\n", ai, role)
-	again.Output = append(append([]byte(note), hooked.Output...), append([]byte("\n"), again.Output...)...)
-	return again, nil
+	return result{Output: append(first.Output, hookFix(r.Verb, role)...), Code: first.Code}, nil
+}
+
+// hookFix is what a "hook in first" refusal of verb gets beside it: that Nexus ran no hook, why the verb needs one, and
+// the call the AI makes itself if it means to act in the sprint, with the role nova-sprint has for its row.
+func hookFix(verb, role string) string {
+	return fmt.Sprintf("nexus: Nexus did not hook you in: it never hooks you, takes a seat or picks a role for you. "+
+		"nova-sprint %s needs your sprint hook, and yours is not current (you unhooked, or your Nexus bus hook has "+
+		"started again since you hooked). If you mean to act in the sprint, hook in yourself, in the role you mean to "+
+		"hold (nova-sprint has %s for your row): nexus_sprint {\"action\":\"hook\",\"args\":[\"--role\",\"%s\"]}, then "+
+		"%s again. show, queue, check and next need no hook.\n", verb, role, role, verb)
 }
 
 // execRun is the real runner: argv with exactly env, in dir, standard output and error in one stream.
