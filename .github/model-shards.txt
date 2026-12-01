@@ -19,31 +19,17 @@
 # takeover-spec 11, claude-driver 25, claude-secrets 25, secrets-spec 13, tailscale-spec 14, tailscale-keys 17,
 # tailscale-certs 15, window-ais 18, strip-shared 42, signin-two 15, signin-gate 19, loop-pass-spec 22; and supervisor-recover, in that nightly's supervisor-rest (82 s with the rest),
 # past 100 s alone on a pull request's runner.
-# The five supervisor instances' temporal property (Settles), in two halves, each half in a shard of its own;
-# their invariants and action properties (`_rest`, seconds each) run in supervisor-rest
-# (tests/server/CMakeLists.txt says why).
-supervisor-1         nightly  ^tlc_supervisor_temporal_1$                    -    -
-supervisor-2         nightly  ^tlc_supervisor_temporal_2$                    -    -
-supervisor-switch-1  nightly  ^tlc_supervisor_switch_temporal_1$             -    -
-supervisor-switch-2  nightly  ^tlc_supervisor_switch_temporal_2$             -    -
-supervisor-place-1   nightly  ^tlc_supervisor_place_temporal_1$              -    -
-supervisor-place-2   nightly  ^tlc_supervisor_place_temporal_2$              -    -
-supervisor-signin-1  nightly  ^tlc_supervisor_signin_temporal_1$             -    -
-supervisor-signin-2  nightly  ^tlc_supervisor_signin_temporal_2$             -    -
-supervisor-ai-1      nightly  ^tlc_supervisor_ai_temporal_1$                 -    -
-supervisor-ai-2      nightly  ^tlc_supervisor_ai_temporal_2$                 -    -
+# The five SPLIT supervisor instances (tlc_supervisor, _switch, _place, _signin and _ai: their temporal halves and
+# their _rest) are label model_nightly since 2026-12-01 and run in the nightly's model-large; the rows above that named
+# their halves went with them (tests/server/CMakeLists.txt says why).
 # The large recovery instance (MCSupervisorRecoverOne.cfg, CAP 900): past 100 s on a pull request's shared runner
 # (PR #350), so nightly, in a shard of its own.
 supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    -
-# The AI, limit and steering instances with their witnesses and walks (about 150 s of TLC between them).
-supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -    -
-supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
+# The AI and steering witnesses and walks.
 supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
-# A driver adopted from an older build (MCSupervisorStale.cfg: 21 s on four workers, most of it its liveness check).
-supervisor-stale     pr       ^tlc_supervisor_(stale$|witness_stale_(cuts|never)|trace_swaps_) -    -
-# The supervisor instances' invariants and action properties (their SPLIT _rest: 19 to 43 core-seconds each, the
-# largest checks left in a pull request), in a job of their own with the AI instances, in slices.
-supervisor-big-rest  pr       ^tlc_supervisor_(switch_|place_|signin_)?rest$   -    -
+# A driver adopted from an older build: its witnesses and walks (its instance, MCSupervisorStale.cfg, 14 s at best on
+# a pull request's runner, is nightly).
+supervisor-stale     pr       ^tlc_supervisor_(witness_stale_(cuts|never)|trace_swaps_) -    -
 supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|(switch_|place_|signin_)?rest$|stale$|witness_stale_(cuts|never)|trace_swaps_)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
@@ -175,22 +161,32 @@ window               pr       -                                              -  
 # models-handover 332 in 4, models-sync 302 in 4, models-journal 229 in 3, models-apps 204 in 3, window-trace 186 in
 # 3, window-install 177 in 3, models-store 116 in 2, models-ai 158 in 3 (supervisor-ai-big 16, supervisor-ai-unknown
 # 12, supervisor-big-rest 130); window-specs 65 in one job.
+# Later on 2026-12-01 (PR #520's run, main's four runs after it and PR #525's, 285 model jobs), with each job held to
+# its share, a job's test step per core-second of its tests' cost was 0.58 on hetzner2 (share 2), 0.62 on amd (3),
+# 0.72 on hetzner1 (2), 0.75 on vision (4) and 1.10 on intel (3), at worst 1.57 on intel and 2.3 once on vision; and
+# the programs' download, 11 to 17 s on average, reached 58 to 64 s on vision with every slice fetching at once. So the
+# slices are sized for intel, the busiest runner: about 40 core-seconds each (45 s of tests there, 25 s on hetzner2),
+# the 23 more spec instances whose quickest time was 2 s or more are nightly (among them the _rest of the five SPLIT
+# supervisor instances, whose temporal halves went with them from the rows above, and tlc_supervisor_stale), the pack is half the size
+# (build-tests.sh, zstd --long), and a job whose tests run no program of the build does not download it. Per job,
+# its cost in core-seconds and slices: window 313 in 8, models-short 287 in 8, models-supervisor 248 in 7,
+# models-sync 222 in 6, models-handover 210 in 6, models-journal 159 in 4, models-apps 144 in 4, window-trace 124
+# in 4, window-install 120 in 3, models-store 83 in 3, window-specs 53 in 2: 55 jobs, the costliest slice 47.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
-pack models-supervisor       supervisor-rest supervisor-ai-rest
-pack models-ai               supervisor-ai-big supervisor-ai-unknown supervisor-big-rest
+pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
 pack models-apps             watch-app claude-rest link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
-slices window                5
-slices models-short          5
-slices models-supervisor     4
-slices models-handover       4
-slices models-sync           4
-slices models-journal        3
-slices models-apps           3
-slices window-trace          3
-slices window-install        3
-slices models-store          2
-slices models-ai             3
+slices models-supervisor     7
+slices models-apps          4
+slices models-journal       4
+slices models-store         3
+slices models-sync          6
+slices models-handover      6
+slices models-short         8
+slices window-install       3
+slices window-trace         4
+slices window-specs         2
+slices window               8

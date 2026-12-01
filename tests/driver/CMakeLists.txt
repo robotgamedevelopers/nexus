@@ -140,7 +140,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(steering_walk PRIVATE ${warnings})
     add_dependencies(model_checks steering_walk)
 endif()
-tlc_test(tlc_supervisor_steering Steering Steering.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_steering Steering Steering.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_steering_three Steering SteeringThree.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_steering_wide Steering SteeringWide.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_supervisor_steering_wide_rest Steering SteeringWideRest.cfg pass WORKERS 8 NIGHTLY)
@@ -275,7 +275,7 @@ endforeach()
 # (intoturn), one that skips them (nevertaken), and the driver before the busy line, which showed a kept host grey
 # (grey); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
 # over Codex's app server, with each fault shown rejected.
-tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass)
+tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
                 NeverTaken:liveness: Grey:invariant:GreyMeansStopped)

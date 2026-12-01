@@ -193,7 +193,7 @@ store_tlc_test(tlc_journal_trace_refuse_covered_rejected JournalTrace JournalTra
 # two servers and a directory moved aside, three servers, two servers with failed steps (Serves and RefusedServes), and
 # readers with no bound on reads (the gate: NoNewReaderWhileWriterWaits); every safety property.
 store_tlc_test(tlc_store_lock_spec  StoreLock StoreLock.cfg      pass NIGHTLY)
-store_tlc_test(tlc_store_lock_move  StoreLock StoreLockMove.cfg  pass)
+store_tlc_test(tlc_store_lock_move  StoreLock StoreLockMove.cfg  pass NIGHTLY)
 store_tlc_test(tlc_store_lock_three StoreLock StoreLockThree.cfg pass WORKERS 8 NIGHTLY)
 # Nightly: the three servers with four records, the per-commit instance before it was cut to three for CI's cap.
 store_tlc_test(tlc_store_lock_four  StoreLock StoreLockFour.cfg  pass WORKERS 8 NIGHTLY)

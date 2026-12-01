@@ -310,12 +310,15 @@ endif()
 # Every guard, successor on the remaining fields, fair action and Settles observation is independent of those logs.
 # The _rest shard checks safety with full histories, including NoSendOnOldAccount and ResumesItsAccount. Other
 # instances retain full output in both halves (for example AI checks AbsentRunsNothing, which reads stops).
-tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 SHARD SPLIT Settles=SettlesOdd+SettlesEven)
-tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 SHARD
+# Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
+# took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
+# jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
+tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
-tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 SHARD
+tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
-tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 8 SHARD
+tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 8 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
@@ -335,9 +338,9 @@ tlc_test(tlc_supervisor_limit_ai MCSupervisor MCSupervisorLimitAI.cfg pass WORKE
 # edge, and #427 widened them: with no state more, the liveness took MCSupervisorAIUnknown from 72 s to 117 s on one
 # worker of a bench (AbsentEnds alone 49 s to 122 s, Settles 40 s to 83 s; its invariants 5 s either way) and
 # MCSupervisorAI from 3 min 31 s to 5 min 54 s, past the per-commit caps. MCSupervisor.tla defines AILive.
-tlc_test(tlc_supervisor_ai MCSupervisor MCSupervisorAI.cfg pass WORKERS 8 SHARD
+tlc_test(tlc_supervisor_ai MCSupervisor MCSupervisorAI.cfg pass WORKERS 8 NIGHTLY
     SPLIT AILive=SettlesOdd+SettlesEvenAbsentEnds)
-tlc_test(tlc_supervisor_ai_unknown MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 SPLITMODE rest:AILive)
+tlc_test(tlc_supervisor_ai_unknown MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 SPLITMODE rest:AILive NIGHTLY)
 tlc_test(tlc_supervisor_ai_unknown_live MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 NIGHTLY
     SPLITMODE as:AILive=AILive)
 # Nightly with a restart while the AI is out as well (MCSupervisorAIRestart.cfg, 65,189 states, 62 s on eight workers
@@ -433,7 +436,7 @@ tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAs
 # StaleRetireNeverCutsWork, StaleEventuallyFresh; MCSupervisorStale.cfg: 5,275 distinct states, 21 s on four workers
 # of the macbook, most of it the liveness check, in a shard of its own), and its reversed witnesses: a retirement that
 # cuts the turn or the agents it finds, and the code before, which never retired one.
-tlc_test(tlc_supervisor_stale MCSupervisor MCSupervisorStale.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_stale MCSupervisor MCSupervisorStale.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_witness_stale_cuts_turn WSupStaleCutsTurn WSupStaleCutsTurn.cfg invariant
          PROPERTY StaleRetireNeverCutsWork)
 tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupStaleNeverRetired.cfg liveness
@@ -444,7 +447,7 @@ tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupSt
 # and then a crash while they keep the mark: OneResumeAtATime); usage and model limits that hand the work on as a
 # continuation (LimitReports); and their reversed witnesses: a stop with nothing running, a mark that forgets the
 # agents, a continuation written twice.
-tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_agents_recover MCSupervisor MCSupervisorAgentsRecover.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_limits MCSupervisor MCSupervisorLimits.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_limits_wide MCSupervisor MCSupervisorLimitsWide.cfg pass WORKERS 8 NIGHTLY CAP 0)
@@ -577,7 +580,7 @@ tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQue
 # have been below all that."): the spec on five pieces of text, three messages taken in and two turns, every invariant;
 # the reversed witness of the code before it (the message's entry stored while the AI's block stays open: Placed); the
 # supervisor's walks (steer_place_walk) checked against the spec, and a walk that keeps the old order rejected.
-tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass)
+tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass NIGHTLY)
 tlc_test(tlc_steer_place_witness_noflush SteerPlace witnesses/WSteerPlaceNoFlush.cfg invariant PROPERTY Placed)
 foreach(seed 1 2 3)
     tlc_test(tlc_steer_place_trace_seed_${seed} SteerPlaceTrace SteerPlaceTrace.cfg pass SIMPLEWALK steer_place_walk
@@ -712,7 +715,7 @@ endif()
 # and five faulty walks run in loop-pass-rest. Nightly, MCLoopPassWide.cfg (113,337 distinct states) and
 # MCLoopPassThree.cfg (681,678 distinct states).
 tlc_test(tlc_loop_pass_spec MCLoopPass MCLoopPass.cfg pass WORKERS 4 SHARD)
-tlc_test(tlc_loop_pass_two  MCLoopPass MCLoopPassTwo.cfg pass WORKERS 4)
+tlc_test(tlc_loop_pass_two  MCLoopPass MCLoopPassTwo.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_loop_pass_wide  MCLoopPass MCLoopPassWide.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_loop_pass_three MCLoopPass MCLoopPassThree.cfg pass WORKERS 8 NIGHTLY)
 
@@ -839,7 +842,7 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_large HandoverLarge.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
     handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120 NIGHTLY)
-    handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
     handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     # A launch agent's supervisor that cannot read build 2: a handover to 2 is refused before anything changes.
