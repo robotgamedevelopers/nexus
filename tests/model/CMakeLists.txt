@@ -1353,3 +1353,31 @@ foreach(fault keep-read memory)
     tlc_test(tlc_one_home_trace_faulty_${name}_rejected OneHomeTrace OneHomeTrace.cfg deadlock
              SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+# nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
+# listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use
+# goes; a clone's unpushed work removed; a directory outside the managed roots removed; a dry run that removes; a low
+# disk never answered), the code's walks on three seeds checked against it, and the walks over an Fs that lies to the
+# code as broken code would see the world rejected.
+if(NEXUS_SERVER_PARTS)
+    add_executable(housekeeping_walk housekeeping_walk.cpp)
+    target_link_libraries(housekeeping_walk PRIVATE nexus_housekeeping)
+    target_compile_options(housekeeping_walk PRIVATE ${warnings})
+    add_dependencies(model_checks housekeeping_walk)
+    tlc_test(tlc_housekeeping_spec MCHousekeeping Housekeeping.cfg pass WORKERS 4)
+    tlc_test(tlc_housekeeping_list_only MCHousekeeping HousekeepingListOnly.cfg pass WORKERS 4)
+    tlc_test(tlc_housekeeping_no_recheck WHouseNoRecheck witnesses/WHouseNoRecheck.cfg action PROPERTY RemovesOnlySafe)
+    tlc_test(tlc_housekeeping_unpushed WHouseUnpushed witnesses/WHouseUnpushed.cfg action PROPERTY RemovesOnlySafe)
+    tlc_test(tlc_housekeeping_outside WHouseOutside witnesses/WHouseOutside.cfg invariant PROPERTY NothingOutside)
+    tlc_test(tlc_housekeeping_dry_removes WHouseDryRemoves witnesses/WHouseDryRemoves.cfg action
+             PROPERTY DryRemovesNothing)
+    tlc_test(tlc_housekeeping_pressure_ignored WHousePressureIgnored witnesses/WHousePressureIgnored.cfg liveness)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_housekeeping_trace_${seed} HousekeepingTrace HousekeepingTrace.cfg pass SIMPLEWALK housekeeping_walk
+                 DATA HousekeepingTraceData SEED ${seed} STEPS 1500)
+    endforeach()
+    foreach(fault recheck dirty outside)
+        tlc_test(tlc_housekeeping_trace_faulty_${fault} HousekeepingTrace HousekeepingTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500
+                 FAULTY ${fault})
+    endforeach()
+endif()
