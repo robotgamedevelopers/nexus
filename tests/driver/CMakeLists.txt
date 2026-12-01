@@ -250,6 +250,24 @@ foreach(fault zero-on-success blind)
              PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# A Muse AI's sub-agent roster across host restarts (models/MuseRoster.tla, backends.muse_sweep, muse_recovered): the
+# spec per commit, a reversed witness each for the driver before it, which closed nothing at a host's start (the root
+# slots Aurora's spawns were refused for on 2026-11-30), and for one that closes only the rows already
+# recoveryPending; and the binding, the driver's own walk (drivers/rpc/muse_roster_walk.py) over Muse's roster as
+# Muse 1.4.25 keeps it, each fault shown rejected. drivers/rpc/test_muse_roster.py holds the driver to the same.
+tlc_test(tlc_rpc_muse_roster MuseRoster MuseRoster.cfg pass)
+tlc_test(tlc_rpc_muse_roster_witness_no_sweep WMuseNoSweep WMuseNoSweep.cfg invariant PROPERTY SlotsAreLive)
+tlc_test(tlc_rpc_muse_roster_witness_pending_only WMusePendingOnly WMusePendingOnly.cfg invariant
+         PROPERTY StatusResolves)
+foreach(seed 1 2 3)
+    tlc_test(tlc_rpc_muse_roster_trace_seed_${seed} MuseRosterTrace MuseRosterTrace.cfg pass PYWALK
+             PYSCRIPT muse_roster_walk.py DATA MuseRosterTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault no-sweep pending-only)
+    tlc_test(tlc_rpc_muse_roster_trace_faulty_${fault}_rejected MuseRosterTrace MuseRosterTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT muse_roster_walk.py DATA MuseRosterTraceData SEED 1 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
