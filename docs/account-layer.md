@@ -200,7 +200,4 @@ Tier: PR or N (nightly). "-" means none.
   - `AGENTS.md:177-181` and `docs/accounts.md:328-329` say the window signs out of the current account first; `FrameHost::startLogin`
     (`src/frame_host.cpp:1045`) signs nothing out, and `chooseAccountFirst` (:1107) asks Claude's page for the account
     instead, as `AGENTS.md:336` says.
-  - `src/server/login_life.h:6-7` says no provider's login is renewed by the server; the verified Claude login is.
-  - `drivers/claude/src/verified.ts:1` says the broker refreshes the grant; `access` never renews
-    (`nexus-claude-auth:840`).
   - `drivers/rpc/nexus_rpc/enroll.py:89` says the enrollment lock is shared with chat; no chat path takes it.
