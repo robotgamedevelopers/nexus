@@ -273,6 +273,10 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
+    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
+    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
+    tmp = str(Path("/tmp").resolve())
+    argv += ["--write", tmp, "--deny-sockets", tmp]
     for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env

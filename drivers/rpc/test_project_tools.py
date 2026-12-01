@@ -6,6 +6,8 @@ from pathlib import Path
 
 from unittest import mock
 
+TMP = str(Path("/tmp").resolve())
+
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
                                      shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
@@ -123,7 +125,7 @@ class RoomEnvironment(unittest.TestCase):
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
+                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
                                "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
@@ -153,11 +155,25 @@ class RoomEnvironment(unittest.TestCase):
             argv, _ = shell_command("/wall", "/root", "/scratch", "nova-reserve status", setup)
             self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", str(reserve)])
             writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
-            self.assertEqual(writes, ["/root", "/scratch", str(reserve)])
+            self.assertEqual(writes, ["/root", "/scratch", str(reserve), TMP])
         # A machine with none: nothing more is written.
         argv, _ = shell_command("/wall", "/root", "/scratch", "pwd",
                                 room_setup([], None, None, path="/usr/bin", reserve=lambda: None))
-        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch"])
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch", TMP])
+
+    def test_shell_command_writes_the_machine_tmp_and_reaches_none_of_its_sockets(self):
+        # project_shell could not write /tmp ("Operation not permitted"): the wall granted the project and the private
+        # scratch only. /tmp is the machine's shared directory, where tmux's and the ssh agent's sockets are, and the
+        # wall reaches a unix socket inside a --write: so the --write comes with --deny-sockets on the same directory,
+        # as the path resolves (/private/tmp on macOS).
+        argv, _ = shell_command("/wall", "/root", "/scratch", "touch /tmp/x")
+        tmp = str(Path("/tmp").resolve())
+        at = argv.index("--deny-sockets")
+        self.assertEqual(argv[at - 2:at + 2], ["--write", tmp, "--deny-sockets", tmp])
+        self.assertEqual(argv.count("--deny-sockets"), 1)
+        # The admin's unwalled shell has no wall to pass it to.
+        argv, _ = shell_command(None, "/root", "/scratch", "touch /tmp/x")
+        self.assertNotIn("--deny-sockets", argv)
 
     def test_nova_reserve_dir_is_its_real_path_and_never_a_link(self):
         from nexus_rpc.account_runtime import NOVA_RESERVE_DIR, nova_reserve_dir
@@ -187,12 +203,21 @@ class RoomEnvironment(unittest.TestCase):
         self.assertEqual((env["PATH"], env["TMPDIR"]), ("/usr/bin", "/scratch"))
 
 
+def _wall():
+    """The packaged wall, built from tools/sandbox as nexus-server's is (CMakeLists.txt): NEXUS_TEST_SANDBOX names it."""
+    wall = os.environ.get("NEXUS_TEST_SANDBOX")
+    if not wall or not os.access(wall, os.X_OK):
+        raise AssertionError("NEXUS_TEST_SANDBOX names no runnable wall; build tools/sandbox "
+                             "(go build -o <dir>/nexus-sandbox .) and set it to that path")
+    return Path(wall)
+
+
 class RealWall(unittest.IsolatedAsyncioTestCase):
     async def test_linked_toolchain_on_the_path_runs_inside_the_wall(self):
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = _wall()
         with tempfile.TemporaryDirectory() as tmp:
             home, sdk = _layout(tmp)
             root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
@@ -213,7 +238,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = _wall()
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir, root, scratch = (Path(tmp).resolve() / name for name in ("stand-ins", "project", "s"))
             for folder in (bin_dir, root, scratch):
@@ -237,7 +262,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = _wall()
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             root, scratch, machine = base / "project", base / "scratch", base / "var-tmp"
@@ -255,6 +280,30 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             (reserve / "gate").unlink()
             refused = await asyncio.wait_for(shell(wall, root, scratch, f": > {reserve}/gate", {**setup, "reserve": None}), 60)
             self.assertTrue(refused["isError"], refused)
+
+
+    async def test_tmp_is_written_and_none_of_its_sockets_is_reached(self):
+        import asyncio
+        import socket
+        from nexus_rpc.project_tools import shell
+
+        wall = _wall()
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/tmp", prefix="nexus-t") as shared:
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            shared = Path(shared).resolve()
+            result = await asyncio.wait_for(shell(wall, root, scratch, f"echo kept > {shared}/f && cat {shared}/f"), 60)
+            self.assertFalse(result["isError"], result)
+            self.assertEqual((shared / "f").read_text(), "kept\n")
+            # A listening socket in /tmp, as tmux's is: the wall's shell never reaches it.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(shared / "s"))
+                listener.listen()
+                dial = f"/usr/bin/nc -U {shared}/s < /dev/null && echo REACHED"
+                refused = await asyncio.wait_for(shell(wall, root, scratch, dial), 60)
+                self.assertNotIn("REACHED", refused["content"][0]["text"], refused)
+                self.assertTrue(refused["isError"], refused)
 
 
 class SshStandIns(unittest.TestCase):
