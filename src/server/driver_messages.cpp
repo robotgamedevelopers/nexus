@@ -140,10 +140,11 @@ std::string_view driverMessageId(std::string_view code, std::string_view cause) 
         if (kept != c.packagedAnswers.end()) return kept->second;
     }
     std::vector<std::string> id;
-    const bool answered = ask(c, "driver_message", context(code, cause), [&](const std::string& answer, std::string& why) {
-        id.clear();
-        return parseIds(answer, false, id, why);
-    });
+    const bool answered = ask(c, "driver_message", context(code, cause),
+        [&](const std::string& answer, std::string& why) {
+            id.clear();
+            return parseIds(answer, false, id, why);
+        });
     if (!answered) return kUnrecognized;
     const std::string_view out = intern(c, std::move(id.front()));
     if (packagedOnly) {

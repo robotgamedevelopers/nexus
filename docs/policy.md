@@ -329,12 +329,50 @@ gets nothing more, since making it would need `/var/tmp` itself.
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 
+## Classifying driver errors
+
+A driver's error (a code such as `harness` or `no-credential`, and a cause in words) and the server's own report of a
+driver that failed are given a message id by the server policy, `policy/rules/server/classify.star`: `usage_limit`,
+`sign_in_needed`, `rate_limited`, `driver_crashed` and so on. The id decides what the person is told (a notice for an
+answer to their own ask, such as `model_unavailable`; a red cursor for a broken session; nothing for `server_stopping`)
+and the words the `driver_error` notice gives it. nexus-server keeps only the primitive: it hands the code and the
+cause to `decide("driver_message")` and takes the id back (`src/server/driver_messages.h`).
+
+The rules are data, the `RULES` list, tried in order; the first rule whose code and any one of whose words match
+wins:
+
+```python
+{"id": "usage_limit", "codes": ["usage-limit", "model-limit"], "words": []},
+{"id": "usage_limit", "codes": [], "words": ["exhausted its included usage"]},
+{"id": "rate_limited", "codes": [], "words": ["rate limit"]},
+```
+
+A rule with no codes takes any code; a rule with no words is decided by its code alone. Words are lower-case and
+match anywhere in the cause, ignoring ASCII case only. Put the specific before the general: a launcher's cause quoted
+in a held start's report (`home_unreadable`) comes before `driver_keeps_failing`. What no rule matches is
+`unrecognized`, and its session shows broken.
+
+To change one, edit `classify.star` in your fork and apply the server side (`nexus-policy apply server policy/rules
+<dir>`). The server reads its bundle at each error, so the next error is classified by the edit, with no rebuild and no
+restart. A bundle that does not compile or has no `driver_message` (one applied before it existed) is said once in the
+server log, and this build's packaged rules classify until it is fixed: an error is never left unclassified by a
+policy fault. A new id needs words in `config.json` `driver_messages` only if it is a notice; to make it one, add it to
+`driverMessageShown` in `src/server/driver_messages.cpp`.
+
+Every rule is pinned by the shared case table `tests/server/driver_message_cases.json`: a case for each code and each
+word, naming the rule's index and its id, run by `server_unit_driver_message_rules` through both the server and the
+policy. A rule added, dropped, moved or changed fails it until its cases follow. `server_unit_driver_messages` reads
+the drivers' sources and fails on an error string no rule maps.
+
 ## Events available in the native hosts
 
 | Host and event | Context | Result |
 |---|---|---|
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
+| Server `driver_message` | `code` (the driver's error code, or the server's: `server`, `starts-held`, `session-fresh`) and `cause` (its cause, or the server's whole report) | A message id (a-z, 0-9 and `_`): the first matching rule of `server/classify.star`'s `RULES`, or `unrecognized`. A failing or invalid answer is logged and the packaged rules answer (see "Classifying driver errors"). |
+| Server `driver_message_ids` | none | Every id `driver_message` can give, `unrecognized` last. |
+| Server `driver_message_rule` and `driver_message_rules` | `code` and `cause`; none | For the tests of the table: the index of the rule that classifies it, or -1; the rules themselves. |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
 | Server `process_wall` | `home`, `ai_dirs` (each AI's directory on this machine), `temp` (TMPDIR as given and resolved, the login's temporary directory, `/tmp`, `/private/tmp`), `install` (this build's directory), `harness_state` (`~/.nexus/server/harness`) | `{read, write, harness}`, each a list of absolute directories: what every process the server starts may read and write (see "The process wall" below). The server drops what no policy may grant; a failing policy grants nothing. |

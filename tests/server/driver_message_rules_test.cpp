@@ -141,7 +141,8 @@ void a_policy_edit_reclassifies_without_a_rebuild() {
 
     std::remove(path.c_str());
     classifyWith([path] { return path; });
-    check(driverMessageId("other", "Rate limit reached") == "rate_limited", "no bundle at the path: the packaged rules");
+    check(driverMessageId("other", "Rate limit reached") == "rate_limited",
+          "no bundle at the path: the packaged rules");
 
     write(path, packaged);
     check(driverMessageId("other", "Rate limit reached") == "rate_limited", "the applied packaged bundle: the same id");

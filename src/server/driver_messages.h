@@ -2,9 +2,10 @@
 // server's own reports of a driver that failed (it crashed, broke the protocol, did not say hello, kept failing to
 // start) are, to the person, raw text from deep inside nexus. Each is given a message id by the server policy's rules
 // (policy/rules/server/classify.star, docs/policy.md "Classifying driver errors"), by its code and the words of its
-// cause: this file hands the two over and takes the id back; the server policy words each id (policy/rules/config.json driver_messages, conversation.star's
-// "driver_error" notice), naming the AI and its harness, saying what is happening and what the person can do. The
-// transcript shows that sentence, and the technical text one click away (sync::SessionEntry::detailStart).
+// cause: this file hands the two over and takes the id back. The server policy words each id (policy/rules/config.json
+// driver_messages, conversation.star's "driver_error" notice), naming the AI and its harness, saying what is
+// happening and what the person can do. The transcript shows that sentence, and the technical text one click away
+// (sync::SessionEntry::detailStart).
 //
 // Every error string the drivers emit (drivers/rpc/nexus_rpc, drivers/claude, policy/nexus_policy.py) and the server's
 // own maps to an id other than kUnrecognized: tests/server/driver_messages_test.cpp reads the drivers' sources and
