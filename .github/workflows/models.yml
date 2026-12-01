@@ -169,7 +169,10 @@ jobs:
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_MAXSIZE=4G"
             echo "JOBS=$(sh .github/job-cores.sh)"
-            echo "TEST_JOBS=$(nproc)"
+            # ctest's slots: the host's core count, at most 16. The amd-3 and intel hosts (16 cores, three runners) keep
+            # their count; vision (64 cores, eight nexus-pr runners) ran 64 JVMs per job, about 512 on 64 cores, and
+            # single checks passed their TLC cap there (tlc_journal_lens, tlc_take_queue, run 46543047804).
+            cores=$(nproc); echo "TEST_JOBS=$(( cores < 16 ? cores : 16 ))"
           } >> "$GITHUB_ENV"
       # The runner's share of its host's cores, read at run time (NOVA_JOB_CORES, which each fleet runner exports; the
       # core count where it is unset): no TLC run takes more workers than that (tests/model/tlc-workers.cmake), so a
