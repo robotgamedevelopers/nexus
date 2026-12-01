@@ -234,7 +234,7 @@ _HELP_LAYOUT = {
     "title_size": 40, "intro_size": 24, "section_size": 30, "heading_size": 22, "key_size": 22, "text_size": 22,
     "title_weight": 700, "section_weight": 700, "heading_weight": 700, "key_weight": 600, "text_weight": 400,
     "line_height": 1.4, "row_gap": 0.45, "heading_gap": 0.55, "group_gap": 1.6, "section_gap": 0.9,
-    "intro_gap": 2.2, "margin": 2.4, "column_gap": 3.2, "key_gap": 1.1, "max_columns": 4,
+    "intro_gap": 2.2, "margin": 2.0, "column_gap": 2.6, "key_gap": 1.1, "max_columns": 4,
     "pill_padding_x": 0.42, "pill_padding_y": 0.08, "pill_radius": 0.32, "pill_gap": 0.35,
 }
 
@@ -311,10 +311,10 @@ def _help_key_rows(config, names):
     # Essentials.
     if config.get("hold_on_enter", False):
         row("send_now", [queue], "Send now")
-        row("hold", [submit], "Hold message; empty " + _chord_label(submit, names) + " sends all")
+        row("hold", [submit], "Hold a message to send later")
     else:
         row("send_now", [submit], "Send")
-        row("hold", [queue], "Queue message")
+        row("hold", [queue], "Queue a message")
     row("stop", ["Command+Escape"], "Stop the AI")
     row("escape", [dismiss], "Close a menu, or hide Nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + hotkey.get("code", "Backquote")], "Show or hide Nexus")

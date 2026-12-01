@@ -256,6 +256,15 @@ float helpGroupHeight(const HelpGroup& group, const HelpPlan& plan, const HelpLa
     return t.line(t.heading, s) + s.headingGap * t.em + rows * row + std::max(0.0f, rows - 1) * s.rowGap * t.em;
 }
 
+float helpKeyColumn(std::vector<float> cells) {
+    if (cells.empty()) return 0;
+    std::sort(cells.begin(), cells.end());
+    const float most = cells.back();
+    // Nine rows in ten set the column, unless the widest is within a fifth of it.
+    const float usual = cells[std::size_t(std::floor(0.9 * double(cells.size() - 1)))];
+    return most <= usual * 1.2f ? most : usual;
+}
+
 namespace {
 
 // The least tallest column when `heights` (a section's groups, in order) flow down `columns` columns, each group whole
@@ -304,13 +313,14 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
     plan.margin = std::min(s.margin * em, std::max(16.0f, extent.x * 0.06f));
     plan.columnGap = s.columnGap * em;
     plan.keyGap = s.keyGap * em;
-    float keys = 0, texts = 0;
-    for (const float w : measured.keyWidth) keys = std::max(keys, w);
-    for (const float w : measured.textWidth) texts = std::max(texts, w);
-    plan.keyColumn = std::ceil(keys);
-    plan.column = std::ceil(plan.keyColumn + plan.keyGap + texts);
-    const float room = std::max(1.0f, extent.x - 2 * plan.margin);
     const std::size_t sections = sheet.sections.size();
+    plan.keyColumn.assign(sections, 0);
+    plan.column = 0;
+    for (std::size_t i = 0; i < sections && i < measured.keyWidth.size() && i < measured.textWidth.size(); ++i) {
+        plan.keyColumn[i] = std::ceil(measured.keyWidth[i]);
+        plan.column = std::max(plan.column, std::ceil(plan.keyColumn[i] + plan.keyGap + measured.textWidth[i]));
+    }
+    const float room = std::max(1.0f, extent.x - 2 * plan.margin);
     const int most = std::max(1, int(s.maxColumns));
     plan.columns = std::clamp(int(std::floor((room + plan.columnGap) / (plan.column + plan.columnGap))), 1, most);
     const float groupGap = s.groupGap * em;
@@ -327,7 +337,7 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
         plan.stacked = true;
         plan.columns = 1;
         plan.column = std::min(plan.column, room);
-        plan.keyColumn = std::min(plan.keyColumn, plan.column * 0.45f);
+        for (auto& key : plan.keyColumn) key = std::min(key, plan.column * 0.45f);
         float height = header;
         for (std::size_t i = 0; i < sections; ++i) {
             height += sectionHead + partition(heights[i], 1, groupGap, plan.groupColumn[i]);

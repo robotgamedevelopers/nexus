@@ -48,7 +48,7 @@ struct HelpLayoutStyle {
     float titleSize = 40, introSize = 24, sectionSize = 30, headingSize = 22, keySize = 22, textSize = 22;
     float titleWeight = 700, sectionWeight = 700, headingWeight = 700, keyWeight = 600, textWeight = 400;
     float lineHeight = 1.4f, rowGap = 0.45f, headingGap = 0.55f, groupGap = 1.6f, sectionGap = 0.9f, introGap = 2.2f;
-    float margin = 2.4f, columnGap = 3.2f, keyGap = 1.1f, maxColumns = 4;
+    float margin = 2.0f, columnGap = 2.6f, keyGap = 1.1f, maxColumns = 4;
     float pillPaddingX = 0.42f, pillPaddingY = 0.08f, pillRadius = 0.32f, pillGap = 0.35f;
     bool operator==(const HelpLayoutStyle&) const = default;
 };
@@ -98,9 +98,14 @@ HelpType helpType(const HelpLayoutStyle& style, PrVec2 extent, float k);
 // What the layout needs measured, in px at the HelpType's sizes: each section's widest key cell (all a row's keys,
 // drawn as pills with their gaps) and widest description, and the intro's width.
 struct HelpMeasure {
-    std::vector<float> keyWidth;     // by section
+    std::vector<float> keyWidth;     // by section: the key column, wide enough for nearly every row (a rare wider
+                                     // row's keys wrap within it)
     std::vector<float> textWidth;    // by section
 };
+
+// A section's key column from its rows' key cells: the widest, unless a few rows are much wider than the rest, when
+// it is the widest of the rest (those rows' keys wrap onto a second line rather than push every description right).
+float helpKeyColumn(std::vector<float> cells);
 
 // Where everything goes: the column width and count, which columns each section takes, and which column each group
 // stands in. Columns are as many as fit (measured: a column is the widest key, the gap, then the widest description),
@@ -109,7 +114,7 @@ struct HelpMeasure {
 struct HelpPlan {
     HelpType type;
     float margin = 0, columnGap = 0, keyGap = 0;
-    float keyColumn = 0;             // the key cell's width: every description in the sheet starts this far in
+    std::vector<float> keyColumn;    // by section: the key cell's width; every description in it starts this far in
     float column = 0;                // a column's width
     int columns = 1;                 // across the sheet
     float left = 0;                  // the sheet's one left edge, in the window

@@ -5519,21 +5519,23 @@ struct Builder {
         const float em = type.em;
         HelpMeasure measured;
         for (const auto& section : help.sheet.sections) {
-            float keys = 0, texts = 0;
+            float texts = 0, headings = 0;
+            std::vector<float> cells;
             for (const auto& group : section.groups) {
-                texts = std::max(texts, helpWidth(group.title, type.heading, s.headingWeight) - keys);
+                headings = std::max(headings, helpWidth(group.title, type.heading, s.headingWeight));
                 for (const auto& row : group.rows) {
                     float cell = 0;
                     for (std::size_t i = 0; i < row.keys.size(); ++i)
                         cell += helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em +
                                 (i > 0 ? s.pillGap * em : 0);
-                    keys = std::max(keys, cell);
+                    cells.push_back(cell);
                     texts = std::max(texts, helpWidth(row.text, type.text, s.textWeight));
                 }
             }
+            const float keys = helpKeyColumn(std::move(cells));
             // A heading spans its column: the description's room makes up what the key cell leaves of it.
             measured.keyWidth.push_back(keys);
-            measured.textWidth.push_back(texts);
+            measured.textWidth.push_back(std::max(texts, headings - keys - s.keyGap * em));
         }
         // The section titles span their columns too.
         for (std::size_t i = 0; i < help.sheet.sections.size(); ++i) {
@@ -5563,7 +5565,7 @@ struct Builder {
     }
 
     // A group: its heading, then a row for each key or command, every description at the key column's right.
-    void helpGroup(PrLayoutNode parent, const HelpGroup& group) {
+    void helpGroup(PrLayoutNode parent, const HelpGroup& group, float keyColumn) {
         const auto& s = view.help.sheet.layout;
         const auto& c = view.help.sheet.colors;
         const auto& plan = view.help.plan;
@@ -5591,8 +5593,8 @@ struct Builder {
                 flex.shrink = 0;
             });
             const auto keys = helpBox(line, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
-                b.width = px(plan.keyColumn);
-                b.minWidth = px(plan.keyColumn);
+                b.width = px(keyColumn);
+                b.minWidth = px(keyColumn);
                 b.margin[PrRectSide_Right] = px(plan.keyGap);
                 flex.direction = PrLayoutFlexDirection_Row;
                 flex.wrap = PrLayoutFlexWrap_Wrap;
@@ -5644,7 +5646,7 @@ struct Builder {
                 flex.shrink = 0;
             });
             for (std::size_t g = 0; g < section.groups.size(); ++g)
-                if (g < where.size() && where[g] == column) helpGroup(col, section.groups[g]);
+                if (g < where.size() && where[g] == column) helpGroup(col, section.groups[g], plan.keyColumn[index]);
         }
     }
 
