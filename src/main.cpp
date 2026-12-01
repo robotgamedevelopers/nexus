@@ -53,7 +53,11 @@
 // AIs (sync/client.h aisOf: its list, or the AIs of its sessions in order of session id). It draws every entry, as
 // hide mode off does; --hide-mode draws it with hide mode on, as a window starts by default.
 //
-// Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--screenshot PATH.png [--backdrop] [--locked]
+// --demo-image FILE.png (a screenshot only) adds, in the active AI tab, a person's message holding that image
+// followed by a line of text, as a pasted image is sent (View::keepSentPicture): the image's place in its bubble.
+//
+// Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png]
+//              [--screenshot PATH.png [--backdrop] [--locked]
 //              [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]
 //              [--server-command WORDS]
 
@@ -1249,6 +1253,7 @@ int nexusClientMain(int argc, char** argv) {
     std::size_t tab = 1;
     bool tabGiven = false;
     bool demo = false;
+    const char* demoImage = nullptr;    // --demo-image FILE.png: a person's message holding it
     bool demoTerminal = false;
     bool backdrop = false;
     bool windowed = false;
@@ -1296,6 +1301,8 @@ int nexusClientMain(int argc, char** argv) {
             tabGiven = true;
         } else if (std::strcmp(argv[i], "--bench") == 0 && i + 1 < argc) {
             bench = unsigned(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--demo-image") == 0 && i + 1 < argc) {
+            demoImage = argv[++i];
         } else if (std::strcmp(argv[i], "--demo") == 0) {
             demo = true;
         } else if (std::strcmp(argv[i], "--demo-terminal") == 0) {
@@ -1348,9 +1355,13 @@ int nexusClientMain(int argc, char** argv) {
         clientConfig();
     }
     if (usage) {
-        std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--screenshot PATH.png "
+        std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--screenshot PATH.png "
             "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
+        return 2;
+    }
+    if (demoImage != nullptr && shot == nullptr) {
+        std::fprintf(stderr, "nexus: --demo-image is only supported with --screenshot\n");
         return 2;
     }
     if (lockedShot && shot == nullptr) {
@@ -1915,6 +1926,28 @@ int nexusClientMain(int argc, char** argv) {
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.
     if (demo && model.tab_count() != 0 && model.tab(model.active()).kind == TabKind::AI) {
         seedDemo(model, model.active());
+    }
+    // --demo-image: a person's message holding the image, then text, in the active tab if it is an AI's.
+    if (demoImage != nullptr) {
+        std::ifstream in(demoImage, std::ios::binary);
+        auto bytes = std::make_shared<std::string>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (!in.good() && !in.eof()) {
+            std::fprintf(stderr, "nexus: --demo-image %s could not be read: %s\n", demoImage, std::strerror(errno));
+            return 2;
+        }
+        if (model.tab_count() == 0 || model.tab(model.active()).kind != TabKind::AI) {
+            std::fprintf(stderr, "nexus: --demo-image needs an AI's tab to show it in (--state, --tab)\n");
+            return 2;
+        }
+        const std::string path = "incoming/demo/image.png";
+        const std::size_t before = a.view.sentPictures.size();
+        a.view.keepSentPicture(model.tab(model.active()).id, path, std::move(bytes));
+        if (a.view.sentPictures.size() == before) {
+            std::fprintf(stderr, "nexus: --demo-image %s is not an image nexus shows (a PNG or JPEG)\n", demoImage);
+            return 2;
+        }
+        model.append(model.active(), Entry{EntryKind::Person,
+            path + "\nHere are benchmarks Eris is running on her erisinky with results."});
     }
     a.bench = bench;
     a.machines = std::move(machines.machines);
