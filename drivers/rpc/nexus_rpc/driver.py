@@ -17,11 +17,13 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, Failure, own_work, turn_quota, usage_limit
+from .backends import BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, turn_quota, usage_limit
 from .tool_link import RECONNECT, ToolLink
 from .codex_goal import goal_request
 
 LIMIT = 1 << 20
+# How long the one query of a harness's usage read after a usage limit may take (Turn.ask_reset), in seconds.
+RESET_QUERY_SECONDS = 5
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
 # output among them, so a long build's can be many megabytes. A line past it ends the turn with a cause that says so.
 RPC_LINE_LIMIT = 64 << 20
@@ -290,7 +292,7 @@ class Rpc:
                     ):
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
-                        raise usage_limit()
+                        raise usage_limit(quota_reset(quota_provider, err))
                     else:
                         code = "harness"
                     raise Failure(refused(method, err), code, revoked=code == "no-credential")
@@ -558,6 +560,24 @@ class Turn:
         emit("session", id=sid)
         return sid
 
+    async def ask_reset(self, rpc):
+        """A usage limit whose failure, and the usage the turn read, gave no reset time: one query of the harness's own
+        usage read for it, on the host the turn ran on (backends.RESET_QUERIES; Glenn, 2026-12-01: "You can add a load
+        if you have something you can QUERY to get it (once)"). Once while the account is out: never retried, never on a
+        timer; a turn answered with no error lets the next limit ask again. Whatever goes wrong is no reset time."""
+        query = RESET_QUERIES.get(self.harness)
+        if query is None or rpc is None or getattr(self.args, "reset_asked", False):
+            return None
+        self.args.reset_asked = True
+        try:
+            async with asyncio.timeout(RESET_QUERY_SECONDS):
+                await query(rpc, self)
+        except (Failure, TimeoutError, OSError, EOFError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: no reset time read: {type(exc).__name__}",
+                  file=sys.stderr, flush=True)
+            return None
+        return self.resets_at
+
     def missing(self):
         self.args.resume = None
         error("session-not-found", "The harness could not find the saved conversation.", turn=self.number)
@@ -631,6 +651,7 @@ class Turn:
             if kept:
                 await PROMPTS[self.harness](rpc, self)
                 outcome = "ok"
+                self.args.reset_asked = False
                 return False
             try:
                 receipt = enrolled(home_for(self.harness, self.account), self.harness)
@@ -756,6 +777,7 @@ class Turn:
             self.host, self.resources = (proc, rpc), resources
             await BACKENDS[self.harness](rpc, self)
             outcome = "ok"
+            self.args.reset_asked = False   # the credits are back: the next limit may ask its reset time once
         except asyncio.CancelledError:
             outcome = "stopped"
         except Failure as exc:
@@ -770,8 +792,12 @@ class Turn:
                 except (OSError, ValueError):
                     code = "other"
                     cause = "The provider refused the login, and nexus could not update its enrollment receipt."
-            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at).
-            resets = {"resets_at": self.resets_at} if code == "usage-limit" and self.resets_at else {}
+            # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at):
+            # its failure's own time, else the usage it reported on the turn, else one query of its usage read.
+            at = None
+            if code == "usage-limit":
+                at = exc.resets_at or self.resets_at or await self.ask_reset(rpc)
+            resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, **resets)
             fatal = code == "no-credential"
         except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:

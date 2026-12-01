@@ -23,6 +23,7 @@ import { promptImages, promptText, type ImageBlock, type ImageFiles } from './im
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
+import { resetFromText } from './reset_text.js';
 
 import type {
     AccountInfo,
@@ -156,6 +157,11 @@ export interface Host {
     files?: ImageFiles;
     /** A step of the turn's state machine and the state after it (models/ClaudeDriver.tla); only tests listen. */
     step?(op: string, args: StepArgs, state: DriverState): void;
+    /** The time now, milliseconds since 1970, to read a reset time Claude names in words (reset_text.ts); absent:
+     *  the system clock. */
+    now?(): number;
+    /** The IANA zone a reset time Claude names with no zone is in; absent: this machine's, as Claude formats it. */
+    timeZone?: string;
 }
 
 export const kEffortLevels: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -410,6 +416,7 @@ interface Failure {
     fix: string;
     rateLimited?: boolean;      // the SDK tagged the assistant error rate_limit
     model?: boolean;            // the model cannot be used
+    resetsAt?: number;          // a usage limit's reset, Unix seconds, as Claude's own words name it (reset_text.ts)
 }
 
 /** The longest text delta written, in UTF-16 units: far inside the line limit whatever the characters. */
@@ -1698,7 +1705,8 @@ export class Driver {
         }
         if (m.error !== undefined) {
             const said = m.message.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join(' ');
-            t.failure = failure(m.error, said, this.args);
+            t.failure = failure(m.error, said, this.args, this.host.now?.() ?? Date.now(),
+                this.host.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
             this.record('assistant-error', { code: traceFailure(t.failure) });
             return;
         }
@@ -1823,9 +1831,11 @@ export class Driver {
             this.refuseCredential(f.cause, f.fix);
             return;
         }
-        // An out-of-credits limit says when the credits come back, if Claude said it (docs/driver-protocol.md resets_at).
-        this.error(f.cause, f.fix, f.code, t.turn,
-            f.code === 'usage-limit' && t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined);
+        // An out-of-credits limit says when the credits come back, if Claude said it (docs/driver-protocol.md resets_at):
+        // the rejected window's own reset time, else the one its error message names in words.
+        const resets = f.code !== 'usage-limit' ? undefined
+            : (t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined) ?? f.resetsAt;
+        this.error(f.cause, f.fix, f.code, t.turn, resets);
         this.finish(t, 'error', r);
     }
 
@@ -1970,7 +1980,8 @@ function traceFailure(f: Failure | undefined): DriverState['failure'] {
 }
 
 /** The failure an assistant message's error code names. */
-function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, args: Arguments): Failure {
+function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, args: Arguments, nowMs: number,
+    zone: string): Failure {
     const detail = said === '' ? code : `${code}: ${said}`;
     switch (code) {
         case 'authentication_failed':
@@ -1988,9 +1999,10 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
             // model goes on, so it is a model limit (Glenn, 2026-12-02: "YOU ARE THE SAME ACCOUNT").
             const otherModel = /\bswitch to (?:another|a different) model\b/i.test(said);
             const accountQuota = /\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\b|\bout of (?:subscription |usage )?credits\b/i.test(said);
-            return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true,
-                code: fable || otherModel ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',
-                fix: 'check the reported limit and reset time' };
+            const limit = fable || otherModel ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness';
+            const resetsAt = limit === 'usage-limit' ? resetFromText(said, nowMs, zone) : undefined;
+            return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true, code: limit,
+                fix: 'check the reported limit and reset time', ...(resetsAt === undefined ? {} : { resetsAt }) };
         }
         case 'model_not_found':
             return { cause: `Claude has no such model (${detail})`, code: 'harness', fix: 'choose a model Claude has', model: true };
