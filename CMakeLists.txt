@@ -965,6 +965,17 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")
 endif()
+# The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
+if(TARGET nexus AND NEXUS_LINK)
+    add_test(NAME nexus_no_test_seams
+        COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME nexus_no_test_seams_detects
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
+    set_tests_properties(nexus_no_test_seams_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "no_test_seams:FOUND")
+endif()
 # Which mode a start of the one program is, and the arguments it takes (src/launch_mode.h). Pure logic.
 add_executable(launch_mode_test tests/build/launch_mode_test.cpp)
 target_link_libraries(launch_mode_test PRIVATE nexus_launch_mode)
