@@ -2,7 +2,8 @@
 // (CMakeLists.txt, "Prax's lib/process on Linux"). It goes away when Prax fixes its file; until then CMake refuses to
 // configure once the line below is gone from it, so this cannot outlive the bug.
 //
-// The bug, at Prax 87bcd16a6657ab8d93573cdf1291ba14c169f0dc, process_posix.cpp lines 165-173: inside
+// The bug, at Prax d02474bf97a79b55b89d45914eefab22404a0832 (and 87bcd16a before it), process_posix.cpp lines
+// 165-173 (fixed in Prax's pull request 112, its Linux backends, not merged at this pin): inside
 // `namespace pr_impl { namespace { ... } }`, environment() declares `extern char** environ;` at block scope. A
 // block-scope extern declaration names a member of the innermost enclosing namespace, so it names
 // pr_impl::(anonymous)::environ, which nothing defines: clang emits the undefined reference
