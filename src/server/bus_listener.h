@@ -71,6 +71,15 @@ public:
     void release();
     // A test seam: the release wait (5 s unless set).
     void setReleaseWait(std::chrono::steady_clock::duration wait) { releaseWait_ = wait; }
+    // The policy's timers (policy/limits.h bus_*): the restart wait after a hook exits, its cap while an inbox keeps
+    // refusing, nova-bus's deadline for one delivery, and the release wait. From the next decision on.
+    void setTiming(std::chrono::milliseconds retry, std::chrono::milliseconds refusedRetryCap,
+                   std::chrono::milliseconds deliveryTimeout, std::chrono::milliseconds releaseWait) {
+        retry_ = retry;
+        refusedRetryCap_ = refusedRetryCap;
+        deliveryTimeout_ = deliveryTimeout;
+        releaseWait_ = releaseWait;
+    }
     // A test seam: serve's look at whether a hook's process still runs, given waitid's answer, which the check may
     // replace (a test's: an exit seen a moment late, as when the hook exits just after a look).
     void setRunningCheck(std::function<bool(pid_t, bool)> check) { runningCheck_ = std::move(check); }
@@ -89,6 +98,9 @@ private:
     std::map<std::string, std::unique_ptr<Hook>> hooks_;
     std::vector<std::unique_ptr<Hook>> stopping_;
     std::chrono::steady_clock::duration releaseWait_;
+    std::chrono::steady_clock::duration retry_ = std::chrono::seconds(2);
+    std::chrono::steady_clock::duration refusedRetryCap_ = std::chrono::seconds(30);
+    std::chrono::steady_clock::duration deliveryTimeout_ = std::chrono::seconds(8);
     std::function<bool(pid_t, bool)> runningCheck_;
     std::function<void(const std::string&)> claimed_;
     void reapStopped();

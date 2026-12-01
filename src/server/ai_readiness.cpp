@@ -77,7 +77,7 @@ bool ReadinessBook::finish(const Ticket& ticket, const Verdict& verdict, Millis 
         Readiness::NotReady;
     e.verdict.state = e.shown;
     if (e.shown == Readiness::Ready) e.verdict = Verdict{Readiness::Ready, {}, {}, {}};
-    e.recheckAt = now + (e.shown == Readiness::NotReady ? kNotReadyRecheckMs : kReadyRecheckMs);
+    e.recheckAt = now + (e.shown == Readiness::NotReady ? notReadyRecheckMs : readyRecheckMs);
     return before != e.shown || was != e.verdict;
 }
 

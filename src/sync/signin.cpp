@@ -513,7 +513,7 @@ SignInEffects SignInDesk::claim(std::uint64_t id, const std::string& opener, std
     if (f->state == SignInState::Needed) {
         f->state = SignInState::Started;
         f->opener = opener;
-        f->due = now + kSignInDeadlineMs;
+        f->due = now + deadlineMs_;
         out.start.push_back({f->id, f->account});
         out.log.push_back(line(f->id, f->account, "started"));
         out.changed = true;

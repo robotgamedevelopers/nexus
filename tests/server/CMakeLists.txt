@@ -148,7 +148,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -163,6 +163,13 @@ target_link_libraries(ai_health_test PRIVATE nexus_ai_health nexus_sync)
 target_compile_options(ai_health_test PRIVATE ${warnings})
 add_test(NAME ais_unit_health COMMAND ai_health_test)
 set_tests_properties(ais_unit_health PROPERTIES LABELS unit TIMEOUT 30)
+# The policy's timers and limits (src/policy/limits.h): the shipped values, the refusals, a change read again on an injected
+# clock reaching the readiness book and the sign-in desk (the supervisor's is the recover_limits group above).
+add_executable(server_limits_test server_limits_test.cpp)
+target_link_libraries(server_limits_test PRIVATE nexus_ai_health nexus_sync nexus_policy)
+target_compile_options(server_limits_test PRIVATE ${warnings})
+add_test(NAME policy_unit_server_limits COMMAND server_limits_test)
+set_tests_properties(policy_unit_server_limits PROPERTIES LABELS unit TIMEOUT 30)
 add_executable(ai_health_functional ai_health_functional.cpp)
 target_link_libraries(ai_health_functional PRIVATE nexus_ai_health nexus_sync)
 target_compile_options(ai_health_functional PRIVATE ${warnings})

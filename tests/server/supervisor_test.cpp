@@ -2210,6 +2210,19 @@ void testRecoverThenRestart() {
     CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !r.state().working);
 }
 
+// The policy's limits (policy/limits.h server_limits) adopted by a running supervisor: the next failure's recovery is at
+// the new backoff, and 0 recoveries turns it off, with no restart. The clock is an argument; nothing runs.
+void testRecoverLimitsAdopted() {
+    Supervisor s = recovering();
+    s.adopt(Timing{}, kMaxFailedStarts, 2, 1000, {50, 60});
+    harnessFails(s, kStart + 2);
+    CHECK(s.owed() && s.recoveryDue() == kStart + 2 + 50);
+    Supervisor off = recovering();
+    off.adopt(Timing{}, kMaxFailedStarts, 0, 1000, {50});
+    harnessFails(off, kStart + 2);
+    CHECK(!off.owed() && !off.recoveryDue());
+}
+
 void testRecover() {
     const std::string resume = kInterruptedPrompt;
 
@@ -3431,6 +3444,7 @@ const Group kGroups[] = {
     {"restart", testRestart},
     {"interrupted", testInterrupted},
     {"recover", testRecover},
+    {"recover_limits", testRecoverLimitsAdopted},
     {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},
     {"recover_restart", testRecoverAcrossRestart},

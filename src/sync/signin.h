@@ -189,6 +189,9 @@ struct SignInEffects {
 class SignInDesk {
 public:
     void setHost(std::string host) { host_ = std::move(host); }
+    // How long a claimed flow has before it is ended (policy server_limits signin_deadline_ms): from the next claim on.
+    void setDeadlineMs(std::uint64_t ms) { deadlineMs_ = ms; }
+    std::uint64_t deadlineMs() const { return deadlineMs_; }
 
     // Whether `account` has a live flow (needed or running).
     bool live(const std::string& account) const;
@@ -202,7 +205,7 @@ public:
 
     // `account` (of `provider`) has no login: flow `id` (minted, one past the last) is needed, unless one is live.
     SignInEffects need(std::uint64_t id, const std::string& account, const std::string& provider);
-    // A window's claim, by its claim token. A needed flow starts (its process, due at now + kSignInDeadlineMs); a
+    // A window's claim, by its claim token. A needed flow starts (its process, due at now + deadlineMs(), kSignInDeadlineMs unless set); a
     // running one that no window holds is taken over, and nothing starts; any other claim is late.
     SignInEffects claim(std::uint64_t id, const std::string& opener, std::uint64_t now);
     // The process of flow `id` handed over its URL: refused (the flow fails) unless it parses (parseSignInUrl).
@@ -288,6 +291,7 @@ private:
     std::map<std::string, Flow> flows_;             // the live flows, by account
     std::map<std::uint64_t, SignInState> ended_;    // the most recent flows ended, by id
     std::string host_;
+    std::uint64_t deadlineMs_ = kSignInDeadlineMs;
     bool claimFault_ = false;
     bool callbackFault_ = false;
     bool codeFault_ = false;

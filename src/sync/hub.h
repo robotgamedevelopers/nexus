@@ -486,6 +486,13 @@ public:
     // the registry as they start.
     void keepWith(AccountsKeeper* keeper) { keeper_ = keeper; }
     const accounts::Registry* accounts() const { return accounts_ ? &*accounts_ : nullptr; }
+    // The server's timers and limits as the policy gives them now (policy/limits.h): its answer as JSON text, or empty
+    // with why. The server reads them again each second, and at `config reload`.
+    std::string serverLimitsJson(std::string& why) const {
+        return policy::serverLimitsJson(application_, bundlePath_(), why);
+    }
+    // How long a claimed sign-in has (policy server_limits signin_deadline_ms), from the next claim on.
+    void setSignInDeadlineMs(std::uint64_t ms) { signIns_.setDeadlineMs(ms); }
     // The process wall for a driver started now (policy/host.h processWall): the server policy's answer.
     policy::ProcessWall processWall(const policy::WallContext& context, std::string& why) const {
         return policy::processWall(application_, bundlePath_(), context, why);
