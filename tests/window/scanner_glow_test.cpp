@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -284,6 +285,88 @@ void secondNudgeRestartsTheFade() {
     CHECK(nudge.over(0.95, 0) == 0.95);
 }
 
+// The strip as view.cpp draws it, frame by frame at `hz` from the moment the AI starts working, with `agents(frame)`
+// agents reported: each frame's lamps (ScannerCount over scanner_count_hold, then the spans and the sweep's lights).
+std::vector<std::vector<double>> stripFrames(const std::function<unsigned(int)>& agents, int frames, double hz,
+                                             double hold) {
+    std::vector<std::vector<double>> out;
+    nexus::ScannerCount held;
+    nexus::ScannerSpans spans;
+    const double start = 1000;
+    held.reset(agents(0), start);
+    for (int f = 0; f < frames; ++f) {
+        const double now = start + f / hz, running = now - start;
+        const unsigned lamps = held.hear(agents(f), now, hold);
+        nexus::spanFromNextCycle(spans, std::int64_t(std::floor(running / 1.5)), lamps, 4);
+        auto glow = sweep(lamps, 0.35);
+        glow.spans = &spans;
+        out.push_back(glow.lights(running));
+    }
+    return out;
+}
+
+// Glenn, 2026-12-01: "In Stella I am still seeing phantom flashes of cells in the knight rider bar for a few frames",
+// "The cells are always to the right.": a count that rises for 1, 2 or 5 frames and falls back, at 60 Hz and 120 Hz, at
+// several moments of the sweep, leaves every frame exactly as the run with no change: the same lamps, each with the
+// same light. And so does one that falls for a moment. Plant: no hold (scanner_count_hold 0), the window before this.
+void aCountThatComesAndGoesDrawsNothing() {
+    for (const double hz : {60.0, 120.0}) {
+        for (const unsigned n : {1u, 2u, 4u}) {
+            for (const int length : {1, 2, 5}) {
+                for (const double at : {0.3, 1.1, 2.6}) {
+                    const int from = int(at * hz), frames = int(4 * hz);
+                    const auto steady = stripFrames([n](int) { return n; }, frames, hz, 0.25);
+                    const auto up = stripFrames([=](int f) { return f >= from && f < from + length ? n + 1 : n; },
+                                                frames, hz, 0.25);
+                    const auto down = stripFrames([=](int f) { return f >= from && f < from + length ? n - 1 : n; },
+                                                  frames, hz, 0.25);
+                    for (int f = 0; f < frames; ++f) {
+                        CHECK(up[f] == steady[f]);
+                        if (n > 1) CHECK(down[f] == steady[f]);
+                    }
+                    const auto unheld = stripFrames([=](int f) { return f >= from && f < from + length ? n + 1 : n; },
+                                                    frames, hz, 0);
+                    CHECK(unheld[from].size() == n + 1);   // the plant: the phantom lamp at the right end
+                }
+            }
+        }
+    }
+}
+
+// A change that holds shows once it has held, whole, at the strip's end, never sooner and never in steps: at 60 and
+// 120 Hz the lamps drawn go from n to n + 1 (and back) exactly once, on the first frame the change has lasted the hold,
+// and through the rest of that cycle every lamp already there keeps the light it had in the run with no change (the
+// head crosses the new count from the next cycle: scanner_glow.h, a pip comes and goes whole).
+void aChangeThatHoldsShowsOnceWhole() {
+    for (const double hz : {60.0, 120.0}) {
+        const unsigned n = 3;
+        const int from = int(0.7 * hz), back = int(2.2 * hz), frames = int(4 * hz);
+        const auto steady = stripFrames([](int) { return n; }, frames, hz, 0.25);
+        const auto changed = stripFrames([=](int f) { return f >= from && f < back ? n + 1 : n; }, frames, hz, 0.25);
+        int moves = 0, shown = -1;
+        for (int f = 1; f < frames; ++f) {
+            if (changed[f].size() != changed[f - 1].size()) ++moves;
+            const double held = (f - from) / hz, gone = (f - back) / hz;
+            const unsigned want = f >= from && held >= 0.25 - 1e-9 && (f < back || gone < 0.25 - 1e-9) ? n + 1 : n;
+            CHECK(changed[f].size() == want);
+            if (shown < 0 && changed[f].size() == n + 1) shown = f;
+            const bool sameCycle = shown >= 0 && std::floor(f / hz / 1.5) == std::floor(shown / hz / 1.5);
+            for (unsigned i = 0; sameCycle && i < n; ++i) CHECK(changed[f][i] == steady[f][i]);
+        }
+        CHECK(moves == 2 && shown == from + int(std::ceil(0.25 * hz - 1e-9)));
+    }
+    // The count shown and the change waiting: forgotten when the count comes back, shown once it has held.
+    nexus::ScannerCount held;
+    held.reset(2, 0);
+    CHECK(held.hear(3, 0.1, 0.25) == 2 && held.waiting());
+    CHECK(held.hear(2, 0.2, 0.25) == 2 && !held.waiting());
+    CHECK(held.hear(3, 0.3, 0.25) == 2 && held.hear(3, 0.54, 0.25) == 2 && held.hear(3, 0.55, 0.25) == 3);
+    CHECK(!held.waiting());
+    // A count that changes again inside the hold waits for its own.
+    CHECK(held.hear(4, 1.0, 0.25) == 3 && held.hear(5, 1.2, 0.25) == 3 && held.hear(5, 1.3, 0.25) == 3 &&
+          held.hear(5, 1.45, 0.25) == 5);
+}
+
 } // namespace
 
 int main() {
@@ -298,6 +381,8 @@ int main() {
     aPipComesAndGoesWhole();
     caretIsTheOppositePip();
     motionIsTheSetting();
+    aCountThatComesAndGoesDrawsNothing();
+    aChangeThatHoldsShowsOnceWhole();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
