@@ -1201,7 +1201,14 @@ bool PraxBoard::scrollEvent(const PrAppEvent& event) {
             break;
         case PrAppEventKind_Scroll:
             if (e.scroll.unit == PrAppScrollUnit_Line) {
-                scroller_.wheel(page, frameTime_, e.scroll.delta.y > 0 ? 1 : e.scroll.delta.y < 0 ? -1 : 0, apply);
+                // The notch reaches Prax's view as the pixels of its lines: a wheel by lines scrolls smoothly in the
+                // view's compositor, out of the page's sight until it ends, and by pixels at once, so the page's scroll
+                // says where it went and the glide moves it there.
+                PrAppEvent pixels = e;
+                pixels.scroll.unit = PrAppScrollUnit_Pixel;
+                pixels.scroll.delta = prAppEventScrollPixels(&e, kPrAppScrollLineHeight);
+                scroller_.wheel(page, frameTime_, e.scroll.delta.y > 0 ? 1 : e.scroll.delta.y < 0 ? -1 : 0,
+                    [&] { prHtmlViewEvent(view_, &pixels); });
                 return true;
             }
             scroller_.interrupt(page, frameTime_);
