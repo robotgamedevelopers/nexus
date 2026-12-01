@@ -285,7 +285,9 @@ int first(const std::string& program, const std::string& root) {
     CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1 && f.started == 0);
     CHECK(snapshot(ctx.serverDir) == before);
     CHECK(snapshot(home) == homeBefore);
-    for (const std::string& line : again.out) CHECK(line.rfind("SERVING", 0) == 0 || line.rfind("next:", 0) == 0);
+    // The second run only confirms and says the next step (on Linux, with the note on staying up while logged out).
+    for (const std::string& line : again.out)
+        CHECK(line.rfind("SERVING", 0) == 0 || line.rfind("next:", 0) == 0 || line.rfind("to keep it running", 0) == 0);
 
     // A dry run of the same says nothing it would do.
     Options dry = o;
