@@ -127,6 +127,8 @@ StopForOpen == L!StopForOpen
 StopEndsWhatRuns == L!StopEndsWhatRuns
 ServerStopTold == L!ServerStopTold
 PersonStopNotResumed == L!PersonStopNotResumed
+RetireKeepsAgents == L!RetireKeepsAgents
+AgentsCutTold == L!AgentsCutTold
 NoLatchedStop == L!NoLatchedStop
 TakesAtTurnEnd == L!TakesAtTurnEnd
 WrittenWithSetting == L!WrittenWithSetting

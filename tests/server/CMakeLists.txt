@@ -138,7 +138,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts server_stops signin steering out_of_credits credits_held
+              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts server_stops agents_at_idle signin steering out_of_credits credits_held
               credits_kept credits_switch)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -395,6 +395,11 @@ tlc_test(tlc_supervisor_witness_limit_no_stop WSupLimitNoStop WSupLimitNoStop.cf
 # The server's stop under a tightened limit that writes nothing to tell the AI to go on (the code before 2026-11-30).
 tlc_test(tlc_supervisor_witness_limit_stop_untold WSupLimitStopUntold WSupLimitStopUntold.cfg action
          PROPERTY ServerStopTold)
+# Child agents ended by a change that could wait, and ended by a tightened limit with the AI untold (both the code
+# before 2026-11-30).
+tlc_test(tlc_supervisor_witness_agents_cut WSupAgentsCut WSupAgentsCut.cfg action PROPERTY RetireKeepsAgents)
+tlc_test(tlc_supervisor_witness_agents_cut_untold WSupAgentsCutUntold WSupAgentsCutUntold.cfg action
+         PROPERTY AgentsCutTold)
 tlc_test(tlc_supervisor_witness_adopt_keeps_weaker WSupAdoptKeepsWeaker WSupAdoptKeepsWeaker.cfg invariant
          PROPERTY NeverWeaker)
 # The state cursor's activity (ActivityOf): idle while a prompt waits, a crash shown as idle, and down that turns idle
@@ -437,6 +442,9 @@ tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAs
 # continuation (LimitReports); and their reversed witnesses: a stop with nothing running, a mark that forgets the
 # agents, a continuation written twice.
 tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4)
+# Child agents meet a change of the account or the limit: a change that can wait leaves them running, a tightened
+# limit ends them and tells the AI to go on (Glenn, 2026-11-30).
+tlc_test(tlc_supervisor_agents_change MCSupervisor MCSupervisorAgentsChange.cfg pass WORKERS 4)
 tlc_test(tlc_supervisor_agents_recover MCSupervisor MCSupervisorAgentsRecover.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_limits MCSupervisor MCSupervisorLimits.cfg pass WORKERS 4)
 tlc_test(tlc_supervisor_limits_wide MCSupervisor MCSupervisorLimitsWide.cfg pass WORKERS 8 NIGHTLY CAP 0)

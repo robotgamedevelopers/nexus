@@ -305,11 +305,31 @@ Close(x) ==
         z == IF x.errored /\ ~x.lerr THEN Owe(y, x.phase = "working") ELSE y
     IN IF x.nocred THEN QuietEnd(z) ELSE z
 
+\* With no turn open, a driver started under an account that is no longer the session's, or in a directory that is no
+\* longer the session's, or any while the instance is elsewhere, or one told a field the session has put back to the
+\* default, is ended quietly: the next one starts on the defaults under the session's account, in its directory. So is
+\* any while the AI is out of ais.json.
+Cleared(x) == (x.told.m # "" /\ x.setting.m = "") \/ (x.told.e # "" /\ x.setting.e = "")
+Moved(x) == x.ddir # x.dir \/ ~x.here
+\* A driver started under another limit than the session's (Supervisor::retire's driverLimited_ check).
+OtherLimit(x) == x.dlim # x.lim
+\* A driver started without the limit the session now has.
+Tighter(x) == x.lim /\ ~x.dlim
+\* Child agents or the harness's own work still running are not ended for a change that can wait (Glenn, 2026-11-30:
+\* "We aim not to interrupt AIs"): the driver is ended once they are done, and until then nothing is written to it,
+\* so no prompt goes on the old account, place or setting (Supervisor::retire, Supervisor::retireWaits). A limit
+\* tightened (a wall) and the AI taken out of ais.json (the person's own edit) end them at once. AgentsWait is TRUE;
+\* the witness WSupAgentsCut replaces it with FALSE, the code before 2026-11-30, which ended them at the change.
+AgentsWait == TRUE
+Waits(x) == AgentsWait /\ (x.agents \/ x.busy) /\ ~x.absent /\ ~Tighter(x)
+RetireHeld(x) == x.phase = "idle" /\ (x.drv # x.account \/ Cleared(x) \/ Moved(x) \/ OtherLimit(x)) /\ Waits(x)
+
 \* Write the oldest waiting prompt to an idle driver as the next turn. V(x) is what the driver runs it with: what it
 \* was told, with each non-empty field of the settings line written first (none when nothing differs).
 \* A continuation (cont) goes first, and leaves nothing waiting: it is the turn a limit interrupted, written again.
+\* Nothing is written to a driver whose ending waits for its child agents (RetireHeld).
 WriteNextWith(V(_), x) ==
-    IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>)
+    IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>) /\ ~RetireHeld(x)
     THEN LET c == x.cont # 0
              p == IF c THEN x.cont ELSE Head(x.waiting) IN
          ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
@@ -340,16 +360,10 @@ StartDriverWith(D(_), x) ==
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
 
-\* With no turn open, a driver started under an account that is no longer the session's, or in a directory that is no
-\* longer the session's, or any while the instance is elsewhere, or one told a field the session has put back to the
-\* default, is ended quietly: the next one starts on the defaults under the session's account, in its directory. So is
-\* any while the AI is out of ais.json.
-Cleared(x) == (x.told.m # "" /\ x.setting.m = "") \/ (x.told.e # "" /\ x.setting.e = "")
-Moved(x) == x.ddir # x.dir \/ ~x.here
-\* A driver started under another limit than the session's (Supervisor::retire's driverLimited_ check).
-OtherLimit(x) == x.dlim # x.lim
+\* The driver ended for a change (Cleared, Moved, OtherLimit and the rest are above WriteNextWith), once no turn is
+\* open and its child agents are done (Waits).
 RetireAll(C(_), L(_), x) ==
-    IF x.phase = "idle" /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent)
+    IF x.phase = "idle" /\ (x.drv # x.account \/ C(x) \/ Moved(x) \/ L(x) \/ x.absent) /\ ~Waits(x)
     THEN [QuietEnd(x) EXCEPT !.retiring = TRUE] ELSE x
 RetireWith(C(_), x) == RetireAll(C, OtherLimit, x)
 Retire(x) == RetireWith(Cleared, x)
@@ -726,6 +740,11 @@ LimitSet(x, v) ==
     IN
     Advance(IF v /\ ~y.dlim /\ y.phase = "working"
             THEN IF LimitStopTells /\ ~FirstIsServers(z) THEN PutFirst(z, LimitStopOf(switches + 1)) ELSE z
+            \* Idle with child agents running: the driver is ended now (Retire, a wall), and they with it, so the AI
+            \* is told to go on the same way (AgentsCutTold).
+            ELSE IF v /\ ~y.dlim /\ y.phase = "idle" /\ (y.agents \/ y.busy) /\ ~y.absent /\ y.cont = 0 /\
+                    LimitStopTells /\ ~FirstIsServers(y)
+            THEN PutFirst(Fx(y, E("N", 0, 0)), LimitStopOf(switches + 1))
             ELSE y)
 SetLimit(v) == SetLimitWith(LimitSet, v)
 
@@ -1211,6 +1230,19 @@ OneResumeAtATime ==
 \* 2026-11-30). The person's stop and the AI taken out of ais.json (the person's own edit) are not the server's.
 ServerStopTold ==
     [][Len(s'.stops) > Len(s.stops) /\ ~s'.asked /\ ~s'.removing => FirstIsServers(s')]_vars
+
+\* An idle driver whose child agents or own work still run is ended by a change only when the change cannot wait: a
+\* limit tightened, or the AI taken out of ais.json (Glenn, 2026-11-30: "We aim not to interrupt AIs"). A recovery's
+\* ending (rcs) is its own.
+RetireKeepsAgents ==
+    [][s.phase = "idle" /\ s'.phase = "ending" /\ s'.retiring /\ (s'.agents \/ s'.busy) /\ s'.rcs = s.rcs =>
+         s'.absent \/ Tighter(s')]_vars
+
+\* Child agents a tightened limit ends are told to go on: the server's prompt waits first, in the step of the change
+\* ("and when we do, ask them to please continue"). A driver ended later, after the person stopped its turn, is not.
+AgentsCutTold ==
+    [][switches' > switches /\ s.phase = "idle" /\ s'.phase = "ending" /\ s'.retiring /\ (s'.agents \/ s'.busy) /\
+       s'.rcs = s.rcs /\ ~s'.absent => FirstIsServers(s') \/ s'.cont # 0]_vars
 
 \* A turn the person stopped is never told to go on: the person's stop leaves no server prompt waiting that it found
 \* none of, and takes back one the server's stop of the same turn put first.

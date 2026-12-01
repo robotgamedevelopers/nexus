@@ -20,6 +20,9 @@ NoKeepsOwedWork == FALSE
 \* WSupLimitStopUntold.cfg).
 NoLimitStopTells == FALSE
 
+\* For the witness of child agents ended by a change that could wait (`AgentsWait <- NoAgentsWait`: WSupAgentsCut.cfg).
+NoAgentsWait == FALSE
+
 \* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE

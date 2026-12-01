@@ -2165,6 +2165,96 @@ void testServerStops() {
     }
 }
 
+// Child agents or the harness's own work running with no turn open are not ended for a change that can wait (Glenn,
+// 2026-11-30: "We aim not to interrupt AIs, and when we do, ask them to please continue."): the driver is ended once
+// they are done, and nothing is written to it meanwhile. A tightened limit cannot wait: it ends them and the AI is told
+// to go on. The AI taken out is the person's edit: ended, not told (Supervisor.tla RetireKeepsAgents, AgentsCutTold).
+void testAgentsAtIdle() {
+    const auto idleWithAgents = [] {
+        Supervisor s = working("spawn them");
+        s.message(ChildAgents{2}, kStart + 2);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        return s;
+    };
+    // A model put back to the default: waits for the agents, then the driver is ended.
+    {
+        Supervisor s = make();
+        s.setOptions("opus", "", kStart);
+        s.prompt("spawn them", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(ChildAgents{1}, kStart + 2);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        Output o = s.setOptions("", "", kStart + 4);
+        CHECK(o.commands.empty() && s.phase() == Phase::Idle && s.activeAgents() == 1);
+        o = s.message(ChildAgents{0}, kStart + 5);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && s.phase() == Phase::Ending && s.retiring());
+        CHECK(s.state().waiting.empty());
+    }
+    // The account: the same, and a prompt the person sends meanwhile waits for the next driver, on the new account.
+    {
+        Supervisor s = idleWithAgents();
+        Output o = s.setAccount("home", kStart + 4);
+        CHECK(o.commands.empty() && s.phase() == Phase::Idle);
+        o = s.prompt("next", kStart + 5);
+        CHECK(written(o).empty() && s.state().waiting == std::vector<std::string>{"next"});
+        o = s.message(ChildAgents{0}, kStart + 6);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput});
+        o = s.exited("exited with status 0", kStart + 7);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.driverAccount() == "home");
+    }
+    // The place, and the harness's own work (busy) with no agents counted: the same.
+    {
+        Supervisor s = working("work on");
+        s.message(Busy{true}, kStart + 2);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        Output o = s.setPlace("/elsewhere", true, kStart + 4);
+        CHECK(o.commands.empty() && s.phase() == Phase::Idle);
+        o = s.message(Busy{false}, kStart + 5);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput});
+    }
+    // A wake while the ending waits goes to the driver that ran the agents: their results are its.
+    {
+        Supervisor s = idleWithAgents();
+        s.setAccount("home", kStart + 4);
+        s.message(ChildAgents{0}, kStart + 5);
+        CHECK(s.phase() == Phase::Ending);     // done with no wake: ended
+        Supervisor w = idleWithAgents();
+        w.message(Busy{true}, kStart + 4);
+        w.setAccount("home", kStart + 5);
+        w.message(ChildAgents{0}, kStart + 6);
+        Output o = w.message(Wake{"Sub-agents finished."}, kStart + 7);
+        CHECK((written(o) == std::vector<ServerMessage>{Send{2, "Sub-agents finished.", true}}));
+        w.message(Busy{false}, kStart + 8);
+        o = w.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 9);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput});
+    }
+    // A tightened limit: ended now, the AI told to go on by the next driver, started limited.
+    {
+        Supervisor s = idleWithAgents();
+        Output o = s.setLimited(true, kStart + 4);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && s.phase() == Phase::Ending);
+        CHECK(whats(o) == std::vector<What>{What::Notice});
+        CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+        o = s.exited("exited with status 0", kStart + 5);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && hasArgs(o, {"--limit", "cwd"}));
+        o = s.message(Hello{1, "h", {"limit"}}, kStart + 6);
+        CHECK(sends(o, 2, kInterruptedPrompt));
+    }
+    // The AI taken out: ended now, and nothing told.
+    {
+        Supervisor s = idleWithAgents();
+        Output o = s.setPresent(false, kStart + 4);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && s.state().waiting.empty());
+    }
+    // The person's stop still ends them, and tells nothing.
+    {
+        Supervisor s = idleWithAgents();
+        s.setAccount("home", kStart + 4);
+        Output o = s.stop(kStart + 5);
+        CHECK((written(o) == std::vector<ServerMessage>{Stop{1}}) && s.state().waiting.empty());
+    }
+}
+
 // A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
 // with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
 // (Supervisor.tla OneResumeAtATime).
@@ -3150,6 +3240,7 @@ const Group kGroups[] = {
     {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},
     {"server_stops", testServerStops},
+    {"agents_at_idle", testAgentsAtIdle},
     {"recover_restart", testRecoverAcrossRestart},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},

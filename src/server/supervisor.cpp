@@ -331,6 +331,15 @@ void Supervisor::stopWeaker(Millis now) {
         if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
             putFirst(kInterruptedPrompt);
         }
+    } else if (phase_ == Phase::Idle && weaker() && agentsRun() && config_.present &&
+               state_.continuationPrompt.empty() &&
+               (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt)) {
+        // No turn open, but child agents or the harness's own work run on the weaker driver: retire ends it, and them
+        // with it, at once (a wall cannot wait for them), so the AI is told to go on the same way (Supervisor.tla
+        // LimitSet, AgentsCutTold).
+        effect(Effect::What::Notice, config_.name + "'s limit was tightened in ais.json while its background work "
+            "ran without it, so that work was stopped; it goes on under the new limit.");
+        putFirst(kInterruptedPrompt);
     }
 }
 
@@ -1328,6 +1337,12 @@ void Supervisor::writeNext() {
     if (phase_ != Phase::Idle || (state_.waiting.empty() && state_.continuationPrompt.empty())) {
         return;
     }
+    // A driver whose ending waits for its child agents is written nothing, so nothing goes on the old account or
+    // place (retireWaits). A wake is the exception: it is that driver's own work finishing, the agents' results,
+    // which only it holds (docs/driver-protocol.md, "Waking the AI").
+    if (retireWaits() && !wakeNext_) {
+        return;
+    }
     const std::uint64_t turn = state_.nextTurn;
     bool wake = false;
     // The session's model and effort, where the driver's differ: it applies them from this send on. retire() has
@@ -1444,15 +1459,31 @@ void Supervisor::take() {
 // not, or limited keeping out other directories). So is one told a model or effort the session has since put back to
 // the harness's default, which a settings line cannot say: the next one starts on the defaults. So is any while the
 // AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
-// reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
-void Supervisor::retire(Millis now) {
+// reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs"), and so do child agents
+// still running, for any change but a tightening or the AI taken out (retireWaits).
+bool Supervisor::needsNewDriver() const {
     const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());
-    if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||
-                                  driverLimited_ != config_.limited ||
-                                  (driverLimited_ && driverKeepsOut_ != config_.keepsOut) || !config_.present ||
-                                  cleared)) {
+    return driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account ||
+        driverCwd_ != config_.cwd || !config_.here || driverLimited_ != config_.limited ||
+        (driverLimited_ && driverKeepsOut_ != config_.keepsOut) || !config_.present || cleared;
+}
+
+bool Supervisor::agentsRun() const {
+    return childAgents_ != 0 || harnessBusy_;
+}
+
+// Child agents or the harness's own work still running hold the driver's ending for a change that can wait (Glenn,
+// 2026-11-30: "We aim not to interrupt AIs"): it is ended once they are done, and nothing is written to it meanwhile,
+// so no prompt goes on the old account, place or setting. A tightening (weaker) and the AI taken out cannot wait
+// (Supervisor.tla Waits, RetireKeepsAgents).
+bool Supervisor::retireWaits() const {
+    return phase_ == Phase::Idle && agentsRun() && config_.present && !weaker() && needsNewDriver();
+}
+
+void Supervisor::retire(Millis now) {
+    if (phase_ == Phase::Idle && needsNewDriver() && !retireWaits()) {
         retiring_ = true;
         endQuietly(now);
     }

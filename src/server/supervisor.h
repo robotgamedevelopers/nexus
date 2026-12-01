@@ -521,6 +521,9 @@ private:
     void startDriver(Millis now);
     void writeNext();
     void retire(Millis now);
+    bool needsNewDriver() const;
+    bool agentsRun() const;
+    bool retireWaits() const;
     bool weaker() const;
     void stopWeaker(Millis now);
     driver::Send sendOf(std::uint64_t turn, const std::string& prompt) const;
