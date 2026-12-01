@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"nexus.local/capabilities"
@@ -168,23 +169,29 @@ var storeSecrets = []string{"NOVA_PG_DSN", "NOVA_PG_PASSWORD"}
 // exec --only NOVA_PG_DSN,NOVA_PG_PASSWORD -- nova-fleet ..., as check already reads TAILSCALE_API_KEY from the seat
 // itself. nova-secrets puts the values into nova-fleet's environment alone: this helper never reads, prints or logs
 // them, and nothing of them is in an argument. For a play, up, commit-guard and check (what reads the store); not for
-// plays, show, rented and help, nor when the environment names the store already, nor on a host with no nova-secrets,
+// plays, show, rented and help, nor for a name the environment holds already, nor on a host with no nova-secrets,
 // where nova-fleet's own "no store" line says what is missing. The server build's nexus-sops, when it is beside this
 // helper, is the sops nova-secrets decrypts with, as nexus_secrets exec's is.
 func withStore(cmd command, path string, args []string, self string, env []string) (string, []string) {
 	if cmd.ReadOnly && (len(args) == 0 || args[0] != "check") {
 		return path, args
 	}
-	for _, kv := range env {
-		if name, _, _ := strings.Cut(kv, "="); name == storeSecrets[0] {
-			return path, args
+	// What the environment names already (the server's own setting, as the sprint services are given NOVA_PG_DSN) is
+	// kept; the seat gives the rest, and a name the seat lacks is nova-secrets' refusal, which names it.
+	var wanted []string
+	for _, name := range storeSecrets {
+		if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }) {
+			wanted = append(wanted, name)
 		}
+	}
+	if len(wanted) == 0 {
+		return path, args
 	}
 	secrets, err := resolve("nova-secrets", self, env)
 	if err != nil {
 		return path, args
 	}
-	wrapped := []string{"exec", "--only", strings.Join(storeSecrets, ",")}
+	wrapped := []string{"exec", "--only", strings.Join(wanted, ",")}
 	if self != "" {
 		if sops := filepath.Join(filepath.Dir(self), "nexus-sops"); executableFile(sops) {
 			wrapped = append(wrapped, "--sops", sops)

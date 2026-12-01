@@ -578,6 +578,22 @@ func TestFleetGetsTheStoreFromTheSeat(t *testing.T) {
 	}
 }
 
+// The DSN the server's environment names (its own setting, not a secret) is kept; only the password comes from the
+// seat, which holds NOVA_PG_PASSWORD and need not hold the DSN.
+func TestFleetKeepsTheDSNTheEnvironmentNames(t *testing.T) {
+	dir := bin(t, "nova-fleet", "nova-secrets")
+	dsn := "NOVA_PG_DSN=postgres://fleet@db/from-the-server"
+	var got, inner ran
+	code, out := call(t, "fleet", admin, `{"action":"install"}`, []string{"PATH=" + dir, dsn}, fakeSecrets(t, &got, &inner))
+	if code != 0 || filepath.Base(got.path) != "nova-secrets" || got.args[2] != "NOVA_PG_PASSWORD" {
+		t.Fatalf("ran %s %v, exit %d %q", got.path, got.args, code, out)
+	}
+	if !slices.Contains(inner.env, dsn) || !slices.Contains(inner.env, "NOVA_PG_PASSWORD="+fakeSeat["NOVA_PG_PASSWORD"]) ||
+		slices.Contains(inner.env, "NOVA_PG_DSN="+fakeSeat["NOVA_PG_DSN"]) {
+		t.Errorf("nova-fleet's store is not the server's DSN with the seat's password: %v", inner.env)
+	}
+}
+
 // Nothing is handed where it is not needed or not allowed: fleet.run alone (a play's arguments reach ansible-playbook),
 // the read-only verbs but check, an environment that names the store already, and a host with no nova-secrets.
 func TestFleetStoreIsHandedOnlyWhereItBelongs(t *testing.T) {
@@ -592,7 +608,7 @@ func TestFleetStoreIsHandedOnlyWhereItBelongs(t *testing.T) {
 		{admin, `{"action":"plays"}`, []string{"PATH=" + both}},
 		{admin, `{"action":"help","args":["install"]}`, []string{"PATH=" + both}},
 		{nil, `{"action":"check"}`, []string{"PATH=" + both}},
-		{admin, `{"action":"install"}`, []string{"PATH=" + both, "NOVA_PG_DSN=from-the-environment"}},
+		{admin, `{"action":"install"}`, []string{"PATH=" + both, "NOVA_PG_DSN=from-the-environment", "NOVA_PG_PASSWORD=set"}},
 		{admin, `{"action":"install"}`, []string{"PATH=" + bin(t, "nova-fleet")}},
 	} {
 		var got ran
