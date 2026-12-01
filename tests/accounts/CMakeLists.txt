@@ -42,7 +42,7 @@ tlc_test(tlc_accounts_instances MCAccounts MCAccountsInstances.cfg pass WORKERS 
 # MCAccountsLimit.cfg: one AI, two accounts of one provider, two sessions, every limit and billing, and drivers that
 # start and end: the limit's rules (docs/accounts.md, "limit") beside every other operation (29,175 distinct states,
 # 6 s on four workers on a loaded Mac, 2026-11-15).
-tlc_test(tlc_accounts_limit MCAccounts MCAccountsLimit.cfg pass WORKERS 4)
+tlc_test(tlc_accounts_limit MCAccounts MCAccountsLimit.cfg pass WORKERS 4 NIGHTLY)
 
 # One unfinished turn: signed-in subscription order, explicit pins, finite exhaustion and transcript continuity.
 tlc_test(tlc_accounts_credit_handoff CreditHandoff CreditHandoff.cfg pass)
