@@ -35,6 +35,7 @@
 #include "server/bus_inbox.h"
 #include "server/config_repo.h"
 #include "server/drain.h"
+#include "server/driver_messages.h"
 #include "server/driver_table.h"
 #include "server/drivers.h"
 #include "server/durable.h"
@@ -351,6 +352,7 @@ class Server : private StartSteps, private PassSteps {
 public:
     explicit Server(const Paths& p) : paths_(p) {}
     ~Server() override {
+        classifyWith({});
         if (dirFd_ >= 0) {
             close(dirFd_);
         }
@@ -601,6 +603,8 @@ bool Server::restoreAll(std::string* why) {
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
+    // Driver errors are classified by the same applied bundle (policy/rules/server/classify.star), read at each error.
+    classifyWith([this] { return dirNow("policy.bundle.json"); });
     hub_->goalsWith([] {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());

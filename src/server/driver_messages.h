@@ -1,7 +1,8 @@
 // Driver errors in plain words. A driver's error (docs/driver-protocol.md: a code, a cause and a fix) and the
 // server's own reports of a driver that failed (it crashed, broke the protocol, did not say hello, kept failing to
-// start) are, to the person, raw text from deep inside nexus. Each is given a message id here, by its code and the
-// words of its cause; the server policy words each id (policy/rules/config.json driver_messages, conversation.star's
+// start) are, to the person, raw text from deep inside nexus. Each is given a message id by the server policy's rules
+// (policy/rules/server/classify.star, docs/policy.md "Classifying driver errors"), by its code and the words of its
+// cause: this file hands the two over and takes the id back; the server policy words each id (policy/rules/config.json driver_messages, conversation.star's
 // "driver_error" notice), naming the AI and its harness, saying what is happening and what the person can do. The
 // transcript shows that sentence, and the technical text one click away (sync::SessionEntry::detailStart).
 //
@@ -9,10 +10,11 @@
 // own maps to an id other than kUnrecognized: tests/server/driver_messages_test.cpp reads the drivers' sources and
 // fails on a string it does not map, so a new error string comes with its words.
 //
-// No OS, no time.
+// No OS, no time. The rules are read from the applied server bundle (classifyWith) or this build's packaged rules.
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,8 +36,15 @@ inline constexpr std::string_view kStartsHeldCode = "starts-held";
 // account or working folder changed: Supervisor::startDriver). Told in the log only.
 inline constexpr std::string_view kSessionFreshCode = "session-fresh";
 
-// The message id of an error of `code` whose cause (or the server's whole report) is `cause`. Rules are tried in
-// order, the first that matches wins; matching ignores ASCII case.
+// The server policy bundle the rules are read from (nexus-server's policy.bundle.json), asked at each classification,
+// so an applied edit of classify.star changes the next error's id with no rebuild and no restart. Unset, or a path to
+// no file: this build's packaged rules. nexus-server sets it at start and clears it (an empty function) as it ends.
+void classifyWith(std::function<std::string()> bundlePath);
+
+// The message id of an error of `code` whose cause (or the server's whole report) is `cause`: the server policy's
+// decide("driver_message"). Rules are tried in order, the first that matches wins; matching ignores ASCII case. An
+// applied policy that fails or answers no id is said in the log, and the packaged rules answer; kUnrecognized when
+// neither does. The view stays valid for the life of the process.
 std::string_view driverMessageId(std::string_view code, std::string_view cause);
 
 // Every id driverMessageId can give, kUnrecognized among them: the policy must word each.

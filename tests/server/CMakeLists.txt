@@ -64,6 +64,17 @@ target_compile_options(driver_messages_test PRIVATE ${warnings})
 add_test(NAME server_unit_driver_messages COMMAND driver_messages_test)
 set_tests_properties(server_unit_driver_messages PROPERTIES LABELS unit TIMEOUT 30)
 
+# The classification rules themselves (policy/rules/server/classify.star): every rule pinned by the shared case table
+# (driver_message_cases.json), and a policy edit applied without a rebuild. Its bundle file is in its own directory.
+add_executable(driver_message_rules_test driver_message_rules_test.cpp)
+target_link_libraries(driver_message_rules_test PRIVATE nexus_supervisor)
+target_compile_definitions(driver_message_rules_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_compile_options(driver_message_rules_test PRIVATE ${warnings})
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/driver-message-rules-test")
+add_test(NAME server_unit_driver_message_rules COMMAND driver_message_rules_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/driver-message-rules-test")
+set_tests_properties(server_unit_driver_message_rules PROPERTIES LABELS unit TIMEOUT 30)
+
 # nexus-receive (tools/nexus-receive): the path it answers is durable, file and directories synced. In a directory of
 # the test's own; no server, no network.
 if(NOT WIN32)
@@ -1455,3 +1466,7 @@ if(NOT WIN32)
         set_tests_properties(bus_relay_unit_${group} PROPERTIES LABELS unit)
     endforeach()
 endif()
+# THROWAWAY (never merged): legacy C++ rules vs the Starlark port.
+add_executable(classify_diff_test ${PROJECT_SOURCE_DIR}/tests/scratch/diff_test.cpp)
+target_link_libraries(classify_diff_test PRIVATE nexus_supervisor)
+target_compile_definitions(classify_diff_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

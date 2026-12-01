@@ -1,8 +1,22 @@
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
+load("server/classify.star", "RULES", "message_id", "message_ids", "rule_of")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
+    if event == "driver_message":
+        # The message id of a driver's error, or of the server's report of a driver that failed (server/classify.star,
+        # docs/policy.md): the server hands over the code and the cause, and shows or hides the failure by the id.
+        return message_id(context["code"], context["cause"])
+    if event == "driver_message_rule":
+        # Which rule of server/classify.star classifies it, by its index, or -1: for the tests of the table.
+        return rule_of(context["code"], context["cause"])
+    if event == "driver_message_ids":
+        # Every id driver_message can give, "unrecognized" last.
+        return message_ids()
+    if event == "driver_message_rules":
+        # The rules themselves, in order: what the tests count.
+        return RULES
     if event == "process_wall":
         # What every process this server starts may read and write (server/wall.star, docs/policy.md).
         return process_wall(context, config)
