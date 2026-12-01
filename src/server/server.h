@@ -121,6 +121,7 @@ int stop(const Paths& p);
 // Asks the running server to finish its open turns and exit with kDrainExit (server/drain.h).
 int drain(const Paths& p);
 int stale(const Paths& p);   // `nexus-server stale`: the drivers adopted from an older build still running, and why
+int harnesses(const Paths& p);   // `nexus-server harnesses`: each harness's program, version, last check and update
 // `nexus-server check-ais [--here | --static]`: each AI's readiness (server/ai_health.h) as a table. It asks the
 // running server to check every AI now and waits for the verdicts; with no server, or with --here, it checks in this
 // process (the same checks; macOS privacy may judge this process differently from the server); --static starts no

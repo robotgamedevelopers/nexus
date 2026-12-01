@@ -336,6 +336,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable)
 
+    # Keeping each harness up to date (src/server/harness_update.h, models/HarnessUpdate.tla): the book and the steps,
+    # over ports, so their unit tests run no program and touch no file; the real ports are nexus_harness_update_posix.
+    add_library(nexus_harness_update STATIC src/server/harness_update.cpp)
+    target_include_directories(nexus_harness_update PUBLIC src)
+    target_compile_options(nexus_harness_update PRIVATE ${NEXUS_WARNINGS})
+
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
@@ -550,10 +556,15 @@ if(NEXUS_LINK)
         src/server/bus_grants.cpp src/server/bus_inbox.cpp src/server/bus_sprint.cpp)
     target_compile_options(nexus_bus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
+    # A harness update's real ports: programs run with a deadline (runCommand), links read and flipped, copies kept.
+    add_library(nexus_harness_update_posix STATIC src/server/harness_update_posix.cpp)
+    target_compile_options(nexus_harness_update_posix PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_harness_update_posix PUBLIC nexus_harness_update nexus_window_logic)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
-        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
+        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
+        nexus_harness_update_posix)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -954,6 +965,11 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_take_queue_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_take_queue COMMAND policy_take_queue_test)
     set_tests_properties(policy_unit_take_queue PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(policy_harness_updates_test tests/policy/harness_updates.cpp)
+    target_link_libraries(policy_harness_updates_test PRIVATE nexus_policy)
+    target_compile_options(policy_harness_updates_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME policy_unit_harness_updates COMMAND policy_harness_updates_test)
+    set_tests_properties(policy_unit_harness_updates PROPERTIES LABELS unit TIMEOUT 30)
     # The crate's own unit tests, compiled with the archive (cmake/policy.cmake): the window's policy reader compiles
     # an input once, a rejected one included, until the files change.
     add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release

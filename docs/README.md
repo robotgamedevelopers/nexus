@@ -158,7 +158,7 @@ disk fails under the store, the server stops; started again, it opens the store 
 
 An AI is reached through a driver, a child process of `nexus-server` per AI that speaks the line protocol
 in [docs/driver-protocol.md](driver-protocol.md). Which program drives which AI comes from `~/.nexus/server/drivers`
-(an example: [drivers/claude/drivers.example](../drivers/claude/drivers.example)). Adapters for Codex, Antigravity, Grok and Muse, including their account requirements, are documented in the [RPC driver guide](../drivers/rpc/README.md). The Claude driver,
+(an example: [drivers/claude/drivers.example](../drivers/claude/drivers.example)). Adapters for Codex, Antigravity, Grok and Muse, including their account requirements, are documented in the [RPC driver guide](../drivers/rpc/README.md). The server keeps each harness up to date by itself, once a day at a moment no AI on it works, and goes back if an AI stops working on the new version ([keeping each harness up to date](harness-updates.md); `nexus-server harnesses`). The Claude driver,
 [drivers/claude](../drivers/claude), runs Claude on the Claude Agent SDK (TypeScript, Node 20.19 or newer; the SDK is a
 dependency fetched by npm, never kept in this repository) with permission prompts bypassed, in the AI's directory.
 It runs only on a subscription: it removes every API-key variable from Claude's environment, loads no Claude settings

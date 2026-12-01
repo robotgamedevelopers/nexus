@@ -135,7 +135,10 @@ window-login-full    nightly  ^tlc_window_login_spec_full$                   -  
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_)
+# Keeping each harness up to date (models/HarnessUpdate.tla, 2026-12-01): its four instances, seven reversed witnesses,
+# and harness_update_walk's sixteen traces and four faulty walks.
+harness-update       pr       ^tlc_harness_update_                          -    -
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|harness_update_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
@@ -197,4 +200,5 @@ slices models-short         8
 slices window-install       4
 slices window-trace         4
 slices window-specs         2
+slices harness-update       2
 slices window               9

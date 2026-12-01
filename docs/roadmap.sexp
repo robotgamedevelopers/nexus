@@ -239,6 +239,7 @@
      ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
      ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
      ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     ("install-harness-updates" "12. Harnesses kept up to date: the server checks each harness an AI uses for a newer version at most once a day (and once a version when a start is refused as too old), installs it only when no AI on it works, holds new starts to the version before while it runs, checks every AI after and goes back if one stopped; on by default, a policy interval and per-harness pins")
      )
    :columns (("done" "done"))
    :cells (
@@ -247,6 +248,7 @@
      ("install-from-ci" "done" "t-install-from-ci")
      ("install-client" "done" "t-install-client")
      ("install-functional" "done" "t-install-functional")
+     ("install-harness-updates" "done" "t-install-harness-updates")
      ))
   (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :done
    :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29. Fixed 2026-11-29: a handover whose start the launch agent takes releases handover's lock and awaits the agent's supervisor (Handover.tla Await, StartServes); 2026-11-30 install (t-install-command) starts the target through launchd or systemd only, never forking."
@@ -257,6 +259,9 @@
   (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
   (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
   (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
+  (:id "t-install-harness-updates" :type :task :title "Each harness kept up to date by the server, safely" :state :done
+   :note "The owner, 2026-12-01: \"OK I think i would like nexus to do the claude update (and equivalent updates for command line harnesses automatically).\" The Studio's claude sat at 2.1.289 while PR #596 needs 2.1.322. Rowan, 2026-12-01: Claude (claude install <version>, checked against the release server's latest) and Codex (codex update, checked against its latest GitHub release) are checked without installing, Grok (grok update) and Antigravity (agy update) can only install their newest, so the updater runs at a safe moment and a refused version holds them, Muse has no known updater and reports its version. Going back flips the links the update changed, or puts back the copy kept in harness-keep. Needs PR #588 (the canary), Claude's starts are held to the version before only once its drivers line names its program (PR #596), and until then its update waits. Not verified: no vendor's updater or check was run; the release server's latest as the channel claude update follows, whether codex update keeps earlier releases, agy update's own background updater."
+   :evidence ("docs/harness-updates.md" "src/server/harness_update.h" "models/HarnessUpdate.tla: ctest -L model tlc_harness_update_spec_* tlc_harness_update_witness_*" "tests/server/harness_update_walk.cpp, models/HarnessUpdateTrace.tla: ctest -L model tlc_harness_update_trace_*" "tests/server/harness_update_test.cpp: ctest -L unit harness_update_unit_*" "tests/server/harness_update_functional.cpp: ctest harness_update_functional" "tests/policy/harness_updates.cpp: ctest policy_unit_harness_updates"))
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input")

@@ -31,6 +31,7 @@
   "process_wall": {"work_roots": ["~/NexusWorkspaces"], "reads": []},
   "attention": {"long_turn_seconds": 120},
   "credits": {"reuse_seconds": 300},
+  "harness_updates": {"every_seconds": 86400, "pins": {}},
   "take_queue": {"join": "\n\n"},
   "notification_quiet_ais": [],
   "driver_messages": {

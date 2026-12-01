@@ -74,7 +74,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| complete | 40% |
+| 12. Harnesses kept up to date: the server checks each harness an AI uses for a newer version at most once a day (and once a version when a start is refused as too old), installs it only when no AI on it works, holds new starts to the version before while it runs, checks every AI after and goes back if one stopped; on by default, a policy interval and per-harness pins | ✅ |
+| complete | 50% |
 
 [Source data](roadmap.sexp)
 

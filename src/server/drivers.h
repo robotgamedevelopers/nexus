@@ -280,6 +280,16 @@ public:
     // (Supervisor::staleKept), or none.
     std::vector<std::string> staleReport() const;
 
+    // A harness update (server/harness_update.h): while one runs, every driver started runs each program in `pins` as
+    // the real file it names (a word of the driver's command equal to a key is replaced by its value), so that no turn
+    // starts on the version being tried (models/HarnessUpdate.tla TurnsOnGood). Empty: none. A driver already running
+    // keeps what it was started with; every session's next start is told at once.
+    void pinPrograms(std::map<std::string, std::string> pins);
+    // Whether no AI on `harness` works: no turn open, no driver starting, no child agent or background work its
+    // driver reports, on any session whose driver runs that harness (Supervisor::holdsWork), and no send between its
+    // step and its commit. False with which session, otherwise (models/HarnessUpdate.tla NeverCut).
+    bool harnessQuiet(const std::string& harness, std::string* why) const;
+
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs
     std::size_t unwritten(sync::SessionId id) const;          // bytes for its driver not yet written: for the tests
@@ -305,7 +315,8 @@ private:
 
     std::string aiOf(sync::SessionId id) const;
     bool listed(sync::SessionId id) const;     // its AI is in ais.json (false while the hub holds no registry)
-    ResolvedDriver resolve(sync::SessionId id) const;
+    ResolvedDriver resolve(sync::SessionId id) const;           // resolveUnpinned with pins_ applied
+    ResolvedDriver resolveUnpinned(sync::SessionId id) const;
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;
     bool limitedOf(const sync::SessionInfo& info) const;
     bool adminOf(const sync::SessionInfo& info) const;
@@ -388,6 +399,7 @@ private:
     std::vector<SendMail> mail_;
     // Native sends to AIs outside Nexus, sent on the message bus; each answer goes back to its driver if it lives.
     BusRelay relay_;
+    std::map<std::string, std::string> pins_;   // pinPrograms: a harness's program, and the real file starts run
 };
 
 // A session number as the control socket's requests write it: decimal digits alone, at most 20, that fit in 64 bits.

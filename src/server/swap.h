@@ -57,6 +57,7 @@ struct SwapPoint {
     bool stopsQueued = false;   // a `stop-turn` taken and not yet applied
     bool lockHeld = true;       // the store's lock is held on a descriptor that can be handed on
     bool pushRunning = false;   // a config push's child runs (the record does not carry it)
+    bool harnessStepRunning = false;   // a harness's check or update runs (its pin is in memory; harness_update.h)
     bool stopping = false;      // a stop was taken (`stop`, a handover's stop, a signal): the server ends
 };
 // Why this is not a swap point (empty when it is). Nothing the server holds that the exec would drop is ever

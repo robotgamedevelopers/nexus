@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -307,6 +308,42 @@ int creditsReuseSeconds(Host& host, const std::string& path) {
     if (!why.empty() || parsed.ec != std::errc() || parsed.ptr != end || seconds < 0 || seconds > 86400)
         return kDefaultCreditsReuseSeconds;
     return seconds;
+}
+
+HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& why) {
+    HarnessUpdates out;
+    why.clear();
+    const auto answer = host.decide(path, "harness_updates", "{}", why);
+    if (!why.empty()) return out;
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Object) {
+        why = "harness_updates must return {every_seconds, pins}";
+        return out;
+    }
+    const auto every = prJsonMember(d, 0, pr("every_seconds"));
+    if (every != kPrJsonMissing) {
+        const double n = prJsonNumber(d, every, -1);
+        if (prJsonKind(d, every) == PrJsonKind_Number && n >= 0 && n <= 366.0 * 86400 && n == std::floor(n))
+            out.everySeconds = static_cast<std::uint64_t>(n);
+        else why = "harness_updates' every_seconds must be a whole number of seconds from 0 to a year";
+    }
+    const auto pins = prJsonMember(d, 0, pr("pins"));
+    if (pins != kPrJsonMissing && prJsonKind(d, pins) == PrJsonKind_Object) {
+        for (PrJsonValueIndex k = prJsonFirst(d, pins); k != kPrJsonMissing; k = prJsonAfter(d, pins, k)) {
+            const auto key = prJsonString(d, k);
+            const auto v = prJsonMember(d, pins, key);
+            if (v == kPrJsonMissing || prJsonKind(d, v) != PrJsonKind_String) {
+                why = "each of harness_updates' pins must name a version as text, as {\"claude\": \"2.1.333\"}";
+                continue;
+            }
+            const auto text = prJsonString(d, v);
+            out.pins[std::string(key.data, key.size)] = std::string(text.data, text.size);
+        }
+    } else if (pins != kPrJsonMissing) {
+        why = "harness_updates' pins must be an object of harness to version";
+    }
+    return out;
 }
 
 bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
