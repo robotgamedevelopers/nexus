@@ -1,7 +1,8 @@
 // The one thing the overlay needs from the system that Prax's lib/app does not give: covering the whole screen, the
 // menu bar or the taskbar included. Everything else about the overlay (a borderless panel above other apps, on every
 // Space and beside fullscreen apps, see-through, no Dock icon, the global hotkey, the keyboard) is Prax's (main.cpp).
-// Each system's code is beside this file: platform_mac.mm (AppKit) and platform_win.cpp (Win32).
+// Each system's code is beside this file: platform_mac.mm (AppKit), platform_win.cpp (Win32) and platform_linux.cpp
+// (Wayland, where the compositor sizes the surface and there is nothing to reach under Prax for).
 //
 // A request for Prax's author: Prax holds an overlay's size and position to the screen's work area, below the menu bar
 // and above the Dock or the taskbar. On macOS (visibleFrame): at create (lib/app/backends/cocoa/src/app_cocoa.mm:
@@ -36,7 +37,8 @@ void showLaunchError(const std::string& text);
 // Gives the window behind `surface` (prAppWindowSurface) the whole frame of the screen with the pointer on it, or of
 // the main screen, menu bar or taskbar included. Returns false, changing nothing, if the surface is not this system's
 // kind, the view has no window, or there is no screen. On iOS and iPadOS a scene's window is the system's to size and
-// always fills the scene: true for a UIKit surface with a view in a window, else false.
+// always fills the scene: true for a UIKit surface with a view in a window, else false. On Linux the overlay is a
+// fullscreen Wayland surface, which main.cpp asks Prax for: true for a Wayland surface, else false.
 #if NEXUS_MACOS
 void prioritizeOverlayTransition(bool enabled);
 void trackForegroundPriority(const PrSurface& surface, const std::function<void()>& hide, bool enabled);

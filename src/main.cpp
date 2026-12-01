@@ -337,6 +337,10 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
 #if NEXUS_MACOS
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
 #endif
+#if defined(__linux__)
+    // A Wayland client does not size its own surface: the overlay covers its screen as a fullscreen one (platform.h).
+    prAppWindowSetState(window, PrAppWindowState_Fullscreen);
+#endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
@@ -884,6 +888,9 @@ bool start(void* context, PrStudioApp* studio) {
     }
     // Sized to the screen now, while hidden, so that the first show (carryOut) finds the window at the size it shows at
     // and its first frame makes the swap chain once, at that size, rather than once and again after a resize.
+#if defined(__linux__)
+    prAppWindowSetState(prStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
+#endif
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
         coverScreen(surface);

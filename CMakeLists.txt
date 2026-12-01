@@ -1,6 +1,7 @@
-# nexus: one person and several AIs in one window. The window runs on macOS, and on 64-bit Windows over Prax's Win32
+# nexus: one person and several AIs in one window. The window runs on macOS, on 64-bit Windows over Prax's Win32
 # backend (NEXUS_WINDOW below), where a native build holds the window's code alone and its link runs inside WSL2
-# (NEXUS_SERVER_PARTS, NEXUS_LINK below); on Linux the parts without a window build and test.
+# (NEXUS_SERVER_PARTS, NEXUS_LINK below), and on a Linux desktop over Prax's Wayland backend, where it is off by
+# default (-DNEXUS_WINDOW=ON): a Linux configure without it builds and tests the server and the parts without a window.
 cmake_minimum_required(VERSION 3.28)
 
 # Prax runs on macOS 26 or newer; set before project(), which reads it.
@@ -157,6 +158,19 @@ if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 else()
     set(NEXUS_WARNINGS -Wall -Wextra -Wpedantic -Werror)
+    # A designated initializer that names some of a struct's fields is how Prax's descriptors are written, by design:
+    # the fields left out take their zero defaults, and the window's code has hundreds of them. LLVM's clang 18 began
+    # to report each one under -Wextra's -Wmissing-field-initializers, and clang 19 gave the report a name of its own,
+    # -Wmissing-designated-field-initializers, so that it can be turned off alone. Apple's clang does not report it,
+    # so macOS, where every pull request builds, still holds positional initializers to the full warning. clang 18
+    # has no way to turn off the designated case alone.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+            list(APPEND NEXUS_WARNINGS -Wno-missing-designated-field-initializers)
+        elseif(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
+            list(APPEND NEXUS_WARNINGS -Wno-missing-field-initializers)
+        endif()
+    endif()
 endif()
 
 # The window: the app and the libraries and tests that draw or set text (the view, the terminal tabs, the sprint tab).
@@ -179,10 +193,6 @@ option(NEXUS_WINDOW "Build the window (the app, its view, terminals and sprint t
 option(NEXUS_WINDOW_LOGIC "Build the window's logic over Prax's lib/process, and what uses it (the link included)" ON)
 if(NEXUS_WINDOW AND NOT NEXUS_WINDOW_LOGIC)
     message(FATAL_ERROR "nexus: the window needs its logic; configure with -DNEXUS_WINDOW_LOGIC=ON or -DNEXUS_WINDOW=OFF")
-endif()
-if(NEXUS_WINDOW AND NOT APPLE AND NOT WIN32)
-    message(STATUS "nexus: the window's libraries and their tests are built, but not the app, whose platform layer is "
-        "macOS's (src/platform_mac.mm): Prax's lib/app has no backend here")
 endif()
 
 # The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake), which needs protobuf. OFF builds
@@ -643,7 +653,7 @@ endif()
 # (src/launch_mode.h). Where there is a window (macOS, Windows) it is the app; where there is none (Linux, and inside
 # WSL2) it is the server alone, a plain program.
 set(NEXUS_PROGRAM_CLIENT OFF)
-if(NEXUS_WINDOW AND (APPLE OR WIN32))
+if(NEXUS_WINDOW AND (APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set(NEXUS_PROGRAM_CLIENT ON)
 endif()
 if(NEXUS_PROGRAM_CLIENT)
@@ -696,6 +706,10 @@ if(NEXUS_PROGRAM_CLIENT)
             MACOSX_BUNDLE_BUNDLE_NAME nexus
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
+        # the server (`nexus server ...`, nexus-server), as on macOS.
+        add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp)
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).
