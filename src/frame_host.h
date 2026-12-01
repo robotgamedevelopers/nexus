@@ -390,6 +390,17 @@ struct FrameHost {
         const auto login = pendingLogins_.find(session);
         return login == pendingLogins_.end() ? std::string() : login->second.account;
     }
+    // The window's own account state for `session`, for the trace walk (tests/window/window_login_walk.cpp,
+    // models/WindowLogin.tla): its pending sign-in (account, the account it switches from, "-" for none, its claim's
+    // action and the flow it reopened), each account's claim (its flow and action), the accounts the tab claimed, and
+    // the action number of the switch it waits for.
+    struct LoginTrace {
+        std::string account, from = "-";
+        std::uint64_t action = 0, flow = 0, selection = 0;
+        std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> claims;
+        std::vector<std::string> owned;
+    };
+    LoginTrace loginTrace(sync::SessionId session) const;
 
 private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
@@ -451,6 +462,7 @@ private:
         std::string account;
         std::optional<std::string> switchFrom;
         std::uint64_t action = 0;
+        std::uint64_t flow = 0;     // the flow it reopened, this window's already (action 0): it ends with that flow
     };
     std::map<sync::SessionId, PendingLogin> pendingLogins_;
     const sync::ServerAI* rosterOf(sync::SessionId session) const;

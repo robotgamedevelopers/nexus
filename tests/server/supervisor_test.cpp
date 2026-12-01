@@ -2411,6 +2411,8 @@ void testOutOfCredits() {
     s.message(Hello{1, "h"}, kStart);
     o = s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
     CHECK(o.usageLimit && !told(o));
+    // For what the hub knows of the account (Hub::reportLimit, sync/credit_checks.h): the account and the reset time.
+    CHECK(o.account == "first" && o.limitResetAt == 1796090400 && !o.answeredOn);
     CHECK(!s.credits().out);                // not yet: another account may take the work (Drivers rotates first)
     o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
     CHECK(!told(o));
@@ -2423,8 +2425,9 @@ void testOutOfCredits() {
     s.prompt("again", kStart);
     CHECK(s.state().openTurn == 2 && s.credits().out && s.shownActivity() == sync::Activity::Busy);
     o = s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit}, kStart);
-    CHECK(!told(o));
+    CHECK(!told(o) && o.usageLimit && o.limitResetAt == 0);     // no time given: none passed on
     o = s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(!o.answeredOn);                                       // ended in the limit's error: not answered
     o = s.rotationExhausted();
     CHECK(!told(o) && o.effects.empty());
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
@@ -2441,7 +2444,8 @@ void testOutOfCredits() {
     // Credits back: a turn answered with no error, and the bubble goes.
     s.prompt("fifth", kStart);
     s.message(Text{5, "Back."}, kStart);
-    s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    o = s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    CHECK(o.answeredOn && *o.answeredOn == "first");            // the account has credits (Hub::reportAnswered)
     CHECK(!s.credits().out && s.credits() == sync::Credits{});
     CHECK(s.shownActivity() == sync::Activity::Idle);
     // Out again, then the server restarts: in memory only, it is gone.

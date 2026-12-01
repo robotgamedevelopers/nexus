@@ -298,6 +298,17 @@ int longTurnSeconds(Host& host, const std::string& path) {
     return seconds;
 }
 
+int creditsReuseSeconds(Host& host, const std::string& path) {
+    std::string why;
+    const auto answer = host.decide(path, "credits_reuse_seconds", "{}", why);
+    int seconds = 0;
+    const auto end = answer.data() + answer.size();
+    const auto parsed = std::from_chars(answer.data(), end, seconds);
+    if (!why.empty() || parsed.ec != std::errc() || parsed.ptr != end || seconds < 0 || seconds > 86400)
+        return kDefaultCreditsReuseSeconds;
+    return seconds;
+}
+
 bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
     std::string& why) {
     join.clear();

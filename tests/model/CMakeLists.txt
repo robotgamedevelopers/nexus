@@ -224,6 +224,8 @@ add_dependencies(model_checks reply_images_test)
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
+# With SPRINTWALK, it is nexus_sprint's walk (tools/sprint walk_test.go TestTraceWalk, run with the local Go: the module
+# has no dependency), and FAULTY autohook its one fault.
 # With PYWALK, it is a walk of the rpc driver, run under python3 from its directory, which needs nothing installed: the
 # wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py or child_agents_walk.py, writing DATA), and
 # FAULTY one of its faults. Called from tests/driver.
@@ -236,7 +238,7 @@ function(tlc_test name module cfg expect)
         return()
     endif()
     set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
-        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
+        SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
         "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
@@ -339,6 +341,9 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
+             -DSTEPS=${T_STEPS})
+    elseif(T_SPRINTWALK)
+        list(APPEND defs -DSPRINTWALK=${PROJECT_SOURCE_DIR}/tools/sprint -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
     elseif(T_SIGNWALK)
         list(APPEND defs -DSIGNWALK=$<TARGET_FILE:signin_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
@@ -881,6 +886,19 @@ tlc_test(tlc_reserve_spec Reserve Reserve.cfg pass)
 tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg invariant PROPERTY WithinCapacity)
 tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
 
+# nexus_sprint never acts as an AI without the AI asking (tools/sprint/main.go call, models/SprintHook.tla): the spec;
+# the two reversed witnesses, the helper before 2026-12-01 that hooked the AI in on "hook in first" (OnlyTheAIHooks,
+# and UnhookStays: it hooked an AI in again after its own unhook); the code's walk checked against the spec over
+# several seeds; and the walk of the old helper rejected.
+tlc_test(tlc_sprint_hook_spec SprintHook SprintHook.cfg pass)
+tlc_test(tlc_sprint_hook_witness_auto SprintHook witnesses/WSprintHookAuto.cfg action PROPERTY OnlyTheAIHooks)
+tlc_test(tlc_sprint_hook_witness_unhook SprintHook witnesses/WSprintHookUnhook.cfg action PROPERTY UnhookStays)
+foreach(seed 1 2 3)
+    tlc_test(tlc_sprint_hook_trace_seed_${seed} SprintHookTrace SprintHookTrace.cfg pass SEED ${seed} STEPS 600 SPRINTWALK)
+endforeach()
+tlc_test(tlc_sprint_hook_trace_faulty_autohook_rejected SprintHookTrace SprintHookTrace.cfg deadlock SEED 1 STEPS 600
+         SPRINTWALK FAULTY autohook)
+
 tlc_test(tlc_tailscale_spec Tailscale MCTailscale.cfg pass WORKERS 8 SHARD NODEADLOCK)
 tlc_test(tlc_tailscale_spec_keys Tailscale MCTailscaleKeys.cfg pass WORKERS 8 SHARD NODEADLOCK)
 tlc_test(tlc_tailscale_spec_certs Tailscale MCTailscaleCerts.cfg pass WORKERS 8 SHARD NODEADLOCK)
@@ -978,6 +996,23 @@ tlc_test(tlc_window_account_picker_stale_rejected AccountPicker witnesses/WPicke
 # The sign-in card highlights the account a sign-in runs for, never the session's old one (Glenn, 2026-12-01).
 tlc_test(tlc_window_account_picker_old_focus_rejected AccountPicker witnesses/WPickerOldFocus.cfg action PROPERTY FocusOnSignIn)
 tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pass)
+# The window's account state for a conversation (models/WindowLogin.tla, src/frame_host.cpp startLogin, settleLogin,
+# activateSignIn, switchAccount and pollLink): a switch only to an account the server says is signed in, one in flight,
+# a pending sign-in always on a live flow, nothing held over a lost link, and no switch waited for once every action is
+# answered or cut. The spec per commit (three actions, two flows; four and three in the nightly's
+# window-login-full shard), and a reversed witness per rule: the window before 2026-12-01 twice (a
+# reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
+# one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in. Bound to FrameHost by
+# tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
+tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
+tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
+foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
+            "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing")
+    list(GET row 0 name)
+    list(GET row 1 cfg)
+    list(GET row 2 property)
+    tlc_test(tlc_window_login_witness_${name} WindowLogin witnesses/WLogin${cfg}.cfg invariant PROPERTY ${property})
+endforeach()
 # A conversation's login switch (models/LoginSwitch.tla): it moves only once the new sign-in succeeds, and no driver
 # runs on a deleted login; its reversed witnesses, the move-first picker and a sign-out that leaves the driver.
 tlc_test(tlc_login_switch_spec LoginSwitch LoginSwitch.cfg pass)

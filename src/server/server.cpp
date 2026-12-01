@@ -71,6 +71,7 @@ constexpr int kControlTimeoutMs = 2000;     // for one request or reply on the c
 // stop's end, so that only a server neither serving nor exiting reaches it.
 constexpr std::uint64_t kNewLimitMs = 30000;
 constexpr int kMaxWaitMs = 1000;
+constexpr int kUsagePollMs = 50;    // how soon a usage lookup in flight is looked at again
 // The longest a stopping server waits for its windows to acknowledge that their sessions ended: an acknowledgement
 // takes one round trip, which on loopback or a tailnet is well under it (chosen, not measured past that).
 constexpr int kLinkShutdownMs = 500;
@@ -424,12 +425,17 @@ private:
     // The Redis of the sprint this server runs (sprintBusAddress), read with each services.json: with prefixed names the
     // AIs with no bus listener of their own are hooked there, so that nova-sprint finds them on the bus.
     std::string sprintBus_;
-    void refreshSubscriptionUsage(Millis now, bool startNew);
-    std::map<std::pair<std::string, std::string>, Millis> nextUsage_;
-    std::future<CommandResult> pendingUsage_;
-    std::pair<std::string, std::string> usageSlot_;
-    std::string usageProvider_;
-    std::set<std::string> usageAsked_;     // accounts a person asked about, waiting for their lookup
+    void refreshSubscriptionUsage(bool startNew);
+    std::optional<nexus::Command> usageCommand(const accounts::Account& slot);
+    // The usage lookups in flight, by account: one each, with the login it was started for (a result for a slot whose
+    // email or provider changed meanwhile says nothing).
+    struct UsageLookup {
+        std::future<CommandResult> result;
+        std::string email;
+        std::string provider;
+    };
+    std::map<std::string, UsageLookup> usageLookups_;
+    bool usageChanged_ = false;     // a lookup's end changed what a window gets: the pass says so (apply)
     std::string verifiedHelper_;
     std::string authClaude_;
     std::unique_ptr<store::Fs> fs_;
@@ -811,7 +817,7 @@ SwapPoint Server::swapPoint() const {
     p.secretOpen = hub_->secretDeadline().has_value();
     p.secretHeld = hub_->secretRetryAt().has_value();
     p.signInRunning = hub_->signInProcessRuns();
-    p.usageRunning = pendingUsage_.valid();
+    p.usageRunning = !usageLookups_.empty();
     p.stopsQueued = !controlStops_.empty();
     p.lockHeld = store_.lockDescriptor() >= 0;
     p.pushRunning = config_ && config_->pushRunning();
@@ -1694,72 +1700,74 @@ void Server::checkLogins() {
     }
 }
 
-// A subscription lookup runs outside the serving loop, only for an account a person asked about with /usage (the
-// owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or try
-// to put any additional load onto anthropic's services."), and at most once per account per five minutes: never on
-// a timer, at a start, a swap or a deploy, so an account no one uses or asks about is never contacted.
-void Server::refreshSubscriptionUsage(Millis now, bool startNew) {
+// A subscription lookup runs outside the serving loop, only for an account a person asked about: with /usage in a
+// session using it, or by switching a session to it (the owner, 2026-11-30: "I'd like to use use the account
+// ethically, without attempting to circumvent any limits or try to put any additional load onto anthropic's
+// services."; Glenn, 2026-12-01: "My own switch is an ask for the credits on teh account. yes. correct."). At most once
+// per account per five minutes, but once more after the account's reset time arrived (Glenn, 2026-12-01: "the
+// exception being I think if the account reset time has arrived!"); never on a timer, at a start, a swap or a deploy,
+// so an account no one uses or asks about is never contacted. The hub keeps both rules (sync/credit_checks.h) and
+// hands over the accounts to look up; here each runs on its own thread, one in flight per account, bounded at 15 s,
+// and every account taken is answered: with what the lookup read, or with nothing (no lookup exists for it, it could
+// not start, it failed, or its account changed meanwhile), which claims nothing either way.
+void Server::refreshSubscriptionUsage(bool startNew) {
     const auto* registry = hub_->accounts();
-    if (pendingUsage_.valid()) {
-        if (pendingUsage_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-        const auto result = pendingUsage_.get();
-        if (!registry) return;
-        const auto* slot = registry->account(usageSlot_.first);
-        if (slot && slot->provider == usageProvider_ && slot->email == usageSlot_.second &&
+    for (auto it = usageLookups_.begin(); it != usageLookups_.end();) {
+        if (it->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++it;
+            continue;
+        }
+        const auto result = it->second.result.get();
+        std::optional<sync::UsageReading> reading;
+        const auto* slot = registry ? registry->account(it->first) : nullptr;
+        if (slot && slot->provider == it->second.provider && slot->email == it->second.email &&
             hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
-            int weekly, fable, shortWindow;
-            std::istringstream sample(result.out);
-            if (sample >> weekly >> fable >> shortWindow) {
-                int credits = 0;
-                sample >> credits;
-                hub_->setVerifiedQuota(slot->name, weekly, fable, shortWindow, slot->provider == "codex" && credits == 1);
-            }
+            reading = sync::readUsage(result.out);
         }
+        if (hub_->usageLooked(it->first, reading)) usageChanged_ = true;
+        it = usageLookups_.erase(it);
     }
-    auto asked = hub_->takeUsageAsked();
-    usageAsked_.insert(asked.begin(), asked.end());
-    if (!registry || !startNew) return;
-    std::erase_if(nextUsage_, [&](const auto& item) {
-        const auto* slot = registry->account(item.first.first);
-        return !slot || slot->email != item.first.second || !hub_->signedIn().contains(slot->name);
-    });
-    for (const auto& slot : registry->accounts) {
-        if (!usageAsked_.contains(slot.name)) continue;
-        usageAsked_.erase(slot.name);
-        if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
-            slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) continue;
-        const auto key = std::pair{slot.name, slot.email};
-        auto& due = nextUsage_[key];
-        if (due > now) continue;
-        due = now + 5 * 60 * 1000;
-        nexus::Command command;
-        if (slot.provider == "codex") {
-            // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
-            // Custom non-RPC drivers still publish their own quota events.
-            std::ifstream file(dirNow("drivers"));
-            std::ostringstream contents;
-            contents << file.rdbuf();
-            const auto table = parseDriverTable(contents.str(), paths_.home);
-            const auto configured = table.drivers.find("codex");
-            if (configured == table.drivers.end()) continue;
-            const auto& words = configured->second;
-            const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
-            if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
-                module[-2] != "-I" || !module[-3].starts_with('/')) continue;
-            const auto binary = std::find(module, words.end(), "--binary");
-            if (binary == words.end() || std::next(binary) == words.end()) continue;
-            command = {module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
-                       "--account", slot.name}, "Codex subscription usage"};
-        } else {
-            if (verifiedHelper_.empty() || authClaude_.empty()) continue;
-            command = {verifiedHelper_, {"usage", "--account-dir", paths_.accounts + "/" + slot.name,
-                       "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
+    for (const std::string& name : hub_->takeUsageAsked()) {
+        const auto* slot = registry ? registry->account(name) : nullptr;
+        std::optional<nexus::Command> command;
+        if (startNew && slot && !usageLookups_.contains(name)) command = usageCommand(*slot);
+        if (!command) {
+            if (hub_->usageLooked(name, std::nullopt)) usageChanged_ = true;
+            continue;
         }
-        usageSlot_ = key;
-        usageProvider_ = slot.provider;
-        pendingUsage_ = std::async(std::launch::async, [command] { return runCommand(command, 15); });
-        break;
+        usageLookups_[name] = UsageLookup{
+            std::async(std::launch::async, [run = *command] { return runCommand(run, 15); }), slot->email,
+            slot->provider};
     }
+}
+
+// The command that reads `slot`'s subscription usage without a turn and without renewing its login, or none: a
+// verified Claude subscription (the helper's `usage`) or a Codex one on the standard RPC driver (nexus_rpc.usage).
+// Every other account has no lookup: a legacy Claude slot, Grok, Muse, Antigravity, an API-billed account.
+std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot) {
+    if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
+        slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) return std::nullopt;
+    if (slot.provider == "codex") {
+        // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
+        // Custom non-RPC drivers still publish their own quota events.
+        std::ifstream file(dirNow("drivers"));
+        std::ostringstream contents;
+        contents << file.rdbuf();
+        const auto table = parseDriverTable(contents.str(), paths_.home);
+        const auto configured = table.drivers.find("codex");
+        if (configured == table.drivers.end()) return std::nullopt;
+        const auto& words = configured->second;
+        const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
+        if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
+            module[-2] != "-I" || !module[-3].starts_with('/')) return std::nullopt;
+        const auto binary = std::find(module, words.end(), "--binary");
+        if (binary == words.end() || std::next(binary) == words.end()) return std::nullopt;
+        return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
+                              "--account", slot.name}, "Codex subscription usage"};
+    }
+    if (verifiedHelper_.empty() || authClaude_.empty()) return std::nullopt;
+    return nexus::Command{verifiedHelper_, {"usage", "--account-dir", paths_.accounts + "/" + slot.name,
+                          "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
 }
 
 void Server::tick() {
@@ -1815,7 +1823,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     const auto now = nowMs();
     // A refresh running is always finished, so it never stands between the server and its swap point
     // (SwapPoint::usageRunning); a new one starts only while the server is neither stopping, draining nor swapping.
-    refreshSubscriptionUsage(now, !drain_.draining() && !stopping_ && swapTarget_.empty());
+    refreshSubscriptionUsage(!drain_.draining() && !stopping_ && swapTarget_.empty());
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
@@ -1825,6 +1833,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
     pass_.fds = {pollfd{listen_, POLLIN, 0}};
     pass_.owner = {0};
     int waitMs = std::min(kMaxWaitMs, drivers_->waitMs(nowMs()));
+    // A usage lookup in flight is looked at again soon, so its answer reaches the window when it lands.
+    if (!usageLookups_.empty()) waitMs = std::min(waitMs, kUsagePollMs);
     waitMs = std::min(waitMs, services_->waitMs(nowMs()));
     if (const std::optional<std::uint64_t> due = drain_.untilDeadline(static_cast<std::uint64_t>(nowMs()))) {
         waitMs = std::min(waitMs, static_cast<int>(std::min<std::uint64_t>(*due, static_cast<std::uint64_t>(kMaxWaitMs))));
@@ -1907,6 +1917,10 @@ PassOrder::Outcome Server::hold(bool holdDrivers, std::string* why) {
 
 PassOrder::Outcome Server::apply(std::string* why) {
     bool changed = pass_.busRosterRefreshed && hub_->setBusSenders(bus_->knownSenders());
+    // A usage lookup that ended (wait), and the reset times that have arrived: an "Out of credits" bubble shown from
+    // what is known of an account comes or goes with them (sync/credit_checks.h).
+    if (std::exchange(usageChanged_, false)) changed = true;
+    if (hub_->creditsTick()) changed = true;
     if (!drivers_->serve(nowMs(), &changed)) {
         *why = "the store failed; stopping without acknowledging the actions since";
         return PassOrder::Outcome::Failed;
