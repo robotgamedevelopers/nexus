@@ -168,9 +168,11 @@ CONSTANTS
     MaxSwitches,      \* how many times the person changes the setting, the account or the place, in all
     MaxRemovals,      \* how many times the session's AI is taken out of ais.json
     MaxRecoveries,    \* recoveries of a broken session within one window (the code's kMaxRecoveries); 0, none
-    MaxRecovered      \* recoveries in a behaviour, in all (a bound for TLC; the code has none)
+    MaxRecovered,     \* recoveries in a behaviour, in all (a bound for TLC; the code has none)
+    MaxAdopts         \* swaps that adopt the driver alive into a newer build, in a behaviour (0: none)
 
-ASSUME MaxWaiting >= 1 /\ MaxFailedStarts >= 1 /\ MaxRecoveries \in Nat /\ MaxRecovered \in Nat
+ASSUME MaxWaiting >= 1 /\ MaxFailedStarts >= 1 /\ MaxRecoveries \in Nat /\ MaxRecovered \in Nat /\
+       MaxAdopts \in Nat
 
 VARIABLES
     s,          \* the supervisor, with its ghosts
@@ -219,7 +221,8 @@ Init ==
             lim |-> FALSE, dlim |-> FALSE, absent |-> FALSE, rm |-> 0, removing |-> FALSE, known |-> TRUE, refusing |-> FALSE,
             mark |-> FALSE, errored |-> FALSE, owe |-> FALSE, owework |-> FALSE, rec |-> 0, rcs |-> 0,
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
-            lerr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0]]
+            lerr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
+            stale |-> FALSE, ad |-> 0, sr |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -331,7 +334,7 @@ StartDriverWith(D(_), x) ==
          ClearAgents([y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
                    !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account,
                    !.told = IF y.unconf THEN Default ELSE y.setting,
-                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim])
+                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim, !.stale = FALSE])
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
 
@@ -370,7 +373,7 @@ AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
 \* Every step starts with no effects, and is not a stop, a sign-in or a removal until it says so.
-Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE])
+Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.sr = FALSE])
 
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
 ExitedWith(x) ==
@@ -379,7 +382,7 @@ ExitedWith(x) ==
         f == IF count THEN y.failed + 1 ELSE y.failed
         z == ClearAgents([y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
-                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE])
+                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.stale = FALSE])
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
@@ -613,7 +616,7 @@ Restarted(x) ==
     ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
               !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
-              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0]))
+              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE]))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -766,6 +769,38 @@ ForgetRecoveries ==
     /\ Keep
     /\ s' = [Fresh EXCEPT !.rec = 0]
 
+\* The swap (docs/builds.md, "The swap"; src/server/drivers.cpp Drivers::adopt): a newer build's image adopts the
+\* driver alive as it is, and that driver keeps running the build it was started from (its code, its tool schemas and
+\* the helper paths it was told at its hello) for as long as it lives. Adopt marks it stale and changes nothing else
+\* (models/handover/Handover.tla SwapKeepsWork); a driver starting is never adopted (Drivers::swappable), and none
+\* while the server stops. ad counts the adoptions (MaxAdopts bounds them, for TLC).
+Adopt ==
+    /\ s.ad < MaxAdopts
+    /\ s.procs > 0 /\ s.phase \notin {"none", "starting"}
+    /\ ~s.down
+    /\ Keep
+    /\ s' = [Fresh EXCEPT !.stale = TRUE, !.ad = @ + 1]
+
+\* A stale driver is retired at its next idle point (Supervisor::retireStale): idle, no turn open, nothing waiting to be
+\* written, no continuation owed, no child agent and no work of its harness's own running, the server not stopping.
+\* It is ended quietly, as an account change ends one (never counted as a failed start, nothing in the transcript),
+\* and the next prompt starts a driver of the server's own build, which resumes the same harness session. Drivers
+\* also holds it back while the session's driver waits for the answer to a secret it asked for (Drivers::serve): that
+\* is the environment's here, so RetireStale is enabled with StaleQuiet and taken when the server takes it, fairly
+\* (SpecStale). RetiresStale is TRUE; the witness WSupStaleNeverRetired replaces it with FALSE, the code before, which
+\* left every adopted driver on its old build for as long as it lived. sr is the ghost of a step that retired one.
+RetiresStale == TRUE
+StaleQuiet(x) ==
+    /\ RetiresStale
+    /\ x.stale /\ x.phase = "idle" /\ x.open = 0 /\ x.waiting = <<>> /\ x.cont = 0
+    /\ ~x.agents /\ ~x.busy /\ ~x.down
+StaleEnd(x) == [QuietEnd(x) EXCEPT !.retiring = TRUE, !.sr = TRUE]
+RetireStaleWith(Q(_), En(_)) ==
+    /\ Q(s)
+    /\ Keep
+    /\ s' = Advance(En(Fresh))
+RetireStale == RetireStaleWith(StaleQuiet, StaleEnd)
+
 \* Every step but the change of limit, with Rf and Ab for the removal and the return: the removal's witness gives its
 \* own removal through this.
 NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
@@ -789,6 +824,8 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ \E v \in BOOLEAN : Learn(v)
     \/ Recover
     \/ ForgetRecoveries
+    \/ Adopt
+    \/ RetireStale
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -827,6 +864,9 @@ Next == NextWith(Prompt, Message, Exit, Timeout, Restart)
 ExitKilled == s.phase = "ending" /\ s.stage = "killed" /\ Exit
 StopWorking == Working(s) /\ Stop
 Spec == Init /\ [][Next]_vars /\ WF_vars(Timeout) /\ WF_vars(StopWorking) /\ WF_vars(ExitKilled) /\ WF_vars(Recover)
+\* With the stale driver's retirement fair too (MCSupervisorStale.cfg): the instances that adopt no driver
+\* (MaxAdopts 0) never enable it, so Spec leaves it out and their liveness checks evaluate no more fair actions.
+SpecStale == Spec /\ WF_vars(RetireStale)
 \* The spec without fairness, which a finite trace of the code (SupervisorTrace.tla) is checked against.
 SafetySpec == Init /\ [][Next]_vars
 
@@ -876,6 +916,8 @@ TypeOK ==
     /\ s.exh \subseteq Accounts
     /\ s.pend => s.cont # 0
     /\ s.cont # 0 => s.open = 0 \/ s.prompt = s.cont
+    /\ s.stale \in BOOLEAN /\ s.sr \in BOOLEAN /\ s.ad \in 0 .. MaxAdopts
+    /\ s.stale => s.procs = 1
 
 \* At most one driver process alive.
 OneDriver == s.procs <= 1 /\ (s.procs = 1) = (s.phase # "none")
@@ -1214,4 +1256,19 @@ RecoveryRuns == s.owe ~> (~s.owe \/ s.blocked \/ s.absent \/ ~s.here \/ s.unconf
 \* The server's prompt of a recovery is written only by a recovery owed for work: a Recover step of one owed so.
 RecoveryOnlyForWork ==
     [][\A q \in Recovers : s.fate[q] = "unsent" /\ s'.fate[q] # "unsent" => s.owe /\ s.owework /\ s'.rcs = s.rcs + 1]_vars
+
+----------------------------------------------------------------------------
+\* A driver adopted from an older build.
+
+\* Retiring a stale driver never cuts work: the step that retires one (sr) leaves no turn open and cuts none, ends no
+\* child agent or harness work, and marks nothing crashed (so it never shows red or owes a recovery).
+StaleRetireNeverCutsWork ==
+    s.sr => /\ s.open = 0
+            /\ ~s.agents /\ ~s.busy
+            /\ ~s.crashed
+            /\ \A i \in 1 .. Len(s.fx) : s.fx[i].k # "X"
+
+\* A stale driver is eventually gone (its replacement, when one starts, is of the server's build), unless child agents
+\* or its harness's own work keep it: those run on until they end, and it is retired at the idle point after them.
+StaleEventuallyFresh == s.stale ~> (~s.stale \/ s.agents \/ s.busy)
 =============================================================================
