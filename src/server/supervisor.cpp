@@ -495,6 +495,14 @@ bool Supervisor::creditsHeld() const {
     return config_.wallMs && credits_.holds(config_.wallMs());
 }
 
+bool Supervisor::outHeld() const {
+    return config_.wallMs && credits_.heldOut(config_.wallMs());
+}
+
+bool Supervisor::throttleHeld() const {
+    return config_.wallMs && credits_.waits(config_.wallMs());
+}
+
 // models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
 std::optional<Millis> Supervisor::forgetDue() const {
     if (recoveries_ == 0 || owed_ || crashed_ || turnErrored_) {
@@ -778,6 +786,11 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.account = driverAccount_;
             out_.usageLimit = true;
             credits_.limitReported(e->resetsAt, driverAccount_);
+        }
+        // A rate limit or an overload of the open turn: the wait the provider stated, if it did, holds what the person did
+        // not ask for (Credits::throttled; OutOfCredits.tla Throttle).
+        if (e->code == ErrorCode::RateLimit && current && phase_ != Phase::Stopping) {
+            credits_.throttled(e->resetsAt);
         }
         if (e->code == ErrorCode::NoCredential) {
             out_.account = driverAccount_;

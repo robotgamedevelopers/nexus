@@ -389,7 +389,15 @@ public:
     // turn but the person's own prompt opens on the account. A wake is dropped (the driver gives its turn what it held),
     // a queued prompt stays queued (and lifts no hold), a recovery owed waits, a prompt of the server's is not taken
     // (Drivers refuses a bus message, which stays in its inbox and is delivered again later, and skips a goal reminder).
+    // The same holds while a wait the provider stated with a rate limit or an overload has not passed (Credits::waits;
+    // OutOfCredits.tla waits): nothing the person did not ask for goes to the provider before it, and nothing shows.
     bool creditsHeld() const;
+    // The two parts of creditsHeld, for the walk: out of credits with a reset time ahead, and a provider's stated wait
+    // ahead.
+    bool outHeld() const;
+    bool throttleHeld() const;
+    // When the provider's stated wait ends, Unix seconds; 0 when none was stated.
+    std::uint64_t throttledUntil() const { return credits_.waitUntil(); }
 
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has

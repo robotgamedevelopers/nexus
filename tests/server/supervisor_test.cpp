@@ -2522,6 +2522,76 @@ void testCreditsSwitch() {
     }
 }
 
+// A provider's stated wait (the owner, 2026-11-30: "without attempting to circumvent any limits or try to put any
+// additional load onto anthropic's services"; Credits::throttled, OutOfCredits.tla Throttle and NothingSentWhileHeld): a
+// turn that ends in a rate limit or an overload with a time to come back holds what the person did not ask for until
+// then: a wake is dropped, a prompt of the server's is not taken. No bubble shows and nothing is owed; the person's own
+// prompt goes. Once the time passes, or a turn is answered, nothing is held. A wait not stated holds nothing.
+void testThrottleHeld() {
+    Config c = config();
+    c.maxRecoveries = 3;
+    std::uint64_t wall = 1796090000ull * 1000;
+    c.wallMs = [&wall] { return wall; };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Error{"Claude reported a rate limit", "wait", 1, ErrorCode::RateLimit, 1796090300}, kStart);
+    s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(s.creditsHeld() && s.throttleHeld() && !s.outHeld() && !s.credits().out && !s.owed());
+    CHECK(s.shownActivity() == sync::Activity::Down);
+    // A wake: dropped. A prompt of the server's: not taken.
+    o = s.message(Wake{"Sub-agents finished."}, kStart + 1);
+    CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty());
+    o = s.prompt("from the bus", kStart + 2, false);
+    CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());
+    // Nothing retried, long past any backoff.
+    o = s.tick(kStart + 600'000);
+    CHECK(o.commands.empty() && s.state().openTurn == 0);
+    // A later wait stated stands over an earlier one; an earlier one does not shorten it.
+    // The person's own prompt goes, held or not, and its answer ends the hold.
+    o = s.prompt("try again", kStart + 600'001);
+    if (s.phase() == Phase::Starting) s.message(Hello{1, "h"}, kStart + 600'001);
+    CHECK(s.state().openTurn == 2);
+    s.message(Error{"overloaded", "wait", 2, ErrorCode::RateLimit, 1796090100}, kStart + 600'002);
+    s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart + 600'002);
+    CHECK(s.throttledUntil() == 1796090300);
+    o = s.prompt("once more", kStart + 600'003);
+    if (s.phase() == Phase::Starting) s.message(Hello{1, "h"}, kStart + 600'003);
+    CHECK(s.state().openTurn == 3);
+    s.message(Done{3, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 600'004);
+    CHECK(!s.creditsHeld() && !s.throttleHeld());
+    o = s.prompt("from the bus", kStart + 600'005, false);
+    CHECK(s.state().openTurn == 4 || !s.state().waiting.empty());
+    // A switch of account ends a wait the provider stated for the account before (the switch is the person's or the
+    // rotation's; the wait was the old account's).
+    Supervisor switched(c, {}, kStart, &o);
+    switched.prompt("go", kStart);
+    switched.message(Hello{1, "h"}, kStart);
+    switched.message(Error{"too many requests", "wait", 1, ErrorCode::RateLimit, 1796090300}, kStart);
+    switched.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(switched.throttleHeld());
+    switched.setAccount("second", kStart + 1, false);
+    CHECK(!switched.throttleHeld() && !switched.creditsHeld());
+    // The time passes: nothing is held.
+    Supervisor passes(c, {}, kStart, &o);
+    passes.prompt("go", kStart);
+    passes.message(Hello{1, "h"}, kStart);
+    passes.message(Error{"too many requests", "wait", 1, ErrorCode::RateLimit, 1796090300}, kStart);
+    passes.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(passes.creditsHeld());
+    wall = 1796090300ull * 1000;
+    CHECK(!passes.creditsHeld());
+    // No wait stated: nothing is held, and nothing is owed either.
+    wall = 1796090000ull * 1000;
+    Supervisor none(c, {}, kStart, &o);
+    none.prompt("go", kStart);
+    none.message(Hello{1, "h"}, kStart);
+    none.message(Error{"too many requests", "wait", 1, ErrorCode::RateLimit}, kStart);
+    none.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(!none.creditsHeld() && !none.owed() && !none.credits().out);
+}
+
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
 void testContinuation() {
     Config c = config();
@@ -3060,6 +3130,7 @@ const Group kGroups[] = {
     {"system_prompts", testSystemPrompts},
     {"recover_restart", testRecoverAcrossRestart},
     {"throttle_not_recovered", testThrottleNotRecovered},
+    {"throttle_held", testThrottleHeld},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},

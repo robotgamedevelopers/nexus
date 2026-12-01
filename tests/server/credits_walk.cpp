@@ -3,20 +3,22 @@
 // (sync::withCredits, cursorFrom, cursorLook), driven by a seeded random walk: the person's prompts and stops, turns
 // answered, ended in an error or at the account's usage limit with no account to take the work (Drivers then calls
 // rotationExhausted), turns the person did not type (a wake, a prompt of the server's: a bus message or a goal
-// reminder), the reset time the harness gave coming, a switch of the session's account (the person's /select or the
+// reminder), turns ended in a rate limit or an overload with or without a wait the provider stated, the reset time
+// the harness gave or the stated wait coming, a switch of the session's account (the person's /select or the
 // server's rotation, pinned or automatic: an automatic one stops the work at the limit and holds starting), and the
 // server restarting. No real time, no process, no socket: the driver's lines are given to the supervisor as messages,
 // both clocks are made up.
 //
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
-//                                          --faulty-lost | --faulty-switch]
+//                                          --faulty-lost | --faulty-switch | --faulty-waitsent]
 //
 // Writes OutOfCreditsTraceData.tla: one record per step, the state after it. Each --faulty mode plants one of the bugs
 // OutOfCredits.tla's witnesses reproduce (a bubble per limit; the limit told in the transcript while out; the bubble
 // kept once a turn is answered; a prompt of the server's taken as the person's while held, as the server before the
 // hold took a bus message; a limit with no time writing 0 over the known reset time, as Credits::limitReported did,
 // planted by adopting the supervisor's snapshot with the time cleared; a switch keeping the old account's credits and
-// hold, as Supervisor::setAccount did, planted the same way). TLC rejects each.
+// hold, as Supervisor::setAccount did, planted the same way; a prompt of the server's taken as the person's while only
+// a provider's stated wait was ahead). TLC rejects each.
 
 #include "cursor.h"
 #include "driver/protocol.h"
@@ -89,7 +91,8 @@ std::string flag(bool b) { return b ? "TRUE" : "FALSE"; }
 } // namespace
 
 int main(int argc, char** argv) {
-    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false;
+    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false,
+         waitSentFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -98,11 +101,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-sent") == 0) sentFault = true;
         else if (std::strcmp(argv[i], "--faulty-lost") == 0) lost = true;
         else if (std::strcmp(argv[i], "--faulty-switch") == 0) switchFault = true;
+        else if (std::strcmp(argv[i], "--faulty-waitsent") == 0) waitSentFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch]\n");
+            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-waitsent]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -137,6 +141,8 @@ int main(int argc, char** argv) {
             const bool aboutCredits = e.problemCode == "usage-limit";
             // --faulty-said: the server before the rotation's notice went to the log, which told every limit.
             if (wasOut && aboutCredits && (said || shownInTranscript(e))) ++told;
+            // A rate limit or an overload never shows in the transcript, out or not: the log and the red cursor.
+            if (e.problemCode == "rate-limit" && shownInTranscript(e)) ++told;
         }
     };
     const auto running = [&] {
@@ -160,12 +166,12 @@ int main(int argc, char** argv) {
     };
     const auto record = [&] {
         std::ostringstream r;
-        r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->creditsHeld())
+        r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->outHeld())
           << ", open |-> " << flag(running()) << ", errored |-> " << flag(sup->turnErrored()) << ", bubbles |-> "
           << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", reset |-> \""
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
-          << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
-          << lookName(look()) << "\"]";
+          << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", waits |-> "
+          << flag(sup->throttleHeld()) << ", look |-> \"" << lookName(look()) << "\"]";
         return r.str();
     };
     // A driver ended quietly (an account changed, a limit stopped the work for the rotation) exits, and one starting
@@ -184,12 +190,12 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> trace{record()};
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
-        switchesOut = 0, blocked = 0;
+        switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
         const bool wasOut = sup->credits().out;
-        switch (rng.below(10)) {
+        switch (rng.below(11)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
                 if (idle()) {
@@ -248,19 +254,26 @@ int main(int argc, char** argv) {
                 if (idle()) {
                     const bool heldBefore = sup->creditsHeld();
                     heldTries += heldBefore;
+                    waitTries += sup->throttleHeld();
+                    // --faulty-waitsent: the server before the stated wait was held, which took the server's prompt
+                    // as the person's while only that wait was ahead.
+                    const bool asPerson = sentFault || (waitSentFault && sup->throttleHeld() && !sup->outHeld());
                     if (sup->phase() == Phase::Idle && rng.below(2) == 0) {
                         take(sup->message(Wake{"agents finished"}, now), wasOut);
                     } else {
-                        take(sup->prompt("bus " + std::to_string(k % 10), now, sentFault), wasOut);
+                        take(sup->prompt("bus " + std::to_string(k % 10), now, asPerson), wasOut);
                     }
                     settle();
                     if (heldBefore && sup->state().openTurn != 0) ++sent;
                 }
                 break;
             case 8:
-                // The reset time the harness gave comes.
+                // The reset time the harness gave, or the provider's stated wait, comes: the sooner of the two ahead.
                 if (sup->creditsHeld()) {
-                    gWall = sup->credits().resetAt * 1000;
+                    std::uint64_t at = 0;
+                    if (sup->outHeld()) at = sup->credits().resetAt;
+                    if (sup->throttleHeld() && (at == 0 || sup->throttledUntil() < at)) at = sup->throttledUntil();
+                    gWall = at * 1000;
                     ++resets;
                 }
                 break;
@@ -287,6 +300,20 @@ int main(int argc, char** argv) {
                     bubbles = sup->credits().out ? 1 : 0;
                 }
                 break;
+            case 10:
+                if (open != 0) {
+                    // A rate limit or an overload, after the harness's own retries: sometimes with a wait the
+                    // provider stated, ahead of the clock or (rarely) already passed. Nothing is retried for it.
+                    std::optional<std::uint64_t> wait;
+                    const std::size_t kind = rng.below(4);
+                    if (kind < 2) wait = gWall / 1000 + 30 + rng.below(300);
+                    else if (kind == 2) wait = gWall / 1000 - 1;
+                    take(sup->message(Error{"too many requests", "wait", open, ErrorCode::RateLimit, wait}, now),
+                         wasOut);
+                    take(sup->message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now), wasOut);
+                    ++throttles;
+                }
+                break;
             default:
                 if (open != 0) {
                     take(sup->stop(now), wasOut);
@@ -304,7 +331,7 @@ int main(int argc, char** argv) {
         if (!sup->credits().out) givenAt = 0;     // the credits back, a restart or a switch: no time given since
         trace.push_back(record());
         // A faulty walk stops once its bug shows: the counters stay within the spec's small bounds.
-        const bool faulty = stack || said || stays || sentFault || lost || switchFault;
+        const bool faulty = stack || said || stays || sentFault || lost || switchFault || waitSentFault;
         if (faulty && (bubbles > 1 || told > 0 || sent > 0 || (bubbles > 0) != sup->credits().out ||
                        (sup->credits().out && (resetName(sup->credits().resetAt) != std::string(resetName(givenAt)) ||
                                                sup->credits().account != account)))) break;
@@ -318,22 +345,23 @@ int main(int argc, char** argv) {
     out << "\\* Written by tests/server/credits_walk: seed " << seed << ", " << steps << " steps"
         << (stack ? ", faulty-stack" : "") << (said ? ", faulty-said" : "") << (stays ? ", faulty-stays" : "")
         << (sentFault ? ", faulty-sent" : "") << (lost ? ", faulty-lost" : "")
-        << (switchFault ? ", faulty-switch" : "") << ".\n";
+        << (switchFault ? ", faulty-switch" : "") << (waitSentFault ? ", faulty-waitsent" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
     std::printf("credits_walk: %zu records, %d limits (%d while out, %d keeping a known time with none given), %d "
         "answered, %d restarts, %d server turns held, %d resets, %d switches (%d while out), %d limits holding "
-        "starting\n", trace.size(), limits, outLimits, kept, answers, restarts, heldTries, resets, switches, switchesOut,
-        blocked);
-    // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
-    // time come checks too little: say so loudly.
-    if (!(stack || said || stays || sentFault || lost || switchFault) && steps >= 500 && (limits == 0 ||
-            outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 || kept == 0 ||
-            switchesOut == 0 || blocked == 0)) {
+        "starting, %d throttles, %d server turns tried while a stated wait was ahead\n", trace.size(), limits,
+        outLimits, kept, answers, restarts, heldTries, resets, switches, switchesOut, blocked, throttles, waitTries);
+    // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's, sees a reset
+    // time come or a stated wait hold checks too little: say so loudly.
+    if (!(stack || said || stays || sentFault || lost || switchFault || waitSentFault) && steps >= 500 &&
+        (limits == 0 || outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 ||
+         kept == 0 || switchesOut == 0 || blocked == 0 || throttles == 0 || waitTries == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little (limits %d, while out %d, kept %d, answered "
-            "%d, restarts %d, held %d, resets %d, switches while out %d, holding starting %d)\n", limits, outLimits,
-            kept, answers, restarts, heldTries, resets, switchesOut, blocked);
+            "%d, restarts %d, held %d, resets %d, switches while out %d, holding starting %d, throttles %d, waits "
+            "%d)\n", limits, outLimits, kept, answers, restarts, heldTries, resets, switchesOut, blocked, throttles,
+            waitTries);
         return 1;
     }
     return 0;

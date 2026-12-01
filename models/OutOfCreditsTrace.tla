@@ -15,12 +15,12 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
-VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, l
+VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, l
 
 C == INSTANCE OutOfCredits
 
-specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
-traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, l>>
+specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
+traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, l>>
 
 Sound(r) == r.look = C!LookOf(r.credits, r.open, r.errored)
 
@@ -28,14 +28,14 @@ Is(k) ==
     LET r == Trace[k] IN
     /\ credits = r.credits /\ held = r.held /\ open = r.open /\ errored = r.errored /\ bubbles = r.bubbles
     /\ said = r.said /\ sent = r.sent /\ reset = r.reset /\ given = r.given /\ account = r.account
-    /\ outOn = r.outOn /\ blockedOn = r.blockedOn
+    /\ outOn = r.outOn /\ blockedOn = r.blockedOn /\ waits = r.waits
     /\ Sound(r)
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ credits' = r.credits /\ held' = r.held /\ open' = r.open /\ errored' = r.errored /\ bubbles' = r.bubbles
     /\ said' = r.said /\ sent' = r.sent /\ reset' = r.reset /\ given' = r.given /\ account' = r.account
-    /\ outOn' = r.outOn /\ blockedOn' = r.blockedOn
+    /\ outOn' = r.outOn /\ blockedOn' = r.blockedOn /\ waits' = r.waits
     /\ Sound(r)
 
 TraceMatches == Is(l)

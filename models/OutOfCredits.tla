@@ -16,6 +16,13 @@
 (* goal reminder and a recovery (Server) wait for the reset time. With no *)
 (* reset time, a prompt or a wake is the check, as before.                 *)
 (*                                                                         *)
+(* A provider's stated wait (the owner, 2026-11-30, the same words): a    *)
+(* turn that ends in a rate limit or an overload (the driver's            *)
+(* rate-limit, after the harness's own retries) with a time to come back  *)
+(* holds the same until that time (waits), with no bubble and nothing    *)
+(* said: only the person's own prompt goes. Nexus retries nothing on top *)
+(* (Supervisor.tla NoRecoveryForThrottle).                               *)
+(*                                                                         *)
 (* One session end to end: the server's supervisor (src/server/          *)
 (* supervisor.cpp with server/credits.h: out at rotationExhausted after a  *)
 (* usage limit, back when a turn is answered with no error, held while    *)
@@ -28,7 +35,8 @@
 (* an error. bubbles: the "Out of credits" bubbles the window shows. said: *)
 (* transcript entries about credits added while out (the usage limit's     *)
 (* error, the rotation's notice): none may be. sent: turns the person did  *)
-(* not type opened while held: none may be.                                *)
+(* not type opened while held: none may be. waits: a wait the provider    *)
+(* stated with a rate limit is ahead.                                    *)
 (*                                                                         *)
 (* The reset kept, the account named, the switch (Glenn, 2026-11-30: the  *)
 (* bubble "initially had the resets at, but then it went away", "Out of   *)
@@ -62,6 +70,9 @@
 (*   WCreditsBlocked the same switch kept the limit's hold on starting, so *)
 (*                  the person's queued prompts never went on the new      *)
 (*                  account: BlockedOnlyByItsAccount rejects it.           *)
+(*   WCreditsWaitSent  a wake or a bus message opened a turn before the   *)
+(*                  provider's stated wait passed (the server before the  *)
+(*                  wait was held): NothingSentWhileHeld rejects it.      *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -69,15 +80,15 @@ Looks == {"grey", "pulse", "red", "redpulse"}
 Accounts == {"first", "second"}
 Resets == {"none", "ahead", "past"}
 
-VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn
+VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits
 
-vars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
+vars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
 
 TypeOK ==
     /\ credits \in {"have", "out"} /\ held \in BOOLEAN /\ open \in BOOLEAN /\ errored \in BOOLEAN
     /\ bubbles \in Nat /\ said \in Nat /\ sent \in Nat
     /\ reset \in Resets /\ given \in Resets /\ account \in Accounts /\ outOn \in Accounts \cup {"none"}
-    /\ blockedOn \in Accounts \cup {"none"}
+    /\ blockedOn \in Accounts \cup {"none"} /\ waits \in BOOLEAN
 
 \* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): a turn running while out is the
 \* check, pulsing red; idle while out is red; otherwise as GreyCursor.tla draws it (busy pulses, an error is red, idle
@@ -89,33 +100,42 @@ LookOf(c, o, e) ==
     ELSE "grey"
 Look == LookOf(credits, open, errored)
 
-\* Nothing of the credits: what the credits being back, a restart or a switch leaves.
+\* Nothing of the credits: what the credits being back, a restart or a switch leaves. A wait the provider stated goes
+\* with them: it was the old account's, or the turn after it was answered, or the server that held it in memory is gone.
 Cleared ==
     /\ credits' = "have" /\ held' = FALSE /\ bubbles' = 0 /\ reset' = "none" /\ given' = "none" /\ outOn' = "none"
-    /\ blockedOn' = "none"
+    /\ blockedOn' = "none" /\ waits' = FALSE
 
 Init ==
     /\ credits = "have" /\ held = FALSE /\ open = FALSE /\ errored = FALSE /\ bubbles = 0 /\ said = 0 /\ sent = 0
-    /\ reset = "none" /\ given = "none" /\ account \in Accounts /\ outOn = "none" /\ blockedOn = "none"
+    /\ reset = "none" /\ given = "none" /\ account \in Accounts /\ outOn = "none" /\ blockedOn = "none" /\ waits = FALSE
 
 \* The person's own prompt opens a turn: while out, it is the check, held or not. It lifts the limit's hold on starting.
 Prompt ==
     /\ ~open /\ open' = TRUE /\ errored' = FALSE /\ blockedOn' = "none"
-    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn>>
+    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, waits>>
 
 \* A turn the person did not ask for opens (a wake, a bus message, a goal reminder, a recovery): only
-\* while not held (Supervisor::creditsHeld). "sent": the server before the hold, which opened it anyway.
+\* while not held and no stated wait is ahead (Supervisor::creditsHeld). "sent": the server before the hold, which
+\* opened it anyway while held; "waitsent": the server before the stated wait was held, which opened it while it was ahead.
 ServerTurnWith(mode) ==
-    /\ ~open /\ (~held \/ mode = "sent")
+    /\ ~open /\ (~held \/ mode = "sent") /\ (~waits \/ mode = "waitsent")
     /\ open' = TRUE /\ errored' = FALSE /\ blockedOn' = "none"
-    /\ sent' = IF held THEN sent + 1 ELSE sent
-    /\ UNCHANGED <<credits, held, bubbles, said, reset, given, account, outOn>>
+    /\ sent' = IF held \/ waits THEN sent + 1 ELSE sent
+    /\ UNCHANGED <<credits, held, bubbles, said, reset, given, account, outOn, waits>>
 
 \* The reset time the harness gave comes: nothing is held any more (the credits are still out until a turn is answered).
+\* A wait the provider stated may come at the same time.
 ResetComes ==
     /\ held /\ held' = FALSE /\ reset' = "past"
     /\ given' = IF given = reset THEN "past" ELSE given
+    /\ waits' \in {waits, FALSE}
     /\ UNCHANGED <<credits, open, errored, bubbles, said, sent, account, outOn, blockedOn>>
+
+\* The wait the provider stated comes: what it held is held no more.
+WaitComes ==
+    /\ waits /\ waits' = FALSE
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
 
 \* The turn is answered with no error: the credits are back, and the bubble goes. "stays": the window before it kept
 \* the bubble.
@@ -123,19 +143,27 @@ AnsweredWith(mode) ==
     /\ open /\ open' = FALSE
     /\ IF mode = "stays"
        THEN /\ credits' = "have" /\ held' = FALSE /\ reset' = "none" /\ given' = "none" /\ outOn' = "none"
-            /\ blockedOn' = "none" /\ UNCHANGED bubbles
+            /\ blockedOn' = "none" /\ waits' = FALSE /\ UNCHANGED bubbles
        ELSE Cleared
     /\ UNCHANGED <<errored, said, sent, account>>
 
 \* The turn ends in an error that is not a usage limit: red after it; the credits are as they were.
 Error ==
     /\ open /\ open' = FALSE /\ errored' = TRUE
+    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
+
+\* The turn ends in a rate limit or an overload, after the harness's own retries: red after it, as an error; the
+\* provider's stated wait, when it gave one still ahead, holds what the person did not ask for (Credits::throttled), and
+\* nothing shows of it but the red: no bubble, nothing said.
+Throttle ==
+    /\ open /\ open' = FALSE /\ errored' = TRUE
+    /\ waits' \in {waits, TRUE}
     /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
 
 \* The person stops the turn: it ends with nothing answered, the credits as they were.
 Stop ==
     /\ open /\ open' = FALSE
-    /\ UNCHANGED <<credits, held, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
+    /\ UNCHANGED <<credits, held, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
 
 \* The turn reaches the usage limit of the session's account and no account can take the work: out of credits on that
 \* account, one bubble, and nothing said in the transcript (the limit's error is a Broken message, the rotation's
@@ -152,7 +180,7 @@ LimitWith(mode) ==
     /\ blockedOn' \in {blockedOn, account}
     /\ bubbles' = IF mode = "stack" THEN bubbles + 1 ELSE 1
     /\ said' = IF mode = "said" /\ credits = "out" THEN said + 1 ELSE said
-    /\ UNCHANGED <<sent, account>>
+    /\ UNCHANGED <<sent, account, waits>>
 
 \* The session's account changes while no turn runs (the person's /select, or the server's rotation): the credits that
 \* ran out were the old account's, so they go, with the bubble, its reset time and both holds; the red of the limit's
@@ -162,7 +190,7 @@ SwitchWith(mode) ==
     /\ ~open
     /\ \E a \in Accounts \ {account} : account' = a
     /\ IF mode = "kept"
-       THEN UNCHANGED <<credits, held, bubbles, reset, given, outOn, blockedOn, errored>>
+       THEN UNCHANGED <<credits, held, bubbles, reset, given, outOn, blockedOn, errored, waits>>
        ELSE /\ Cleared
             /\ errored' \in IF credits = "out" THEN {errored, FALSE} ELSE {errored}
     /\ UNCHANGED <<open, said, sent>>
@@ -173,8 +201,8 @@ Restart ==
     /\ UNCHANGED <<said, sent, account>>
 
 NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ ResetComes \/ AnsweredWith(mode) \/ Error \/ Stop \/ LimitWith(mode) \/
-    SwitchWith(mode) \/ Restart
+    Prompt \/ ServerTurnWith(mode) \/ ResetComes \/ WaitComes \/ AnsweredWith(mode) \/ Error \/ Throttle \/ Stop \/
+    LimitWith(mode) \/ SwitchWith(mode) \/ Restart
 
 Spec == Init /\ [][NextWith("fixed")]_vars
 
@@ -192,7 +220,8 @@ NothingSaidWhileOut == said = 0
 \* Held only while out.
 HeldOnlyWhileOut == held => credits = "out"
 
-\* Before the reset time the harness gave, no turn opens on the account that the person did not type.
+\* Before the reset time the harness gave, or the wait the provider stated, no turn opens on the account that the
+\* person did not type.
 NothingSentWhileHeld == sent = 0
 
 \* The reset time, once the harness gave it, stays with the bubble until the credits are back or the account changes;

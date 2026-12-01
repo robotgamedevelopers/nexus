@@ -622,6 +622,26 @@ void test('the rejected subscription window scopes a failed turn, even when it f
     }
 });
 
+void test('a throttle carries the wait Claude stated, and only as Claude said it', async () => {
+    // Owner, 2026-11-30: no load on a provider nobody asked for; the server holds what the person did not ask for until
+    // the stated wait passes.
+    const cases: [object, number | undefined][] = [
+        [{ status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: 1796090400 }, 1796090400],
+        [{ status: 'rejected', rateLimitType: 'seven_day_opus' }, undefined],
+    ];
+    for (const [info, resets] of cases) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Too many requests' }], 'rate_limit'),
+            rateLimit(S, info), result(S, { isError: true, result: 'Too many requests', cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'rate-limit');
+        assert.equal(e.resets_at, resets);
+    }
+});
+
 void test('out of credits: the usage limit carries when the rejected window resets, and only as Claude said it', async () => {
     // Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"".
     const cases: [object, number | undefined][] = [

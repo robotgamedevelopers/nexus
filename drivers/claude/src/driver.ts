@@ -1764,9 +1764,11 @@ export class Driver {
             this.refuseCredential(f.cause, f.fix);
             return;
         }
-        // An out-of-credits limit says when the credits come back, if Claude said it (docs/driver-protocol.md resets_at).
-        this.error(f.cause, f.fix, f.code, t.turn,
-            f.code === 'usage-limit' && t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined);
+        // An out-of-credits limit says when the credits come back, and a throttle when to come back, if Claude said it
+        // (docs/driver-protocol.md resets_at): the rejected window's own reset time, never a guess.
+        const stated = (f.code === 'usage-limit' && t.rejectedLimit === 'usage-limit') ||
+            (f.code === 'rate-limit' && t.rejectedLimit === 'rate-limit');
+        this.error(f.cause, f.fix, f.code, t.turn, stated ? t.rejectedResetsAt : undefined);
         this.finish(t, 'error', r);
     }
 
