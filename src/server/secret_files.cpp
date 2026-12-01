@@ -172,11 +172,14 @@ std::string AccountFiles::forgetClaude(const std::string& account) {
         if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid())
             return failed("the login file must be a regular file owned by the server user.");
     }
-    auto error = removeRenewalAt(dir.value, ".verified-claude-renew", device);
-    if (!error.empty()) return failed(error);
+    // The store first, its journal after: a failure between leaves a journal of no store, which nothing sends from
+    // (the other order left a store whose journal was gone, and its refresh token could be sent again).
     for (const char* file : files) {
         if (::unlinkat(dir.value, file, 0) != 0 && errno != ENOENT) return failed(std::strerror(errno));
     }
+    if (::fsync(dir.value) != 0) return failed(std::strerror(errno));
+    auto error = removeRenewalAt(dir.value, ".verified-claude-renew", device);
+    if (!error.empty()) return failed(error);
     return ::fsync(dir.value) == 0 ? std::string{} : failed(std::strerror(errno));
 }
 

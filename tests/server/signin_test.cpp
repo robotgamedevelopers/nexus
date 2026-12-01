@@ -1441,6 +1441,43 @@ void hub_enrolled() {
     CHECK(s.hub->signedIn().count(extra.name) == 0);
 }
 
+// A driver's "no credential" on a verified Claude account whose store the server can renew: the server checks the login
+// (a renewal now) before anyone is asked to sign in, and the account stays signed in meanwhile. Only the check's
+// verdict (needsSignIn) or a server that does not check signs it out (docs/secrets.md "Renewing a Claude login").
+void hub_check_login() {
+    store::MemFs fs;
+    Keeper keeper;
+    Server s(fs, keeper);
+    auto registry = *s.hub->accounts();
+    accounts::Account verified{"work", "claude"};
+    verified.email = "work@example.test";
+    registry.accounts.push_back(verified);
+    registry.ais.push_back(accounts::AI{"reviewer", {verified.name}, verified.name});
+    s.hub->probeSignInWith([](const accounts::Account& a) { return a.name == "work"; });
+    std::vector<std::string> checked;
+    bool renewable = true;
+    s.hub->checkLoginWith([&](const accounts::Account& a) {
+        checked.push_back(a.name);
+        return renewable;
+    });
+    s.hub->useAccounts(registry, nullptr);
+    CHECK(s.hub->signedIn().contains(verified.name));
+    s.hub->reportSignedIn(verified.name, false);
+    CHECK(checked == std::vector<std::string>{verified.name});
+    CHECK(s.hub->signedIn().contains(verified.name) && !s.hub->signIns().live(verified.name));
+    CHECK(!s.hub->state().ais().back().accounts.front().needsSignIn);
+    // The check's verdict: the login is gone; the person is asked to sign in.
+    s.hub->needsSignIn(verified.name, "Anthropic ended work's login. Sign in to continue.");
+    CHECK(!s.hub->signedIn().contains(verified.name));
+    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+    // Refused again, with no renewal to try (the server said so): signed out, asked, as before.
+    s.hub->reportSignedIn(verified.name, true);
+    renewable = false;
+    s.hub->reportSignedIn(verified.name, false);
+    CHECK(checked.size() == 2 && !s.hub->signedIn().contains(verified.name));
+    CHECK(s.hub->state().ais().back().accounts.front().needsSignIn);
+}
+
 // A login printed late: the deadline passes while the browser is sent back (the callback forwarded, the process told
 // to end), and the process prints its login in the grace before it ends. Stored, the account signed in, the flow made
 // for the next show dropped: never a second sign-in (models/SignIn.tla Print's late branch, EveryPrintTaken). An API
@@ -2088,7 +2125,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }},{"hub_late", hub_late}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

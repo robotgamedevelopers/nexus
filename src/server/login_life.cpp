@@ -401,4 +401,42 @@ std::vector<LoginWatch::Notice> LoginWatch::check(const std::vector<Login>& logi
     return out;
 }
 
+bool RenewAsked::refused(const std::string& account, bool running, std::uint64_t now) {
+    if (asked_.contains(account) || waiting_.contains(account)) return true;
+    Streak& streak = answered_[account];
+    if (now - streak.last >= kWindowMs) streak.count = 0;
+    if (streak.count >= kMax) return false;
+    if (running) {
+        waiting_.insert(account);
+    } else {
+        owed_.erase(account);
+        asked_.insert(account);
+    }
+    return true;
+}
+
+bool RenewAsked::take(const std::string& account) {
+    const bool asked = asked_.erase(account) != 0;
+    return owed_.erase(account) != 0 || asked;
+}
+
+bool RenewAsked::ended(const std::string& account, bool forced, const std::string& outcome, std::uint64_t now) {
+    const bool waited = waiting_.erase(account) != 0 || forced;
+    if (!waited) return outcome == "renewed";
+    if (outcome == "renewed" || outcome == "not-due") {
+        Streak& streak = answered_[account];
+        if (now - streak.last >= kWindowMs) streak.count = 0;
+        streak.last = now;
+        ++streak.count;
+        return true;
+    }
+    if (outcome != "interrupted" && outcome != "revoked") owed_.insert(account);
+    return false;
+}
+
+std::string renewOutcome(const std::string& outcome, const std::string& before, const std::string& after) {
+    if ((outcome == "interrupted" || outcome == "revoked") && before != after) return "not-due";
+    return outcome;
+}
+
 } // namespace nexus::server
