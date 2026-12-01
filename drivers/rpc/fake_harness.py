@@ -190,6 +190,13 @@ for line in sys.stdin:
             # Codex 0.167 sends a resumed thread's whole history in this one response line unless excludeTurns is
             # set: past 4 MiB for Stella's thread on 2026-11-30, the driver's old line limit.
             result["thread"]["turns"] = [{"id": "old", "items": [{"type": "agentMessage", "text": "x" * (5 << 20)}]}]
+        if mode in {"antigravity", "grok"} and m == "session/load":
+            # ACP load replays the conversation's history as session/update notifications before its answer: past
+            # 4096 for Johnny's Grok conversation on 2026-12-01, which the driver once buffered and then refused.
+            for i in range(5000):
+                print(json.dumps({"method": "session/update", "params": {"sessionId": session, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"old {i}"}}}}),
+                      flush=False)
         if acp_options:
             model, effort = "gemini-4-neon", None
             result["configOptions"] = config_options()

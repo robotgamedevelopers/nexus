@@ -703,8 +703,13 @@ async def acp(rpc, turn):
             raise Failure("Grok did not confirm use of its cached Grok account login.")
         if not caps.get("promptCapabilities", {}).get("embeddedContext"):
             raise Failure("This Grok version cannot accept AI context.")
+    # ACP load replays the conversation's whole history as notifications before its answer: drop each as it comes
+    # rather than buffer it (a long conversation passed the buffer's 4096 and broke every turn, Johnny 2026-12-01).
+    async def replaying(method, params):
+        return await rpc.call(method, params, handle=lambda *_: None)
+
     result = await session(
-        rpc.call,
+        replaying,
         ("session/new", options),
         ("session/load", {**options, "sessionId": turn.resume}),
         turn.resume,
