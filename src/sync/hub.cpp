@@ -181,6 +181,15 @@ EntryRef entry(EntryKind kind, std::string text) {
     return std::make_shared<const SessionEntry>(SessionEntry{kind, std::move(text), true});
 }
 
+// A notice that answers the person's own command or act (/info, /usage, a setting, a goal's status, a refusal;
+// client/window.star _COMMANDS): marked, so the window's hide mode shows it as it shows the person's own messages (Glenn,
+// 2026-11-30: "while i was stuck in out of credits, /info didn't work": its answer was hidden as a note).
+EntryRef answer(std::string text) {
+    SessionEntry e{EntryKind::Notice, std::move(text), true};
+    e.answer = true;
+    return std::make_shared<const SessionEntry>(std::move(e));
+}
+
 std::string kib(std::size_t bytes) {
     return std::to_string(bytes / 1024) + " KiB";
 }
@@ -771,7 +780,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             refused = "Message application: " + refused;
         } else {
             for (const auto& notice : plan.notices)
-                notices.emplace_back(entry(EntryKind::Notice, notice), std::string());
+                notices.emplace_back(answer(notice), std::string());
             if (plan.text)
                 text = &*plan.text;
             if (plan.delivery == policy::Delivery::Goal) {
@@ -783,7 +792,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         info.goalNextMs = 0;
                         changes.push_back(infoChange(std::move(info)));
                     }
-                    changes.push_back({entry(EntryKind::Notice, policy::noticeText(application_, bundlePath_(),
+                    changes.push_back({answer(policy::noticeText(application_, bundlePath_(),
                         plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}})), {}});
                     const bool ok = commit(changes);
                     if (ok) refresh(action.session);
@@ -817,7 +826,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         reset.clearTranscript = true;
                         changes.push_back(reset);
                     } else {
-                        changes.push_back({entry(EntryKind::Notice, "Context compacted for the next turn."), {}});
+                        changes.push_back({answer("Context compacted for the next turn."), {}});
                     }
                     const bool ok = commit(changes);
                     if (responder_) responder_->sent(action.session, ok);
@@ -837,7 +846,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         if (result.size() > limits_.text)
                             refused = "Native service output exceeds the message limit.";
                         else
-                            notices.emplace_back(entry(EntryKind::Notice, result), std::string());
+                            notices.emplace_back(answer(result), std::string());
                     } catch (const std::exception& e) {
                         // The cause, in the handler's own words: an error never fails silently.
                         refused = "Native service " + plan.service + " failed to handle the request: " + e.what();
@@ -875,7 +884,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     }
     if (!refused.empty()) {
         if (!goalReminder) notices.clear();
-        notices.push_back({entry(EntryKind::Notice, refused), {}});
+        // Why the person's own command or prompt was not taken answers it (a goal's reminder is no act of theirs).
+        notices.push_back({goalReminder ? entry(EntryKind::Notice, refused) : answer(refused), {}});
         if (!commit(notices)) {
             return false;
         }
@@ -1020,7 +1030,7 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     }
     std::vector<SessionChange> changes;
     if (!refused.empty()) {
-        changes.push_back(SessionChange{entry(EntryKind::Notice, refused), {}});
+        changes.push_back(SessionChange{answer(refused), {}});
     } else if (!(info == session->info)) {
         changes.push_back(infoChange(info));
         if (!session->info.account.empty() && !info.account.empty() && session->info.account != info.account) {
@@ -1029,7 +1039,7 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     }
     if (announce && refused.empty()) {
         const auto setting = action.kind == ActionKind::SetModel ? "model" : action.kind == ActionKind::SetEffort ? "effort" : "account";
-        changes.push_back({entry(EntryKind::Notice, policy::noticeText(application_, bundlePath_(), "setting",
+        changes.push_back({answer(policy::noticeText(application_, bundlePath_(), "setting",
             {{"setting", setting}, {"value", action.text}, {"effort", effort ? *effort : ""}})), {}});
     }
     std::string failed;

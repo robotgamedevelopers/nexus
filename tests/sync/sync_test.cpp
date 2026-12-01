@@ -1042,6 +1042,92 @@ void conversation_commands() {
 
 }
 
+// The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
+// /clear) are answered by Nexus in every state: out of credits (Hub::setCredits), signed out (an account whose email
+// needs a verified login the server has not got), and mid-turn. Nothing goes to the AI as a prompt (the responder is
+// never asked to send or queue, nothing is queued), and each answer is a notice marked `answer`, which hide mode shows
+// (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"). /goal <text> sets the goal, and its
+// text is the person's prompt: sent as one, so the check while out of credits and refused, with the reason as the
+// answer, while signed out. Plant: build a command answer with entry(EntryKind::Notice, ...) in Hub::applyMessage, or
+// drop a row from SERVER_COMMANDS, and this goes red.
+void every_command_answered_out_of_credits_and_signed_out() {
+    class CatalogResponder : public RecordingResponder {
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"default":"m0","models":{"m0":["low"],"m1":["high"]}})";
+        }
+    };
+    const std::vector<std::string> commands{"/info", "/usage", "/model", "/model m1", "/model m1 high", "/effort",
+        "/effort high", "/goal", "/goal clear", "/goal off", "/compact", "/clear"};
+    enum class State { OutOfCredits, SignedOut, MidTurn };
+    for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
+        const char* named = state == State::OutOfCredits ? "out of credits" : state == State::SignedOut ? "signed out" : "mid-turn";
+        for (const std::string& command : commands) {
+            CatalogResponder responder;
+            MemoryStore store;
+            Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+            withSessions(hub, {"ada"});
+            nexus::accounts::Registry registry;
+            // Signed out: an account whose email needs a verified login (Hub::needsVerifiedLogin), which no probe gives here.
+            registry.accounts = {{"home", "claude", nexus::accounts::Billing::Subscription, "", false,
+                state == State::SignedOut ? "ada@example.test" : ""}};
+            registry.ais = {{"ada", {"home"}, "home"}};
+            hub.useAccounts(registry, nullptr);
+            if (state != State::SignedOut) hub.reportSignedIn("home", true);
+            CHECK(hub.apply(act(ActionKind::SetAccount, 1, "home")) || state == State::SignedOut);
+            if (state == State::OutOfCredits) CHECK(hub.setCredits(1, Credits{true, 1796090400, "ada@example.test"}));
+            if (state == State::MidTurn) {
+                DriverState busy = store.find(1)->driver;
+                busy.openTurn = 3;
+                busy.nextTurn = 4;
+                CHECK(store.commit(1, {{nullptr, {}, busy}}, "", 0, nullptr));
+            }
+            const auto before = store.find(1)->transcript.size();
+            const auto epoch = store.find(1)->info.contextEpoch;
+            const auto sentTo = responder.sentTo.size();
+            hub.apply(act(ActionKind::Send, 1, command));
+            const auto* s = store.find(1);
+            bool prompted = !s->queue.empty() || !s->driver.waiting.empty();
+            for (std::size_t i = before; i < s->transcript.size(); ++i)
+                prompted |= s->transcript[i]->kind == EntryKind::Person || s->transcript[i]->kind == EntryKind::AI;
+            // /clear's answer is the cleared conversation itself (a new context, nothing left to show); every other
+            // command leaves one answer, marked.
+            const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
+                s->transcript.back()->answer;
+            // The answer reaches the window marked, as the hub's state carries it.
+            const auto* view = hub.state().find(1);
+            const bool carried = command == "/clear" || (view && !view->entries.empty() && view->entries.back()->answer);
+            if (prompted || !answered || !carried) {
+                std::fprintf(stderr, "%s: %s was not answered by Nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
+                    named, command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
+                ++failures;
+            }
+        }
+        // /goal <text>: the goal is the session's setting; its text is the person's own prompt.
+        CatalogResponder responder;
+        MemoryStore store;
+        Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+        withSessions(hub, {"ada"});
+        nexus::accounts::Registry registry;
+        // Signed out: an account whose email needs a verified login (Hub::needsVerifiedLogin), which no probe gives here.
+            registry.accounts = {{"home", "claude", nexus::accounts::Billing::Subscription, "", false,
+                state == State::SignedOut ? "ada@example.test" : ""}};
+        registry.ais = {{"ada", {"home"}, "home"}};
+        hub.useAccounts(registry, nullptr);
+        if (state != State::SignedOut) hub.reportSignedIn("home", true);
+        hub.apply(act(ActionKind::SetAccount, 1, "home"));
+        if (state == State::OutOfCredits) CHECK(hub.setCredits(1, Credits{true, 1796090400, "ada@example.test"}));
+        hub.apply(act(ActionKind::Send, 1, "/goal ship it"));
+        const auto* s = store.find(1);
+        if (state == State::SignedOut) {
+            CHECK(s->info.goal.empty() && !s->transcript.empty() && s->transcript.back()->answer &&
+                  s->transcript.back()->text.starts_with("Sign in to ada@example.test"));
+        } else {
+            CHECK(s->info.goal == "ship it");
+        }
+    }
+}
+
 void actions_stop_kind() {
     Actions a;
     a.add(act(ActionKind::Stop, sid("ada"), ""));
@@ -3448,6 +3534,7 @@ const Case kCases[] = {
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},
+    {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"hub_model_limit_choice", hub_model_limit_choice},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},

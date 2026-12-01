@@ -33,6 +33,7 @@ struct EntryChange {
     std::string tail;
     std::uint32_t accountEmailEnd = 0;
     std::uint32_t detailStart = 0;
+    bool answer = false;    // SessionEntry::answer
 };
 
 // One session of a diff. Unchanged: the state diffed from holds it as it is, and only its id is set. Changed: what it

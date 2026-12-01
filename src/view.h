@@ -199,10 +199,12 @@ struct TranscriptItems {
 };
 
 // Hide mode (docs/policy.md, "Hide mode"): whether an entry of `kind` stays in an AI's transcript. With the mode on, only
-// the AI's own prose and the person's own messages stay; tool lines (commands and their output), notices (wakes and
-// the rest) and bus messages (from another AI: cards, notes, replies) are hidden. Off, every kind stays. Pure.
-constexpr bool hideModeKeeps(EntryKind kind, bool hide) {
-    return !hide || kind == EntryKind::AI || kind == EntryKind::Person;
+// the AI's own prose, the person's own messages and the answers to the person's own commands (`answer`, marked by the
+// server: /info, /usage, a setting; Glenn, 2026-11-30: "/info didn't work") stay; tool lines (commands and their
+// output), other notices (wakes and the rest) and bus messages (from another AI: cards, notes, replies) are hidden. Off,
+// every kind stays. Pure.
+constexpr bool hideModeKeeps(EntryKind kind, bool answer, bool hide) {
+    return !hide || kind == EntryKind::AI || kind == EntryKind::Person || (kind == EntryKind::Notice && answer);
 }
 
 // Where a transcript's view stood when hide mode changed, to stand there again in the other mode: the entry of the item

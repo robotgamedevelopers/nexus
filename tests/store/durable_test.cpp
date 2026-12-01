@@ -515,6 +515,44 @@ void test_switch_notice_reconnect() {
     }
 }
 
+// An answer to the person's own command (SessionEntry::answer, which hide mode shows) keeps its mark across journal
+// recovery and a snapshot, alone and beside a notice's detail, and reaches a new window marked; a plain notice stays
+// unmarked. Plant: drop the answer byte from put_entry (store.cpp), and the marks come back false.
+void test_answer_reconnect() {
+    for (bool compact : {false, true}) {
+        store::MemFs fs;
+        {
+            server::DurableStore ds;
+            store::StoreOptions options;
+            if (compact) options.compact_bytes = 0;
+            CHECK(openOn(fs, ds, options));
+            Hub hub(ds);
+            CHECK(hub.apply(ensure(1, "ada"), nullptr, "w"));
+            SessionEntry info{EntryKind::Notice, "**Session info**", true};
+            info.answer = true;
+            SessionEntry refused{EntryKind::Notice, "Finish first.\n\ncause", true, 0, 15};
+            refused.answer = true;
+            const SessionEntry plain{EntryKind::Notice, "The agent you started finished.", true};
+            CHECK(hub.commit(1, {SessionChange{std::make_shared<const SessionEntry>(info), {}},
+                                 SessionChange{std::make_shared<const SessionEntry>(refused), {}},
+                                 SessionChange{std::make_shared<const SessionEntry>(plain), {}}}, nullptr));
+        }
+        fs.crash(fs.plan_all(false));
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds);
+        Sessions window;
+        window.apply_string(hub.state().init_diff());
+        const auto* session = window.find(1);
+        CHECK(session && session->entries.size() == 3);
+        if (session && session->entries.size() == 3) {
+            CHECK(session->entries[0]->answer && session->entries[0]->text == "**Session info**");
+            CHECK(session->entries[1]->answer && session->entries[1]->detailStart == 15);
+            CHECK(!session->entries[2]->answer);
+        }
+    }
+}
+
 // A new window can reconstruct the sender and body after journal recovery or compaction. An
 // identical human-authored payload remains a human entry, even when it resembles a bus record.
 void test_bus_reconnect() {
@@ -916,6 +954,7 @@ void test_close_batch() {
 const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"crash", test_crash},
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
+                         {"answer_reconnect", test_answer_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus},
                          {"native_bus_outside", test_native_bus_outside},
                          {"close", test_close}, {"close_batch", test_close_batch}};

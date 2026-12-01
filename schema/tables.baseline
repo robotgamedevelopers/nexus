@@ -59,6 +59,7 @@ table EntryChange
     field tail id=0xd94c56ef0798d723 kind=17 type=string
     field account_email_end id=0xb2ac393f2277c4d1 kind=8
     field detail_start id=0x432e562ffcfc6443 kind=8
+    field answer id=0x67cf8608037190df kind=1
 
 table Friend name=AI
     field name id=0xc4bcadba8e631b86 kind=17 type=string
@@ -156,6 +157,7 @@ table StoreEntry
     field text id=0xfa04f4ef1995407e kind=17 type=string
     field account_email_end id=0xb2ac393f2277c4d1 kind=8
     field detail_start id=0x432e562ffcfc6443 kind=8
+    field answer id=0x67cf8608037190df kind=1
 
 table StoreSession
     field id id=0x08b72e07b55c3ac0 kind=9
@@ -316,4 +318,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-01 (UTC) — SessionChange: credits_account (the Out of credits bubble names the account)
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-01 (UTC) — EntryChange and StoreEntry: answer (an answer to the person's own command shows in hide mode)
 - no compatibility-affecting edits; the wire absorbs the rest

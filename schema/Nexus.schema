@@ -109,6 +109,9 @@ table EntryChange
     tail   *string
     account_email_end uint32
     detail_start uint32
+    // A notice that answers the person's own command or act (/info, /usage, a setting, a refusal): hide mode shows it.
+    // Absent, as an older server leaves it: an ordinary notice.
+    answer bool
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing
@@ -315,6 +318,7 @@ table StoreEntry
     text   *string
     account_email_end uint32
     detail_start uint32
+    answer bool
 }
 
 // A session's driver as the server keeps it across restarts: the next turn number, the turn open (0: none), the last

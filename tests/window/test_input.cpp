@@ -3220,11 +3220,33 @@ void longUnbrokenTextWraps() {
 // tool lines (commands and their output), notices and bus messages (from another AI). Off, every kind stays.
 void hideModeKeepsOnlyProseKinds() {
     for (const bool hide : {false, true}) {
-        CHECK(hideModeKeeps(EntryKind::AI, hide));
-        CHECK(hideModeKeeps(EntryKind::Person, hide));
-        CHECK(hideModeKeeps(EntryKind::Tool, hide) == !hide);
-        CHECK(hideModeKeeps(EntryKind::Notice, hide) == !hide);
-        CHECK(hideModeKeeps(EntryKind::Bus, hide) == !hide);
+        CHECK(hideModeKeeps(EntryKind::AI, false, hide));
+        CHECK(hideModeKeeps(EntryKind::Person, false, hide));
+        CHECK(hideModeKeeps(EntryKind::Tool, false, hide) == !hide);
+        CHECK(hideModeKeeps(EntryKind::Notice, false, hide) == !hide);
+        CHECK(hideModeKeeps(EntryKind::Bus, false, hide) == !hide);
+    }
+}
+
+// The cause of "/info didn't work" (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"): the
+// server answers /info, /usage, /model, /effort, /goal and a setting's change as a notice, and hide mode, on by default,
+// hid every notice, so the answer never showed and the command looked dead. An answer to the person's own command is no
+// note from another AI: the server marks it (Entry::answer, Hub::applyMessage), and hide mode shows it. Other notices
+// stay hidden. Plant: hideModeKeeps ignoring `answer` (view.h), and the answer goes missing in hide mode.
+void commandAnswersShowInHideMode() {
+    CHECK(hideModeKeeps(EntryKind::Notice, true, true));
+    CHECK(!hideModeKeeps(EntryKind::Notice, false, true));
+    for (const bool hide : {true, false}) {
+        Harness h;
+        h.view.hideMode = hide;
+        h.model.append(0, Entry{EntryKind::AI, "The bench is up."});
+        h.model.append(0, Entry{EntryKind::Notice, "The agent you started finished."});
+        Entry info{EntryKind::Notice, "**Session info**\n\n- **AI:** ada"};
+        info.answer = true;
+        h.model.append(0, info);
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.hasText(h.window(), "Session info"));
+        CHECK(h.hasText(h.window(), "The agent you started finished.") == !hide);
     }
 }
 
@@ -8179,6 +8201,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
+        commandAnswersShowInHideMode();
         commandHTogglesHideMode();
         hideModeKeepsTheTopEntryInPlace();
         hideModeChangesWithoutFlicker();
@@ -8824,6 +8847,7 @@ int main(int argc, char** argv) {
     aDoubleClickOnAWorkGroupDrawsNoPopup();
     aDoubleClickQuotesEveryKindOfBlock();
     hideModeKeepsOnlyProseKinds();
+    commandAnswersShowInHideMode();
     commandHTogglesHideMode();
     hideModeKeepsTheTopEntryInPlace();
     hideModeChangesWithoutFlicker();

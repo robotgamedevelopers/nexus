@@ -38,6 +38,8 @@ def _family_model(name, choices, resolved):
 
 def _command(state):
     words = state["text"].split()
+    # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
+    # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
     if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
         return None
     cmd = words[0]

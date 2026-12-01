@@ -2555,7 +2555,7 @@ struct Builder {
     bool hiddenEntry(const Entry& e) const { return hiddenEntry(e, view.hideMode); }
     // In hide mode (`hide`), every entry but the AI's prose and the person's messages too (hideModeKeeps).
     bool hiddenEntry(const Entry& e, bool hide) const {
-        return !hideModeKeeps(e.kind, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
+        return !hideModeKeeps(e.kind, e.answer, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
                     e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
                     e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
                     e.text.starts_with("nexus_bus_send:"))) ||

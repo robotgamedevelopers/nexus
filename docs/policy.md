@@ -411,9 +411,15 @@ non-AI responses", "if I go cmd-h", "Hide all the AI notes from other AIs", "Mak
 AI's transcript shows only what that AI wrote as prose and what the person wrote. Everything else is hidden:
 
 - tool lines: command blocks (`$ ssh ...`), every other tool call and what it shows;
-- notices: wakes when the AI's agents finish, and every other line nexus or the server writes;
+- notices: wakes when the AI's agents finish, and every other line nexus or the server writes, but an answer to the
+  person's own command (below);
 - messages from other AIs: bus messages (cards, notes and replies relayed into the conversation, shown as "message
   from <sender>"), whoever sent them.
+
+An answer to the person's own command shows in hide mode, as the person's own messages do (Glenn, 2026-11-30: "while i
+was stuck in out of credits, /info didn't work": the answer to `/info` was hidden as a notice). The server marks it
+(`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort`, a setting changed, `/goal`'s status,
+"Context compacted", and why a command or prompt of the person's was not taken.
 
 The working strip and the prompt stay. With it off, every entry shows as it always has, under `show_tools`,
 `show_notices` and `hidden_notice_fragments` above.
@@ -651,6 +657,55 @@ adapt the instance machine and directory, install the driver binding, then use t
 `config reload` workflow for the two files. An exported roster is a snapshot. Changes to those two copies take
 effect when applied to the server configuration. Each machine signs in through Nexus.
 
+
+### The command table
+
+Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
+commands and which ones MUST wowrk even when out of credits."; of the ones that need the model, "I'd prefer if you
+just queue these up or discard them. I don't need chatty responses."
+
+A command Nexus itself answers, or one that changes the conversation's own settings, runs in every state: out of
+credits, signed out (with the sign-in card put aside, as it is for typing anything), and while the AI works. It is never
+sent to the AI as a prompt. Only a command that needs the model to do work may wait, with no notice: it goes as any
+prompt does. None of Nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
+any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/client/window.star`: the
+window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
+names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
+
+| Command | Answered by | Needs the model | Out of credits | Signed out |
+|:--|:--|:--|:--|:--|
+| `/help` | window | no | runs | runs |
+| `/info` | server | no | answers | answers |
+| `/usage` | server | no | answers what is known | answers what is known |
+| `/account` | window | no | opens its dialog | opens its dialog |
+| `/select`, `/switch` | window | no | dialog, or switches to the email given | dialog, or switches |
+| `/login` | window | no | opens its card | opens its card |
+| `/logout` | window | no | asks, naming the email | asks, naming the email |
+| `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
+| `/goal`, `/goal clear`, `/goal off` | server | no | answers, stops | answers, stops |
+| `/goal <text>` | server | no (its text is a prompt) | sets the goal; the text goes as the person's prompt | refused with the reason: sign in first |
+| `/compact` | server | no | marks the next turn | marks the next turn |
+| `/clear` | server | no | clears | clears the window's own copy |
+| `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
+| `/secrets` | window | no | opens the vault | opens the vault |
+| `/stop` | window | no | stops | stops |
+| `/close` | window | no | asks, then closes | asks, then closes |
+| `/restart` | window | no | restarts the window | restarts the window |
+| `/quit` | window | no | quits the window | quits the window |
+
+`/compact` asks the model for nothing: it releases the provider session and starts the next turn from Nexus's own
+bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
+while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
+what the server already knows of the account; Nexus sends no usage request of its own to the provider for it (AGENTS.md,
+"Nexus uses a provider's paid account as the client the provider expects": a lookup only when the person asks, at most
+once per five minutes per account). There is no `/status`: that is a harness's command, and passes to the AI.
+
+Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
+`/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a
+command or prompt of the person's was refused), and hide mode shows it ("Hide mode" above). Tests: every row in both
+states through the window (`account_menu_unit` `everyCommandRunsOutOfCreditsAndSignedOut`), the server's rows out of
+credits, signed out and mid-turn (`sync_unit` `every_command_answered_out_of_credits_and_signed_out`), hide mode
+(`window_input` `commandAnswersShowInHideMode`) and the mark kept by the store (`durable_unit_answer_reconnect`).
 
 ### Conversation commands
 

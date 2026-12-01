@@ -183,6 +183,7 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
             y->offset = e.offset;
             y->account_email_end = e.accountEmailEnd;
             y->detail_start = e.detailStart;
+            y->answer = e.answer;
             putText(b.main, y->tail, e.tail, scratch);
         }
         x->queue_changed = s.queueChanged;
@@ -335,7 +336,7 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.entries.reserve(static_cast<std::size_t>(x.entries.size()));
             for (const wire::EntryChange& y : x.entries) {
                 s.entries.push_back(EntryChange{kindIn(y.kind), y.closed, y.offset, textOf(y.tail), y.account_email_end,
-                                                y.detail_start});
+                                                y.detail_start, y.answer});
             }
             s.queueChanged = x.queue_changed;
             s.queueSkip = x.queue_skip;

@@ -85,7 +85,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // AI.readiness, ready_reason and ready_fix (the health check) read through: an older window skips them.
 // SessionChange.credits_account (the "Out of credits" bubble names the account) reads through: an older window skips it
 // and its bubble says "Out of credits" alone.
-constexpr std::uint64_t kSchemaBuild = 0xf012092aaf969b3bull;
+// EntryChange.answer (an answer to the person's own command, shown in hide mode) reads through: an older window skips
+// it and shows the answer as the notice it was.
+constexpr std::uint64_t kSchemaBuild = 0x458e44eeba7606acull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

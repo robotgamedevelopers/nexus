@@ -86,6 +86,9 @@ struct SessionEntry {
     // A notice in plain words with its technical detail after it (a driver's error, server/driver_messages.h): the
     // byte where the detail starts; the window shows the text before it, and the detail one click away. Zero: none.
     std::uint32_t detailStart = 0;
+    // A notice that answers the person's own command or act (Hub::applyMessage, Hub::set: /info, /usage, a setting, a
+    // refusal; client/window.star _COMMANDS): the window's hide mode shows it (view.h hideModeKeeps). False otherwise.
+    bool answer = false;
     bool operator==(const SessionEntry&) const = default;
 };
 
