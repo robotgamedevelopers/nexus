@@ -663,10 +663,10 @@ void bannerPlan() {
         sane(b, window, 1560);
         CHECK(b.height <= 120.5f && !b.cropped());
     }
-    // Narrow: as tall as the minimum, cropped from the right; the word as large as on a wider window of that height.
+    // Narrow, where the whole image would be shorter than the minimum: as tall as the minimum, cropped from the right.
     {
-        const PrVec2 window{480, 900};
-        const float content = 440;
+        const PrVec2 window{240, 900};
+        const float content = 200;
         const auto b = helpBanner(s, image, window, 16, content, 20);
         sane(b, window, content);
         CHECK(b.cropped() && b.height >= std::min(s.bannerMinHeight * 16, s.bannerMaxHeight * window.y) - 1);
@@ -675,8 +675,8 @@ void bannerPlan() {
     }
     // Very narrow: the word and what follows it set the height.
     {
-        const PrVec2 window{220, 900};
-        const float content = 180;
+        const PrVec2 window{120, 900};
+        const float content = 90;
         const auto b = helpBanner(s, image, window, 16, content, 16);
         sane(b, window, content);
         CHECK(b.height < s.bannerMinHeight * 16);
