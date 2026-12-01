@@ -52,7 +52,7 @@ struct SeedTurn {
         Ok,             // the reply ends by itself
         Stopped,        // the seeder sends a stop once `stopAfter` shows in the reply: the turn ends stopped
         Error,          // the driver reports an error and ends the turn with outcome error
-        Cut,            // the driver exits mid-reply: the server ends the turn and says it was cut short
+        Cut,            // the driver exits mid-reply: the server ends the turn and logs that it was cut short
     };
     std::string prompt;             // one line; the key of its block in the AI's script
     Ends ends = Ends::Ok;
@@ -70,6 +70,12 @@ std::vector<SeedTurn> seedFor(const std::string& name, std::size_t index);
 
 // The reply every new prompt to an AI gets first (then the next of the cycle, and so on): the functional test checks it.
 std::string firstReplyText();
+
+// The server's prompt to an AI that was working when its session broke and recovered (server::kInterruptedPrompt in
+// src/server/supervisor.h; mock_unit checks the two agree), which the seeded error and cut each bring, and the AI's
+// reply to it.
+inline constexpr const char* kInterruptedPrompt = "The session was interrupted. Please continue";
+std::string interruptedReplyText();
 
 // The fake driver's script for the AI `name`: hello, its session id, a block for each seeded prompt, and the cycle of
 // replies to new prompts, streamed a word at a time at a reading pace unless `instant`.
