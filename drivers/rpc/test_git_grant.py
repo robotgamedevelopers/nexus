@@ -530,12 +530,73 @@ class GrantFunctional(unittest.TestCase):
                     _, err = await asyncio.wait_for(proc.communicate(), 30)
                     self.assertEqual(proc.returncode, 0, err)
                 directory = grant.directory
-            self.assertFalse(directory.exists())
+            # The AI's directory stays for its next turn, with the helper; the sockets go with the grant.
+            self.assertEqual(directory, root.resolve() / f"nexus-git-{os.getuid()}-t")
+            self.assertEqual(sorted(p.name for p in directory.iterdir()), ["git-connect"])
 
         asyncio.run(run())
         head = subprocess.run(["git", "-C", str(bare), "rev-parse", "main"], capture_output=True, text=True).stdout
         self.assertEqual(head, subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout)
         self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack", "git-upload-pack"])
+
+
+class GrantDirectory(unittest.TestCase):
+    """An ext:: URL naming the git-connect helper, kept in a remote, failed the next turn ("No such file"): each turn's
+    grant had a fresh directory. An AI's grant directory is now the same every turn and across driver restarts."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(dir="/private/tmp" if sys.platform == "darwin" else None)).resolve()
+        self.addCleanup(shutil.rmtree, self.base)
+
+    def open(self, grant):
+        async def run():
+            async with grant:
+                return grant.directory, grant.sockets, all(p.exists() for p in grant.sockets)
+        return asyncio.run(run())
+
+    def test_the_same_directory_every_turn(self):
+        first, _, served = self.open(GitGrant(ai="johnny", base=str(self.base)))
+        second, sockets, _ = self.open(GitGrant(ai="johnny", base=str(self.base)))
+        self.assertTrue(served)
+        self.assertEqual(first, self.base / f"nexus-git-{os.getuid()}-johnny")
+        self.assertEqual(second, first)
+        self.assertTrue((first / "git-connect").is_file())
+        self.assertFalse(any(p.exists() for p in sockets))
+        self.assertEqual(first.stat().st_mode & 0o777, 0o700)
+        # Another AI has its own.
+        other, _, _ = self.open(GitGrant(ai="stella", base=str(self.base)))
+        self.assertNotEqual(other, first)
+
+    def test_a_link_the_sandbox_left_is_replaced_never_written_through(self):
+        directory, _, _ = self.open(GitGrant(ai="johnny", base=str(self.base)))
+        target = self.base / "outside"
+        target.write_text("kept\n")
+        (directory / "git-connect").unlink()
+        (directory / "git-connect").symlink_to(target)
+        (directory / "git-upload-pack").symlink_to(target)
+        _, _, served = self.open(GitGrant(ai="johnny", base=str(self.base)))
+        self.assertTrue(served)
+        self.assertEqual(target.read_text(), "kept\n")
+        self.assertFalse((directory / "git-connect").is_symlink())
+
+    def test_a_directory_not_held_serves_one_turn_alone(self):
+        async def run():
+            async with GitGrant(ai="johnny", base=str(self.base)) as held:
+                # A second driver of the same AI while the first holds it: a fresh directory, gone after.
+                async with GitGrant(ai="johnny", base=str(self.base)) as second:
+                    self.assertNotEqual(second.directory, held.directory)
+                    fresh = second.directory
+                self.assertFalse(fresh.exists())
+        asyncio.run(run())
+        for ai in ("", "../x", "Johnny"):
+            directory, _, _ = self.open(GitGrant(ai=ai, base=str(self.base)))
+            self.assertFalse(directory.exists(), ai)
+        # Something in its place that is not this login's private directory (here, open to others): never used.
+        stable = self.base / f"nexus-git-{os.getuid()}-emma"
+        stable.mkdir()
+        stable.chmod(0o755)
+        directory, _, _ = self.open(GitGrant(ai="emma", base=str(self.base)))
+        self.assertNotEqual(directory, stable)
 
 
 if __name__ == "__main__":
