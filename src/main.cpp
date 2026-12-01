@@ -121,6 +121,7 @@
 #include "tab_order.h"
 #include "terminals.h"
 #include "terminal_launch.h"
+#include "signin_browser.h"
 #include "url_opener.h"
 #include "view.h"
 #include "ui_audio.h"
@@ -682,7 +683,24 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    {
+        // A sign-in's page opens in the browser profile kept for its account alone (signin_browser.h); a link, and a
+        // sign-in where no browser keeps a profile, in the system's default browser.
+        UrlOpener::OpenFor openFor;
+#if defined(__APPLE__)
+        SignInBrowserDesc desc;
+        std::string home, why;
+        if (clientHome(&home, &why)) desc.clientDir = home;
+        desc.candidates = systemBrowserCandidates;
+        desc.spawn = spawnDetached;
+        desc.fallback = systemBrowser(prStudioWindowApp(window));
+        desc.macos = true;
+        openFor = [desc](const std::string& url, const std::string& server, const std::string& account) {
+            openInAccountBrowser(desc, server, account, url);
+        };
+#endif
+        a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)), std::move(openFor));
+    }
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
     board.fonts = a.fonts;
@@ -732,6 +750,10 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
     a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
     a.host.signIn.openUrl = openExternal;
+    a.host.signIn.openSignIn = [&a](const std::string& url, const std::string& account) {
+        if (a.overlay && webLink(url)) carryOut(a, OverlayAct::Hide, true);
+        a.urls->openFor(url, a.host.signIn.serverArg, account);
+    };
 #if NEXUS_LINK && !defined(_WIN32)
     a.host.signIn.forwardPage = forwardSignInPage;
 #endif
@@ -791,6 +813,7 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     a.view.openLink = nullptr;
     a.host.signIn.lost();
     a.host.signIn.openUrl = nullptr;
+    a.host.signIn.openSignIn = nullptr;
     a.host.ui = nullptr;
     a.host.board = nullptr;
     a.host.terminals = nullptr;

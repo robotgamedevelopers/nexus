@@ -270,6 +270,18 @@ by a denial. Choosing the same account again reopens its waiting page, including
 Merely changing tabs or hiding the overlay does not cancel sign-in. `SignIn.tla`'s `Cancel` action and the
 implementation trace cover the handoff; `frame_host_unit` covers switching accounts and reopening the browser.
 
+Each account signs in in a browser of its own. A sign-in completes for whichever account the browser is already
+signed in to (Claude's `--email` only fills in the login page), so the window never uses the default browser's one
+shared session: on macOS it opens the page in a browser profile kept for that account alone,
+`~/.nexus/client/signin-browser/<server>/<account>`, a separate Chrome, Edge, Brave, Chromium or Vivaldi process
+(`--user-data-dir`) or Firefox (`-profile`). The default browser is used when it is one of these, else the first
+installed one; they are found through Launch Services, and nothing asks macOS for a permission. The first sign-in
+shows the login page with the email filled in; every later one is one click and can only be that account. With none
+of these installed (Safari alone), and on Windows for now, the page opens in the default browser, and the server's
+email check is the guard. A login for another email is refused either way; the message names both emails and says to
+log out of claude.ai in the browser window that sign-in opened, then sign in as the account's email
+(`src/signin_browser.h`, `signin_browser_unit`).
+
 ### Verified Claude sign-in
 
 When a Claude account has an `email`, the server starts its trusted `nexus-claude-auth` helper for that account.

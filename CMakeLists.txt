@@ -502,7 +502,8 @@ if(NEXUS_WINDOW)
 
     # What the window does around the view each frame (src/frame_host.h), and its links opened in the system's browser
     # off the frame thread (src/url_opener.h): built by the app, and driven by the frame-budget test.
-    add_library(nexus_frame STATIC src/frame_host.cpp src/url_opener.cpp src/window_lock.cpp src/signin_forward.cpp)
+    add_library(nexus_frame STATIC src/frame_host.cpp src/url_opener.cpp src/window_lock.cpp src/signin_forward.cpp
+        src/signin_browser.cpp)
     target_include_directories(nexus_frame PUBLIC src)
     target_compile_options(nexus_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_frame PUBLIC nexus_view nexus_terminals nexus_board nexus_sync nexus_hitch
@@ -650,11 +651,12 @@ if(NEXUS_PROGRAM_CLIENT)
             endforeach()
         endif()
         add_executable(nexus MACOSX_BUNDLE src/nexus_main.cpp src/main.cpp src/platform_mac.mm src/lock_mac.mm
-            src/key_forward_mac.mm)
+            src/key_forward_mac.mm src/signin_browser_mac.mm)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
-        set_source_files_properties(src/platform_mac.mm src/key_forward_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/platform_mac.mm src/key_forward_mac.mm src/signin_browser_mac.mm PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc")
         set_source_files_properties(src/lock_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         # UserNotifications: the system notifications of the sessions that need the person (platform.h).
         target_link_libraries(nexus PRIVATE "-framework AppKit" "-framework CoreGraphics" "-framework LocalAuthentication"

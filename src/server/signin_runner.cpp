@@ -75,11 +75,11 @@ std::string signedInEmail(const std::string& configDir) {
 // Why a Claude login was refused for its email (the helper's exit 11), naming both emails when the helper said which
 // one signed in.
 std::string claudeEmailDiffers(const std::string& signedIn, const std::string& expected) {
-    const std::string fix = expected.empty() ?
-        "In the browser, switch Claude to the account you want (claude.ai › your initials › Log out, or "
-        "switch account), then pick the account again." :
-        "In the browser, switch Claude to " + expected + " (claude.ai › your initials › Log out, or switch "
-        "account), then pick the account again.";
+    // The window opens each account's sign-in in a browser profile of that account's own (signin_browser.h): a wrong
+    // login there stays there until it is logged out of, so the fix names that window and what to do in it.
+    const std::string who = expected.empty() ? std::string("the account you want") : expected;
+    const std::string fix = "In the browser window this sign-in opened, log out of claude.ai (your initials › "
+        "Log out), then pick the account again and sign in as " + who + ".";
     if (signedIn.empty() || expected.empty()) {
         return "Claude signed in with a different email than this account" +
                (expected.empty() ? std::string() : " (" + expected + ")") + ". " + fix;

@@ -770,8 +770,8 @@ void caseEnrollmentFailure() {
     }
     // A refused email names the one that signed in (the helper's signed-in-email line) beside the account's, so the
     // person knows which browser login to end; a line that is not an address by the runner's rules is never shown.
-    const std::string fix = "In the browser, switch Claude to work@example.test (claude.ai \u203a your initials \u203a "
-                            "Log out, or switch account), then pick the account again.";
+    const std::string fix = "In the browser window this sign-in opened, log out of claude.ai (your initials \u203a "
+                            "Log out), then pick the account again and sign in as work@example.test.";
     const std::string named = "You signed in to Claude as other@example.test, but this account is work@example.test. " +
                               fix;
     const std::string unnamed = "Claude signed in with a different email than this account (work@example.test). " + fix;

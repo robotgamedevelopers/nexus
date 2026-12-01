@@ -433,6 +433,18 @@ if(NEXUS_WINDOW)
     add_test(NAME window_lock_unit COMMAND nexus_window_lock_tests)
     set_tests_properties(window_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # Each account's sign-in in a browser profile of its own (src/signin_browser.h): unit over a fake browser list and
+    # spawn, inside a directory of its own under the working directory; `spawn` starts a fake browser for real.
+    add_executable(nexus_signin_browser_tests test_signin_browser.cpp)
+    target_compile_options(nexus_signin_browser_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_signin_browser_tests PRIVATE nexus_frame)
+    add_test(NAME signin_browser_unit COMMAND nexus_signin_browser_tests)
+    set_tests_properties(signin_browser_unit PROPERTIES LABELS unit TIMEOUT 30)
+    if(NOT WIN32)
+        add_test(NAME window_functional_signin_browser_spawn COMMAND nexus_signin_browser_tests spawn)
+        set_tests_properties(window_functional_signin_browser_spawn PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
+
     # The link opener (src/url_opener.h) over a stub browser: in order off the caller's thread, and a stuck browser call
     # that keeps closing waiting 2 s at most. Real threads and time: functional.
     add_executable(nexus_url_opener_tests test_url_opener.cpp)

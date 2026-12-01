@@ -29,7 +29,10 @@ struct UrlOpener::Shared {
     std::mutex mutex;
     std::condition_variable wake;
     std::condition_variable ended;
-    std::deque<std::string> queue;
+    struct Item {
+        std::string url, server, account;   // a sign-in names its account; a link names none
+    };
+    std::deque<Item> queue;
     std::size_t opened = 0;
     bool stop = false;
     bool done = false;      // the opener's thread has returned from its last call and holds nothing of the opener's
@@ -42,9 +45,10 @@ namespace {
 // that will not close).
 constexpr auto kCloseWait = std::chrono::seconds(2);
 
-void serve(const std::shared_ptr<UrlOpener::Shared>& shared, const UrlOpener::Open& open) {
+void serve(const std::shared_ptr<UrlOpener::Shared>& shared, const UrlOpener::Open& open,
+           const UrlOpener::OpenFor& openFor) {
     for (;;) {
-        std::string url;
+        std::string url, server, account;
         {
             std::unique_lock<std::mutex> lock(shared->mutex);
             shared->wake.wait(lock, [&] { return shared->stop || !shared->queue.empty(); });
@@ -53,10 +57,13 @@ void serve(const std::shared_ptr<UrlOpener::Shared>& shared, const UrlOpener::Op
                 shared->ended.notify_all();
                 return;
             }
-            url = std::move(shared->queue.front());
+            url = std::move(shared->queue.front().url);
+            server = std::move(shared->queue.front().server);
+            account = std::move(shared->queue.front().account);
             shared->queue.pop_front();
         }
-        open(url);
+        if (!account.empty() && openFor) openFor(url, server, account);
+        else open(url);
         sync::wipeBytes(url);
         std::lock_guard<std::mutex> lock(shared->mutex);
         ++shared->opened;
@@ -65,16 +72,18 @@ void serve(const std::shared_ptr<UrlOpener::Shared>& shared, const UrlOpener::Op
 
 } // namespace
 
-UrlOpener::UrlOpener(Open open) : shared_(std::make_shared<Shared>()) {
-    thread_ = std::thread([shared = shared_, open = std::move(open)] { serve(shared, open); });
+UrlOpener::UrlOpener(Open open, OpenFor openFor) : shared_(std::make_shared<Shared>()) {
+    thread_ = std::thread([shared = shared_, open = std::move(open), openFor = std::move(openFor)] {
+        serve(shared, open, openFor);
+    });
 }
 
 UrlOpener::~UrlOpener() {
     {
         std::lock_guard<std::mutex> lock(shared_->mutex);
         shared_->stop = true;
-        for (std::string& url : shared_->queue) {
-            sync::wipeBytes(url);
+        for (Shared::Item& item : shared_->queue) {
+            sync::wipeBytes(item.url);
         }
         shared_->queue.clear();
     }
@@ -95,6 +104,10 @@ UrlOpener::~UrlOpener() {
 }
 
 void UrlOpener::open(std::string url) {
+    openFor(std::move(url), {}, {});
+}
+
+void UrlOpener::openFor(std::string url, std::string server, std::string account) {
     // Only a web address goes to the system (webLink): any other scheme is dropped here, said by its length alone.
     if (!webLink(url)) {
         std::fprintf(stderr, "nexus: a link of %zu bytes is not http or https and was not opened\n", url.size());
@@ -103,7 +116,7 @@ void UrlOpener::open(std::string url) {
     }
     {
         std::lock_guard<std::mutex> lock(shared_->mutex);
-        shared_->queue.push_back(std::move(url));
+        shared_->queue.push_back({std::move(url), std::move(server), std::move(account)});
     }
     shared_->wake.notify_one();
     sync::wipeBytes(url);   // moved from: empty, unless the move copied
