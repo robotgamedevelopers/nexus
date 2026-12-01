@@ -144,6 +144,11 @@ std::string selfPath() {
 
 } // namespace
 
+namespace nexus::server {
+// The native Claude driver, a tracer (src/server/claude_driver_main.cpp).
+int claudeDriverMain(int argc, char** argv);
+}
+
 int nexusServerMain(int argc, char** argv) {
     // `nexus-server server <verb>` (the compatibility name with the server word after it, as a start from here names
     // it when this program is that name) is `nexus-server <verb>`.
@@ -160,6 +165,7 @@ int nexusServerMain(int argc, char** argv) {
         return usage();
     const std::string command = argv[1];
     if (command == "bus-deliver") return argc == 3 ? nexus::server::busDeliver(argv[2]) : usage();
+    if (command == "claude-driver") return nexus::server::claudeDriverMain(argc - 1, argv + 1);
     if (command == "service-child")
         return nexus::server::runServiceChild(argc, argv);
     std::string dir;

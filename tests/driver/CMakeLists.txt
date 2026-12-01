@@ -395,3 +395,36 @@ if(NOT WIN32)
     target_compile_options(nexus_soak_driver PRIVATE ${warnings})
     set_target_properties(nexus_soak_driver PROPERTIES OUTPUT_NAME nexus-soak-driver)
 endif()
+
+# The native Claude driver, a tracer (src/driver/claude_stream.h: `nexus server claude-driver`, no Node, no Agent SDK).
+#   unit        driver_claude_stream_<group>: the stream as a pure state machine over the wire recorded on mini-m5
+#               (fixtures/claude-2.1.322-wire.txt): the replay, refusals, stops, control requests, Claude's exit
+#   functional  driver_conformance_native_claude_<case>: the protocol's conformance cases against the verb itself,
+#               starting a fake Claude (fake_claude_stream.cpp) that plays the same recorded wire
+set(claude_wire "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/claude-2.1.322-wire.txt")
+add_executable(driver_claude_stream_test claude_stream_test.cpp)
+target_link_libraries(driver_claude_stream_test PRIVATE nexus_claude_stream)
+target_compile_options(driver_claude_stream_test PRIVATE ${warnings})
+foreach(group replay refusals stops controls exits)
+    add_test(NAME driver_claude_stream_${group} COMMAND driver_claude_stream_test ${group} ${claude_wire})
+    set_tests_properties(driver_claude_stream_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+if(NOT WIN32 AND NEXUS_SERVER_PROGRAM)
+    add_executable(nexus_fake_claude_stream fake_claude_stream.cpp)
+    target_compile_options(nexus_fake_claude_stream PRIVATE ${warnings})
+    add_dependencies(driver_conformance_test nexus_fake_claude_stream)
+    foreach(case exchange refused not_json order send_while_open eof_while_open)
+        add_test(NAME driver_conformance_native_claude_${case}
+            COMMAND driver_conformance_test ${case} prompted ${NEXUS_SERVER_PROGRAM} claude-driver
+                --claude $<TARGET_FILE:nexus_fake_claude_stream>
+            WORKING_DIRECTORY "${conformance_dir}")
+        set_tests_properties(driver_conformance_native_claude_${case} PROPERTIES LABELS functional TIMEOUT 60
+            ENVIRONMENT "NEXUS_FAKE_CLAUDE_WIRE=${claude_wire}" NEXUS_NEEDS nexus-server)
+    endforeach()
+endif()
+# The native Claude driver's control channel and turn (models/ClaudeStream.tla, a tracer's model), label model: the
+# spec on three turns and two control requests, and a reversed witness per safety property it adds.
+tlc_test(tlc_claude_stream ClaudeStream MCClaudeStream.cfg pass)
+tlc_test(tlc_claude_stream_witness_early ClaudeStream witnesses/WClaudeStreamEarly.cfg invariant PROPERTY PromptAfterInit)
+tlc_test(tlc_claude_stream_witness_twice ClaudeStream witnesses/WClaudeStreamTwice.cfg invariant PROPERTY AnsweredOnce)
+tlc_test(tlc_claude_stream_witness_held ClaudeStream witnesses/WClaudeStreamHeld.cfg invariant PROPERTY HeldStaysHeld)

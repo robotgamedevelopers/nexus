@@ -300,6 +300,11 @@ if(NEXUS_SERVER_PARTS)
     # The driver protocol (docs/driver-protocol.md): the lines nexus-server and an AI's driver process exchange,
     # their encoding and decoding, and a reader that cuts a stream into them. No OS, no time, no processes.
     add_library(nexus_driver STATIC src/driver/protocol.cpp)
+    # A tracer (src/driver/claude_stream.h): the claude CLI's stream-json as a pure state machine, no Node, no SDK.
+    add_library(nexus_claude_stream STATIC src/driver/claude_stream.cpp)
+    target_include_directories(nexus_claude_stream PUBLIC src)
+    target_compile_options(nexus_claude_stream PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_claude_stream PUBLIC nexus_driver)
     target_include_directories(nexus_driver PUBLIC src)
     target_compile_options(nexus_driver PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_driver PUBLIC prax::json prax::core)
@@ -592,9 +597,9 @@ if(NEXUS_LINK)
         add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
     endforeach()
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
-    add_library(nexus_server_main STATIC src/server/main.cpp)
+    add_library(nexus_server_main STATIC src/server/main.cpp src/server/claude_driver_main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_claude_stream)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -608,9 +613,9 @@ if(NEXUS_LINK)
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
-    add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
+    add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp src/server/claude_driver_main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_claude_stream)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)
