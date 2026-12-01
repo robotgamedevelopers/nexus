@@ -2,7 +2,8 @@
 // window or a GPU, and written to a PNG. `nexus --screenshot` on the desktop (main.cpp) and its iOS counterpart
 // (tests/ios/state_shot.cpp) both draw through it, so a frame of a state file is drawn one way everywhere.
 //
-// A workaround: Prax has no public offscreen render of a UI tree (only its test fixture, tools/harness/kit_fixture.h).
+// The frame is the compositor's (ui_compositor.h), recorded as Prax's compositor records one for a screenshot
+// (prLayoutCompositorPlay), and rendered on the CPU.
 
 #pragma once
 

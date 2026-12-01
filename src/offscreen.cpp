@@ -19,6 +19,8 @@
 #include "pr/text.h"
 #include "pr/texture_cache.h"
 
+#include "ui_compositor.h"
+
 namespace nexus {
 
 namespace {
@@ -92,7 +94,9 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
         if (view_.fullWidthReplies) view_.look->transcriptStyle.replyWidth = 100;
     }
     PrKitTheme theme = windowTheme(fonts, seeThrough, view_.askedTextSteps);
-    ui_ = prUiCreate(tree_);
+    // The compositor's clock is the frames' made-up time (frame, frameAt), so what it animates (a scrollbar's fade)
+    // is a function of that time, as the tree is.
+    ui_ = createUi(tree_, [](void* self) { return static_cast<OffscreenFrame*>(self)->view_.time * 1000; }, this);
     kit_ = prKitCreate(ui_, &theme);
     display_ = prAppDisplayDefault();
     display_.pixelRatio = ratio;
@@ -101,7 +105,7 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
 
 OffscreenFrame::~OffscreenFrame() {
     prKitDestroy(kit_);
-    prUiDestroy(ui_);
+    destroyUi(ui_);
     prLayoutTreeDestroy(tree_);
     prTextureCacheDestroy(textures_);
     prGpuDeviceDestroy(device_);
@@ -142,12 +146,6 @@ void OffscreenFrame::frameAt(double time, double delta) {
 }
 
 bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFormat format, size_t pixelBytes) {
-    const PrLayoutScene* scene = prLayoutTreeScene(tree_);
-    std::vector<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(tree_, scene, nullptr, 0));
-    prLayoutSceneScrolls(tree_, scene, scrolls.data(), uint32_t(scrolls.size()));
-    PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-    options.scrolls = scrolls.data();
-    options.scrollCount = uint32_t(scrolls.size());
     PrDrawList* list = prDrawListCreate();
     prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{ratio_, ratio_}));
     if (stripes) {
@@ -160,9 +158,9 @@ bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFo
             prDrawListRect(list, PrRect{float(i) * 160, 0, float(i + 1) * 160, extent_.y}, paint);
         }
     }
-    prLayoutScenePlay(scene, list, &options);
     prDrawListPopTransform(list);
-    prLayoutSceneRelease(scene);
+    // The last frame committed the tree's scene to the compositor, whose frame records it in the target's pixels.
+    prLayoutCompositorPlay(prUiCompositor(ui_), 0, list);
 
     bool rendered = false;
     PrGpuDevice* device = device_;

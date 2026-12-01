@@ -1518,7 +1518,7 @@ struct Builder {
                 if (view.dialogVisible && !view.lastHighlightedAccount.empty())
                     view.chirp(view.windowApp.surface.stepChirp);
                 prUiSetFocus(ui, row);
-                prUiReveal(ui, row);
+                prUiReveal(ui, row, PrUiScrollBehavior_Instant);
                 view.lastHighlightedAccount = option.name;
             }
             if (prKitActivated(kit, row)) chosen = option.name;
@@ -1756,7 +1756,7 @@ struct Builder {
             const auto selected = kitId(model.tab(model.active()));
             const float width = (lanes ? leftWidth : view.extent.x) / k();
             if (selected != view.revealedHeaderTab || width != view.revealedHeaderWidth)
-                prUiReveal(ui, view.tabNodes[model.active()]);
+                prUiReveal(ui, view.tabNodes[model.active()], PrUiScrollBehavior_Instant);
             view.revealedHeaderTab = selected;
             view.revealedHeaderWidth = width;
         } else {
@@ -2657,7 +2657,7 @@ struct Builder {
             walk(node);
         }
         if (bar.reveal && reveal != kPrLayoutNodeNone) {
-            prUiReveal(ui, reveal);
+            prUiReveal(ui, reveal, PrUiScrollBehavior_Instant);
             bar.reveal = false;
         }
     }
@@ -3357,7 +3357,7 @@ struct Builder {
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
-                prUiReveal(ui, node);
+                prUiReveal(ui, node, PrUiScrollBehavior_Instant);
                 view.selection.reveal.reset();
             }
         }

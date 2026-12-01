@@ -137,7 +137,9 @@ bool GlideScroller::through(GlidePage& page, double now, int dir, const std::fun
     page.setTop(aim);
     const double before = page.top();
     apply();
-    const double after = page.top();
+    // Prax's view starts a smooth scroll of its own for a key or a notch: where it heads is where the event went, and
+    // setting the top back stops it there, so the glide alone moves the page.
+    const double after = page.heading();
     page.setTop(shown);
     applied_ = page.top();
     if (after != before) {

@@ -25,6 +25,7 @@
 #include "pr/ui.h"
 
 #include "model.h"
+#include "ui_compositor.h"
 #include "tab_order.h"
 #include "style.h"
 #include "terminals.h"
@@ -65,7 +66,7 @@ struct Harness {
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
         kit = prKitCreate(ui, &theme);
         terminals = new PraxTerminals(kit, fonts, nullptr, nullptr);
@@ -79,7 +80,7 @@ struct Harness {
     ~Harness() {
         delete terminals;
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);

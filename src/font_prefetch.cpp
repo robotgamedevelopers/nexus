@@ -1,4 +1,5 @@
 #include "font_prefetch.h"
+#include "ui_compositor.h"
 
 #include <cstddef>
 #include <iterator>
@@ -59,7 +60,7 @@ void setSamples(PrTextShaper* shaper, PrFontSet* fonts, bool overlay, std::strin
         std::size_t roleCount) {
     PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
     PrLayoutTree* tree = prLayoutTreeCreate(&desc);
-    PrUi* ui = prUiCreate(tree);
+    PrUi* ui = createUi(tree);
     PrKitTheme theme = windowTheme(fonts, overlay);
     PrKit* kit = prKitCreate(ui, &theme);
     Samples s{kit, text, roles, roleCount};
@@ -67,7 +68,7 @@ void setSamples(PrTextShaper* shaper, PrFontSet* fonts, bool overlay, std::strin
         .display = prAppDisplayDefault(), .preferences = {}};
     prUiFrame(ui, &frame, buildSamples, &s);
     prKitDestroy(kit);
-    prUiDestroy(ui);
+    destroyUi(ui);
     prLayoutTreeDestroy(tree);
 }
 

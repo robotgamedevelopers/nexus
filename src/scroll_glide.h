@@ -102,6 +102,9 @@ class GlidePage {
 public:
     virtual ~GlidePage() = default;
     virtual double top() = 0;
+    // Where the page is heading: the target of a smooth scroll Prax runs (its view scrolls keys and a wheel's notches
+    // smoothly itself), else its top.
+    virtual double heading() { return top(); }
     virtual void setTop(double y) = 0;
     virtual double max() = 0;
     virtual double height() = 0;
