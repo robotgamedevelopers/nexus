@@ -43,6 +43,10 @@ endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# nexus has no C++ modules, so its sources are not scanned for them. CMake 3.28 scans C++20 sources by default with
+# Ninja, which needs clang-scan-deps: on Ubuntu that is in clang-tools, not in clang, and a build with the packages of
+# docs/setup.md stopped at its first file ("CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS-NOTFOUND: not found").
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_LINK_LIBRARIES_STRATEGY REORDER_FREELY)
 
 # Prax builds with clang (and MSVC on Windows), not gcc: its headers use clang's builtins (pr/type_traits.h,
