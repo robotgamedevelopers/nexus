@@ -1042,6 +1042,182 @@ void conversation_commands() {
 
 }
 
+// The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
+// /clear) are answered by Nexus in every state: out of credits (Hub::setCredits), signed out (an account whose email
+// needs a verified login the server has not got), and mid-turn. Nothing goes to the AI as a prompt (the responder is
+// never asked to send or queue, nothing is queued), and each answer is a notice marked `answer`, which hide mode shows
+// (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"). /goal <text> sets the goal, and its
+// text is the person's prompt: sent as one, so the check while out of credits and refused, with the reason as the
+// answer, while signed out. Plant: build a command answer with entry(EntryKind::Notice, ...) in Hub::applyMessage, or
+// drop a row from SERVER_COMMANDS, and this goes red.
+void every_command_answered_out_of_credits_and_signed_out() {
+    class CatalogResponder : public RecordingResponder {
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"default":"m0","models":{"m0":["low"],"m1":["high"]}})";
+        }
+    };
+    const std::vector<std::string> commands{"/info", "/usage", "/model", "/model m1", "/model m1 high", "/effort",
+        "/effort high", "/goal", "/goal clear", "/goal off", "/compact", "/clear"};
+    enum class State { OutOfCredits, SignedOut, MidTurn };
+    for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {
+        const char* named = state == State::OutOfCredits ? "out of credits" : state == State::SignedOut ? "signed out" : "mid-turn";
+        for (const ActionKind kind : {ActionKind::Send, ActionKind::Queue})
+        for (const std::string& command : commands) {
+            CatalogResponder responder;
+            MemoryStore store;
+            Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+            withSessions(hub, {"ada"});
+            nexus::accounts::Registry registry;
+            // Signed out: an account whose email needs a verified login (Hub::needsVerifiedLogin), which no probe gives here.
+            registry.accounts = {{"home", "claude", nexus::accounts::Billing::Subscription, "", false,
+                state == State::SignedOut ? "ada@example.test" : ""}};
+            registry.ais = {{"ada", {"home"}, "home"}};
+            hub.useAccounts(registry, nullptr);
+            if (state != State::SignedOut) hub.reportSignedIn("home", true);
+            CHECK(hub.apply(act(ActionKind::SetAccount, 1, "home")) || state == State::SignedOut);
+            if (state == State::OutOfCredits) CHECK(hub.setCredits(1, Credits{true, 1796090400, "ada@example.test"}));
+            if (state == State::MidTurn) {
+                DriverState busy = store.find(1)->driver;
+                busy.openTurn = 3;
+                busy.nextTurn = 4;
+                CHECK(store.commit(1, {{nullptr, {}, busy}}, "", 0, nullptr));
+            }
+            const auto before = store.find(1)->transcript.size();
+            const auto epoch = store.find(1)->info.contextEpoch;
+            const auto sentTo = responder.sentTo.size();
+            // Enter sends and Command+Enter queues: a command is answered either way, busy or not (Glenn, 2026-11-30:
+            // "Rowan was busy. Typing "/info" did nothing.").
+            hub.apply(act(kind, 1, command));
+            const auto* s = store.find(1);
+            bool prompted = !s->queue.empty() || !s->driver.waiting.empty();
+            for (std::size_t i = before; i < s->transcript.size(); ++i)
+                prompted |= s->transcript[i]->kind == EntryKind::Person || s->transcript[i]->kind == EntryKind::AI;
+            // /clear's answer is the cleared conversation itself (a new context, nothing left to show); every other
+            // command leaves one answer, marked.
+            // A /model that takes prints nothing (Glenn, 2026-11-30: "I don't want the model change stuff printing"):
+            // its answer is the setting itself.
+            const bool setting = command == "/model m1" || command == "/model m1 high";
+            const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                setting ? s->info.model == "m1" && s->transcript.size() == before :
+                s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
+                s->transcript.back()->answer;
+            // The answer reaches the window marked, as the hub's state carries it.
+            const auto* view = hub.state().find(1);
+            const bool carried = command == "/clear" || setting || (view && !view->entries.empty() && view->entries.back()->answer);
+            if (prompted || !answered || !carried) {
+                std::fprintf(stderr, "%s, %s: %s was not answered by Nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
+                    named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
+                ++failures;
+            }
+        }
+        // /goal <text>: the goal is the session's setting; its text is the person's own prompt.
+        CatalogResponder responder;
+        MemoryStore store;
+        Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+        withSessions(hub, {"ada"});
+        nexus::accounts::Registry registry;
+        // Signed out: an account whose email needs a verified login (Hub::needsVerifiedLogin), which no probe gives here.
+            registry.accounts = {{"home", "claude", nexus::accounts::Billing::Subscription, "", false,
+                state == State::SignedOut ? "ada@example.test" : ""}};
+        registry.ais = {{"ada", {"home"}, "home"}};
+        hub.useAccounts(registry, nullptr);
+        if (state != State::SignedOut) hub.reportSignedIn("home", true);
+        hub.apply(act(ActionKind::SetAccount, 1, "home"));
+        if (state == State::OutOfCredits) CHECK(hub.setCredits(1, Credits{true, 1796090400, "ada@example.test"}));
+        hub.apply(act(ActionKind::Send, 1, "/goal ship it"));
+        const auto* s = store.find(1);
+        if (state == State::SignedOut) {
+            CHECK(s->info.goal.empty() && !s->transcript.empty() && s->transcript.back()->answer &&
+                  s->transcript.back()->text.starts_with("Sign in to ada@example.test"));
+        } else {
+            CHECK(s->info.goal == "ship it");
+        }
+    }
+}
+
+// /model takes the forms a person types (Glenn, 2026-11-30: "/model was eaten again. It's broken."): a family alias, a
+// full id, either with an effort as a second word, and /effort alone. One that takes, a change or a no-op, prints
+// nothing (Glenn, 2026-11-30: "I don't want the model change stuff printing") and is logged on the server
+// (Responder::settingChanged, Drivers' log); input it does not know is refused in one line listing the choices, and
+// nothing changes. Mid-turn, sent or queued, /info answers at once and a /model is taken at once for the next turn;
+// nothing goes to the AI. Plant: drop the choices from conversation.star's refusal, or the settingChanged call in
+// Hub::set, and this goes red.
+void model_command_forms() {
+    class LoggingResponder : public RecordingResponder {
+    public:
+        std::vector<std::string> lines;
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"order":["claude-opus-5-5","claude-sonnet-5","claude-haiku-5","claude-fable-1"],)"
+                   R"("models":{"claude-opus-5-5":["low","medium","high"],"claude-sonnet-5":["low","high"],)"
+                   R"("claude-haiku-5":[],"claude-fable-1":["medium"]}})";
+        }
+        void settingChanged(SessionId, const std::string& line) override { lines.push_back(line); }
+    };
+    LoggingResponder responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    withSessions(hub, {"ada"});
+    // `one` applies a command and gives the transcript's new lines: none for a /model or /effort that takes (Glenn,
+    // 2026-11-30: "I don't want the model change stuff printing"), one marked answer for /info or a refusal.
+    const auto one = [&](ActionKind kind, const char* command) {
+        const auto before = store.find(1)->transcript.size();
+        hub.apply(act(kind, 1, command));
+        const auto& t = store.find(1)->transcript;
+        std::string lines;
+        for (std::size_t i = before; i < t.size(); ++i)
+            lines += std::string(lines.empty() ? "" : "|") + (t[i]->answer && t[i]->kind == EntryKind::Notice ? "" : "UNMARKED:") + t[i]->text;
+        return lines;
+    };
+    const auto typed = [&](const char* command) { return one(ActionKind::Send, command); };
+    const auto logged = [&](const std::string& line) { return !responder.lines.empty() && responder.lines.back() == line; };
+    const auto now = [&](const char* model, const char* effort) {
+        return store.find(1)->info.model == model && store.find(1)->info.effort == effort;
+    };
+    // An alias.
+    CHECK(typed("/model opus").empty() && now("claude-opus-5-5", "") && logged("model: claude-opus-5-5, effort default"));
+    // An alias and an effort.
+    CHECK(typed("/model opus medium").empty() && now("claude-opus-5-5", "medium") && logged("model: claude-opus-5-5, effort medium"));
+    // A no-op: still taken and logged, printed no more than a change.
+    CHECK(typed("/model opus").empty() && now("claude-opus-5-5", "medium") && logged("model: claude-opus-5-5, effort medium"));
+    CHECK(typed("/effort medium").empty() && now("claude-opus-5-5", "medium"));
+    // A full id, and a full id with an effort.
+    CHECK(typed("/model claude-sonnet-5").empty() && now("claude-sonnet-5", "") && logged("model: claude-sonnet-5, effort default"));
+    CHECK(typed("/model claude-opus-5-5 high").empty() && now("claude-opus-5-5", "high") && logged("model: claude-opus-5-5, effort high"));
+    // The other aliases.
+    CHECK(typed("/model haiku").empty() && now("claude-haiku-5", ""));
+    CHECK(typed("/model fable medium").empty() && now("claude-fable-1", "medium"));
+    // /effort alone.
+    CHECK(typed("/model sonnet").empty() && typed("/effort low").empty() && now("claude-sonnet-5", "low"));
+    CHECK(logged("model: claude-sonnet-5, effort low"));
+    // Unknown input: one line refusing it with the choices, nothing changed, nothing logged.
+    const auto before = responder.lines.size();
+    std::string refused = typed("/model gpt");
+    CHECK(now("claude-sonnet-5", "low") && refused.starts_with("Unknown model ") && refused.find('\n') == std::string::npos);
+    CHECK(refused.find(" gpt ") != std::string::npos && refused.find(" claude-opus-5-5 ") != std::string::npos &&
+          refused.find(" claude-fable-1 ") != std::string::npos);
+    refused = typed("/model opus extreme");
+    CHECK(now("claude-sonnet-5", "low") && refused.find("high") != std::string::npos && refused.find('|') == std::string::npos);
+    refused = typed("/effort extreme");
+    CHECK(now("claude-sonnet-5", "low") && refused.find(" extreme ") != std::string::npos && refused.find(" high ") != std::string::npos);
+    CHECK(responder.lines.size() == before);
+    // Mid-turn, sent or queued (Glenn, 2026-11-30: "I just need info to always work so i can see what's up."): /info
+    // answers at once, a /model is taken at once for the next turn, and nothing goes to the AI or into the queue.
+    DriverState busy = store.find(1)->driver;
+    busy.openTurn = 5;
+    busy.nextTurn = 6;
+    CHECK(store.commit(1, {{nullptr, {}, busy}}, "", 0, nullptr));
+    for (const ActionKind kind : {ActionKind::Send, ActionKind::Queue}) {
+        const auto sent = responder.sentTo.size();
+        const std::string info = one(kind, "/info");
+        CHECK(info.starts_with("**Session info**") && info.find("**AI:** ada") != std::string::npos && info.find('|') == std::string::npos);
+        const bool send = kind == ActionKind::Send;
+        CHECK(one(kind, send ? "/model opus medium" : "/model haiku").empty());
+        CHECK(send ? now("claude-opus-5-5", "medium") : now("claude-haiku-5", ""));
+        CHECK(store.find(1)->queue.empty() && store.find(1)->driver.openTurn == 5 && responder.sentTo.size() == sent);
+    }
+    CHECK(logged("model: claude-haiku-5, effort default"));
+}
+
 void actions_stop_kind() {
     Actions a;
     a.add(act(ActionKind::Stop, sid("ada"), ""));
@@ -3448,6 +3624,8 @@ const Case kCases[] = {
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},
+    {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
+    {"model_command_forms", model_command_forms},
     {"hub_model_limit_choice", hub_model_limit_choice},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},

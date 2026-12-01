@@ -38,6 +38,8 @@ def _family_model(name, choices, resolved):
 
 def _command(state):
     words = state["text"].split()
+    # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
+    # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
     if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
         return None
     cmd = words[0]
@@ -132,18 +134,16 @@ def _command(state):
             return [{"op": "notice", "text": "Available effort levels for " + words[1] + ": " + ", ".join(efforts) + "."}]
         return [{"op": "set_model", "text": words[1], "effort": words[2]}]
     if len(words) != 2 or words[1] not in choices:
-        return [{"op": "notice", "text": "Unknown " + cmd[1:] + ". Use " + cmd + " to list choices."}]
+        # Never swallowed (Glenn, 2026-11-30: "/model was eaten again"): what was typed, refused, with the choices.
+        typed = " ".join(words[1:])
+        what = "model" if cmd == "/model" else "effort level for " + model
+        return [{"op": "notice", "text": "Unknown " + what + " " + _code(typed) + ". The choices: " +
+                 ", ".join([_code(v) for v in choices]) + "."}]
     return [{"op": "set_" + cmd[1:], "text": words[1]}]
 
 def handle(event, state, config):
     if event == "notice":
         kind = state["kind"]
-        if kind == "setting":
-            labels = config.get("setting_labels", {"model": "Model", "effort": "Effort", "account": "Account"})
-            reply = "**" + _text(labels.get(state["setting"], state["setting"])) + ":** " + _code(state["value"])
-            if state.get("effort"):
-                reply += " · **" + _text(labels.get("effort", "Effort")) + ":** " + _code(state["effort"])
-            return reply
         if kind == "driver_error":
             # A driver's error in plain words (src/server/driver_messages.h): the id's sentence, naming the AI and
             # its harness. The technical text follows it in the transcript, one click away.

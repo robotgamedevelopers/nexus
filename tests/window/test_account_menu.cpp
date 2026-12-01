@@ -757,6 +757,122 @@ void switchWorksOutOfCredits() {
     CHECK(arrows.switches() == std::vector<std::string>{"set:7:a2"});
 }
 
+// Every Nexus slash command runs when the AI is out of credits and when its account is signed out (the sign-in card
+// put aside, as the person must to type)
+// (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
+// commands and which ones MUST wowrk even when out of credits."). Each row of the command table (client/window.star _COMMANDS,
+// docs/policy.md "The command table") is typed and Enter pressed: the window's own commands act here (a dialog, a
+// picker, a setting, a stop, a close, a quit), the server's go up as the command for the server to answer (sync_unit
+// every_command_answered_out_of_credits_and_signed_out), and nothing opens sign-in in a command's place. Plant: make
+// prompt_command false (window.star), and the signed-out rows go red: Enter brings the sign-in card back instead.
+void everyCommandRunsOutOfCreditsAndSignedOut() {
+    enum class Does { Server, Help, Picker, Secrets, Dialog, Switch, Quiet, Stop, Close, Restart, Quit };
+    struct Row {
+        const char* text;
+        Does does;
+        AccountMenuView::Dialog dialog = AccountMenuView::Dialog::None;
+    };
+    using D = AccountMenuView::Dialog;
+    const std::vector<Row> rows{
+        {"/help", Does::Help},
+        {"/info", Does::Server},
+        {"/usage", Does::Server},
+        {"/model", Does::Picker},
+        {"/model m1", Does::Server},
+        {"/effort", Does::Picker},
+        {"/effort high", Does::Server},
+        {"/goal", Does::Server},
+        {"/goal ship it", Does::Server},
+        {"/goal clear", Does::Server},
+        {"/goal off", Does::Server},
+        {"/compact", Does::Server},
+        {"/clear", Does::Server},
+        {"/secrets set TOKEN", Does::Secrets},
+        {"/account", Does::Dialog, D::Account},
+        {"/select", Does::Dialog, D::Select},
+        {"/switch", Does::Dialog, D::Select},
+        {"/select EMAIL", Does::Switch},     // EMAIL: the other account, a1 out of credits on a2, a2 signed out of a1
+        {"/switch EMAIL", Does::Switch},
+        {"/login", Does::Dialog, D::Login},
+        {"/logout", Does::Dialog, D::Logout},
+        {"/quiet", Does::Quiet},
+        {"/quiet off", Does::Quiet},
+        {"/loud", Does::Quiet},
+        {"/stop", Does::Stop},
+        {"/close", Does::Close},
+        {"/restart", Does::Restart},
+        {"/quit", Does::Quit},
+    };
+    for (const bool signedOut : {false, true}) {
+        for (const Row& row : rows) {
+            Window w;
+            if (signedOut) {
+                w.rowan[0].needsSignIn = true;  // the session's own account: the sign-in card stands over the tab
+            } else {
+                w.credits = sync::Credits{true, 1764720000, "person@home.test"};
+                w.current = "a2";               // out on a2, so /select person@home.test is a real switch
+            }
+            w.publish();
+            for (int i = 0; i < 3; ++i) w.frame();
+            if (signedOut) {
+                // The card stands over the prompt and takes its keys until it is put aside (AGENTS.md: Enter on it
+                // opens sign-in, the draft kept); Escape puts it aside, and the prompt is the person's again.
+                w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
+                w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
+                w.frame();
+            }
+            std::vector<bool> quiet;
+            int restarts = 0, quits = 0;
+            w.view.setQuiet = [&](bool q) { quiet.push_back(q); };
+            w.view.restartClient = [&] { ++restarts; };
+            w.view.quit = [&] { ++quits; };
+            const auto before = w.link.sent.size();
+            std::string text = row.text;
+            if (const auto at = text.find("EMAIL"); at != std::string::npos)
+                text.replace(at, 5, signedOut ? kLong : std::string("person@home.test"));
+            w.command(text);
+            w.frame();
+            const std::string draft = w.model.tab(w.model.active()).draft;
+            std::vector<sync::Action> sent(w.link.sent.begin() + std::ptrdiff_t(before), w.link.sent.end());
+            bool claim = false, sendsText = false;
+            for (const auto& a : sent) {
+                claim |= a.kind == sync::ActionKind::SignInClaim;
+                sendsText |= (a.kind == sync::ActionKind::Send || a.kind == sync::ActionKind::Queue);
+            }
+            bool ok = !claim;
+            switch (row.does) {
+            case Does::Server:
+                ok = ok && sent.size() == 1 && sent[0].kind == sync::ActionKind::Send && sent[0].text == text &&
+                     draft.empty();
+                if (signedOut && std::string(row.text) == "/clear")   // signed out, /clear clears the window's own copy
+                    ok = !claim && !sendsText && draft.empty();
+                break;
+            case Does::Help: ok = ok && !sendsText && w.view.helpTab.has_value() && draft.empty(); break;
+            case Does::Picker: ok = ok && !sendsText && w.view.choiceKind == std::string(row.text).substr(1); break;
+            case Does::Secrets: ok = ok && !sendsText && draft.empty() && w.view.problem.empty(); break;
+            case Does::Dialog:
+                ok = ok && !sendsText && draft.empty() && (w.view.accounts.dialog == row.dialog ||
+                     (row.dialog == D::Login && w.view.accounts.dialog == D::SelectLogin));
+                break;
+            case Does::Switch: ok = ok && !sendsText && draft.empty() && w.switches() == std::vector<std::string>{signedOut ? "set:7:a2" : "set:7:a1"}; break;
+            case Does::Quiet: ok = ok && !sendsText && draft.empty() && quiet.size() == 1; break;
+            case Does::Stop:
+                ok = ok && !sendsText && draft.empty() && sent.size() == 1 && sent[0].kind == sync::ActionKind::Stop;
+                break;
+            case Does::Close: ok = ok && !sendsText && draft == "/close confirm"; break;
+            case Does::Restart: ok = ok && !sendsText && draft.empty() && restarts == 1; break;
+            case Does::Quit: ok = ok && !sendsText && draft.empty() && quits == 1; break;
+            }
+            if (!ok) {
+                std::fprintf(stderr, "%s: %s did not run (draft \"%s\", %zu sent, problem \"%s\", dialog %d)\n",
+                    signedOut ? "signed out" : "out of credits", text.c_str(), draft.c_str(), sent.size(),
+                    w.view.problem.c_str(), int(w.view.accounts.dialog));
+                ++failures;
+            }
+        }
+    }
+}
+
 void loginEnrollsOnlyItsSlot() {
     Window w;
     w.view.loginAccount("a2"); // Already enrolled.
@@ -834,6 +950,7 @@ int main() {
     arrowsSelectOnlySavedSlots();
     selectChoosesTheSessionSlot();
     switchWorksOutOfCredits();
+    everyCommandRunsOutOfCreditsAndSignedOut();
     loginEnrollsOnlyItsSlot();
     logoutKeepsSelectedSlot();
     logoutOfTheLastAccountMovesNowhere();

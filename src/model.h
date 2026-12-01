@@ -31,6 +31,9 @@ struct Entry {
     // A notice in plain words with its technical detail after it (a driver's error): the byte where the detail starts.
     // The transcript shows the text before it, and the detail when the person clicks the notice. Zero: no detail.
     std::uint32_t detailStart = 0;
+    // An answer to the person's own command or act (/info, /usage, /model, a refusal; client/window.star _COMMANDS), as
+    // the server marks it (sync::SessionEntry::answer): hide mode shows it, as it shows the person's own messages.
+    bool answer = false;
 };
 
 // A change at an index in the original transcript: insert before it, erase it, or replace it.

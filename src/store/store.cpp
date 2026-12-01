@@ -20,11 +20,13 @@ void put_entry(Writer& w, const Entry& e) {
     frame.u8(e.kind);
     frame.u8(e.closed ? 1 : 0);
     frame.str(e.text);
-    if (e.account_email_end != 0 || e.detail_start != 0) {
-        // A notice's tail: where its highlighted email ends, then (when set) where its technical detail starts. A
-        // reader from before detail_start takes the first and counts the second as skipped.
+    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer) {
+        // A notice's tail: where its highlighted email ends, then (when set) where its technical detail starts, then
+        // (when set) a byte 1 saying it answers the person's own command (docs/formats.md). A reader from before
+        // detail_start or answer takes what it knows and counts the rest as skipped.
         frame.u32(e.account_email_end);
-        if (e.detail_start != 0) frame.u32(e.detail_start);
+        if (e.detail_start != 0 || e.answer) frame.u32(e.detail_start);
+        if (e.answer) frame.u8(1);
     } else if (e.kind == 5 && !e.bus_prompt.empty()) {
         frame.str(e.bus_prompt);
     }
@@ -42,6 +44,7 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
     if (e.kind == 2 && in.ok() && !in.done()) {
         e.account_email_end = in.u32();
         if (in.ok() && !in.done()) e.detail_start = in.u32();
+        if (in.ok() && !in.done()) e.answer = in.u8() == 1;
     } else if (e.kind == 5 && in.ok() && !in.done()) {
         e.bus_prompt = in.str();
     }

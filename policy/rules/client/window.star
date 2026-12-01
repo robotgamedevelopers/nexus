@@ -79,6 +79,55 @@ _COMMAND_HELP = {
     "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
 }
 
+# Every Nexus slash command: where it is answered, and whether it needs the model (docs/policy.md, "The command table").
+# Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
+# commands and which ones MUST wowrk even when out of credits."; of the ones that need the model, "I'd prefer if you just
+# queue these up or discard them. I don't need chatty responses."
+#
+# A command Nexus itself answers, or one that changes the conversation's own settings, runs in every state (out of
+# credits, signed out, mid-turn) and is never sent to the AI as a prompt: prompt_command below is these names, which
+# keeps the account reminder's Enter and the window's sign-in off them. Only a command that needs the model to do work
+# may wait, with no notice: it goes as a prompt does. None of Nexus's own does. A line starting with "/" that is not here
+# goes to the AI as any prompt does, with no notice.
+#
+# Each row: (where it is answered, whether it needs the model). "window" is this policy (prompt_key and the key bindings below) and src/view.cpp promptKey; "server" is
+# server/conversation.star's _command, applied by Hub::applyMessage, which marks each answer so hide mode shows it. The
+# window sends a server command up as the person's text, and the server answers it and never hands it to a driver
+# (sync_unit every_command_answered_out_of_credits_and_signed_out answers each server row; the list there and
+# conversation.star's _command change with this table).
+_COMMANDS = {
+    # Where the person stands.
+    "/help": ("window", False),
+    "/info": ("server", False),
+    "/usage": ("server", False),
+    # The way out: another account, a sign-in, a sign-out.
+    "/account": ("window", False),
+    "/select": ("window", False),
+    "/switch": ("window", False),
+    "/login": ("window", False),
+    "/logout": ("window", False),
+    # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
+    # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
+    # /compact only marks the next turn to start from Nexus's own transcript handoff (compact_context): it asks the
+    # model for nothing. /clear signed out clears the window's own copy (clear_local).
+    "/model": ("server", False),
+    "/effort": ("server", False),
+    "/goal": ("server", False),
+    "/compact": ("server", False),
+    "/clear": ("server", False),
+    "/quiet": ("window", False),
+    "/loud": ("window", False),
+    "/secrets": ("window", False),
+    # Control of the session and the window.
+    "/stop": ("window", False),
+    "/close": ("window", False),
+    "/restart": ("window", False),
+    "/quit": ("window", False),
+}
+
+# The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
+_NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
+
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
 _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
@@ -439,7 +488,9 @@ def handle(event, state, config):
             "limit_model_label": model_button,
         }
         words = state.get("ui", {}).get("draft", "").split()
-        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _COMMAND_HELP.keys()))
+        # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
+        # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
+        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
         tabs = state.get("ui", {}).get("tabs", [])
         if config.get("centered_account_menu", False) or config.get("tab_labels"):
             window["tab_titles"] = [(t["label"][:1].upper() + t["label"][1:]) if t["kind"] == "ai" else config.get("tab_labels", {}).get(t["kind"], t["label"]) for t in tabs]

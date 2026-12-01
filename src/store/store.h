@@ -78,6 +78,7 @@ struct Entry {
     std::uint32_t account_email_end = 0;
     std::uint32_t detail_start = 0;  // a notice's: where its technical detail starts (sync::SessionEntry::detailStart)
     std::string bus_prompt{}; // optional kind-5 frame tail; original server-side input for a fresh harness summary
+    bool answer = false;      // a notice's: it answers the person's own command or act (sync::SessionEntry::answer)
     bool operator==(const Entry&) const = default;
 };
 
