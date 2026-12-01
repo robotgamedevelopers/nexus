@@ -3509,10 +3509,10 @@ struct Builder {
             if (reduced) scanner.spans.clear();
             spanFromNextCycle(scanner.spans, std::int64_t(std::floor(cycle)), lamps, std::int64_t(std::ceil(reach)) + 1);
             const ScannerSweep glow{&settings.scannerCurve, settings.scannerSeconds, look.ui.scanner_spread,
-                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps, &scanner.spans};
+                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps, &scanner.spans, settings.scannerMotion};
             // One lamp crossed is the pulse in place; on the strip's other lamps, the head's edge.
             const unsigned span = reduced ? lamps : glow.span(running);
-            const double sweep = sampleMotion(settings.scannerCurve, phase);
+            const double sweep = sampleCurve(settings.scannerCurve, phase, settings.scannerMotion);
             const double head = reduced ? (lamps - 1) * sweep : glow.head(running);
             const double activity = busy ? 1.0 : (reduced ? 0.0 : std::clamp(1.0 - elapsed / settings.scannerFade, 0.0, 1.0));
             if (outline) {
@@ -3843,7 +3843,7 @@ struct Builder {
         const double ramp = phase < rise ? phase / rise :
             std::clamp((travelEnd - phase) / (travelEnd - rise - hold), 0.0, 1.0);
         const double wave = !animate ? 1 : look.prompt.caretCurve.empty() ?
-            (1 - std::cos(3.141592653589793 * ramp)) / 2 : sampleMotion(look.prompt.caretCurve, phase / look.prompt.caretSeconds);
+            motionStep(Motion::Ease, ramp) : sampleCurve(look.prompt.caretCurve, phase / look.prompt.caretSeconds, Motion::Ease);
         const double peak = std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.caretPeak);
         const double gain = std::round(64 * (look.ui.caret_floor + (peak - look.ui.caret_floor) * (0.5 + amplitude * (wave - 0.5)))) / 64;
         return gain;
@@ -3852,7 +3852,7 @@ struct Builder {
     // The one-pip scanner's pulse (scanner_glow.h PipPulse), from the transcript style: its curve, cycle and floor.
     PipPulse pipPulse() const {
         const auto& settings = look.transcriptStyle;
-        return PipPulse{&settings.scannerCurve, settings.scannerSeconds, settings.scannerPulseFloor};
+        return PipPulse{&settings.scannerCurve, settings.scannerSeconds, settings.scannerPulseFloor, settings.scannerMotion};
     }
 
     // The scanner's clock for the tab showing: seconds since its AI began working (View::scanners), the same `running`

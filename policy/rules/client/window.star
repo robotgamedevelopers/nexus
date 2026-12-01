@@ -1,7 +1,7 @@
 load("client/accounts.star", account_window = "describe")
 """The window application. The platform draws the panels and captures the declared keys."""
 
-# Curves are [fraction of cycle, level] pairs. The native renderer interpolates them.
+# Curves are [fraction of cycle, level] pairs. The native renderer moves between them as the curve's *_motion says.
 def _clock(state, config):
     clock = state.get("ui", {}).get("clock")
     settings = config.get("clock", {})
@@ -42,6 +42,10 @@ def _transcript_style(config):
     style = dict(config.get("transcript_style", {}))
     if "scanner_curve" not in style:
         style["scanner_curve"] = [[0, 0], [0.5, 1], [1, 0]]
+    # How the scanner's head moves between the curve's keyframes: "ease" (slows into each end) or "linear" (constant
+    # speed, an instant bounce). Glenn, 2026-11-30, of linear: "the constant time looks terrible. Please go back to ease-in".
+    if "scanner_motion" not in style:
+        style["scanner_motion"] = "ease"
     return style
 
 # Forks can extend this ordered command reference in their client config.

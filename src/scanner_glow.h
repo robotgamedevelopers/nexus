@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,15 +29,36 @@ namespace nexus {
 
 using MotionCurve = std::vector<std::pair<double, double>>;
 
-// Smoothly interpolate normalized keyframes. Repeated values hold a level.
-inline double sampleMotion(const MotionCurve& curve, double time) {
+// How a curve moves between its keyframes: a look setting (window.star transcript_style.scanner_motion), never chosen
+// in code, so a change of it is one live policy edit (Glenn, 2026-11-30: "The
+// point of nexus is that you can change the UI dynamically."). Ease: a half cosine, slowing to a stop at every keyframe;
+// the shipped motion of both (Glenn, 2026-11-30, of the scanner at constant speed: "the constant time looks terrible.
+// Please go back to ease-in"). Linear: straight lines at constant speed, reversing at an end at once. Repeated values
+// hold a level either way.
+enum class Motion { Ease, Linear };
+
+// The policy's name for each, and back; false for a name that is neither.
+inline const char* motionName(Motion motion) { return motion == Motion::Linear ? "linear" : "ease"; }
+inline bool motionNamed(std::string_view name, Motion& motion) {
+    if (name == "ease") motion = Motion::Ease;
+    else if (name == "linear") motion = Motion::Linear;
+    else return false;
+    return true;
+}
+
+// The fraction `t` (0 to 1) of the way between two keyframes, as `motion` moves.
+inline double motionStep(Motion motion, double t) {
+    return motion == Motion::Linear ? t : (1 - std::cos(3.141592653589793 * t)) / 2;
+}
+
+// The curve's value at `time` (0 to 1), moving between its keyframes as `motion` says.
+inline double sampleCurve(const MotionCurve& curve, double time, Motion motion) {
     const auto end = std::lower_bound(curve.begin(), curve.end(), time,
         [](const auto& point, double t) { return point.first < t; });
     if (end == curve.begin()) return end->second;
     if (end == curve.end()) return curve.back().second;
     const auto start = end - 1;
-    const double t = (time - start->first) / (end->first - start->first);
-    return std::lerp(start->second, end->second, (1 - std::cos(3.141592653589793 * t)) / 2);
+    return std::lerp(start->second, end->second, motionStep(motion, (time - start->first) / (end->first - start->first)));
 }
 
 // The lamps the head sweeps across from a cycle on: (first cycle, lamps), oldest first.
@@ -63,6 +85,7 @@ struct ScannerSweep {
     double decay = 0.7;                 // the afterglow's time to fall to 1/e, in seconds; 0 leaves none
     unsigned lamps = 1;                 // the lamps drawn
     const ScannerSpans* spans = nullptr; // the lamps the head crosses, by cycle; none: `lamps` throughout
+    Motion motion = Motion::Ease;       // how the head moves between the curve's keyframes (scanner_motion)
 
     // The lamps the head crosses in the cycle under way `running` seconds after the sweep started.
     unsigned span(double running) const {
@@ -79,7 +102,7 @@ struct ScannerSweep {
     // The head's position in lamps, `running` seconds after the sweep started.
     double head(double running) const {
         const double cycle = running / seconds;
-        return (std::max(1u, span(running)) - 1) * sampleMotion(*curve, cycle - std::floor(cycle));
+        return (std::max(1u, span(running)) - 1) * sampleCurve(*curve, cycle - std::floor(cycle), motion);
     }
 
     // Each lamp's light, 0 to 1, `running` seconds after the sweep started.
@@ -122,10 +145,11 @@ struct PipPulse {
     const MotionCurve* curve = nullptr; // the sweep's curve, 0 to 1 over one cycle
     double seconds = 1.5;               // one cycle
     double floor = 0.12;                // the light at the curve's 0 (ui_style scanner_pulse_floor)
+    Motion motion = Motion::Ease;       // how it moves between the curve's keyframes (scanner_motion)
 
     double light(double running) const {
         const double cycle = running / seconds;
-        return std::lerp(floor, 1.0, sampleMotion(*curve, cycle - std::floor(cycle)));
+        return std::lerp(floor, 1.0, sampleCurve(*curve, cycle - std::floor(cycle), motion));
     }
 
     // The prompt's caret: the same pip half a cycle out of phase with the scanner on the same clock, so when the
