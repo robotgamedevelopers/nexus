@@ -190,3 +190,30 @@ def remove_receipt_if_current(home, provider, observed):
             os.fsync(fd)
             return True
         return False
+
+
+# An ssh view a project room made in the account's home (project_tools.ssh_view): tempfile's "ssh-" and 8 characters.
+_SSH_VIEW = re.compile(r"ssh-[a-z0-9_]{8}")
+
+
+def sweep_ssh_views(home):
+    """Remove the ssh views an earlier driver left in the account's home: each holds hard links to the login's ssh
+    public keys and known_hosts, and one is left behind whenever a driver is ended before its room closes (measured
+    2026-11-30: 8 such directories across the four harness homes, rowan.pub among their links). A session's start
+    makes its own, so none is needed past its driver. Only a directory of this login's by that name goes; a link of
+    that name is left as it is. Returns the names removed."""
+    import shutil
+    removed = []
+    fd = os.open(home, DIRECTORY)
+    try:
+        for name in sorted(os.listdir(fd)):
+            if not _SSH_VIEW.fullmatch(name):
+                continue
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            shutil.rmtree(name, dir_fd=fd)
+            removed.append(name)
+    finally:
+        os.close(fd)
+    return removed

@@ -16,7 +16,7 @@ from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
-from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
+from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current, sweep_ssh_views
 from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
 
 LIMIT = 1 << 20
@@ -1157,6 +1157,8 @@ def main():
                 check_session(args, provider)
             emit("ready")
             return 0
+        # What an earlier driver of this account left behind: never a key or known_hosts past its session.
+        sweep_ssh_views(args.account_home)
         return asyncio.run(serve(args))
     except CheckFailure as exc:
         error("other", str(exc), fix=exc.fix, check=exc.check, **exc.fields)
