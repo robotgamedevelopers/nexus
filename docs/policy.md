@@ -810,7 +810,7 @@ The shipped `transcript_style.tool_previews` displays file operations with an ac
 
 For a single active cell, `transcript_style.scanner_pulse_floor` sets the dimmest part of the pulse (0–1, default 0.12).
 
-The Starlark window policy builds the cursor and scanner curves. Set `prompt_style.caret_bottom_hold` independently to change how long the cursor stays dim. It inherits `caret_hold` when omitted. For a different animation, supply `prompt_style.caret_curve` or `transcript_style.scanner_curve` directly. Each is a list of 2–64 `[time, value]` pairs between 0 and 1. Start at time 0 and end at 1, in increasing order. Equal successive values create a hold. The renderer eases between values. For the cursor the value controls brightness, and for the scanner it controls the position along the row.
+The Starlark window policy builds the cursor and scanner curves. Set `prompt_style.caret_bottom_hold` independently to change how long the cursor stays dim. It inherits `caret_hold` when omitted. For a different animation, supply `prompt_style.caret_curve` or `transcript_style.scanner_curve` directly. Each is a list of 2–64 `[time, value]` pairs between 0 and 1. Start at time 0 and end at 1, in increasing order. Equal successive values create a hold. The renderer eases between values; for the scanner, `transcript_style.scanner_motion` chooses how: `"ease"` (the default: a half cosine that slows into each value) or `"linear"` (constant speed, turning at once at an end). For the cursor the value controls brightness, and for the scanner it controls the position along the row.
 
 ```python
 # Pause at both ends of the scanner sweep.

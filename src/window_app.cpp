@@ -262,6 +262,13 @@ bool readCurve(const PrJson* doc, Index object, PrStringView key, MotionCurve& c
     return curve.front().first == 0 && curve.back().first == 1;
 }
 
+// A curve's motion between its keyframes (scanner_glow.h Motion): "ease" or "linear".
+bool readMotion(const PrJson* d, Index obj, PrStringView name, Motion& motion) {
+    const auto field = prJsonMember(d, obj, name);
+    if (field == kPrJsonMissing) return true;
+    return prJsonKind(d, field) == PrJsonKind_String && motionNamed(stringAt(d, field), motion);
+}
+
 bool readFlag(const PrJson* d, Index obj, PrStringView name, bool& value) {
     const auto field = prJsonMember(d, obj, name);
     if (field == kPrJsonMissing) return true;
@@ -309,7 +316,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
-                key != "scanner_curve" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
+                key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
                 key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "highlight_energy") {
             why = "unknown transcript_style field: " + std::string(key);
@@ -323,6 +330,10 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             return false;
         }
         style.goalLabel = stringAt(d, goalLabel);
+    }
+    if (Motion motion{}; !readMotion(d, obj, {"scanner_motion", 14}, motion)) {
+        why = "transcript_style.scanner_motion must be \"ease\" or \"linear\"";
+        return false;
     }
     const auto hidden = prJsonMember(d, obj, {"hidden_notice_fragments", 23});
     if (hidden != kPrJsonMissing) {
@@ -404,6 +415,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"person_flash_peak", 17}, style.personFlashPeak, 1, 8) &&
         readPoints(d, obj, {"person_flash_seconds", 20}, style.personFlashSeconds, 0.05, 3) &&
         readCurve(d, obj, {"scanner_curve", 13}, style.scannerCurve) &&
+        readMotion(d, obj, {"scanner_motion", 14}, style.scannerMotion) &&
         readPoints(d, obj, {"scanner_pause", 13}, style.scannerPause, 0, 3) &&
         readPoints(d, obj, {"scanner_ease", 12}, style.scannerEase, 0.005, 2) &&
         readPoints(d, obj, {"scanner_fade", 12}, style.scannerFade, 0.005, 3) &&

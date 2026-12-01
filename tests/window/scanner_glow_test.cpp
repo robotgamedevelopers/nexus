@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 #include "scanner_glow.h"
@@ -128,7 +129,6 @@ void aPipComesAndGoesWhole() {
     CHECK(spans.size() <= 5);
 }
 
-
 // The prompt's caret is a one-pip scanner half a cycle out of phase (Glenn, 2026-11-30: "make the prompt orange
 // equivalent to a one pip knight rider bar (but have it out of phase, thanks!)"): its light at t is the one pip's at
 // t + half a cycle, at every moment of several cycles; the pip runs from its floor to 1 on the sweep's curve; when one
@@ -140,7 +140,7 @@ void caretIsTheOppositePip() {
         const double t = f / 60.0;
         CHECK(pip.opposite(t) == pip.light(t + 0.75));
         const double cycle = t / 1.5;
-        CHECK(pip.light(t) == std::lerp(0.12, 1.0, nexus::sampleMotion(kCurve, cycle - std::floor(cycle))));
+        CHECK(pip.light(t) == std::lerp(0.12, 1.0, nexus::sampleCurve(kCurve, cycle - std::floor(cycle), nexus::Motion::Ease)));
         CHECK(pip.opposite(t) == pip.opposite(t));
         CHECK(pip.light(t) >= 0.12 && pip.light(t) <= 1.0);
     }
@@ -154,6 +154,39 @@ void caretIsTheOppositePip() {
     for (int f = 0; f < 240; ++f) CHECK(std::abs(odd.opposite(f / 60.0 + 1.0) - odd.light(f / 60.0)) < 1e-9);
 }
 
+// The motion between keyframes is the setting's (scanner_motion), never the code's: linear crosses at constant speed and
+// turns at once; ease slows into each keyframe. Both meet the keyframes exactly.
+void motionIsTheSetting() {
+    using nexus::Motion;
+    for (const auto motion : {Motion::Ease, Motion::Linear}) {
+        CHECK(nexus::sampleCurve(kCurve, 0, motion) == 0 && nexus::sampleCurve(kCurve, 0.5, motion) == 1 &&
+            nexus::sampleCurve(kCurve, 1, motion) == 0);
+    }
+    CHECK(std::abs(nexus::sampleCurve(kCurve, 0.125, Motion::Linear) - 0.25) < 1e-12);
+    CHECK(std::abs(nexus::sampleCurve(kCurve, 0.125, Motion::Ease) - (1 - std::cos(3.141592653589793 * 0.25)) / 2) < 1e-12);
+    // Near an end, linear is still at full speed and ease has nearly stopped.
+    const double linearStep = nexus::sampleCurve(kCurve, 0.5, Motion::Linear) - nexus::sampleCurve(kCurve, 0.49, Motion::Linear);
+    const double easeStep = nexus::sampleCurve(kCurve, 0.5, Motion::Ease) - nexus::sampleCurve(kCurve, 0.49, Motion::Ease);
+    CHECK(std::abs(linearStep - 0.02) < 1e-9 && easeStep < linearStep / 10);
+    // The sweep's head follows the setting: a quarter of the way through a cycle on 5 lamps, linear is at lamp 2.
+    auto sweepWith = [](Motion motion) {
+        auto s = sweep(5, 0);
+        s.motion = motion;
+        return s;
+    };
+    CHECK(std::abs(sweepWith(Motion::Linear).head(0.25 * 1.5) - 2) < 1e-9);
+    CHECK(std::abs(sweepWith(Motion::Ease).head(0.25 * 1.5) - 2) < 1e-9);    // the middle is the same either way
+    CHECK(sweepWith(Motion::Ease).head(0.1 * 1.5) < sweepWith(Motion::Linear).head(0.1 * 1.5));
+    // The shipped motion is ease (a ScannerSweep left as it is).
+    CHECK(sweep(5, 0).motion == Motion::Ease);
+    // The names the policy uses, and nothing else.
+    Motion named = Motion::Ease;
+    CHECK(nexus::motionNamed("linear", named) && named == Motion::Linear);
+    CHECK(nexus::motionNamed("ease", named) && named == Motion::Ease);
+    CHECK(!nexus::motionNamed("wobbly", named) && named == Motion::Ease);
+    CHECK(std::string(nexus::motionName(Motion::Linear)) == "linear");
+}
+
 } // namespace
 
 int main() {
@@ -163,6 +196,7 @@ int main() {
     sweepNeverFlickers();
     aPipComesAndGoesWhole();
     caretIsTheOppositePip();
+    motionIsTheSetting();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

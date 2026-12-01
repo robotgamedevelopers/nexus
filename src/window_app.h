@@ -8,6 +8,7 @@
 #include "account_menu.h"
 #include "model.h"
 #include "policy/host.h"
+#include "scanner_glow.h"
 #include "style.h"
 #include "ui_settings.h"
 #include "pr/app_input.h"
@@ -41,8 +42,6 @@ struct TabStyle {
     bool reserveWidth = true;
     bool operator==(const TabStyle&) const = default;
 };
-
-using MotionCurve = std::vector<std::pair<double, double>>;
 
 struct PromptStyle {
     MotionCurve caretCurve;
@@ -158,6 +157,7 @@ struct TranscriptStyle {
     std::optional<unsigned> scannerInk;
     float highlightEnergy = 2.5f, highlightSeconds = 4, flashSeconds = 0.22f;
     MotionCurve scannerCurve{{0, 0}, {0.5, 1}, {1, 0}};
+    Motion scannerMotion = Motion::Ease;    // how the head moves between scannerCurve's keyframes (scanner_motion)
     float scannerPause = 0.1f, scannerEase = 1.f / 30, scannerFade = 0.17f;
     float scannerGap = 0.15f * style::kU;
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
