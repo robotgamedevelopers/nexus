@@ -55,12 +55,14 @@ def _command(state):
             for row in rows:
                 if row["percent"] >= 0:
                     minutes = row["minutes"]
-                    label = row["model"] or {300: "5-hour", 10080: "Weekly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
+                    label = row["model"] or {300: "5-hour", 10080: "Weekly", 43200: "Monthly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
                     windows[label] = "%d%% left" % max(0, 100 - row["percent"])
             labels = ["Weekly", "Fable"] if rows[0]["harness"] == "claude" else sorted(windows)
             lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
             if not labels:
-                lines.append("Unavailable")
+                # Antigravity's ACP gives its tier and no quota (drivers/rpc backends.acp): it is said so, not
+                # left to read as a reading that has not come yet.
+                lines.append("Antigravity does not report usage" if rows[0]["harness"] == "antigravity" else "Unavailable")
             if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
                 lines.append("Using API Rate")
         return [{"op": "notice", "text": "\n".join(lines)}]

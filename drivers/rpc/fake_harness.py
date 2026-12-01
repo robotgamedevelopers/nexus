@@ -133,7 +133,13 @@ for line in sys.stdin:
     elif m == "account/rateLimits/read":
         result = {"rateLimits": {"primary": {"windowDurationMins": 300, "usedPercent": 37}, "credits": {"hasCredits": True}}}
     elif m == "_x.ai/billing":
-        result = {"subscription_tier": "free" if bad else "SuperGrok"} if session_open else {"config": {}}
+        # grok 1.0.88's BillingConfigResponse: the tier and, in config, the plan's BillingConfig, whose
+        # creditUsagePercent is the included credits used in currentPeriod (xai-grok-shell extensions/billing.rs).
+        result = {"config": {}}
+        if session_open:
+            result = {"subscription_tier": "free" if bad else "SuperGrok", "on_demand_enabled": False,
+                      "config": {"creditUsagePercent": 37.4, "isUnifiedBillingUser": True,
+                                 "currentPeriod": {"start": "2026-11-30T00:00:00Z", "end": "2026-12-07T00:00:00Z"}}}
     elif m == "usage/refresh":
         result = {"subscriptionActive": not bad, "tierName": "test-subscription"}
     elif m == "usage/read":

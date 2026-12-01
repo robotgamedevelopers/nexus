@@ -16,6 +16,7 @@
      ("pl-antigravity-sweep" "Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the saved list is missing or the offered models changed")
      ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")
      ("pl-claude-version" "Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does")
+     ("pl-antigravity-usage" "Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline")
      )
    :columns (("done" "done"))
    :cells (
@@ -26,7 +27,9 @@
      ("pl-antigravity-sweep" "done" "t-pl-antigravity-sweep")
      ("pl-one-login" "done" "t-pl-one-login")
      ("pl-claude-version" "done" "t-pl-claude-version")
+     ("pl-antigravity-usage" "done" "t-pl-antigravity-usage")
      ))
+  (:id "t-pl-antigravity-usage" :type :task :title "Antigravity's per-model quota on a person's /usage, through agy's print mode, checked offline first" :state :todo)
   (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :todo)
   (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :done
    :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))

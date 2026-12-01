@@ -8,6 +8,7 @@ import stat
 import time
 import uuid
 import logging
+from datetime import datetime
 
 from .catalog import acp_catalog, acp_option, acp_values, discover
 from .codex_account import PERSONAL_PAID_PLANS
@@ -261,6 +262,41 @@ async def refresh_choices(rpc, provider):
         return await discover(rpc, provider)
     except (Failure, OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", provider)
+
+
+def _instant(value):
+    """A time Grok's billing gives, as Unix seconds: an RFC 3339 string, or a number of seconds or milliseconds."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value / 1000 if value > 1e11 else value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def grok_quota(turn, billing):
+    """Grok's included usage, from the `_x.ai/billing` answer the driver already reads for the subscription tier.
+    grok 1.0.88 answers `BillingConfigResponse {config, on_demand_enabled, subscription_tier}`, its `config` a
+    `BillingConfig` whose `creditUsagePercent` is the share of the plan's included credits used in `currentPeriod`
+    (`UsagePeriod {start, end}`); its usage modal reads it as "Weekly limit left" or "Monthly limit" (strings of
+    xai-grok-shell's extensions/billing.rs and the pager, grok-1.0.88). The window is the period's length: about a week
+    is the weekly window, about a month the monthly one. A config without both is no reading, and nothing is said."""
+    config = billing.get("config") if isinstance(billing, dict) else None
+    if not isinstance(config, dict):
+        return
+    used, period = config.get("creditUsagePercent"), config.get("currentPeriod")
+    if type(used) not in (int, float) or not isinstance(period, dict):
+        return
+    start, end = _instant(period.get("start")), _instant(period.get("end"))
+    if start is None or end is None or end <= start:
+        return
+    days = (end - start) / 86400
+    minutes = 10080 if 6.5 <= days <= 7.5 else 43200 if 27.5 <= days <= 31.5 else round(days * 1440)
+    turn.quota(minutes, used)
 
 
 def codex_quota(turn, limits):
@@ -725,12 +761,19 @@ async def acp(rpc, turn):
     # ACP load can replay old transcript updates before the response.
     rpc.events.clear()
     if turn.harness == "antigravity":
+        # agy's ACP reports its plan's tier here and nothing of its quota: its capabilities' `_meta.antigravity` names
+        # only `systemPrompt` and `tier`, its `usage_update` is the context window (`used`, `size`) and a prompt's
+        # `usage` its tokens (fixtures/antigravity-1.5.16-*.json; agy 1.5.20's acp packages name no quota field
+        # either). Its per-model quota is read only by its own `/usage` and `/quota`, so /usage says Antigravity does
+        # not report it (server/conversation.star).
         tier = result.get("_meta", {}).get("antigravity", {}).get("tier", {})
         turn.credential(subscription("antigravity", tier.get("name"), tier.get("id")))
     else:
         # Grok loads this account's subscription during session/new or session/load.
         billing = await rpc.call("_x.ai/billing", {})
         turn.credential(subscription("grok", billing.get("subscription_tier")))
+        # The same answer carries the plan's included usage: no other call is made for it.
+        grok_quota(turn, billing)
     sid = turn.session(result.get("sessionId") or turn.resume)
     serve_project_methods(rpc, turn, sid)
     configs = result.get("configOptions", [])

@@ -62,6 +62,45 @@ def run_fixture():
         sys.exit(main())
 
 
+class GrokQuota(unittest.TestCase):
+    """backends.grok_quota: the window of Grok's `_x.ai/billing` config, read from the answer the driver already has."""
+
+    class Turn:
+        def __init__(self):
+            self.windows = []
+
+        def quota(self, minutes, percent):
+            self.windows.append((minutes, percent))
+
+    def read(self, billing):
+        turn = self.Turn()
+        backends.grok_quota(turn, billing)
+        return turn.windows
+
+    def test_period_names_the_window(self):
+        week = {"start": "2026-11-30T00:00:00Z", "end": "2026-12-07T00:00:00Z"}
+        month = {"start": "2026-11-01T00:00:00+00:00", "end": "2026-12-01T00:00:00+00:00"}
+        february = {"start": 1769904000, "end": 1772323200}
+        millis = {"start": 1764460800000, "end": 1765065600000}
+        self.assertEqual(self.read({"config": {"creditUsagePercent": 37.4, "currentPeriod": week}}), [(10080, 37.4)])
+        self.assertEqual(self.read({"config": {"creditUsagePercent": 5, "currentPeriod": month}}), [(43200, 5)])
+        self.assertEqual(self.read({"config": {"creditUsagePercent": 100, "currentPeriod": february}}), [(43200, 100)])
+        self.assertEqual(self.read({"config": {"creditUsagePercent": 0, "currentPeriod": millis}}), [(10080, 0)])
+
+    def test_no_reading_is_no_window(self):
+        week = {"start": "2026-11-30T00:00:00Z", "end": "2026-12-07T00:00:00Z"}
+        for billing in ({}, {"config": {}}, {"config": None}, {"subscription_tier": "SuperGrok"},
+                        {"config": {"currentPeriod": week}},
+                        {"config": {"creditUsagePercent": "37", "currentPeriod": week}},
+                        {"config": {"creditUsagePercent": True, "currentPeriod": week}},
+                        {"config": {"creditUsagePercent": 37}},
+                        {"config": {"creditUsagePercent": 37, "currentPeriod": {"start": "soon", "end": "later"}}},
+                        {"config": {"creditUsagePercent": 37, "currentPeriod": {"start": week["end"], "end": week["start"]}}},
+                        None):
+            with self.subTest(billing=billing):
+                self.assertEqual(self.read(billing), [])
+
+
 class Protocol(unittest.TestCase):
     def test_quota_without_opening_a_thread(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -179,9 +218,12 @@ class Protocol(unittest.TestCase):
                     for n in (10, 11):
                         events = self.reply(p, n)
                         self.assertEqual(events[-1]["outcome"], "ok", events)
-                        if h in ("codex", "muse"):
-                            minutes, percent = (300, 37) if h == "codex" else (10080, 112)
+                        if h in ("codex", "muse", "grok"):
+                            minutes, percent = {"codex": (300, 37), "muse": (10080, 112), "grok": (10080, 37)}[h]
                             self.assertIn({"kind": "quota", "minutes": minutes, "used_percent": percent}, events)
+                        else:
+                            # Antigravity's ACP reports no quota (backends.acp): nothing is made up for it.
+                            self.assertEqual([e for e in events if e["kind"] == "quota"], [])
                         self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], ["Reply ✅"])
                         self.assertEqual(
                             [e["id"] for e in events if e["kind"] == "session"], ["provider-session"]
