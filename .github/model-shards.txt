@@ -39,7 +39,9 @@ supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    
 supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -    -
 supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
 supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
-supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering)
+# A driver adopted from an older build (MCSupervisorStale.cfg: 21 s on four workers, most of it its liveness check).
+supervisor-stale     pr       ^tlc_supervisor_stale$                         -    -
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|stale$)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
 link-tabs            nightly  ^tlc_link_tabs$                                -    -
@@ -161,6 +163,6 @@ pack models-supervisor       supervisor-rest supervisor-ai-rest
 pack models-ai-unknown       supervisor-ai-unknown handover-unread
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
 pack models-apps             watch-app claude-rest link-rest
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest supervisor-stale
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 pack models-install          window-install handover-agent-swap

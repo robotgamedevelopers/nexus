@@ -428,6 +428,17 @@ tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost
 tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant
          PROPERTY NoSystemPromptAsPerson)
 
+# A driver adopted from an older build by a swap is retired at its next idle point, never cutting work, and always in
+# the end unless child agents or its harness's own work run on (Supervisor.tla Adopt, RetireStale,
+# StaleRetireNeverCutsWork, StaleEventuallyFresh; MCSupervisorStale.cfg: 5,275 distinct states, 21 s on four workers
+# of the macbook, most of it the liveness check, in a shard of its own), and its reversed witnesses: a retirement that
+# cuts the turn or the agents it finds, and the code before, which never retired one.
+tlc_test(tlc_supervisor_stale MCSupervisor MCSupervisorStale.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_witness_stale_cuts_turn WSupStaleCutsTurn WSupStaleCutsTurn.cfg invariant
+         PROPERTY StaleRetireNeverCutsWork)
+tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupStaleNeverRetired.cfg liveness
+         PROPERTY StaleEventuallyFresh)
+
 # The driver's reports of child agents and the harness's own work (Supervisor.tla AgentReports: the activity they show,
 # the working mark they keep, a stop with no turn open that ends them), with recoveries on nightly (a recovery's prompt
 # and then a crash while they keep the mark: OneResumeAtATime); usage and model limits that hand the work on as a
