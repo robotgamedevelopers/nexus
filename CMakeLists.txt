@@ -377,6 +377,13 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_services PUBLIC nexus_supervisor PRIVATE nexus_accounts prax::json)
 
+    # The credential choice's server side (src/server/credentials.h): the owner-only read of credentials.json, its
+    # strict JSON, and the check of the server policy's decision (policy/rules/server/credentials.star).
+    add_library(nexus_credentials STATIC src/server/credentials.cpp)
+    target_include_directories(nexus_credentials PUBLIC src)
+    target_compile_options(nexus_credentials PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_credentials PUBLIC nexus_policy PRIVATE prax::json)
+
     # In-app sign-in's processes (src/server/signin_runner.h): `claude setup-token` under a pty, the helper's socket,
     # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser: a mode
     # of the one program (src/launch_mode.h), linked into it below.

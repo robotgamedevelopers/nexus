@@ -1,7 +1,8 @@
 ----------------------------- MODULE Credentials -----------------------------
 \* Which credential an AI's GitHub and ssh work runs on, and whether the call may run at all: the broker's decision
-\* (tools/credentials: ForGitHub, ForSSH, over nexus-config/credentials.json), made at every call of nexus_github,
-\* nexus_ssh and git-connect.
+\* (policy/rules/server/credentials.star: for_github, for_ssh, over nexus-config/credentials.json, called by the
+\* server through src/server/credentials.h decideCredential), made at every call of nexus_github, nexus_ssh and
+\* git-connect.
 \*
 \* Glenn, 2026-11-30: one central configuration chooses every key and login, a default for all AIs and an optional
 \* entry per AI; no driver or harness chooses one, and nothing falls back to his own logins. Before this, each driver
@@ -21,7 +22,7 @@
 \*
 \* Faulty names a broker that breaks one rule, for the reversed witnesses: "personal" (a refusal falls back to the
 \* person's login), "default-first", "other-ai" (another AI's own login before the default), "no-grant", "any-ident"
-\* (an identity whatever its hosts). Bound to the code by tools/credentials/walk (CredentialsTrace.tla).
+\* (an identity whatever its hosts). Bound to the code by tests/server/credentials_walk (CredentialsTrace.tla).
 EXTENDS FiniteSets
 
 CONSTANTS AIs, Admins, Logins, Personal, Repos, Hosts, Idents, IdentHosts, RepoGrants, HostGrants, Faulty

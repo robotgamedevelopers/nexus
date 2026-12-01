@@ -2,6 +2,7 @@ load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
 load("server/fleet.star", "fleet", "ssh_target")
 load("server/github.star", "github_call", "github_git", "github_release")
+load("server/credentials.star", "credentials")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
@@ -23,6 +24,10 @@ def decide(event, context, config):
     if event == "github_git":
         # What git-connect's clone, fetch or push reaches (server/github.star).
         return github_git(context)
+    if event == "credentials":
+        # Which GitHub login and ssh key an AI's call runs on, and whether it may run (server/credentials.star,
+        # nexus-config/credentials.json, docs/policy.md "Credentials"); or, with op "show", what each AI is given.
+        return credentials(context)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)
