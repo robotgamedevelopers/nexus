@@ -5240,15 +5240,21 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/select") break;
+                    // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
+                    if (command != "/select" && command != "/switch") break;
                     if (!address.empty()) {
-                        if (input >> extra) { view.problem = "Use /select followed by one account email."; break; }
+                        if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};
                         std::vector<std::string> matches;
-                        for (const auto& row : rows)
+                        std::string known;
+                        for (const auto& row : rows) {
                             if (row.text == address) matches.push_back(row.account);
+                            known += (known.empty() ? "" : ", ") + row.text;
+                        }
                         if (matches.size() != 1 || !view.selectAccount) {
-                            view.problem = "Use /select to choose a configured account for this AI.";
+                            // Nothing is sent: the address is not one of this AI's accounts, and the problem names them.
+                            view.problem = known.empty() ? address + " is not one of this AI's accounts, and it has none."
+                                : address + " is not one of this AI's accounts. Its accounts are " + known + ".";
                             break;
                         }
                         view.problem.clear();
