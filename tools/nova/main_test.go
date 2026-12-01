@@ -517,8 +517,11 @@ func TestSandboxEnvironmentHasNoAgentOrFleetSettings(t *testing.T) {
 	}
 }
 
-// fakeSeat stands in for the machine's seat behind nova-secrets exec: what it would decrypt.
-var fakeSeat = map[string]string{"NOVA_PG_DSN": "postgres://fleet@db/fleet-dsn-value", "NOVA_PG_PASSWORD": "pg-password-value"}
+// fakeSeat stands in for the machine's seat behind nova-secrets exec: what it would decrypt. It holds the password
+// only; the DSN is configuration, in the server's services.json.
+var fakeSeat = map[string]string{"NOVA_PG_PASSWORD": "pg-password-value"}
+
+const serverDSNValue = "postgres://nova_config@db.example:5432/nova"
 
 // fakeSecrets is a runner for nova-secrets exec over fakeSeat: it hands the --only values to the command it becomes,
 // as nova-secrets does, and records that command's line and environment in inner. Any other program runs as fake.
@@ -536,61 +539,106 @@ func fakeSecrets(t *testing.T, got, inner *ran) runner {
 		}
 		child := slices.Clone(env)
 		for _, name := range strings.Split(args[2], ",") {
-			child = append(child, name+"="+fakeSeat[name])
+			value, ok := fakeSeat[name]
+			if !ok {
+				io.WriteString(out, "SECRETS EXEC REFUSED: "+name+" is not in the seat\n")
+				return 125, nil
+			}
+			child = append(child, name+"="+value)
 		}
-		io.WriteString(out, "SECRETS EXEC STARTING as=studio keys=2 cmd=nova-fleet\n")
+		io.WriteString(out, "SECRETS EXEC STARTING as=studio keys=1 cmd=nova-fleet\n")
 		*inner = ran{args[sep+1], dir, args[sep+2:], child}
 		io.WriteString(out, "PLAY RECAP\n")
 		return 0, nil
 	}
 }
 
-// nexus_fleet install failed "no store: set NOVA_PG_DSN": nova-fleet runs under nova-secrets exec with the store's
-// DSN and password from the seat, for the admin and an AI granted secrets.exec, as check reads TAILSCALE_API_KEY.
-// No value is in this helper's arguments, its environment or what the AI is shown.
-func TestFleetGetsTheStoreFromTheSeat(t *testing.T) {
+// services writes the server's services.json beside the fleet-config directory, owner-only as the server keeps it.
+func services(t *testing.T, fleetConfig, body string, mode os.FileMode) {
+	if err := os.WriteFile(filepath.Join(filepath.Dir(fleetConfig), "services.json"), []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const sprintServices = `{"version":1,"services":[
+ {"name":"friend-directory","argv":["nova-config"]},
+ {"name":"sprint-run","argv":["nova-sprint","run"],"env":{"NOVA_PG_DSN":"` + serverDSNValue + `"}},
+ {"name":"sprint-landwatch","argv":["nova-sprint","landwatch"],"env":{"NOVA_PG_DSN":"` + serverDSNValue + `"}},
+ {"name":"retired","enabled":false,"argv":["x"],"env":{"NOVA_PG_DSN":"postgres://old@gone/x"}}]}`
+
+// nexus_fleet install failed "no store: set NOVA_PG_DSN". nova-fleet now gets the DSN as configuration from the
+// server's services.json, and only the password from the seat through nova-secrets exec --only NOVA_PG_PASSWORD, for
+// the admin and an AI granted secrets.exec, as check reads TAILSCALE_API_KEY. The password is in no argument, the
+// helper's environment or what the AI is shown.
+func TestFleetGetsTheDSNFromTheServerAndThePasswordFromTheSeat(t *testing.T) {
 	dir := bin(t, "nova-fleet", "nova-secrets")
 	env := []string{"PATH=" + dir, "HOME=/nonexistent"}
 	trusted := grants(t, "bot fleet.run\nbot secrets.exec\n")
-	for _, ctx := range [][]string{admin, {trusted, "bot"}} {
+	services(t, trusted, sprintServices, 0o600)
+	for _, ctx := range [][]string{{"--admin", trusted, "rowan"}, {trusted, "bot"}} {
 		for _, c := range []struct{ raw, verb string }{
 			{`{"action":"install","args":["--tag","v1.2.3","hetzner2"]}`, "install"},
 			{`{"action":"check"}`, "check"},
 		} {
 			var got, inner ran
 			code, out := call(t, "fleet", ctx, c.raw, env, fakeSecrets(t, &got, &inner))
-			if code != 0 || filepath.Base(got.path) != "nova-secrets" || got.args[2] != "NOVA_PG_DSN,NOVA_PG_PASSWORD" {
+			if code != 0 || filepath.Base(got.path) != "nova-secrets" || got.args[2] != "NOVA_PG_PASSWORD" {
 				t.Fatalf("%v %s: ran %s %v, exit %d %q", ctx, c.raw, got.path, got.args, code, out)
 			}
 			if inner.path != filepath.Join(dir, "nova-fleet") || inner.args[0] != c.verb {
 				t.Errorf("%v %s: became %s %v", ctx, c.raw, inner.path, inner.args)
 			}
-			for name, value := range fakeSeat {
-				if !slices.Contains(inner.env, name+"="+value) {
-					t.Errorf("%v %s: nova-fleet has no %s", ctx, c.raw, name)
+			for _, want := range []string{"NOVA_PG_DSN=" + serverDSNValue, "NOVA_PG_PASSWORD=pg-password-value"} {
+				if !slices.Contains(inner.env, want) {
+					t.Errorf("%v %s: nova-fleet has no %s", ctx, c.raw, want[:strings.Index(want, "=")])
 				}
-				shown := out + strings.Join(got.args, " ") + strings.Join(got.env, " ")
-				if strings.Contains(shown, value) {
-					t.Errorf("%v %s: %s's value is in the helper's line, environment or output", ctx, c.raw, name)
-				}
+			}
+			if shown := out + strings.Join(got.args, " ") + strings.Join(got.env, " "); strings.Contains(shown, "pg-password-value") {
+				t.Errorf("%v %s: the password is in the helper's line, environment or output", ctx, c.raw)
 			}
 		}
 	}
 }
 
-// The DSN the server's environment names (its own setting, not a secret) is kept; only the password comes from the
-// seat, which holds NOVA_PG_PASSWORD and need not hold the DSN.
-func TestFleetKeepsTheDSNTheEnvironmentNames(t *testing.T) {
+// A DSN the environment names already is kept; one carrying a password, or services that disagree, refuse the call
+// in one line, with nothing run; with no services.json the seat is still asked for the password only.
+func TestFleetStoreDSNIsConfigurationNeverASecret(t *testing.T) {
 	dir := bin(t, "nova-fleet", "nova-secrets")
-	dsn := "NOVA_PG_DSN=postgres://fleet@db/from-the-server"
-	var got, inner ran
-	code, out := call(t, "fleet", admin, `{"action":"install"}`, []string{"PATH=" + dir, dsn}, fakeSecrets(t, &got, &inner))
-	if code != 0 || filepath.Base(got.path) != "nova-secrets" || got.args[2] != "NOVA_PG_PASSWORD" {
-		t.Fatalf("ran %s %v, exit %d %q", got.path, got.args, code, out)
-	}
-	if !slices.Contains(inner.env, dsn) || !slices.Contains(inner.env, "NOVA_PG_PASSWORD="+fakeSeat["NOVA_PG_PASSWORD"]) ||
-		slices.Contains(inner.env, "NOVA_PG_DSN="+fakeSeat["NOVA_PG_DSN"]) {
-		t.Errorf("nova-fleet's store is not the server's DSN with the seat's password: %v", inner.env)
+	for _, c := range []struct {
+		name, body string
+		mode       os.FileMode
+		env        []string
+		dsn, said  string
+	}{
+		{"environment wins", sprintServices, 0o600, []string{"NOVA_PG_DSN=postgres://mine@here/db"}, "postgres://mine@here/db", ""},
+		{"no services.json", "", 0, nil, "", ""},
+		{"password in the DSN", `{"services":[{"name":"s","env":{"NOVA_PG_DSN":"postgres://u:pw@h/db"}}]}`, 0o600, nil, "", "carries a password"},
+		{"services disagree", `{"services":[{"name":"a","env":{"NOVA_PG_DSN":"postgres://u@h/one"}},{"name":"b","env":{"NOVA_PG_DSN":"postgres://u@h/two"}}]}`, 0o600, nil, "", "name different"},
+		{"writable by others", sprintServices, 0o622, nil, "", "only it can write"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fc := grants(t, "")
+			if c.body != "" {
+				services(t, fc, c.body, c.mode)
+				os.Chmod(filepath.Join(filepath.Dir(fc), "services.json"), c.mode)
+			}
+			var got, inner ran
+			code, out := call(t, "fleet", []string{"--admin", fc, "rowan"}, `{"action":"install"}`,
+				append([]string{"PATH=" + dir}, c.env...), fakeSecrets(t, &got, &inner))
+			if c.said != "" {
+				if code != 2 || !strings.Contains(out, c.said) || got.path != "" {
+					t.Fatalf("exit %d %q, ran %s", code, out, got.path)
+				}
+				return
+			}
+			if code != 0 || got.args[2] != "NOVA_PG_PASSWORD" {
+				t.Fatalf("exit %d %q, ran %s %v", code, out, got.path, got.args)
+			}
+			hasDSN := slices.ContainsFunc(inner.env, func(kv string) bool { return strings.HasPrefix(kv, "NOVA_PG_DSN=") })
+			if (c.dsn == "") == hasDSN || (c.dsn != "" && !slices.Contains(inner.env, "NOVA_PG_DSN="+c.dsn)) {
+				t.Errorf("nova-fleet's DSN: %v, want %q", inner.env, c.dsn)
+			}
+		})
 	}
 }
 
@@ -599,6 +647,7 @@ func TestFleetKeepsTheDSNTheEnvironmentNames(t *testing.T) {
 func TestFleetStoreIsHandedOnlyWhereItBelongs(t *testing.T) {
 	both := bin(t, "nova-fleet", "nova-secrets")
 	runOnly := grants(t, "bot fleet.run\n")
+	services(t, runOnly, sprintServices, 0o600)
 	for _, c := range []struct {
 		ctx []string
 		raw string
@@ -615,6 +664,9 @@ func TestFleetStoreIsHandedOnlyWhereItBelongs(t *testing.T) {
 		code, out := call(t, "fleet", c.ctx, c.raw, c.env, fake("PLAY RECAP\n", 0, &got))
 		if code != 0 || filepath.Base(got.path) != "nova-fleet" {
 			t.Errorf("%v %s %v: ran %s %v, exit %d %q", c.ctx, c.raw, c.env, got.path, got.args, code, out)
+		}
+		if c.ctx != nil && c.ctx[0] != "--admin" && slices.ContainsFunc(got.env, func(kv string) bool { return strings.HasPrefix(kv, "NOVA_PG_") }) {
+			t.Errorf("%v: fleet.run alone was handed the store: %v", c.ctx, got.env)
 		}
 	}
 }

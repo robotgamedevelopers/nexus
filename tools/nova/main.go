@@ -12,14 +12,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"nexus.local/capabilities"
 )
@@ -161,43 +164,117 @@ func fleetAllowed(cmd command, context []string) error {
 		"or an explicit " + fleetCapability + " capability")
 }
 
-// storeSecrets are the fleet store's connection, which a play's inventory (nova-config inventory) and check read from
-// the environment: kept in the machine's seat, never in this helper's environment or the driver's.
-var storeSecrets = []string{"NOVA_PG_DSN", "NOVA_PG_PASSWORD"}
+// The fleet store's connection, which a play's inventory (nova-config inventory) and check read from the environment:
+// its DSN is configuration (postgres://user@host:port/db, no password), its password the one secret, kept in the seat.
+const (
+	storeDSN      = "NOVA_PG_DSN"
+	storePassword = "NOVA_PG_PASSWORD"
+)
 
-// withStore is the command line that runs nova-fleet with the fleet store's DSN and password from the seat (for a call storeTrusted allows): nova-secrets
-// exec --only NOVA_PG_DSN,NOVA_PG_PASSWORD -- nova-fleet ..., as check already reads TAILSCALE_API_KEY from the seat
-// itself. nova-secrets puts the values into nova-fleet's environment alone: this helper never reads, prints or logs
-// them, and nothing of them is in an argument. For a play, up, commit-guard and check (what reads the store); not for
-// plays, show, rented and help, nor for a name the environment holds already, nor on a host with no nova-secrets,
-// where nova-fleet's own "no store" line says what is missing. The server build's nexus-sops, when it is beside this
-// helper, is the sops nova-secrets decrypts with, as nexus_secrets exec's is.
-func withStore(cmd command, path string, args []string, self string, env []string) (string, []string) {
-	if cmd.ReadOnly && (len(args) == 0 || args[0] != "check") {
-		return path, args
+// serverDSN is the store's DSN from where Nexus keeps it as plain configuration: the environment of the server's
+// enabled services in its services.json (the sprint services run with it), beside the fleet-config directory the
+// driver names. "" when the server names none; an error when its services disagree, or when one carries a password,
+// which belongs in the seat and never in a DSN this helper hands on.
+func serverDSN(context []string) (string, error) {
+	if len(context) > 0 && context[0] == "--admin" {
+		context = context[1:]
 	}
-	// What the environment names already (the server's own setting, as the sprint services are given NOVA_PG_DSN) is
-	// kept; the seat gives the rest, and a name the seat lacks is nova-secrets' refusal, which names it.
-	var wanted []string
-	for _, name := range storeSecrets {
-		if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }) {
-			wanted = append(wanted, name)
+	if len(context) != 2 {
+		return "", nil
+	}
+	name := filepath.Join(filepath.Dir(context[0]), "services.json")
+	data, err := readOwned(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var file struct {
+		Services []struct {
+			Name    string            `json:"name"`
+			Enabled *bool             `json:"enabled"`
+			Env     map[string]string `json:"env"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return "", fmt.Errorf("%s does not read: %v", name, err)
+	}
+	dsn, from := "", ""
+	for _, s := range file.Services {
+		value, ok := s.Env[storeDSN]
+		if !ok || value == "" || (s.Enabled != nil && !*s.Enabled) {
+			continue
+		}
+		if u, err := url.Parse(value); err != nil || u.User == nil {
+			return "", fmt.Errorf("service %s's %s is not a postgres://user@host:port/db DSN", s.Name, storeDSN)
+		} else if _, has := u.User.Password(); has || u.Query().Has("password") {
+			return "", fmt.Errorf("service %s's %s carries a password: the password is %s in the seat", s.Name, storeDSN, storePassword)
+		}
+		if dsn != "" && value != dsn {
+			return "", fmt.Errorf("services %s and %s name different %s values in %s", from, s.Name, storeDSN, name)
+		}
+		dsn, from = value, s.Name
+	}
+	return dsn, nil
+}
+
+// readOwned reads a regular file of this login's that no one else may write, never through a link (as
+// tools/capabilities ReadOwned), so nothing an AI or another login wrote chooses the store.
+func readOwned(name string) ([]byte, error) {
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || !ok || st.Uid != uint32(os.Geteuid()) {
+		return nil, errors.New(name + " is not a file of this login's that only it can write")
+	}
+	return io.ReadAll(io.LimitReader(f, 4<<20))
+}
+
+// withStore is how nova-fleet runs for a call storeTrusted allows, for a play, up, commit-guard and check (what reads
+// the store), never plays, show, rented and help: the DSN, configuration, from the server (serverDSN) into nova-fleet's
+// environment, and the password, the one secret, through nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet ...,
+// as check reads TAILSCALE_API_KEY from the seat itself. nova-secrets puts the password into nova-fleet's environment
+// alone: this helper never reads, prints or logs it, and it is in no argument. What the environment names already is
+// kept; with no nova-secrets on the host, nova-fleet's own "no store" line says what is missing. The server build's
+// nexus-sops, when it is beside this helper, is the sops nova-secrets decrypts with, as nexus_secrets exec's is.
+func withStore(cmd command, path string, args []string, self string, env, context []string) (string, []string, []string, error) {
+	if cmd.ReadOnly && (len(args) == 0 || args[0] != "check") {
+		return path, args, env, nil
+	}
+	named := func(name string) bool {
+		return slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+	}
+	if !named(storeDSN) {
+		dsn, err := serverDSN(context)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if dsn != "" {
+			env = append(slices.Clone(env), storeDSN+"="+dsn)
 		}
 	}
-	if len(wanted) == 0 {
-		return path, args
+	if named(storePassword) {
+		return path, args, env, nil
 	}
 	secrets, err := resolve("nova-secrets", self, env)
 	if err != nil {
-		return path, args
+		return path, args, env, nil
 	}
-	wrapped := []string{"exec", "--only", strings.Join(wanted, ",")}
+	wrapped := []string{"exec", "--only", storePassword}
 	if self != "" {
 		if sops := filepath.Join(filepath.Dir(self), "nexus-sops"); executableFile(sops) {
 			wrapped = append(wrapped, "--sops", sops)
 		}
 	}
-	return secrets, append(append(wrapped, "--", path), args...)
+	return secrets, append(append(wrapped, "--", path), args...), env, nil
 }
 
 func executableFile(p string) bool {
@@ -266,7 +343,9 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	}
 	args := cmd.Args
 	if tool == "fleet" && storeTrusted(context) {
-		path, args = withStore(cmd, path, args, self, cmdEnv)
+		if path, args, cmdEnv, err = withStore(cmd, path, args, self, cmdEnv, context); err != nil {
+			return refuse(err)
+		}
 	}
 	code, err := run(ctx, path, cmd.Dir, args, cmdEnv, out)
 	if err != nil {
