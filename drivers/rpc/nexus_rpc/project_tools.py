@@ -224,122 +224,32 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     return {"path": path, "reads": reads, "env": env, "reserve": reserve()}
 
 
-# ssh -G options a host's block keeps as they are; the file options are linked into the view, and the rest of
-# what ssh -G prints is ssh's defaults.
-_SSH_KEEP = ("hostname", "user", "port", "identitiesonly", "hostkeyalias", "proxyjump", "stricthostkeychecking",
-             "connecttimeout", "serveraliveinterval", "serveralivecountmax")
-_SSH_FILES = ("identityfile", "certificatefile", "userknownhostsfile")
+# What ssh, scp and sftp say in the wall (ssh_stand_ins): the wall holds no ssh key, by design (Glenn, 2026-11-29:
+# keys stay unreadable), so the real programs could only fail on a key or a known_hosts the wall refuses to read.
+_SSH_STAND_IN = """#!/bin/sh
+# Written by the Nexus rpc driver (project_tools.ssh_stand_ins): {program} in your project shell.
+echo "{program}: your project shell has no ssh keys, by design. Use the nexus_ssh tool, which runs on the person's ssh \\
+setup: {use}. For a long build, run waits up to timeoutSeconds and returns a job id to wait on; the command is never \\
+stopped. git pull and git push to GitHub work here as they are (git@github.com:owner/repo, \\
+https://github.com/owner/repo)." >&2
+exit 255
+"""
+_SSH_USES = {
+    "ssh": "action run with host and command, then action wait with the job id for a long one",
+    "scp": "action copy_to (host, path, remote) to send a file, action copy_from to fetch one",
+    "sftp": "action copy_from (host, remote, path) to fetch a file, action copy_to to send one",
+}
 
 
-def ssh_hosts(ssh_dir):
-    """The concrete host aliases of the login's ssh config and the files it includes: no pattern or negation."""
-    hosts, seen = [], set()
-
-    def read(path, depth):
-        if depth > 8 or path in seen:
-            return
-        seen.add(path)
-        try:
-            lines = path.read_text(errors="replace").splitlines()
-        except OSError:
-            return
-        for line in lines:
-            words = line.replace("=", " ", 1).split()
-            if len(words) < 2:
-                continue
-            key = words[0].lower()
-            if key == "host":
-                hosts.extend(w for w in words[1:] if not any(c in w for c in "*?!%\"") and w not in hosts)
-            elif key == "include":
-                for pattern in words[1:]:
-                    pattern = os.path.expanduser(pattern)
-                    pattern = pattern if os.path.isabs(pattern) else str(ssh_dir / pattern)
-                    for match in sorted(Path("/").glob(pattern.lstrip("/"))):
-                        read(match, depth + 1)
-
-    read(ssh_dir / "config", 0)
-    return hosts
-
-
-def ssh_settings(host, ssh="/usr/bin/ssh", timeout=10):
-    """What the login's ssh resolves for one host (ssh -G connects nowhere), as option -> values."""
-    try:
-        out = subprocess.run([ssh, "-G", "--", host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=timeout, check=True, start_new_session=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    settings = {}
-    for line in out.decode(errors="replace").splitlines():
-        key, _, value = line.partition(" ")
-        if key in _SSH_KEEP or key in _SSH_FILES:
-            settings.setdefault(key, []).extend(value.split(" ") if key == "userknownhostsfile" else [value])
-    return settings
-
-
-def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
-    """A private copy of the login's ssh setup, as a Claude room's shell uses it, in `view`: a flattened config for
-    every host alias, and a hard link to each certificate and known-hosts file it names that exists and to each
-    identity's public key (never the private one). ssh
-    scp and sftp on the shell's PATH (view/bin) use that config. The wall grants `view` read-only, never ~/.ssh: the
-    wall grants only directories, and a hard link to a file is that file. Returns the files linked (their real paths), or None with no ssh config."""
-    ssh_dir = Path(ssh_dir or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh")
-    hosts = ssh_hosts(ssh_dir)
-    if not hosts:
-        return None
-    names, linked = {}, []
-
-    def link(value):
-        source = Path(os.path.expanduser(value))
-        if not source.is_absolute() or "%" in value:
-            return None
-        try:
-            source = source.resolve(strict=True)
-            if not source.is_file():
-                return None
-            if source not in names:
-                name = source.name
-                while name in names.values() or name in ("config", "bin"):
-                    name = "_" + name
-                os.link(source, view / name)
-                names[source] = name
-                linked.append(source)
-        except OSError:
-            return None
-        return str(view / names[source])
-
-    blocks = []
-    for host in hosts:
-        settings = resolve(host)
-        if not settings:
-            continue
-        lines = [f"Host {host}"]
-        for key in _SSH_KEEP:
-            for value in settings.get(key, []):
-                if value and value != "none" and "\n" not in value:
-                    lines.append(f'  {key} "{value}"')
-        for key in _SSH_FILES:
-            values = settings.get(key, [])
-            if key == "identityfile":
-                # Never a private key in the wall (Glenn, 2026-11-29: keys stay unreadable): its public half only,
-                # and ssh to the fleet goes through the nexus_ssh tool (broker_tools.py).
-                values = [v + ".pub" for v in values]
-            files = [f for f in map(link, values) if f]
-            if key == "userknownhostsfile":
-                files = files or ["/dev/null"]
-                lines.append(f"  {key} " + " ".join(f'"{f}"' for f in files))
-            else:
-                lines += [f'  {key} "{f}"' for f in files]
-        # The wall refuses to bind a unix socket, so the room has no master of its own, and the login's are in ~/.ssh.
-        lines += ["  controlmaster no", "  controlpath none", "  updatehostkeys no"]
-        blocks.append("\n".join(lines))
-    (view / "config").write_text("\n\n".join(blocks) + "\n")
-    (view / "config").chmod(0o600)
-    (view / "bin").mkdir(mode=0o700)
-    for program in ("ssh", "scp", "sftp"):
-        wrapper = view / "bin" / program
-        wrapper.write_text(f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
-        wrapper.chmod(0o700)
-    return linked
+def ssh_stand_ins(folder):
+    """ssh, scp and sftp for the walled shell's PATH, first, in `folder`: each says to use nexus_ssh, which runs outside
+    the wall on the person's ssh setup (broker_tools), and exits 255 as ssh does when it cannot connect (Emma,
+    2026-12-01: a script that shells out to `ssh <bench>` failed with an opaque key-permission error). git reaches
+    GitHub through its grant (git_grant.py), never ssh; a GIT_SSH_COMMAND the AI sets is git's own."""
+    for program, use in _SSH_USES.items():
+        path = Path(folder) / program
+        path.write_text(_SSH_STAND_IN.format(program=program, use=use))
+        path.chmod(0o700)
 
 
 def shell_command(wall, root, scratch, command, setup=None):
@@ -544,12 +454,12 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     room = resumed_room(room_base, resume) or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
     with tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
             tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
-            tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
-        # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
+            tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as stand_ins:
+        # ssh, scp and sftp in the wall name nexus_ssh (ssh_stand_ins). Beside the account's room, never in it.
         if setup and not admin:
-            view = Path(view).resolve()
-            if await asyncio.to_thread(ssh_view, view) is not None:
-                setup = {**setup, "path": f"{view}/bin:{setup['path']}", "reads": [*setup["reads"], view]}
+            stand_ins = Path(stand_ins).resolve()
+            ssh_stand_ins(stand_ins)
+            setup = {**setup, "path": f"{stand_ins}:{setup['path']}", "reads": [*setup["reads"], stand_ins]}
         socket =Path(ipc).resolve() / "mcp"
         clients = set()
 

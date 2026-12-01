@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
-                                     shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
+                                     shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
 
 def _layout(tmp):
@@ -206,30 +206,31 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             refused = await asyncio.wait_for(shell(wall, root, scratch, f"{sdk}/bin/go"), 60)
             self.assertTrue(refused["isError"])
 
-    async def test_ssh_view_reads_its_links_and_never_the_ssh_directory(self):
+    async def test_ssh_scp_and_sftp_in_the_wall_name_nexus_ssh_and_git_keeps_its_own_ssh(self):
+        # Emma, 2026-12-01: a script run in project_shell that shells out to `ssh <bench>` failed with an opaque
+        # key-permission error. The wall holds no key, so ssh there names the tool that has one; a GIT_SSH_COMMAND
+        # the AI sets is git's own and still runs.
         import asyncio
         from nexus_rpc.project_tools import shell
 
         wall = Path.home() / ".local/bin/nova-sandbox"
         with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir, view, root, scratch = (Path(tmp).resolve() / name for name in ("ssh", "view", "project", "s"))
-            for folder in (ssh_dir, view, root, scratch):
+            bin_dir, root, scratch = (Path(tmp).resolve() / name for name in ("stand-ins", "project", "s"))
+            for folder in (bin_dir, root, scratch):
                 folder.mkdir()
-            (ssh_dir / "config").write_text("Host fleet\n")
-            (ssh_dir / "key").write_text("private key text\n")
-            (ssh_dir / "key.pub").write_text("public key text\n")
-            (ssh_dir / "unnamed").write_text("not linked\n")
-            ssh_view(view, ssh_dir, lambda host: {"identityfile": [str(ssh_dir / "key")]})
-            setup = {"path": f"{view}/bin:{SYSTEM_PATH}", "reads": [view], "env": {}}
-            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key.pub && command -v ssh", setup), 60)
-            self.assertFalse(result["isError"], result)
-            self.assertIn("public key text", result["content"][0]["text"])
-            self.assertIn(f"{view}/bin/ssh", result["content"][0]["text"])
-            self.assertFalse((view / "key").exists())
-            for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
-                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
-                self.assertTrue(refused["isError"], path)
-
+            ssh_stand_ins(bin_dir)
+            setup = {"path": f"{bin_dir}:{SYSTEM_PATH}", "reads": [bin_dir], "env": {}}
+            for command, tool in (("ssh amd-1 uptime", "run"), ("scp out.txt amd-1:/tmp/", "copy_to"),
+                                  ("sftp amd-1", "copy_from")):
+                result = await asyncio.wait_for(shell(wall, root, scratch, f"{command}; echo rc=$?", setup), 60)
+                text = result["content"][0]["text"]
+                self.assertIn("nexus_ssh", text, command)
+                self.assertIn(tool, text, command)
+                self.assertIn("rc=255", text, command)
+                self.assertNotIn("Permission denied", text, command)
+            result = await asyncio.wait_for(shell(wall, root, scratch, "git init -q r && cd r && GIT_SSH_COMMAND='printf "
+                                                                       "own-ssh >&2; :' git ls-remote git@bench.invalid:o/r.git; true", setup), 60)
+            self.assertIn("own-ssh", result["content"][0]["text"])
 
     async def test_nova_reserve_dir_is_written_and_nothing_beside_it(self):
         # The reservation's gate and slot locks are written inside the wall; a file beside the directory is not.
@@ -256,51 +257,21 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(refused["isError"], refused)
 
 
-class SshView(unittest.TestCase):
-    def test_hosts_are_the_concrete_aliases_of_the_config_and_its_includes(self):
+class SshStandIns(unittest.TestCase):
+    def test_ssh_scp_and_sftp_name_nexus_ssh_and_never_run_ssh(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir = Path(tmp).resolve()
-            (ssh_dir / "config.d").mkdir()
-            (ssh_dir / "config.d/fleet").write_text("Host macbook studio\n  HostName macbook.example\n")
-            (ssh_dir / "config").write_text("Include config.d/*\nInclude ~/absent-file\nHost space space-root\n"
-                                            "Host * !bad\n  User x\nHost=b?\nMatch host other\nHost studio\n")
-            self.assertEqual(ssh_hosts(ssh_dir), ["macbook", "studio", "space", "space-root"])
-            self.assertEqual(ssh_hosts(ssh_dir / "absent"), [])
-
-    def test_view_links_each_named_file_and_flattens_each_host(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir, view = Path(tmp).resolve() / "ssh", Path(tmp).resolve() / "view"
-            ssh_dir.mkdir()
-            view.mkdir()
-            (ssh_dir / "config").write_text("Host macbook\nHost bare\n")
-            for name in ("rowan", "rowan.pub", "known_hosts", "fleet.known_hosts", "unnamed"):
-                (ssh_dir / name).write_text(name)
-            settings = {
-                "macbook": {"hostname": ["macbook.example"], "user": ["glenn"], "port": ["22"],
-                            "proxyjump": ["none"], "identityfile": [str(ssh_dir / "rowan"), str(ssh_dir / "id_absent")],
-                            "userknownhostsfile": [str(ssh_dir / "known_hosts"), str(ssh_dir / "fleet.known_hosts")],
-                            "controlmaster": ["auto"]},
-                "bare": {"hostname": ["bare.example"], "identityfile": [str(ssh_dir / "rowan")]}}
-            linked = ssh_view(view, ssh_dir, settings.get)
-            # A private key is never linked, only its public half (Glenn, 2026-11-29).
-            self.assertEqual(linked, [ssh_dir / "rowan.pub", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
-            for source in linked:
-                self.assertTrue((view / source.name).samefile(source))
-            self.assertFalse((view / "unnamed").exists())
-            self.assertFalse((view / "rowan").exists())
-            self.assertEqual((view / "config").read_text(), (
-                f'Host macbook\n  hostname "macbook.example"\n  user "glenn"\n  port "22"\n'
-                f'  identityfile "{view}/rowan.pub"\n'
-                f'  userknownhostsfile "{view}/known_hosts" "{view}/fleet.known_hosts"\n'
-                '  controlmaster no\n  controlpath none\n  updatehostkeys no\n\n'
-                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan.pub"\n'
-                '  userknownhostsfile "/dev/null"\n  controlmaster no\n  controlpath none\n  updatehostkeys no\n'))
-            for program in ("ssh", "scp", "sftp"):
-                self.assertEqual((view / "bin" / program).read_text(),
-                                 f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
-            empty = Path(tmp) / "empty"
-            empty.mkdir()
-            self.assertIsNone(ssh_view(view, empty, settings.get))
+            folder = Path(tmp).resolve()
+            ssh_stand_ins(folder)
+            for program, action in (("ssh", "action run"), ("scp", "action copy_to"), ("sftp", "action copy_from")):
+                script = (folder / program).read_text()
+                self.assertTrue(script.startswith("#!/bin/sh\n"), program)
+                self.assertTrue(os.access(folder / program, os.X_OK), program)
+                self.assertIn("nexus_ssh", script)
+                self.assertIn(action, script)
+                self.assertIn("git pull and git push to GitHub work here", script)
+                self.assertTrue(script.rstrip().endswith("exit 255"), program)
+                self.assertNotIn("/usr/bin/", script)
+            self.assertEqual(sorted(os.listdir(folder)), ["scp", "sftp", "ssh"])
 
 
 class ProjectTests(unittest.TestCase):
