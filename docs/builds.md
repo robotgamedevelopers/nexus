@@ -31,6 +31,7 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 |---|---|
 | no argument (Finder, the Dock, the client's launch agent), or the window's options (`--server HOST`, `--windowed`, ...) | the window, exactly as before |
 | `Nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
+| `Nexus ui <verb> ...` (`nexus ui <verb> ...` on Windows) | the window's customization layer: `show`, `set`, `unset`, `undo`, `history`, `help` (docs/ui-configuration.md); none where there is no window |
 | under the name `nexus-server` (a link to the program) | the server, the same: `nexus-server <verb> ...` keeps working |
 | under the name `nexus-signin-open`, or a browser's name (`open`, `xdg-open`, ...) | in-app sign-in's stand-in for a browser |
 | under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |
@@ -38,6 +39,11 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 The server word is a word, not a `--` flag, because the window already takes `--server HOST` (the machine whose server
 it shows), and the window takes no word of its own, so the two cannot be confused. Linux has no window: `nexus` with no
 server word says so and exits 2.
+
+No other program is built (Glenn, 2026-11-30: "The whole point is Nexus is single executable"). A new command is a
+word of this program, and what an AI uses is an MCP tool the server serves, never a program it runs. `build_unit_one_program`
+holds it: every executable target of a configure is this program, a test (its sources under a `tests/` folder), or
+on the list in `tests/build/one_program_check.cmake`, which only shrinks (`docs/roadmap.sexp`, `t-one-app`).
 
 The server mode never touches AppKit: no application is made, so a server started by launchd or over ssh has no Dock
 icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts

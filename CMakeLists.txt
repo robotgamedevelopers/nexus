@@ -483,12 +483,6 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
-    # nexus-ui: the person's customization layer of this machine's window from a command line (src/ui_layer.h), checked
-    # by the window's own validator and live in the running window at its next frame.
-    add_executable(nexus-ui src/ui_tool.cpp)
-    target_compile_options(nexus-ui PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus-ui PRIVATE nexus_view)
-
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
     add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)
     target_include_directories(nexus_terminals PUBLIC src)
@@ -711,6 +705,9 @@ if(NEXUS_PROGRAM_CLIENT)
     # The UI voice plays through a playback-only output (src/ui_audio_output.h): an AudioQueue on macOS, never Prax's
     # default-output unit, which asks macOS for the microphone.
     target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
+    # `nexus ui ...`: the person's customization layer of this machine's window (src/ui_tool.cpp, src/ui_layer.h), a verb
+    # of the one program (launch_mode.h).
+    target_sources(nexus PRIVATE src/ui_tool.cpp)
     if(APPLE)
         target_sources(nexus PRIVATE src/ui_audio_queue.cpp)
         target_link_libraries(nexus PRIVATE "-framework AudioToolbox")
@@ -950,6 +947,8 @@ endif()
 if(NOT WIN32 AND NOT NEXUS_IOS)
     add_subdirectory(watch)
 endif()
+# Every program this configure makes is the one program, a test, or on the shrinking list (cmake/one_program.cmake).
+include(cmake/one_program.cmake)
 # Each test's tier (tier_pr or tier_nightly, cmake/tiers.cmake and tests/tiers.txt), given once every test above is
 # registered.
 include(cmake/tiers.cmake)

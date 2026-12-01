@@ -41,6 +41,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "nexus: this build has no nexus-link-relay (it is the Linux build's, inside WSL2)\n");
         return 2;
 #endif
+    case nexus::LaunchMode::Ui:
+#if NEXUS_HAS_CLIENT
+        return nexusUiMain(n, args);
+#else
+        std::fprintf(stderr, "nexus: this build has no window, so no window customization layer for `nexus ui`\n");
+        return 2;
+#endif
     case nexus::LaunchMode::Client:
         break;
     }
