@@ -7,7 +7,10 @@ one thing: signs in once, in Nexus's own window.
 Pick the platform first:
 
 - **[macOS](#macos)** (Apple silicon, macOS 26 or newer): the window and the server. This is the main path.
-- **[Linux](#linux)**: the server only. Linux has no window; the person's Mac shows it.
+- **[Linux](#linux)**: the server only. Linux has no window yet; the person's Mac shows it.
+- **Windows**: parked. [docs/windows.md](windows.md) is the path as far as it goes (WSL2 for the server, the window not
+  yet), with its own build commands. Visual Studio builds every configuration in one tree, so there the build takes
+  `--config Release` and the tests `ctest -C Release`.
 
 Each step says how to check it worked. If a step fails, fix that step and run it again: every step can be run twice.
 
@@ -37,7 +40,7 @@ brew --version
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
   ```
 
-- **The build tools, Node, Go, uv and Rust** (none of these needs the password):
+- **The build tools, Node (20.19 or newer), Go (1.26 or newer), uv and Rust** (none of these needs the password):
 
   ```sh
   brew install cmake protobuf go node uv
@@ -73,7 +76,8 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 - places the tested build under `~/.nexus/server` and builds the Claude driver into it;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
 - configures one AI: you, as the primary conversation, on the account `main`, working in
-  `~/NexusWorkspaces/claude`;
+  `~/NexusWorkspaces/claude` (the drivers file; the server makes `accounts.json` and `ais.json` from it, so you write
+  neither, and `nexus-server check-ais` names the primary below its table of further AIs);
 - writes and loads the login items: the server's, and the window's, which starts Nexus hidden now and at every login;
 - confirms the server answers `SERVING`, and prints the person's one step.
 
@@ -112,7 +116,8 @@ One step needs root, the system packages. If you have no root, ask the machine's
 sudo apt install clang lld cmake ninja-build libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev git curl xz-utils
 ```
 
-Everything else goes in your home, with no root (on arm64, write `arm64` for `amd64` and `x64`):
+Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,
+write `arm64` for `amd64` and `x64`:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
@@ -131,7 +136,7 @@ installed: `claude` (or `codex`) is on your PATH.
 ```sh
 git clone https://github.com/robotgamedevelopers/nexus.git
 cd nexus
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j "$(nproc)"
 ```
 
@@ -182,7 +187,7 @@ the default install; add it only when the person asks for a sprint.
 - **Sprint.** Its database, the release's store migration and backup check, its scheduler and dashboard address, the
   work queue left stopped until the person starts a sprint. [Sprint setup](https://github.com/mas-bandwidth/nova-sprint/blob/main/docs/README.md)
 - **Ownership.** The services under nexus-server in its private `services.json` (Sprint's with `"feature": "sprint"`),
-  then `nexus-server services check`, `reload` and `status`. [Manifest format](service-migration.md)
+  then `nexus-server services check`, `reload` and `status`. [Manifest format](service-migration.md#selecting-services-for-this-server)
 
 Install the nova-tools and nova-sprint executables for this machine's OS and CPU, checked against their release
 checksums.

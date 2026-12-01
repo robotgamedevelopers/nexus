@@ -151,7 +151,7 @@ killed, loses nothing a window was shown. A window that names itself (`nexus-ser
 can open a new session after a restart and send its actions again from action n under the same numbers; the server
 applies only those it had not, and refuses a session that would skip some. It listens on a Unix socket only its user
 can use, `~/.nexus/server/server.sock` (mode 0600, in a directory of mode 0700), logs to `~/.nexus/server/server.log`
-(never a key),
+when started for you (by `setup`, its login item or `new`; `serve` run by hand logs to stderr) (never a key),
 and takes UDP on ports 60001 to 60999, one per window. `nexus-server stop` stops it. `nexus-server stop-turn <session|ai>` stops one AI's current turn,
 as Command–Escape does, for when no window can send it; the log records every stop with what it stopped. If the
 disk fails under the store, the server stops; started again, it opens the store from what is durable.

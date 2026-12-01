@@ -605,23 +605,26 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         }
     }
 
-    // links: the server's name and the attachment receiver on the PATH.
+    // links: the server's name, the client policy tool (docs/policy.md) and the attachment receiver on the PATH.
     if (defaultDir) {
         const std::string bin = home + "/.local/bin";
-        std::error_code ec;
-        const std::string want = dir + "/current/bin/nexus-server";
-        const std::string link = bin + "/nexus-server";
-        const std::string at = fs::read_symlink(link, ec).string();
-        if (!exists(link)) {
-            if (o.dryRun) s.did("link " + link + " to " + want);
-            else {
-                fs::create_directories(bin, ec);
-                fs::create_symlink(want, link, ec);
-                if (ec) return s.fail(kExitFailed, "cannot link " + link + ": " + ec.message());
-                s.did("linked " + link + " to " + want);
+        for (const char* name : {"nexus-server", "nexus-policy"}) {
+            std::error_code ec;
+            const std::string want = dir + "/current/bin/" + name;
+            const std::string link = bin + "/" + name;
+            const bool there = fs::is_symlink(link, ec) || exists(link);
+            const std::string at = fs::read_symlink(link, ec).string();
+            if (!there) {
+                if (o.dryRun) s.did("link " + link + " to " + want);
+                else {
+                    fs::create_directories(bin, ec);
+                    fs::create_symlink(want, link, ec);
+                    if (ec) return s.fail(kExitFailed, "cannot link " + link + ": " + ec.message());
+                    s.did("linked " + link + " to " + want);
+                }
+            } else if (at != want) {
+                s.note(link + " is there and is not setup's link: left as it is");
             }
-        } else if (at != want) {
-            s.note(link + " is there and is not setup's link: left as it is");
         }
         std::string receiver, had;
         readFile(source + "/tools/nexus-receive", &receiver);
