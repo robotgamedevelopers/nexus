@@ -473,6 +473,7 @@ void fleet_parse() {
     CHECK(parseRented(kRented, rented, why));
     CHECK(rented.size() == 1 && rented[0].returnBy == "2026-11-30T21:00:00Z" && rented[0].rentedBy == "rowan");
     // The policy's context carries every field.
+    CHECK(parseMachines(kInventory, machines, why) && parseTailnet(kTailnet, nodes, why));
     const auto ctx = fleetContext(machines, nodes, rented);
     CHECK(contains(ctx, "\"host_name\"") && contains(ctx, "\"AMD-2 box\""));
     CHECK(contains(ctx, "\"return_by\"") && contains(ctx, "\"2026-11-30T21:00:00Z\""));
