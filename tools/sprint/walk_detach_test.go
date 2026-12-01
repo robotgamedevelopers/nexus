@@ -141,7 +141,7 @@ func TestSprintDetachWalk(t *testing.T) {
 	}
 	states := detachWalk(t, seed, steps, faulty)
 	var b strings.Builder
-	fmt.Fprintf(&b, "---- MODULE SprintDetachTraceData ----\nEXTENDS Naturals\n\\* Written by tools/sprint/walk_detach_test.go (seed %d, steps %d%s).\n", seed, steps, map[bool]string{true: ", faulty " + faulty, false: ""}[faulty != ""])
+	fmt.Fprintf(&b, "---- MODULE SprintDetachTraceData ----\nEXTENDS Integers\n\\* Written by tools/sprint/walk_detach_test.go (seed %d, steps %d%s).\n", seed, steps, map[bool]string{true: ", faulty " + faulty, false: ""}[faulty != ""])
 	fmt.Fprintf(&b, "TraceSteps == %d\nTrace == <<\n", steps)
 	for i, s := range states {
 		if i > 0 {
