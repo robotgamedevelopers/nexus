@@ -175,6 +175,17 @@ if(WIN32)
     set_tests_properties(wsl2_terminal PROPERTIES LABELS "functional;wsl2_terminal" TIMEOUT 120)
 endif()
 
+# The window's error log on Windows (src/platform_win.cpp): appended to, and readable by another program while the
+# window holds it. A file in the test's own directory.
+if(WIN32)
+    add_executable(nexus_error_log_win_tests test_error_log_win.cpp ../../src/platform_win.cpp)
+    target_compile_options(nexus_error_log_win_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_error_log_win_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_error_log_win_tests PRIVATE prax::surface nexus_model)
+    add_test(NAME error_log_win_unit COMMAND nexus_error_log_win_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(error_log_win_unit PROPERTIES LABELS unit)
+endif()
+
 # The hitch detector (src/hitch.h): the budget, phases, the ring and the log on a fake clock. Pure logic.
 add_executable(nexus_hitch_tests test_hitch.cpp)
 target_compile_options(nexus_hitch_tests PRIVATE ${NEXUS_WARNINGS})

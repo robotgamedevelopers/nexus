@@ -28,6 +28,13 @@ namespace nexus {
 // macOS, stderr stays as it is, and the result is empty. Called once, first thing in main().
 std::string startErrorLog(const std::string& home);
 
+#if defined(_WIN32)
+// Windows: stderr appended to the file at `path` (UTF-8), opened so that other programs may read it while nexus runs
+// (FILE_SHARE_READ). False, with stderr as it was, when the file cannot be opened. startErrorLog's open, kept apart so
+// that platform_win_unit checks it.
+bool appendStderrTo(const std::string& path);
+#endif
+
 // Shows `text` to the person, for the one failure that launch must explain because nothing else would (the hotkey that
 // did not register). On Windows a message box, which also names the error log; on macOS nothing more than the line on
 // stderr, which the caller has written already.
