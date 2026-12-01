@@ -2380,6 +2380,67 @@ void testCreditsHeld() {
     CHECK(passed.credits().out && !passed.creditsHeld());
 }
 
+// A switch of account takes the red away (Glenn, 2026-11-30: "I really need the ability to switch accounts while out of credits."):
+// the credits that ran out were the old account's. When the session's account changes, the bubble and its hold go,
+// the cursor is no longer red for them, a hold the limit put on starting is lifted, and the prompts the person queued
+// go on the new account. Nothing new is sent that the person did not ask for.
+void testCreditsSwitch() {
+    std::uint64_t wall = 1796090000ull * 1000;
+    // Pinned: out with a reset time ahead, then the person selects another account.
+    {
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        s.rotationExhausted();
+        CHECK(s.credits().out && s.creditsHeld() && s.shownActivity() == sync::Activity::Down);
+        o = s.setAccount("second", kStart + 1, false);
+        CHECK(!s.credits().out && s.credits() == sync::Credits{});
+        CHECK(!s.creditsHeld());
+        CHECK(s.shownActivity() != sync::Activity::Down);
+        CHECK(written(o).empty() && s.state().waiting.empty());       // nothing sent that nobody asked for
+        // The same account again changes nothing: out stays out.
+        Supervisor same(c, {}, kStart, &o);
+        same.prompt("go", kStart);
+        same.message(Hello{1, "h"}, kStart);
+        same.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        same.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        same.rotationExhausted();
+        same.setAccount("first", kStart + 1, false);
+        CHECK(same.credits().out && same.creditsHeld());
+    }
+    // Rotating: the limit stopped the work and no account could take it, so starting was held; the person's queued
+    // prompt waits behind it. They select another account: the hold goes and the queued prompt runs there.
+    {
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = true;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.queued("later", kStart);
+        CHECK(s.queue() == std::vector<std::string>{"later"});
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        s.exited("exited with status 0", kStart + 1);
+        s.rotationExhausted();
+        CHECK(s.credits().out && s.held() && s.queue() == std::vector<std::string>{"later"});
+        CHECK(s.shownActivity() == sync::Activity::Down);
+        o = s.setAccount("second", kStart + 2, false);
+        CHECK(!s.credits().out && !s.creditsHeld());
+        CHECK(!s.held());
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        o = s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(sends(o, 2, "later"));
+    }
+}
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
 void testContinuation() {
     Config c = config();
@@ -2920,6 +2981,7 @@ const Group kGroups[] = {
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"credits_switch", testCreditsSwitch},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

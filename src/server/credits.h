@@ -50,6 +50,13 @@ public:
         reported_ = 0;
     }
 
+    // The session's account changed (Glenn, 2026-11-30: "I really need the ability to switch accounts while out of
+    // credits."): the credits that ran out were the old account's, so the bubble, its reset time and its hold go.
+    void accountChanged() {
+        shown_ = {};
+        reported_ = 0;
+    }
+
     bool out() const { return shown_.out; }
     // Out, and the reset time the harness gave (Unix seconds) is after `wallMs` (milliseconds since 1970).
     bool holds(std::uint64_t wallMs) const {
