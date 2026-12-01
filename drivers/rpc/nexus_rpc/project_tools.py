@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
+from . import result_cap
 from .account_runtime import nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
@@ -681,7 +682,11 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                 else:
                     reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
                 if "error" not in reply:
-                    # The first result after the connection came back says so (tool_link).
+                    # Every nexus_* result is held to result_cap.CAP, so no harness spills one to a file; the first
+                    # result after the connection came back says so (tool_link).
+                    name = params.get("name") if method == "tools/call" else None
+                    if isinstance(name, str) and name.startswith("nexus_"):
+                        result = result_cap.cap(name, result)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
             except (KeyError, TypeError, OSError, ValueError, TimeoutError):
                 reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
