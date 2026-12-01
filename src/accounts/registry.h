@@ -72,6 +72,10 @@ struct AI {
     // is started with `--no-sandbox`, docs/accounts.md "admin"). False unless the file says true; never true while
     // the AI is limited or links an API-billed account.
     bool admin = false;
+    // Retire at idle: a driver of this AI adopted from an older build by a swap is retired at its next idle point, so
+    // the next prompt starts one of the server's build (docs/builds.md, "The swap"). True unless the file says
+    // "retire_at_idle": false, which keeps such a driver until it ends of itself (`nexus-server stale` lists it).
+    bool retireAtIdle = true;
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;

@@ -27,6 +27,8 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -199,6 +201,8 @@ struct Image {
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
+    // The harnesses retired at idle (Options::retireAtIdle): the default, without which claude (ada's) is kept.
+    std::optional<std::set<std::string>> retireAtIdle;
     // The accounts and AIs this image reads at its start: ada, limited, unless a test says otherwise.
     accounts::Registry registry = [] {
         accounts::Registry r;
@@ -227,6 +231,7 @@ struct Image {
         o.build = build;
         o.toolkit = toolkit;
         o.logged = [this](const std::string& line) { logged.push_back(line); };
+        if (retireAtIdle) o.retireAtIdle = *retireAtIdle;
         drivers = std::make_unique<Drivers>(*store, std::move(o));
         sync::Limits limits;
         hub = std::make_unique<sync::Hub>(*store, limits, drivers.get());
@@ -377,8 +382,9 @@ void testMidturn() {
     const sync::Sessions plainShownAtDone = plain.image.hub->state();
     plain.secondTurn();
 
-    // The same run, swapped at the cut.
+    // The same run, swapped at the cut, under a server that retires claude's drivers at idle (`retire-at-idle claude`).
     Run swapped;
+    swapped.image.retireAtIdle = std::set<std::string>{"claude"};
     swapped.begin();
     swapped.outputBeforeCut();
     std::string why;
@@ -640,6 +646,7 @@ bool loggedRetired(const Image& image, pid_t pid) {
 // of the new build, which is told the new build's helpers at its hello, resuming the same session; it is never retired.
 void testStaleIdle() {
     Run r;
+    r.image.retireAtIdle = std::set<std::string>{"claude"};   // as a server configured `retire-at-idle claude`
     r.image.build = "a";
     r.image.toolkit = helperOf("a");
     r.begin();
@@ -687,6 +694,7 @@ void testStaleIdle() {
 // idle, it is retired, and a prompt queued while it ends starts the new build's driver.
 void testStaleWorking() {
     Run r;
+    r.image.retireAtIdle = std::set<std::string>{"claude"};
     r.image.build = "a";
     r.image.toolkit = helperOf("a");
     r.begin();
@@ -723,6 +731,59 @@ void testStaleWorking() {
     CHECK(sup->failedStarts() == 0 && !sup->crashed());
 }
 
+// A driver adopted idle from the build before whose harness does not report all its live work between turns (Claude's,
+// by default: its Monitor watchers and session schedules) is never retired: its input stays open, and it runs on until
+// its next natural restart; `nexus-server stale` names it and why (Drivers::staleReport).
+void testStaleKeptClaude() {
+    Run r;
+    r.image.build = "a";
+    r.image.toolkit = helperOf("a");
+    r.begin();
+    r.proc().out += driver::encode(driver::Done{r.turn, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    const std::vector<SwapSession> sessions = swapToB(r);
+    std::string why;
+    CHECK(r.image.open(r.fs, r.host, &sessions, &why));
+    CHECK(r.image.serve());
+    CHECK(r.image.serve());
+    const Supervisor* sup = r.image.drivers->supervisor(r.id);
+    CHECK(sup->phase() == Phase::Idle && sup->staleBuild() && !sup->retiring());
+    CHECK(r.proc().inOpen && !loggedRetired(r.image, r.pid));
+    CHECK(r.image.drivers->pid(r.id) == r.pid);
+    const std::vector<std::string> report = r.image.drivers->staleReport();
+    CHECK(report.size() == 1);
+    CHECK(!report.empty() && report[0] == "session " + std::to_string(r.id) + " ada (claude): driver " +
+                              std::to_string(r.pid) + " runs build a, kept: its harness runs work between turns its "
+                              "driver does not report");
+}
+
+// A driver of a harness retired at idle whose AI says retire_at_idle false in ais.json is kept while it says so; a
+// reload that lifts the hold retires it at the next pass.
+void testStaleHeld() {
+    Run r;
+    r.image.retireAtIdle = std::set<std::string>{"claude"};
+    r.image.registry.ais.front().retireAtIdle = false;
+    r.image.build = "a";
+    r.image.toolkit = helperOf("a");
+    r.begin();
+    r.proc().out += driver::encode(driver::Done{r.turn, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    const std::vector<SwapSession> sessions = swapToB(r);
+    std::string why;
+    CHECK(r.image.open(r.fs, r.host, &sessions, &why));
+    CHECK(r.image.serve());
+    CHECK(r.proc().inOpen && !loggedRetired(r.image, r.pid));
+    const std::vector<std::string> report = r.image.drivers->staleReport();
+    CHECK(report.size() == 1 && report[0].find("kept: its AI says retire_at_idle false in ais.json") != std::string::npos);
+    accounts::Registry lifted = r.image.registry;
+    lifted.ais.front().retireAtIdle = true;
+    std::vector<std::string> lines;
+    CHECK(r.image.hub->applyAccounts(lifted, "lift the hold", &lines));
+    CHECK(r.image.serve());
+    CHECK(!r.proc().inOpen && loggedRetired(r.image, r.pid));
+    CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Ending);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -732,7 +793,8 @@ int main(int argc, char** argv) {
     };
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
-                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}};
+                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking},
+                            {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

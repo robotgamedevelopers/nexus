@@ -511,6 +511,22 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   runs build <old>, the server <new>` (`Supervisor.tla` `RetireStale`, `StaleRetireNeverCutsWork`,
   `StaleEventuallyFresh`; witnesses `WSupStaleCutsTurn`, `WSupStaleNeverRetired`). Until 2026-12-01 an adopted driver
   kept the old build forever.
+
+  Only a driver whose harness reports every kind of live work it runs between turns is retired, since idle with no
+  agents and not busy has to mean nothing runs. By default that is the rpc driver's harnesses, `codex`, `muse`, `grok`
+  and `antigravity`: the driver keeps a harness's process past its turn only while child agents or background
+  programs it counts run or their results wait, and says busy all that while; otherwise it ends the process before
+  the turn's done. A Codex code-mode cell, which Codex 0.167.2 reports to no one, ends with the app server at its
+  turn's end (`drivers/rpc/fixtures/codex-0.167.2-code-mode-cell.json`). Never `claude`: Claude Code keeps Monitor
+  watchers and session schedules (CronCreate, ScheduleWakeup, `/loop`) alive between turns, and its driver reports
+  neither. A driver of any other harness runs the old build until its next natural restart (`Supervisor.tla`
+  `reports`; witness `WSupStaleHiddenCut`, a retirement that trusts a harness that hides work).
+
+  The server's config changes the list: `retire-at-idle codex muse` names the harnesses, `retire-at-idle none` keeps
+  every adopted driver. An AI whose entry in `ais.json` says `"retire_at_idle": false` is held: its adopted driver is
+  kept while the entry says so, and a reload that lifts it retires the driver at its next idle point
+  (`docs/accounts.md`; `Supervisor.tla` `hold`). `nexus-server stale` lists each adopted driver still running and why
+  it is kept, one line each: `session <id> <ai> (<harness>): driver <pid> runs build <old>, kept: <why>`.
 - **A swap refused.** A request it cannot carry out (the target not placed or not tested, no swap point before the
   deadline) is answered `ERROR` with the reason, and the server drains instead, exactly as it would have been asked to.
   An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that

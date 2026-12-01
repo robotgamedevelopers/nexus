@@ -28,6 +28,7 @@
 
 #include <sys/types.h>
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -35,6 +36,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "driver/protocol.h"
@@ -72,6 +74,15 @@ constexpr std::size_t kReadChunk = 64 * 1024;
 // whose input pipe fails (Drivers::flushInput): twice the most the protocol has written to it at once (a send, its
 // settings and kMaxQueued steers, each a line of at most kMaxLineBytes), so a driver that is only slow never meets it.
 constexpr std::size_t kMaxDriverInput = 2 * (driver::kMaxQueued + 2) * driver::kMaxLineBytes;
+
+// The harnesses a driver adopted from an older build is retired at idle for (Drivers::Options::retireAtIdle): the rpc
+// driver's (drivers/rpc). Its harness's process lives on between turns only while child agents or background programs
+// it counts run, or their results wait, and it says busy all that while; with neither, no process of the harness's is
+// alive, so a retirement cuts nothing (a Codex code-mode cell, which Codex 0.167.2's app server reports to no one,
+// ends with the app server at its turn's end: drivers/rpc/fixtures/codex-0.167.2-code-mode-cell.json). Never
+// Claude: Claude Code keeps Monitor watchers (ambient tasks) and session schedules (CronCreate, ScheduleWakeup, /loop)
+// alive between turns, and its driver reports neither.
+inline constexpr std::array<std::string_view, 4> kRetireAtIdleHarnesses{"codex", "muse", "grok", "antigravity"};
 
 class Drivers : public sync::Responder {
 public:
@@ -151,6 +162,10 @@ public:
         // The build this server runs (builds::BuildHold::hash; empty for a server run from no placed build): named in
         // the log line of a driver adopted from an older build and retired at idle (Supervisor::retireStale).
         std::string build{};
+        // The harnesses whose driver reports every kind of live work the harness runs between turns as child agents or
+        // busy, so that a stale driver of one, idle with neither, runs nothing (Supervisor::adoptedFromSwap): only
+        // such a driver is retired at idle. The server's config may name others (`retire-at-idle`, docs/builds.md).
+        std::set<std::string> retireAtIdle{kRetireAtIdleHarnesses.begin(), kRetireAtIdleHarnesses.end()};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -261,6 +276,9 @@ public:
     // code and helpers (Supervisor::adoptedFromSwap), and is retired at its next idle point, so the next prompt starts
     // one of this build (Supervisor::retireStale; retireStale below); one idle now is retired here.
     bool adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from = {});
+    // `nexus-server stale`: one line for each driver adopted from an older build that still runs, with why it is kept
+    // (Supervisor::staleKept), or none.
+    std::vector<std::string> staleReport() const;
 
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs
@@ -359,6 +377,8 @@ private:
     // (an ask read and not yet given to the hub, or a request the hub holds open for the session): its sign-in is
     // never cut. Appended to `out`.
     void retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const;
+    std::string sessionHarness(sync::SessionId id) const;   // the harness the session's driver runs
+    bool retireAtIdleOf(sync::SessionId id) const;          // its AI's retire_at_idle (ais.json; true when absent)
     bool waitsForSecret(sync::SessionId id) const;
     struct SendMail {
         sync::SessionId session;

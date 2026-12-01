@@ -37,7 +37,11 @@
 //             with --ais-churn only: the AI is taken out of ais.json, and put back (a reload,
 //             Supervisor::setPresent); while it is out the person sends nothing (the server refuses a send first)
 //   adopt     with --swaps only: a swap to a newer build adopts the driver alive (Supervisor::snapshot, adopt,
-//             adoptedFromSwap: the supervisor built again from its snapshot, as the image swapped to builds it)
+//             adoptedFromSwap: the supervisor built again from its snapshot, as the image swapped to builds it),
+//             its harness drawn as one that reports all its live work or not ("reports", kept while the driver
+//             stays stale, as the harness is the same) and its AI held or not ("hold")
+//   hold      with --swaps only: the AI's retire_at_idle is flipped in ais.json while its driver is stale
+//             (Supervisor::setRetireAtIdle, as Drivers::retireStale reads it)
 //   retire-stale
 //             with --swaps only: the driver adopted from the build before, at an idle point, is retired
 //             (Supervisor::retireStale, as Drivers takes it)
@@ -94,6 +98,7 @@ constexpr int kMaxFailed = 2;
 constexpr std::size_t kMaxRestarts = 3;
 constexpr std::size_t kMaxSwitches = 12;
 constexpr std::size_t kMaxRemovals = 12;
+constexpr std::size_t kMaxHolds = 4;     // retire_at_idle flips in a walk
 constexpr std::size_t kMaxAdopts = 6;    // swaps in a walk (the model's MaxAdopts is the walk's count)
 constexpr int kMaxRecoveries = 2;   // the walk's recoveries in a window (Config::maxRecoveries; the model's MaxRecoveries)
 
@@ -243,7 +248,12 @@ public:
         }
         if (swaps_ && r >= 940 && r < 960 && alive && s.phase() != Phase::Starting && !s.shuttingDown() &&
                 adopts_ < kMaxAdopts) {
-            return adopt();
+            return adopt(rng);
+        }
+        if (swaps_ && r >= 930 && r < 940 && s.staleBuild() && holds_ < kMaxHolds) {
+            ++holds_;
+            s.setRetireAtIdle(s.staleHeld());
+            return take("hold", "", 0, "", Output{});
         }
         // A recovery owed, its backoff passed; the window of the recoveries run passing (not past a phase deadline,
         // which the clock would reach first).
@@ -381,8 +391,11 @@ private:
     // A swap: the image swapped to builds the supervisor again from its snapshot, under the configuration as the
     // store and the files hold it, and marks the driver alive as running the build before. Nothing is written,
     // started or shown (Supervisor::adopt), and adopted() holds it to a configuration that has not changed here.
-    bool adopt() {
+    bool adopt(Rng& rng) {
         ++adopts_;
+        // The harness is the same across swaps: a driver still stale keeps what its harness reports (Supervisor.tla
+        // Adopt keeps reports while stale; Drivers reads it from the session's harness each time).
+        const bool reports = sup_->staleBuild() ? sup_->staleReportsWork() : rng.below(2) == 0;
         const Supervisor::Snapshot snap = sup_->snapshot();
         sup_.emplace(Supervisor::adopt(configured(), snap));
         if (sup_->snapshot() != snap) {
@@ -392,7 +405,7 @@ private:
         if (!(out == Output{})) {
             fail("an adoption under the same configuration did something");
         }
-        sup_->adoptedFromSwap();
+        sup_->adoptedFromSwap(reports, rng.below(4) == 0);
         return take("adopt", "", 0, "", std::move(out));
     }
 
@@ -864,7 +877,8 @@ private:
             o << (i ? ", " : "") << str(s.state().exhaustedAccounts[i]);
         }
         o << "}, mark |-> " << (s.state().working ? "TRUE" : "FALSE") << ", stale |-> "
-          << (s.staleBuild() ? "TRUE" : "FALSE") << "]";
+          << (s.staleBuild() ? "TRUE" : "FALSE") << ", reports |-> " << (s.staleReportsWork() ? "TRUE" : "FALSE")
+          << ", hold |-> " << (s.staleHeld() ? "TRUE" : "FALSE") << "]";
         return o.str();
     }
 
@@ -881,6 +895,7 @@ private:
     bool churn_ = false;        // the AI is taken out of ais.json and put back
     bool reports_ = false;      // the driver reports child agents, its harness's own work and limits
     bool swaps_ = false;        // swaps adopt the driver alive, and a stale one is retired at its idle point
+    std::size_t holds_ = 0;
     std::size_t adopts_ = 0;
     std::size_t retiredStale_ = 0;
     std::size_t continued_ = 0; // sends of a continuation

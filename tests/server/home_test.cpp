@@ -64,6 +64,19 @@ void serverConfig() {
     CHECK(readServerConfig("bus-names bare\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
     CHECK(!readServerConfig("bus-names nexus\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
     CHECK(has(why, "bus-names nexus is neither bare") && has(why, "prefixed (nexus/<name>)"));
+    // retire-at-idle: not given, the default harnesses (server/drivers.h); a list; none; a bad name refused.
+    {
+        ServerSettings r;
+        CHECK(readServerConfig("# nothing yet\n", "/s/config", &r, &warnings, &why) && !r.retireAtIdle);
+        CHECK(readServerConfig("retire-at-idle codex fake\n", "/s/config", &r, &warnings, &why) && r.retireAtIdle &&
+              (*r.retireAtIdle == std::vector<std::string>{"codex", "fake"}) && warnings.empty());
+        ServerSettings n;
+        CHECK(readServerConfig("retire-at-idle none\n", "/s/config", &n, &warnings, &why) && n.retireAtIdle &&
+              n.retireAtIdle->empty());
+        ServerSettings bad;
+        CHECK(!readServerConfig("retire-at-idle Codex\n", "/s/config", &bad, &warnings, &why));
+        CHECK(has(why, "retire-at-idle Codex is not a harness name"));
+    }
     CHECK(readServerConfig("port 9\n", "/s/config", &s, &warnings, &why));
     CHECK(warnings.size() == 1 && has(warnings[0], "/s/config line 1:"));
     CHECK(!readServerConfig("\nport\n", "/s/config", &s, &warnings, &why));   // malformed, whatever the key: an error

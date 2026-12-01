@@ -1249,7 +1249,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
     // Each driver adopted runs the build swapped from: marked, and one at an idle point now retired, quietly, so the next
     // prompt starts one of this build (Supervisor::adoptedFromSwap, retireStale; Supervisor.tla Adopt, RetireStale).
     for (auto& [id, t] : slots_) {
-        t.sup.adoptedFromSwap();
+        t.sup.adoptedFromSwap(options_.retireAtIdle.contains(sessionHarness(id)), !retireAtIdleOf(id));
         if (!t.proc) {
             continue;
         }
@@ -1877,6 +1877,43 @@ bool Drivers::serve(Millis now, bool* changed) {
     return hub_ == nullptr || !hub_->failed();
 }
 
+std::string Drivers::sessionHarness(sync::SessionId id) const {
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr) {
+        return {};
+    }
+    if (hub_ && hub_->isPrimary(id)) {
+        return stored->info.harness;
+    }
+    DriverTable table;
+    const std::string aiName = aiOf(id);
+    (void)resolveAI(aiName, &table, stored->info.account);
+    return harnessOf(table, aiName, accountHarness(aiName, stored->info.account));
+}
+
+bool Drivers::retireAtIdleOf(sync::SessionId id) const {
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    const accounts::AI* ai = registry != nullptr ? registry->aiNamed(aiOf(id)) : nullptr;
+    return ai == nullptr || ai->retireAtIdle;
+}
+
+std::vector<std::string> Drivers::staleReport() const {
+    std::vector<std::string> lines;
+    for (const auto& [id, t] : slots_) {
+        if (!t.proc || !t.sup.staleBuild()) {
+            continue;
+        }
+        std::string why = t.sup.staleKept();
+        if (why.empty()) {
+            why = waitsForSecret(id) ? "it waits for a secret it asked for" : "it is being retired";
+        }
+        lines.push_back("session " + std::to_string(id) + " " + aiOf(id) + " (" + sessionHarness(id) + "): driver " +
+                        std::to_string(t.proc->pid) + " runs build " +
+                        (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) + ", kept: " + why);
+    }
+    return lines;
+}
+
 bool Drivers::waitsForSecret(sync::SessionId id) const {
     if (hub_ != nullptr && hub_->secrets().waiting(id)) {
         return true;
@@ -1885,6 +1922,10 @@ bool Drivers::waitsForSecret(sync::SessionId id) const {
 }
 
 void Drivers::retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const {
+    if (!sup.staleBuild()) {
+        return;
+    }
+    sup.setRetireAtIdle(retireAtIdleOf(id));   // as ais.json says now: a reload changes it
     if (sup.staleQuiet() && !waitsForSecret(id)) {
         append(out, sup.retireStale(now));
     }

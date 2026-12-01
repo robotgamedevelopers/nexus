@@ -242,8 +242,24 @@ Output Supervisor::adopted(Millis now) {
 }
 
 bool Supervisor::staleQuiet() const {
-    return staleBuild_ && phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
-        state_.continuationPrompt.empty() && childAgents_ == 0 && !harnessBusy_ && !down_;
+    return staleBuild_ && staleReportsWork_ && !staleHeld_ && phase_ == Phase::Idle && state_.openTurn == 0 &&
+        state_.waiting.empty() && state_.continuationPrompt.empty() && childAgents_ == 0 && !harnessBusy_ && !down_;
+}
+
+std::string Supervisor::staleKept() const {
+    if (!staleBuild_ || staleQuiet()) return {};
+    if (!staleReportsWork_) return "its harness runs work between turns its driver does not report";
+    if (staleHeld_) return "its AI says retire_at_idle false in ais.json";
+    if (down_) return "it is shown down";
+    if (state_.openTurn != 0) return "a turn is open";
+    if (phase_ == Phase::Starting) return "it is starting";
+    if (phase_ == Phase::Working) return "it is working";
+    if (phase_ == Phase::Stopping) return "it is stopping";
+    if (phase_ == Phase::Ending) return "it is ending";
+    if (!state_.waiting.empty()) return "prompts wait for it";
+    if (!state_.continuationPrompt.empty()) return "a continuation is owed";
+    if (childAgents_ != 0) return std::to_string(childAgents_) + " child agents or background programs run";
+    return "its harness works with no turn open (busy)";
 }
 
 // The stale driver at an idle point, ended quietly (Supervisor.tla RetireStale): what follows every step goes on, so a
