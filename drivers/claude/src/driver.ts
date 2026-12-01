@@ -369,7 +369,7 @@ interface Turn {
     textOpen: boolean;          // a text block is open
     held: string;               // a high surrogate held back from the last delta, to go with the next
     streamed: Set<string>;      // ids of the API messages whose text arrived as stream events
-    rejectedLimit?: 'model-limit' | 'usage-limit' | 'harness';
+    rejectedLimit?: 'model-limit' | 'usage-limit' | 'rate-limit';
     rejectedResetsAt?: number;  // when the rejected window resets, Unix seconds, as the rate limit event said
     failure?: Failure;
     // It runs a turn Claude began itself with background agents' results (Driver.held): for the wake it opened for,
@@ -1575,7 +1575,7 @@ export class Driver {
                     const window: string = info.rateLimitType ?? '';
                     if (window === 'seven_day_fable') turn.rejectedLimit = 'model-limit';
                     else if (window === 'five_hour' || window === 'seven_day') turn.rejectedLimit = 'usage-limit';
-                    else if (window) turn.rejectedLimit = 'harness';
+                    else if (window) turn.rejectedLimit = 'rate-limit';
                     // When the credits come back, only as Claude says it: the window's own reset time, or none.
                     const resets = info.resetsAt;
                     if (typeof resets === 'number' && Number.isSafeInteger(resets) && resets > 0) turn.rejectedResetsAt = resets;
@@ -1890,12 +1890,18 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
             const fable = /\bfable(?:['’]s)?(?: usage| weekly| credit)? limits?\b|\bout of fable\b|\blimit (?:reached )?for (?:claude[- ])?fable\b/i.test(said);
             const accountQuota = /\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\b|\bout of (?:subscription |usage )?credits\b/i.test(said);
             return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true,
-                code: fable ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',
+                code: fable ? 'model-limit' : accountQuota ? 'usage-limit' : 'rate-limit',
                 fix: 'check the reported limit and reset time' };
         }
         case 'model_not_found':
             return { cause: `Claude has no such model (${detail})`, code: 'harness', fix: 'choose a model Claude has', model: true };
         default:
+            // An overloaded provider is a throttle like a rate limit: Claude's own program has already retried it, so
+            // nexus-server does not try again on top (docs/driver-protocol.md rate-limit).
+            if (/\boverloaded\b/i.test(said)) {
+                return { cause: `Claude reported the provider overloaded (${detail})`, rateLimited: true,
+                    code: 'rate-limit', fix: 'send the prompt again once the provider has recovered' };
+            }
             return { cause: `Claude failed the turn (${detail})`, code: 'harness', fix: kFixAgain };
     }
 }

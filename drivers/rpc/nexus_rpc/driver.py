@@ -17,7 +17,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
+from .backends import BACKENDS, IDLE, PROMPTS, Failure, rate_limit, turn_quota, turn_throttle, usage_limit
 
 LIMIT = 1 << 20
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
@@ -72,6 +72,7 @@ def error(code, cause, *, account=None, fix=None, **fields):
         "protocol": "Check the Nexus driver protocol.",
         "no-credential": sign_in_fix(account),
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
+        "rate-limit": "Send the prompt again once the provider has recovered; Nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
     }
     emit(
@@ -242,6 +243,8 @@ class Rpc:
                         code = "no-credential"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit()
+                    elif quota_provider and turn_throttle(err):
+                        raise rate_limit(quota_provider)
                     else:
                         code = "harness"
                     raise Failure(refused(method, err), code, revoked=code == "no-credential")
