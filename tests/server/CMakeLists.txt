@@ -240,6 +240,17 @@ if(NEXUS_LINK)
         add_test(NAME ${test} COMMAND ${test})
         set_tests_properties(${test} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # A delivery's body staged as it arrives, never refused for its size (src/server/bus_frame.h,
+    # models/BusBodyStaging.tla, docs/accounts.md "Message bus ownership"): the decoder's unit tests (bus_frame_test,
+    # staging inside their working directory). Its spec, witnesses and walks are in tests/model. End to end:
+    # bus_listener_functional's 33 MiB message.
+    add_executable(bus_frame_test bus_frame_test.cpp)
+    target_compile_options(bus_frame_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_frame_test PRIVATE nexus_bus)
+    foreach(group inline staged escapes large cut invalid nostaging)
+        add_test(NAME bus_frame_unit_${group} COMMAND bus_frame_test ${group})
+        set_tests_properties(bus_frame_unit_${group} PROPERTIES LABELS unit)
+    endforeach()
     # Mail from the sprint (src/server/bus_sprint.h, models/BusSprintMail.tla, docs/accounts.md "Mail from the
     # sprint"): the unit tests (bus_sprint_test) run the desk in memory with a fake sprint helper. The spec on three
     # messages and a restart, its reversed witnesses (an unlisted sender shown, a nag shown, a deal shown before its take

@@ -55,6 +55,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(bus_delivery_trace PRIVATE nexus_durable)
     target_compile_options(bus_delivery_trace PRIVATE ${warnings})
     add_dependencies(model_checks bus_delivery_trace)
+    # A bus delivery's body staged as it arrives (src/server/bus_frame.h), for BusBodyStagingTrace.tla.
+    add_executable(bus_body_walk bus_body_walk.cpp ${PROJECT_SOURCE_DIR}/src/server/bus_frame.cpp
+        ${PROJECT_SOURCE_DIR}/src/server/bus_attachment.cpp ${PROJECT_SOURCE_DIR}/src/server/sha256.cpp)
+    target_link_libraries(bus_body_walk PRIVATE nexus_durable)
+    target_compile_options(bus_body_walk PRIVATE ${warnings})
+    add_dependencies(model_checks bus_body_walk)
 
     add_executable(trace_walk trace_walk.cpp)
     target_link_libraries(trace_walk PRIVATE nexus_model)
@@ -447,6 +453,19 @@ tlc_test(tlc_bus_delivery_trace BusDeliveryTrace BusDeliveryTrace.cfg pass BUSDE
 tlc_test(tlc_bus_delivery_trace_faulty_release_rejected BusDeliveryTrace BusDeliveryTrace.cfg invariant
          PROPERTY AckOnlyDurable BUSDELIVERYTRACE FAULTY release-before-flush)
 tlc_test(tlc_bus_delivery_peer_spec BusPeerFilter BusPeerFilter.cfg pass)
+# A delivery's body staged as it arrives, never refused for its size (models/BusBodyStaging.tla): the spec, its reversed
+# witnesses (the whole body held in memory, a cut delivery's part put in place, a body over a cap refused), the code's
+# walks (bus_body_walk) checked against it, and its faulty walk (every body held in memory) rejected.
+tlc_test(tlc_bus_staging_spec BusBodyStaging BusBodyStaging.cfg pass)
+tlc_test(tlc_bus_staging_witness_no_spill WBusStageNoSpill witnesses/WBusStageNoSpill.cfg invariant PROPERTY MemBounded)
+tlc_test(tlc_bus_staging_witness_partial WBusStagePartial witnesses/WBusStagePartial.cfg invariant PROPERTY NeverPartial)
+tlc_test(tlc_bus_staging_witness_cap WBusStageCap witnesses/WBusStageCap.cfg liveness)
+foreach(seed 1 2 3)
+    tlc_test(tlc_bus_staging_trace_seed_${seed} BusBodyStagingTrace BusBodyStagingTrace.cfg pass
+             SIMPLEWALK bus_body_walk DATA BusBodyStagingTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_bus_staging_trace_faulty_unbounded_rejected BusBodyStagingTrace BusBodyStagingTrace.cfg invariant
+         PROPERTY TraceMatches SIMPLEWALK bus_body_walk DATA BusBodyStagingTraceData SEED 1 STEPS 400 FAULTY unbounded)
 foreach(witness Cached:DecisionMatchesEvidence Outage:DecisionMatchesEvidence Stall:DecisionMatchesEvidence
                 Forget:FilteredNeverStored)
     string(REPLACE ":" ";" parts "${witness}")
