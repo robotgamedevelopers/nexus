@@ -875,15 +875,10 @@ it, so that Homebrew links such as `go` resolve. It never reads `~/.nexus`, `~/.
 `~/.codex`, `~/.claude`, `~/.gemini`, `~/.grok`, `~/.local/share`, `~/Library`, a kept-out directory or
 the account's home. To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
 
-The shell reaches the fleet over ssh as a Claude session does, with the same config and keys, but it
-never reads `~/.ssh`. At launch the driver reads the `Host` aliases in `~/.ssh/config` and the files it
-includes, and asks `ssh -G` what each one resolves to. It writes a private view beside the account's
-room with a flattened config and a hard link to each identity, certificate and known-hosts file those
-hosts name that exists. `ssh`, `scp` and `sftp` on the shell's PATH use that config. The shell can
-read only that view, so a key the config names is readable and a key it does not name is not. The wall
-refuses to bind a unix socket, so the shell runs without ControlMaster and each `ssh` connects on its
-own. New host keys are not saved. A host must already be in `known_hosts`. The view is removed when the
-driver ends. To change what the shell reaches, edit `~/.ssh/config`. The next driver launch picks it up.
+The shell holds no ssh: it reads nothing of `~/.ssh`, no key, host key or host alias (Glenn, 2026-11-30). `ssh`,
+`scp` and `sftp` on its PATH are the Nexus stand-ins (`policy/nova_steer.py`), which name `nexus_ssh` and exit 2; that tool
+runs ssh in the driver, outside the wall, for the calling AI, and git reaches GitHub through the git grant's
+`git-connect` (`git_grant.py`), also holding no key.
 
 The same `work-routes.json` entry gives this shell GitHub access. Only `repository` and `ghConfig` are
 used. The shell can read the `ghConfig` directory and gets `GH_CONFIG_DIR` set to it, so `gh` uses that

@@ -286,7 +286,7 @@ class Accounts(unittest.TestCase):
         self.addCleanup(listener.close)
         tmp = self.root / "tmp"
         tmp.mkdir()
-        # The person's ssh host files are read; a private key and the GitHub login never are.
+        # Nothing of ~/.ssh is read, its host files neither (Glenn, 2026-11-30), nor the GitHub login.
         ssh, gh = self.operator / ".ssh", self.operator / ".config/gh"
         ssh.mkdir()
         gh.mkdir(parents=True)
@@ -298,7 +298,7 @@ class Accounts(unittest.TestCase):
             for script, success in (("touch .git/index.lock && rm .git/index.lock", True),
                                     ("touch .git/hooks/pre-commit", False), ("mktemp", True),
                                     (f"/usr/bin/nc -U {stray} </dev/null", False),
-                                    (f"cat {ssh / 'known_hosts'} {ssh / 'config'}", True),
+                                    (f"cat {ssh / 'known_hosts'}", False), (f"cat {ssh / 'config'}", False),
                                     (f"cat {ssh / 'id_ed25519'}", False), (f"cat {gh / 'hosts.yml'}", False)):
                 with self.subTest(limited=limited, script=script):
                     res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],

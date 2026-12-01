@@ -38,6 +38,10 @@ void test('the wall names the accounts\' directory and the config files in both 
     for (const store of kCredentialStores) {
         assert.ok(wall.secrets.includes('/var/home/' + store), store);
     }
+    // ~/.ssh among them, keys, host keys and host aliases all: ssh is the broker's (Glenn, 2026-11-30).
+    assert.ok(wall.secrets.includes('/var/home/.ssh') && wall.secrets.includes('/private/var/home/.ssh'));
+    assert.deepEqual(wallSandbox(wall, ['/var/home'], 1).filesystem.denyRead.filter((p) => p.endsWith('/.ssh')),
+        ['/var/home/.ssh', '/private/var/home/.ssh']);
     const named = wallOf('/h', '/w', '/h/.nexus/server/harness/claude/main', (p) => p, [],
         { NOVA_SECRETS_STORE: '/srv/secrets/', NOVA_SECRETS_KEY: 'relative', NOVA_SECRETS_PINS: '/' }, () => true);
     assert.ok(named.secrets.includes('/srv/secrets'));

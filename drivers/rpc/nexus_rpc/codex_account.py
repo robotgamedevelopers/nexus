@@ -169,10 +169,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     access.update({str(path): "none" for path in sorted(resolved)})
     if git_grant:
         access[str(git_grant.directory)] = "read"
-    # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
-    for name in ("known_hosts", "config", "config.d"):
-        if (operator / ".ssh" / name).exists():
-            access[str((operator / ".ssh" / name).resolve())] = "read"
+    # Nothing of ~/.ssh, not its host keys or host aliases either (Glenn, 2026-11-30): ssh is the broker's (nexus_ssh),
+    # and the shell's ssh is the nova stand-in that names it (policy/nova_steer.py).
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )

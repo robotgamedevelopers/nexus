@@ -84,7 +84,9 @@ class PersonalPolicy(unittest.TestCase):
             return subprocess.run(list(argv), env={"PATH": environ["PATH"]}, capture_output=True, text=True)
         for argv, tool in ((["nova-bus", "send", "--to", "x"], "nexus_bus_send"), (["nova-bus", "pending"], "nexus_bus_status"),
                            (["nova-cairn", "append", "--text", "x"], "nexus_cairn"),
-                           (["nova-sprint", "take", "c1@1", "--as", "x"], "nexus_sprint")):
+                           (["nova-sprint", "take", "c1@1", "--as", "x"], "nexus_sprint"),
+                           (["ssh", "intel", "true"], "nexus_ssh"), (["scp", "a", "intel:b"], "nexus_ssh"),
+                           (["sftp", "intel"], "nexus_ssh")):
             steered = run(*argv)
             self.assertEqual(steered.returncode, 2)
             self.assertEqual(steered.stdout, "")

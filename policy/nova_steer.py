@@ -29,6 +29,12 @@ STEER = (
     ("nova-fleet", "", "nexus_fleet"),
     ("nova-sandbox", "", "nexus_sandbox"),
     ("nova-go-cache-clean", "", "nexus_go_cache_clean"),
+    # No wall holds an ssh key, a host key or anything of ~/.ssh (Glenn, 2026-11-30): ssh to the fleet is the broker's,
+    # nexus_ssh, which runs ssh in the driver as the calling AI, and git reaches GitHub through the git grant's
+    # git-connect. A script's ssh or scp is refused here with that name rather than failing on a key it cannot read.
+    ("ssh", "", "nexus_ssh"),
+    ("scp", "", "nexus_ssh"),
+    ("sftp", "", "nexus_ssh"),
 )
 
 # The environment variable that names the stand-in directory to a driver whose harness gets its own PATH (drivers/rpc).

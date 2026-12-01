@@ -51,8 +51,8 @@ through its driver (`drivers/rpc/nexus_rpc/git_grant.py`): Git's ext transport t
 sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. The Codex,
 Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
 machine in the registry, never this one, or a copy between the AI's home and one) as tools (`broker_tools.py`). All three run on the person's own
-GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
-`~/.ssh/config` but no key in `~/.ssh`, the walled shell's ssh view links only public keys, and `gh` runs only an
+GitHub login and ssh keys; the AI never reads a key or a token: no wall reads anything of `~/.ssh` (no key, host key or
+host alias), a walled shell's `ssh`, `scp` and `sftp` are stand-ins naming `nexus_ssh`, and `gh` runs only an
 allowlist of commands, subcommands and API endpoints and methods (the work of pull requests, issues, reviews, runs and
 releases; never a credential, key, hook, collaborator, secret or setting) and reads no local file but a release's
 files from the AI's home. Each call is one `nexus broker:` line in the server

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
-                                     shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
+                                     shell_command, toolchain_reads, workspace_root)
 
 
 def _layout(tmp):
@@ -169,77 +169,35 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             refused = await asyncio.wait_for(shell(wall, root, scratch, f"{sdk}/bin/go"), 60)
             self.assertTrue(refused["isError"])
 
-    async def test_ssh_view_reads_its_links_and_never_the_ssh_directory(self):
+    async def test_no_ssh_material_in_the_wall_and_ssh_names_nexus_ssh(self):
+        # Glenn, 2026-11-30: no AI's wall shows an ssh key, a host key or ~/.ssh at all; ssh is the broker's.
         import asyncio
+        import sys
         from nexus_rpc.project_tools import shell
 
         wall = Path.home() / ".local/bin/nova-sandbox"
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "policy"))
+        import nova_steer
         with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir, view, root, scratch = (Path(tmp).resolve() / name for name in ("ssh", "view", "project", "s"))
-            for folder in (ssh_dir, view, root, scratch):
-                folder.mkdir()
-            (ssh_dir / "config").write_text("Host fleet\n")
-            (ssh_dir / "key").write_text("private key text\n")
-            (ssh_dir / "key.pub").write_text("public key text\n")
-            (ssh_dir / "unnamed").write_text("not linked\n")
-            ssh_view(view, ssh_dir, lambda host: {"identityfile": [str(ssh_dir / "key")]})
-            setup = {"path": f"{view}/bin:{SYSTEM_PATH}", "reads": [view], "env": {}}
-            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key.pub && command -v ssh", setup), 60)
-            self.assertFalse(result["isError"], result)
-            self.assertIn("public key text", result["content"][0]["text"])
-            self.assertIn(f"{view}/bin/ssh", result["content"][0]["text"])
-            self.assertFalse((view / "key").exists())
-            for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
-                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
-                self.assertTrue(refused["isError"], path)
-
-
-class SshView(unittest.TestCase):
-    def test_hosts_are_the_concrete_aliases_of_the_config_and_its_includes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir = Path(tmp).resolve()
-            (ssh_dir / "config.d").mkdir()
-            (ssh_dir / "config.d/fleet").write_text("Host macbook studio\n  HostName macbook.example\n")
-            (ssh_dir / "config").write_text("Include config.d/*\nInclude ~/absent-file\nHost space space-root\n"
-                                            "Host * !bad\n  User x\nHost=b?\nMatch host other\nHost studio\n")
-            self.assertEqual(ssh_hosts(ssh_dir), ["macbook", "studio", "space", "space-root"])
-            self.assertEqual(ssh_hosts(ssh_dir / "absent"), [])
-
-    def test_view_links_each_named_file_and_flattens_each_host(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir, view = Path(tmp).resolve() / "ssh", Path(tmp).resolve() / "view"
-            ssh_dir.mkdir()
-            view.mkdir()
-            (ssh_dir / "config").write_text("Host macbook\nHost bare\n")
-            for name in ("rowan", "rowan.pub", "known_hosts", "fleet.known_hosts", "unnamed"):
-                (ssh_dir / name).write_text(name)
-            settings = {
-                "macbook": {"hostname": ["macbook.example"], "user": ["glenn"], "port": ["22"],
-                            "proxyjump": ["none"], "identityfile": [str(ssh_dir / "rowan"), str(ssh_dir / "id_absent")],
-                            "userknownhostsfile": [str(ssh_dir / "known_hosts"), str(ssh_dir / "fleet.known_hosts")],
-                            "controlmaster": ["auto"]},
-                "bare": {"hostname": ["bare.example"], "identityfile": [str(ssh_dir / "rowan")]}}
-            linked = ssh_view(view, ssh_dir, settings.get)
-            # A private key is never linked, only its public half (Glenn, 2026-11-29).
-            self.assertEqual(linked, [ssh_dir / "rowan.pub", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
-            for source in linked:
-                self.assertTrue((view / source.name).samefile(source))
-            self.assertFalse((view / "unnamed").exists())
-            self.assertFalse((view / "rowan").exists())
-            self.assertEqual((view / "config").read_text(), (
-                f'Host macbook\n  hostname "macbook.example"\n  user "glenn"\n  port "22"\n'
-                f'  identityfile "{view}/rowan.pub"\n'
-                f'  userknownhostsfile "{view}/known_hosts" "{view}/fleet.known_hosts"\n'
-                '  controlmaster no\n  controlpath none\n  updatehostkeys no\n\n'
-                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan.pub"\n'
-                '  userknownhostsfile "/dev/null"\n  controlmaster no\n  controlpath none\n  updatehostkeys no\n'))
-            for program in ("ssh", "scp", "sftp"):
-                self.assertEqual((view / "bin" / program).read_text(),
-                                 f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
-            empty = Path(tmp) / "empty"
-            empty.mkdir()
-            self.assertIsNone(ssh_view(view, empty, settings.get))
-
+            home, root, scratch, temp = (Path(tmp).resolve() / name for name in ("home", "project", "s", "t"))
+            for folder in (home / ".ssh", root, scratch, temp):
+                folder.mkdir(parents=True)
+            for name in ("config", "known_hosts", "rowan", "rowan.pub", "id_ed25519.pub"):
+                (home / ".ssh" / name).write_text(name + "\n")
+            stand_ins = nova_steer.stand_ins(temp)
+            with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": str(stand_ins)}), \
+                    mock.patch.object(Path, "home", return_value=home):
+                setup = room_setup(path=SYSTEM_PATH)
+            self.assertFalse([r for r in setup["reads"] if Path(r).is_relative_to(home)], setup["reads"])
+            for name in ("config", "known_hosts", "rowan", "rowan.pub", "id_ed25519.pub"):
+                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {home}/.ssh/{name}", setup), 60)
+                self.assertTrue(refused["isError"], name)
+                self.assertNotIn(name + "\n", refused["content"][0]["text"])
+            for program in ("ssh intel true", "scp a intel:b", "sftp intel"):
+                said = await asyncio.wait_for(shell(wall, root, scratch, program, setup), 60)
+                self.assertTrue(said["isError"], program)
+                self.assertIn("use the nexus_ssh MCP tool", said["content"][0]["text"])
+            self.assertEqual(sorted(p.name for p in Path(tmp).resolve().iterdir()), ["home", "project", "s", "t"])
 
 class ProjectTests(unittest.TestCase):
     def test_only_the_registered_session_and_tool_get_one_time_permission(self):
