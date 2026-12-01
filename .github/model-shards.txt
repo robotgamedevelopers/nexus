@@ -1,7 +1,7 @@
 # The model shards: every test labelled `model` (TLA+ specs, reversed witnesses and the code's trace checks), split so
-# each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows: the pack lines at
-# the end, .github/model-jobs.sh). The largest instances (label
-# model_nightly) and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
+# each job fits 2 minutes (.github/workflows/models.yml runs one job per row, or per pack of rows, each in its
+# slices: the pack and slices lines at the end, .github/model-jobs.sh). The largest instances (label model_nightly)
+# and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
 #
 # A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (every pull request and push to main, through ci.yml, and
 # the nightly) or nightly (the nightly alone); run and skip are ctest regexes (-R and -E over the model label; `-` for
@@ -39,7 +39,10 @@ supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    
 supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -    -
 supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
 supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
-supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering)
+# The supervisor instances' invariants and action properties (their SPLIT _rest: 19 to 43 core-seconds each, the
+# largest checks left in a pull request), in a job of their own with the AI instances, in slices.
+supervisor-big-rest  pr       ^tlc_supervisor_(switch_|place_|signin_)?rest$   -    -
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|(switch_|place_|signin_)?rest$)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
 link-tabs            nightly  ^tlc_link_tabs$                                -    -
@@ -61,10 +64,7 @@ placement-rest       pr       ^tlc_placement_                                -  
 # Handover (models/handover/Handover.tla): its temporal spec instances in a shard of their own (capped at
 # 80 s), then the witnesses and the code's walks with their faults.
 handover-spec        nightly  ^tlc_handover_(spec|cut_resume|legacy)$        -    -
-handover-agent       pr       ^tlc_handover_agent$                           -    -
-handover-agent-swap  pr       ^tlc_handover_agent_swap$                      -    -
-handover-unread      pr       ^tlc_handover_agent_unread$                    -    -
-handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy|agent|agent_swap|agent_unread)$
+handover-rest        pr       ^tlc_handover_                                 -    ^tlc_handover_(spec|cut_resume|legacy)$
 # Supervision (models/supervision/Supervision.tla): its temporal spec instances in a shard of their own
 # (capped at 80 s), then the witnesses and the code's walks with their faults.
 supervision-spec     nightly  ^tlc_supervision_(spec|rollback|dual_fail)$    -    -
@@ -136,7 +136,9 @@ session-life         pr       ^tlc_session_life_                             -  
 # new family adds its prefix there.
 # The install traces (128 tests, about 115 s of TLC), then the window's traces, take-queue, steering and queue checks
 # (about 210 s), each a shard of their own: together with the rest they ran 95 s in one job (PR #350).
-window-install       pr       ^tlc_install_                                  -    -
+# window-install has tlc_install, the Install spec itself, too: until 2026-12-01 it ran nowhere, the catch-all
+# skipping ^tlc_install and this row asking for ^tlc_install_ (0 of the 255 model jobs of that day ran it).
+window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
 window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_)
@@ -155,12 +157,38 @@ window               pr       -                                              -  
 # checks join supervisor-rest (35), and the window's three large specs (attention_spec 32, ai_readiness_two 31,
 # spec_no_board 21) run in window-specs. Run 46536119899: the catch-all window at 238 tests took 74 s;
 # the RPC driver's checks (rpc_child_agents_kept 26 s) join window-specs.
+# 2026-12-01: every pull request needed a re-run and main went red, the model jobs past their 2 minutes on every host.
+# Over the CI runs of that day (20 runs, 255 model jobs, 21,396 test results) the same test took two to four times as
+# long on a busy host as on a quiet one (models-short's tests 22 to 97 s; tlc_take_queue 27.7 to 61.3 s, at its cap,
+# both on hetzner2), because each job ran ctest -j $(nproc) and TLC on at least four workers on hosts whose runners
+# share their cores. Now each job takes its runner's share and no more (models.yml), and the jobs are sized for the
+# smallest share, 2 cores: a test costs about its quickest time over those runs times its cores (its workers, at most
+# 4, for a spec instance; 1.3 for a witness or a trace check, a JVM and a walk), and a job about 80 core-seconds or
+# less, 40 s of tests on 2 cores, beside its setup (about 22 s: checkout 3, configure 3, the programs' download 16).
+# The per-PR suite cost about 4,400 core-seconds. The 34 spec instances whose quickest time was 5 s or more (about
+# 1,600 between them, tlc_take_queue, tlc_ai_readiness_two and tlc_signin_paste_spec_restart among them) are label
+# model_nightly now (NIGHTLY, beside each) and run in the nightly's model-large with no time limit; every witness and
+# trace check stays here, and so do the supervisor instances' SPLIT _rest runs (supervisor-big-rest). A job over its
+# 80 runs in slices (`slices` lines): window 413 core-seconds in 5, models-short 359 in 5, models-supervisor 204 in 4,
+# models-handover 332 in 4, models-sync 302 in 4, models-journal 229 in 3, models-apps 204 in 3, window-trace 186 in
+# 3, window-install 177 in 3, models-store 116 in 2, models-ai 158 in 3 (supervisor-ai-big 16, supervisor-ai-unknown
+# 12, supervisor-big-rest 130); window-specs 65 in one job.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest
-pack models-ai-unknown       supervisor-ai-unknown handover-unread
+pack models-ai               supervisor-ai-big supervisor-ai-unknown supervisor-big-rest
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
 pack models-apps             watch-app claude-rest link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
-pack models-install          window-install handover-agent-swap
+slices window                5
+slices models-short          5
+slices models-supervisor     4
+slices models-handover       4
+slices models-sync           4
+slices models-journal        3
+slices models-apps           3
+slices window-trace          3
+slices window-install        3
+slices models-store          2
+slices models-ai             3

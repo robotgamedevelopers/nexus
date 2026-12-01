@@ -35,9 +35,15 @@ find_program(NEXUS_WATCH_JAVA java)
 set(NEXUS_WATCH_TLC_JAR "$ENV{TLA2TOOLS_JAR}" CACHE FILEPATH "The pinned tla2tools.jar")
 set(models "${CMAKE_CURRENT_SOURCE_DIR}/../models")
 
-# watch_tlc(<name> <module> <cfg> <expect> [WALK <target> SEED <s> STEPS <n> DATA <module> [FAULT <f>]])
+# watch_tlc(<name> <module> <cfg> <expect> [WALK <target> SEED <s> STEPS <n> DATA <module> [FAULT <f>]] [NIGHTLY])
+# NIGHTLY labels the check model_nightly in place of model: the nightly runs it (nightly.yml, model-large), a pull
+# request does not.
 function(watch_tlc name module cfg expect)
-    cmake_parse_arguments(T "" "WALK;SEED;STEPS;DATA;FAULT" "" ${ARGN})
+    cmake_parse_arguments(T "NIGHTLY" "WALK;SEED;STEPS;DATA;FAULT" "" ${ARGN})
+    set(label model)
+    if(T_NIGHTLY)
+        set(label model_nightly)
+    endif()
     set(walk_args)
     if(T_WALK)
         set(walk_args "-DWALK=$<TARGET_FILE:${T_WALK}>" "-DSEED=${T_SEED}" "-DSTEPS=${T_STEPS}" "-DDATA=${T_DATA}"
@@ -46,12 +52,12 @@ function(watch_tlc name module cfg expect)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-DJAVA=${NEXUS_WATCH_JAVA}" "-DJAR=${NEXUS_WATCH_TLC_JAR}"
         "-DMODELS=${models}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/tlc/${name}" "-DMODULE=${module}" "-DCFG=${cfg}"
         "-DEXPECT=${expect}" ${walk_args} -P "${CMAKE_CURRENT_SOURCE_DIR}/tlc.cmake")
-    set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120 PROCESSORS 2)
+    set_tests_properties(${name} PROPERTIES LABELS ${label} TIMEOUT 120 PROCESSORS 2)
 endfunction()
 
-watch_tlc(tlc_watchapp_model_voice VoiceTurn MCVoiceTurn.cfg pass)
-watch_tlc(tlc_watchapp_model_relay Relay MCRelay.cfg pass)
-watch_tlc(tlc_watchapp_model_account AccountSwitch MCAccountSwitch.cfg pass)
+watch_tlc(tlc_watchapp_model_voice VoiceTurn MCVoiceTurn.cfg pass NIGHTLY)
+watch_tlc(tlc_watchapp_model_relay Relay MCRelay.cfg pass NIGHTLY)
+watch_tlc(tlc_watchapp_model_account AccountSwitch MCAccountSwitch.cfg pass NIGHTLY)
 file(GLOB witnesses RELATIVE "${models}/witnesses" "${models}/witnesses/W*.cfg")
 foreach(cfg ${witnesses})
     get_filename_component(w "${cfg}" NAME_WE)

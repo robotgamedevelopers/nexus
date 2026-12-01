@@ -839,6 +839,18 @@ function(nexus_tlc_limits cap cap_var timeout_var)
         set(${timeout_var} TIMEOUT ${timeout} PARENT_SCOPE)
     endif()
 endfunction()
+# nexus_tlc_processors(<workers> <out-var>): the cores ctest reserves for a TLC check (its PROCESSORS), which are its
+# workers, no more than the job's share of cores (NEXUS_TLC_CORES, which models.yml sets before its configure from
+# the runner's share; tests/model/tlc-workers.cmake cuts the workers to the same count). With ctest -j at that share, a
+# check that asks for more than the job has would otherwise wait for slots the job never holds.
+function(nexus_tlc_processors workers out_var)
+    set(n ${workers})
+    set(job_cores "$ENV{NEXUS_TLC_CORES}")
+    if(job_cores MATCHES "^[1-9][0-9]*$" AND n GREATER job_cores)
+        set(n ${job_cores})
+    endif()
+    set(${out_var} ${n} PARENT_SCOPE)
+endfunction()
 # The shipped app has none of the lock's stand-in authenticator (cmake/no_test_authenticator.cmake; CMake option
 # NEXUS_TEST_AUTHENTICATOR).
 if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)

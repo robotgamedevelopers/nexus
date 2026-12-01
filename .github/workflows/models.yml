@@ -1,6 +1,6 @@
 # The model checks: the tests labelled `model` (the TLA+ specs, their reversed witnesses and the code's trace checks),
-# one job per shard of .github/model-shards.txt or per pack of shards (.github/model-jobs.sh; a pull request runs the
-# pr rows: every witness and trace check), on
+# one job per shard of .github/model-shards.txt or per pack of shards, each in its slices (.github/model-jobs.sh; a
+# pull request runs the pr rows: every witness and trace check), each job on its runner's share of cores, on
 # the fleet's Linux nexus-pr runners (amd-3 and intel, where Java and the pinned jar are the machine's; the nightly's
 # own runner group admits nightly.yml alone). ci.yml calls it on every
 # pull request and push to main (prime false: each job 2 minutes, and TLC's caps and ctest's timeouts as
@@ -119,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
-    name: model (${{ matrix.shard }})
+    name: model (${{ matrix.shard }}${{ matrix.slice != '1/1' && format(' {0}', matrix.slice) || '' }})
     env:
       CC: clang
       CXX: clang++
@@ -169,25 +169,22 @@ jobs:
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_MAXSIZE=4G"
             echo "JOBS=$(sh .github/job-cores.sh)"
-            echo "TEST_JOBS=$(nproc)"
           } >> "$GITHUB_ENV"
       # The runner's share of its host's cores, read at run time (NOVA_JOB_CORES, which each fleet runner exports; the
-      # core count where it is unset): no TLC run takes more workers than that (tests/model/tlc-workers.cmake), so a
-      # shard asks its host for what the fleet gives it, however many runners the host carries. Never below 4: the
-      # instances with a shard of their own fit their 80 s on four cores (switch 45 s, place 40, link ensure 34, on
-      # four pinned cores of an idle 16-thread host) and not on two (sign-in 94-107 s), so a share under 4 is a fleet
-      # record to change, and the job says so in its log. TEST_JOBS stays the core count: it counts ctest's slots for
-      # the trace checks and witnesses, each a JVM that runs a second or two on one core.
-      - name: The runner's share of cores for TLC
+      # core count where it is unset), and the job takes that share and no more: ctest runs at most that many slots
+      # (TEST_JOBS), no TLC run takes more workers (tests/model/tlc-workers.cmake), and ctest reserves no more for one
+      # check (nexus_tlc_processors). Each job asking for its whole host (ctest -j $(nproc), TLC on at least four
+      # workers) put eight jobs of -j 32 on hetzner2's 32 threads; the same tests took two to four times as long on a
+      # busy host as on a quiet one (tlc_take_queue 27.7 s and 61.3 s, at its 60 s cap, on hetzner2 runners, PR runs of
+      # 2026-12-01), and the shards ran past their 2 minutes. A job held to its share takes the same time however busy
+      # its neighbours are; the shards are sized for the smallest share (2, .github/model-shards.txt).
+      - name: The runner's share of cores
         shell: bash
         run: |
           set -euo pipefail
           share=$(sh .github/job-cores.sh)
-          if [ "$share" -lt 4 ]; then
-            echo "::warning::this runner's share on $(hostname -s) is $share cores (NOVA_JOB_CORES); the model shards need 4 (models.yml says why), so TLC runs on 4"
-            share=4
-          fi
-          echo "TLC runs take at most $share workers each"
+          echo "this job takes $share cores: ctest -j $share, and TLC runs take at most $share workers each"
+          echo "TEST_JOBS=$share" >> "$GITHUB_ENV"
           echo "NEXUS_TLC_CORES=$share" >> "$GITHUB_ENV"
       # The Claude driver's trace checks (models/ClaudeDriverTrace.tla) run its unit tests and its walk under Node, from
       # its build: Node from the runner's machine as in the claude-driver job, the pinned packages, the compile alone.
@@ -224,11 +221,12 @@ jobs:
         shell: bash
         env:
           ROWS: ${{ matrix.rows }}
+          SLICE: ${{ matrix.slice }}
         run: |
           set -euo pipefail
           zstd -q -dc "$RUNNER_TEMP/model-programs/model-programs.tar.zst" | tar -C build -xf -
-          # The job's tests by exact name: the union of its shards' rows (.github/model-select.sh).
-          names=$(bash .github/model-select.sh build "$ROWS")
+          # The job's tests by exact name: the union of its shards' rows, and its slice of them (.github/model-select.sh).
+          names=$(bash .github/model-select.sh build "$ROWS" "$SLICE")
           echo "MODEL_TESTS=$names" >> "$GITHUB_ENV"
           select=(-L '^model$' -R "$names")
           if [ -n "$(bash .github/build-tests.sh --list build "${select[@]}")" ]; then
@@ -236,8 +234,8 @@ jobs:
           else
             echo "this shard's tests run no program of the build"
           fi
-      # One TLC worker per core: the instances with tens of thousands of states run eight workers each and ctest counts
-      # them as eight of its slots (PROCESSORS in tests/model/CMakeLists.txt).
+      # One TLC worker per core of the job's share: ctest -j is the share, and a check counts its workers, no more than
+      # the share, as its slots (PROCESSORS, nexus_tlc_processors in CMakeLists.txt).
       - name: Models and trace checks
         shell: bash
         run: |
