@@ -173,6 +173,8 @@ The same steps as on macOS, with a systemd user unit as the server's login item.
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`. On any other desktop it prints the one line to bind (for
   sway, `bindsym Mod1+grave exec ~/.nexus/server/current/bin/nexus --toggle`): add it to the desktop's shortcuts.
+  Today the window is proven on GNOME alone: on sway and other wlroots desktops with Ubuntu 24.04's libdecor 0.2.2 the
+  overlay is dropped at its first show (a fix is with Prax's author; `nexus --windowed` works there).
 
 On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
 it starts the server from this session, and it does not come back after a restart. To keep the server running while

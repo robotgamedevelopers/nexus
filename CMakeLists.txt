@@ -101,15 +101,16 @@ endif()
 
 include(FetchContent)
 FetchContent_Declare(prax
-    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with three fixes that the Linux window needs, from the
-    # fork robotgamedevelopers/prax (branch nexus-linux, each fix a branch of its own, offered to Prax): a window
-    # without the system's decoration hides its libdecor frame after its first configure (sway dropped the connection
-    # before); a surface has no buffer when it takes its role again (mutter dropped the connection on the second show
-    # of an overlay that hid from inside a frame); and a Wayland window's swap chain presents the newest frame (the
-    # first present after a hide and a show blocked the window's thread for good). Prax is not patched here: the pin is
-    # a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/973c3671afa1282392fdc7af51cc055ceb61d58c
-    URL_HASH SHA256=6e49aa06f6af34294d8111de7ce94f05edba72a5733e2384c12fc651d153d03d
+    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
+    # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
+    # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
+    # from inside a frame), and a Wayland window's swap chain presents the newest frame (the first present after a hide
+    # and a show blocked the window's thread for good). Prax is not patched here: the pin is a commit. Not in it: the
+    # fix for sway and other wlroots compositors with libdecor 0.2.2 (the fork's wayland-hide-frame-after-configure),
+    # which left GNOME's top bar over every show after the first; until Prax has one that suits both, the overlay
+    # runs on GNOME and is dropped by sway at its first show.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/aae741b50e9ee898056a809b1bc8a4e51e359206
+    URL_HASH SHA256=a8bf6c67af444229c69d2ac550938e1143a824fdcaa9caf3a3ed8c4b7017f95f
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
