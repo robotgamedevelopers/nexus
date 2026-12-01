@@ -278,7 +278,13 @@ LF and U+0085) and no line or paragraph separator (U+2028, U+2029). A `tool` is 
 `session_cost_usd` is the harness's own running estimate of what the whole session has cost so far, in US dollars,
 not the cost of this turn; a harness that gives none leaves it out. `usage` holds token counts the harness reported
 with the turn's result, each an optional whole number: `input_tokens`, `output_tokens`, `cache_read_tokens`,
-`cache_write_tokens`.
+`cache_write_tokens`. `input_tokens` is the input not read from or written to a cache, as Claude counts it; a driver
+whose harness counts the cached input inside its input subtracts it. Each driver reports what its harness gives and
+nothing else: Claude its result's usage and cost; Codex the sum of the turn's `thread/tokenUsage/updated` `last`
+counts on its own thread, and no cost; Muse the sum of the turn's `session/tokenUsage` (its `promptTokens` less the
+cache reads and writes), and as the session's cost its cumulative `cost.usd` when `partial` is false; Antigravity its
+prompt result's `usage`, Grok its prompt result's `_meta.usage` (a turn Grok began itself, its `turn_completed`
+usage), and either the cost of an ACP `usage_update` in USD when one carries it.
 
 An error's `code` is one of these; an absent code, or one this version does not define, reads as `other`:
 
@@ -570,6 +576,9 @@ A driver may emit `{"kind":"busy","busy":true}` after hello: the harness is doin
 A driver may emit `{"kind":"quota","minutes":300,"used_percent":27}` after hello to report an account-wide
 included subscription window. Minutes (1–525600) and percent used (0–2147483647, including provider-reported overages) are integers. The server associates
 the sample with the account assigned to that driver. Older servers skip this event. It never triggers rotation.
+Claude reports its rate-limit windows; Codex its `account/rateLimits/updated` windows; Muse its `usage/changed`
+window and weekly; Grok the `config.creditUsagePercent` of the `_x.ai/billing` answer its session start reads, the
+window's minutes from its `currentPeriod` start and end. Antigravity's ACP reports no window, so its driver sends none.
 
 ## Packaged vault and fleet records
 
