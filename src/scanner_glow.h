@@ -39,6 +39,17 @@ inline double sampleMotion(const MotionCurve& curve, double time) {
     return std::lerp(start->second, end->second, (1 - std::cos(3.141592653589793 * t)) / 2);
 }
 
+// The same keyframes joined by straight lines: constant speed, so a sweep reverses at an end at once (Glenn,
+// 2026-11-30: the knight rider bar bounces instantly; eased segments slow to a stop at every keyframe).
+inline double sampleLinear(const MotionCurve& curve, double time) {
+    const auto end = std::lower_bound(curve.begin(), curve.end(), time,
+        [](const auto& point, double t) { return point.first < t; });
+    if (end == curve.begin()) return end->second;
+    if (end == curve.end()) return curve.back().second;
+    const auto start = end - 1;
+    return std::lerp(start->second, end->second, (time - start->first) / (end->first - start->first));
+}
+
 // The lamps the head sweeps across from a cycle on: (first cycle, lamps), oldest first.
 using ScannerSpans = std::vector<std::pair<std::int64_t, unsigned>>;
 
@@ -79,7 +90,7 @@ struct ScannerSweep {
     // The head's position in lamps, `running` seconds after the sweep started.
     double head(double running) const {
         const double cycle = running / seconds;
-        return (std::max(1u, span(running)) - 1) * sampleMotion(*curve, cycle - std::floor(cycle));
+        return (std::max(1u, span(running)) - 1) * sampleLinear(*curve, cycle - std::floor(cycle));
     }
 
     // Each lamp's light, 0 to 1, `running` seconds after the sweep started.
