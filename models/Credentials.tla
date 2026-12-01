@@ -27,8 +27,11 @@ EXTENDS FiniteSets
 
 CONSTANTS AIs, Admins, Logins, Personal, Repos, Hosts, Idents, IdentHosts, RepoGrants, HostGrants, Faulty
 
+\* "Not set at this level" for a grant: a model value, since a grant is a function or a set and TLC compares no string
+\* with either.
+CONSTANT Unset
+
 None == "none"
-Unset == "unset"
 Levels == {"none", "read", "write"}
 
 ASSUME Admins \subseteq AIs /\ Personal \notin Logins /\ None \notin Logins \cup Idents

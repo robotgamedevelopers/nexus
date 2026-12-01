@@ -155,10 +155,10 @@ std::string fun(const std::map<std::string, std::string>& m) {
 }
 
 std::string repoGrant(const std::string& level) {
-    return level == kUnset ? q(kUnset) : "(\"p\" :> " + q(level) + ")";
+    return level == kUnset ? std::string("Unset") : "(\"p\" :> " + q(level) + ")";
 }
 
-std::string hostGrant(const Hosts& hs) { return hs ? set(*hs) : q(kUnset); }
+std::string hostGrant(const Hosts& hs) { return hs ? set(*hs) : std::string("Unset"); }
 
 std::string row(const Record& rec) {
     const State& s = rec.s;
@@ -175,7 +175,7 @@ std::string row(const Record& rec) {
         return rec.op.size() >= n && rec.op.compare(rec.op.size() - n, n, suffix) == 0;
     };
     if (ends("-repos")) val = repoGrant(rec.val);
-    if (ends("-hosts")) val = rec.val == kUnset ? q(kUnset) : set(rec.hosts);
+    if (ends("-hosts")) val = rec.val == kUnset ? std::string("Unset") : set(rec.hosts);
     return "[op |-> " + q(rec.op) + ", ai |-> " + q(rec.ai) + ", target |-> " + q(rec.target) + ", write |-> " +
         (rec.write ? "TRUE" : "FALSE") + ", val |-> " + val + ", outcome |-> " + q(rec.outcome) + ", cred |-> " +
         q(rec.cred) + ", own |-> " + fun(s.own) + ", dflt |-> " + q(s.dflt) + ", ownSSH |-> " + fun(s.ownSSH) +
@@ -274,6 +274,7 @@ int main(int argc, char** argv) {
            "\\* (policy/rules/server/credentials.star through decideCredential) over edits of credentials.json, for\n"
            "\\* CredentialsTrace.tla.\n"
            "EXTENDS TLC\n"
+           "CONSTANT Unset \\* the model's Unset, a model value (CredentialsTrace.cfg)\n"
            "Trace == <<\n    ";
     for (std::size_t i = 0; i < records.size(); ++i) out << (i ? ",\n    " : "") << row(records[i]);
     out << "\n>>\n=============================================================================\n";
