@@ -1362,8 +1362,13 @@ int nexusClientMain(int argc, char** argv) {
     }
 #endif
 #if NEXUS_LIVE_LINK
-    if (server == nullptr && state == nullptr && shot == nullptr && !demo && !demoTerminal && !bench && !printConfig)
+    // No server named, by --server or a `server` line in the config: the server on this machine, reached with no ssh
+    // (docs/setup.md; below).
+    bool localServer = false;
+    if (server == nullptr && state == nullptr && shot == nullptr && !demo && !demoTerminal && !bench && !printConfig) {
         server = clientConfig().serverHost.c_str();
+        localServer = !clientConfig().serverSet;
+    }
 #endif
     if (server != nullptr) {
 #if NEXUS_LIVE_LINK
@@ -1806,6 +1811,19 @@ int nexusClientMain(int argc, char** argv) {
         options.bootstrap.host = server;
         // --server-command, else the config's server-command: run in place of nexus-server new (the mock, docs/mock.md).
         const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;
+        // The server on this machine (no server named): `nexus-server new` run here, with no ssh, so a Mac needs no
+        // Remote Login and no key to itself; the one `nexus server setup` placed, by its path, since a login shell's
+        // PATH need not hold ~/.local/bin (docs/setup.md).
+        if (localServer && command.empty()) {
+            options.bootstrap.local = true;
+            options.ip = "127.0.0.1";
+            if (const char* home = std::getenv("HOME"); home != nullptr && *home == '/') {
+                const std::string placed = std::string(home) + "/.nexus/server/current/bin/nexus-server";
+                std::error_code ec;
+                if (std::filesystem::exists(placed, ec)) options.bootstrap.command = {placed, "new"};
+            }
+            a.host.localServer = true;
+        }
         if (!command.empty()) {
             std::string why;
             if (!link::serverCommandWords(command, &options.bootstrap.command, &why)) {

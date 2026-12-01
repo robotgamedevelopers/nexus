@@ -13,10 +13,10 @@ On Windows the native window talks to `nexus-server` inside WSL2 (below, "The se
 ## The window today
 
 On macOS the client starts hidden at login and connects to its server. Command plus the tilde key
-(the physical key left of 1, without Shift) toggles the overlay from any app. To set up login launch for a
-client installed in `~/Applications/Nexus.app`, copy the [client LaunchAgent](../macos/com.robotgamedevelopers.nexus-client.plist)
-to `~/Library/LaunchAgents/`. It takes effect at the next GUI login. Opening nexus directly uses the same server as login launch. The client reads the
-`server` line in `~/.nexus/client/config` (for example, `server studio`) and defaults to `localhost`.
+(the physical key left of 1, without Shift) toggles the overlay from any app. `nexus server setup` (docs/setup.md)
+writes the window's login item, which starts it from `~/.nexus/server/current/Nexus.app`. With no `server` line in
+`~/.nexus/client/config` the window runs its server on this machine directly, with no ssh. A `server <host>` line
+(for example, `server buildbox`) names a server on another machine, reached over ssh with no password prompt.
 
 To update a running macOS client from a local build, run the following in the checkout.
 
@@ -203,22 +203,10 @@ npm run check     # compile (strict), lint, unit tests
 NEXUS_LIVE_ACCOUNT=<name> npm run test:live # opt-in: the real driver on the real SDK, on ~/.nexus/server/accounts/<name>; spends the subscription
 ```
 
-To try it, with `studio` a machine you can `ssh studio` to without a password prompt, and its UDP ports above
-reachable from yours (over the tailnet they are):
-
-```sh
-# on studio: build nexus (one program: the window, and the server with `server`) and put its server name on the
-# PATH a login shell gives (build/nexus-server is a link to build/Nexus.app/Contents/MacOS/Nexus)
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j "$(sysctl -n hw.ncpu)" --target nexus-server
-mkdir -p ~/.local/bin && ln -sfn "$PWD/build/nexus-server" ~/.local/bin/nexus-server
-install -m 755 tools/nexus-receive ~/.local/bin/nexus-receive
-
-# on your machine: build nexus and open it on the server
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j "$(sysctl -n hw.ncpu)"
-open -n build/Nexus.app --args --server studio
-```
+To try it, set nexus up on this machine with [the setup guide](setup.md): `build/nexus-server setup` from a build
+puts the server, the drivers and one AI in place and starts it. A server on another machine is set up there the same
+way; then the window's `server <host>` line names it, where `ssh <host>` works without a password prompt and the UDP
+ports above are reachable.
 
 Claude and Codex support workspace conversations. Antigravity, Grok and Muse have conversation adapters with their own subscription and vendor requirements. See the [adapter table](../drivers/rpc/README.md).
 
@@ -240,27 +228,21 @@ Claude and Codex support workspace conversations. Antigravity, Grok and Muse hav
 
 ## Build
 
+[The setup guide](setup.md) has the prerequisites for macOS and Linux, each with its install command, and the build:
+
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j4
-open build/Nexus.app                       # the window
-build/Nexus.app/Contents/MacOS/Nexus server status   # the server's verbs (build/nexus-server status is the same)
+cmake --build build -j "$(sysctl -n hw.ncpu)"     # on Linux: -j "$(nproc)"
+build/nexus-server setup                           # the first install on this machine (docs/setup.md)
 ```
 
-The window and server builds use Rust and Cargo (with the dependency versions locked in `policy/native/Cargo.lock`)
-to embed Starlark and build the policy CLI.
-
-The window and `nexus-server` need protobuf for mosh's transport (on macOS, `brew install protobuf`; zlib and the
-crypto come with macOS). Without it, configure with `-DNEXUS_LINK=OFF` for the window alone, without `--server`. A
-Homebrew protobuf is built for the macOS it was installed on, and so then are nexus and `nexus-server` (the build says
-so).
-
-On Linux, and inside WSL2 on Windows, the same commands build `nexus-server`, the drivers and their tests, but not the
-window: Prax has no Linux app backend yet (the desktop client waits on its Wayland backend). It builds with clang and
-lld, which the configure picks where they are installed, and needs `apt install clang lld cmake ninja-build
-libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev` (and Rust and Cargo, as above). On Linux the window's logic
-runs over a workaround for a link error in Prax's lib/process at the pinned commit (`cmake/prax_environ.h`), which goes
-away when Prax fixes it.
+On macOS the build is `build/Nexus.app`, the window and the server (`build/nexus-server` is a link to its program).
+On Linux, and inside WSL2 on Windows, the same commands build the server, `build/nexus`, the drivers and their tests,
+but not the window: Prax has no Linux app backend yet (the desktop client waits on its Wayland backend). It builds
+with clang and lld, which the configure picks where they are installed. On Linux the window's logic runs over a
+workaround for a link error in Prax's lib/process at the pinned commit (`cmake/prax_environ.h`), which goes away when
+Prax fixes it. The window and the server use Rust and Cargo (the dependency versions locked in
+`policy/native/Cargo.lock`) to embed Starlark, and Go for the Tailscale shim and the helpers.
 
 Tests: `ctest --test-dir build -L unit`, `-L functional`, and `-L model` (needs Java and `TLA2TOOLS_JAR`; see
 [models/README.md](../models/README.md)). The link's functional tests run `nexus-server` over `ssh localhost`, which has

@@ -544,6 +544,18 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
   swap back that never came, and ten minutes later the kill cut three AIs' turns.
 
+## First install
+
+`nexus server setup` (`src/server/setup.h`, [the setup guide](setup.md)) is the first install on a machine, run from
+the build tree (`build/nexus-server setup`): it runs the build's unit tests and writes their evidence, stages the tree
+above (the program, its helpers, the Claude driver built with production modules only, and the formats file),
+places it tested and makes it current, makes the drivers' Python environment in `<server dir>/venv`, writes the
+drivers file for one AI (the installing harness as the primary conversation), writes and loads the login item this
+page's supervision runs under (and on macOS the window's), and confirms `SERVING`. It records what it made in
+`<server dir>/setup`; run again it changes nothing. Where a server it did not make is already set up (a build placed,
+a server serving, its login item there, or a login item of that name loaded from another file) it refuses, exit 3,
+and points here: a newer build goes in with `install`.
+
 ## Install
 
 `nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;

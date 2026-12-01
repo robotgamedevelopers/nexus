@@ -1,7 +1,8 @@
 # Nexus harness drivers
 
-Install the Python 3.11+ package into the server policy environment with
-`/opt/nexus/venv/bin/python -m pip install ./drivers/rpc`. The adapters use the
+`nexus server setup` (docs/setup.md) installs this Python 3.11+ package, with the policy launcher, into the server's
+own environment, `~/.nexus/server/venv`; by hand, `~/.nexus/server/venv/bin/python -m pip install ./policy
+./drivers/rpc` from the checkout. Nothing goes outside the server's directory. The adapters use the
 installed vendor executables. The server and client binaries can keep running
 while the package or driver table is updated.
 
@@ -9,8 +10,8 @@ Each command in the server's `drivers` file selects a protocol adapter and an ab
 path to the harness program. For example:
 
 ```text
-driver codex /opt/nexus/venv/bin/python -I -m nexus_policy ai-driver /srv/nexus/profile {ai} {harness} /opt/nexus/venv/bin/python -I -m nexus_rpc.driver {harness} --binary /usr/local/bin/codex --account work
-signin codex /opt/nexus/venv/bin/python -I -m nexus_rpc.enroll codex --binary /usr/local/bin/codex
+driver codex /home/me/.nexus/server/venv/bin/python -I -m nexus_policy ai-driver /home/me/nexus-profile {ai} {harness} /home/me/.nexus/server/venv/bin/python -I -m nexus_rpc.driver {harness} --binary /usr/local/bin/codex --account work
+signin codex /home/me/.nexus/server/venv/bin/python -I -m nexus_rpc.enroll codex --binary /usr/local/bin/codex
 ai reviewer codex /srv/review
 ```
 

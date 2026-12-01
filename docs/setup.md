@@ -1,59 +1,199 @@
 # Set up nexus for your human
 
-You are the AI the human already uses. Run these steps from this checkout. The goal is for the human to open nexus, type to you and get a reply. Use the current harness, workspace and chosen subscription. Ask the human to complete any interactive provider sign-in themselves.
+You are the AI the person already uses. Follow this page in the terminal you already have; the person never needs
+one. At the end nexus runs on this machine with one AI, you (your own harness and subscription), and the person does
+one thing: signs in once, in Nexus's own window.
 
-## 1. Identify the installation
+Pick the platform first:
 
-Record the provider, the absolute workspace path and whether the server runs on this machine or another host. A fresh conversation with the same harness is fine. Reuse a prior conversation only when you have its explicit provider resume handle. The human can start without naming an AI or providing a GitHub repository.
+- **[macOS](#macos)** (Apple silicon, macOS 26 or newer): the window and the server. This is the main path.
+- **[Linux](#linux)**: the server only. Linux has no window; the person's Mac shows it.
 
-Check for an existing server with `nexus-server status` and inspect its configured service ownership with `nexus-server services status`. Preserve its data, profiles, accounts, service definitions and signing identity. For an existing fleet, use the [service transfer procedure](service-migration.md) before changing which process owns Redis or Sprint.
+Each step says how to check it worked. If a step fails, fix that step and run it again: every step can be run twice.
 
-## 2. Build the client, server and selected driver
+## macOS
 
-Use the Apple silicon macOS build for the desktop client. Install the prerequisites in the [build guide](README.md#build). From the repository root run:
+### 1. Prerequisites
+
+Check what is there, and install only what is missing:
 
 ```sh
+xcode-select -p
+xcrun -sdk macosx metal --version
+brew --version
+```
+
+- **Xcode** (not only the Command Line Tools: the window's shaders need its Metal compiler). If `xcode-select -p`
+  does not name `Xcode.app`, ask the person to install Xcode from the App Store and open it once (it asks to install
+  its components). Then, if `xcrun -sdk macosx metal --version` fails, get the Metal toolchain:
+
+  ```sh
+  xcodebuild -downloadComponent MetalToolchain
+  ```
+
+- **Homebrew**, if `brew --version` fails (it asks for the person's password once, its only such step):
+
+  ```sh
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  ```
+
+- **The build tools, Node, Go, uv and Rust** (none of these needs the password):
+
+  ```sh
+  brew install cmake protobuf go node uv
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  source "$HOME/.cargo/env"
+  ```
+
+Your own harness is already installed: `claude` (or `codex`) is on your PATH.
+
+### 2. Build
+
+```sh
+git clone https://github.com/robotgamedevelopers/nexus.git
+cd nexus
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure -R '^(window_input|sync_unit)$'
+cmake --build build -j "$(sysctl -n hw.ncpu)"
 ```
 
-Install the server and `tools/nexus-receive` on the server login's PATH. Use the [server build and supervision guide](builds.md) to place the build, select it and register its launchd or systemd unit. On macOS, configure from the human's login session (not ssh) so the build signs Nexus.app (the one program: the window, and the server with `server`) with their Apple Development identity; then ask the human, once, to give **Nexus** (`~/.nexus/server/current/Nexus.app`) Full Disk Access in System Settings > Privacy & Security, which lets the AIs' drivers read external volumes and lasts across every later build ([the privacy grant](builds.md#the-privacy-grant-macos); a build signed ad hoc needs it again after every build). Keep the client app at a stable path. Stage the driver for the harness you are using. Claude needs the compiled Node driver. Codex, Antigravity, Grok and Muse use the Python RPC adapters. Use the provider's actual entry point and account requirements. [Claude driver](../drivers/claude/drivers.example) · [RPC drivers](../drivers/rpc/README.md)
+The first build takes about 15 minutes. It worked when the last command exits 0 and `build/Nexus.app` is there.
 
-## 3. Provision local Nova services
-
-Install the matching nova-tools and nova-sprint executables for the server's OS and architecture. Verify release assets against the project's release checksums. Resolve dependencies and storage **on the target server**. Scope provisioning to this installation. A fleet-wide play changes other machines.
-
-- **Registry.** Initialize persistent PostgreSQL and the nova-config schema. Supply separate administrative and runtime credentials through the local secrets store. Verify a read using the runtime account, even if the AI list is empty. [nova-config setup](https://github.com/mas-bandwidth/nova-tools/tree/main/cmd/nova-config)
-- **Message bus.** Initialize persistent Redis with an authenticated local endpoint. Configure the server's bus launcher with the runtime seat. Verify an isolated sender/recipient exchange. Use disposable identities so setup traffic stays out of real chats. [nova-bus setup](https://github.com/mas-bandwidth/nova-tools/tree/main/cmd/nova-bus)
-- **Sprint.** Provision its database, apply the release's store migration and backup verification, and configure its scheduler and dashboard address. Enable the Dashboard by default. Leave the work queue stopped until the human starts a sprint. [Sprint setup](https://github.com/mas-bandwidth/nova-sprint/blob/main/docs/README.md)
-- **Ownership.** Declare the foreground services under nexus-server in its private `services.json`. Give Sprint services `"feature": "sprint"`. Run `nexus-server services check`, `nexus-server services reload` and `nexus-server services status`. Check the bus and the dashboard's `/api/sprint` while the client is closed. [Manifest format and examples](service-migration.md)
-
-## 4. Connect the human to the installing harness
-
-Bind the current harness, subscription account and workspace on the server. Configure the provider's sign-in helper. Set `server <host>` in `~/.nexus/client/config` to the selected server, preserving other settings. When upgrading a login launcher with an explicit host, transfer that host to the config before replacing the launcher. Open nexus normally and verify the configured tabs appear. Use an existing verified nexus account when available. If enrollment is required, hand the provider dialog to the human. Keep credential files and tokens out of the chat.
-
-In `~/.nexus/server/drivers`, keep the other entries and add the primary route. For example, for Codex on macOS, substitute the verified account name, actual workspace, Python with the nexus policy and RPC modules installed, and the Codex executable:
-
-```text
-primary codex personal /absolute/workspace
-primary-driver codex ["/absolute/venv/bin/python","-I","-m","nexus_policy","primary-driver","codex","/absolute/venv/bin/python","-I","-m","nexus_rpc.driver","codex","--binary","/absolute/bin/codex"]
-```
-
-For Claude, use `claude` in both records and pass the absolute Node and compiled Claude driver paths after `primary-driver","claude"`. Add `primary-resume <provider-session-id>` only when resuming that conversation. Load the driver table before opening the client.
-
-Apply the [keyboard client profile](policy.md#start-with-the-keyboard-driven-client). Open the conversation for the installing harness and have the human send their first message. Verify the reply arrives in that same tab. Offer AI administration only when asked.
-
-## 5. Report what works
-
-Tell the human the app location, overlay shortcut, selected harness and workspace. Report the observed server, bus, dashboard and conversation results. If something failed, identify the failed check and continue from it after fixing the cause. A successful compile alone leaves the installation unverified.
-
-## Changing the Sprint coordinator
-
-Read the current coordinator before acting. Taking another AI's seat requires **explicit permission from the human for that handoff**. An AI's request, an unavailable coordinator and a reason string do not grant permission. Once approved, the incoming coordinator runs the command from its own authenticated Sprint session:
+### 3. Set up
 
 ```sh
-nova-sprint up --as <incoming-name> --take-over --reason "<human-approved reason>"
+build/nexus-server setup
 ```
 
-The previous coordinator may be offline. Sprint records the change, returns any cards in that coordinator's hand to the queue and sends the former coordinator a notice with the reason when possible. Confirm the new coordinator on the Dashboard. If the intended recipient already owns the seat, the handoff is complete.
+That one command, from the checkout, does the rest (`build/nexus-server setup help` lists the steps):
+
+- runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
+- places the tested build under `~/.nexus/server` and builds the Claude driver into it;
+- makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
+- configures one AI: you, as the primary conversation, on the account `main`, working in
+  `~/NexusWorkspaces/claude`;
+- writes and loads the login items: the server's, and the window's, which starts Nexus hidden now and at every login;
+- confirms the server answers `SERVING`, and prints the person's one step.
+
+Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
+program is not on your PATH); `--workspace DIR` for the folder you should work in (not the home directory itself);
+`--account NAME` for another account name. `--dry-run` says what it would do and changes nothing.
+
+If it stops with exit 4, it names each missing program and the command that installs it; install those and run it
+again. If it stops with exit 3, a server is already here: a newer build goes in with `nexus server install`
+([Install](builds.md#install)), never with setup. Running setup again when it is set up changes nothing.
+
+### 4. The person signs in
+
+Tell the person, in these words or yours: "Press Command and the key left of 1 (⌘-\`). Nexus appears. Press Enter on
+the card to sign in to your account in the browser." That is their only step. Once signed in, their first message in
+the tab reaches you there.
+
+### 5. Check it works
+
+```sh
+~/.nexus/server/current/bin/nexus-server status
+```
+
+It prints `SERVING` and the build. Then ask the person to type to you in Nexus: your reply arriving in that tab is
+the proof that the whole path works. If the window shows "Disconnected", read `~/.nexus/server/server.log`.
+
+## Linux
+
+The server only: it runs your harness and keeps the conversation; the window on the person's Mac connects to it.
+
+### 1. Prerequisites
+
+One step needs root, the system packages. If you have no root, ask the machine's admin to run this one line:
+
+```sh
+sudo apt install clang lld cmake ninja-build libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev git curl xz-utils
+```
+
+Everything else goes in your home, with no root (on arm64, write `arm64` for `amd64` and `x64`):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+mkdir -p ~/.local
+curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -xz -C ~/.local
+curl -fsSL https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz | tar -xJ -C ~/.local --strip-components=1
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+```
+
+Put that `export` line in `~/.profile` too, so the next shell finds the same tools. Your own harness is already
+installed: `claude` (or `codex`) is on your PATH.
+
+### 2. Build
+
+```sh
+git clone https://github.com/robotgamedevelopers/nexus.git
+cd nexus
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j "$(nproc)"
+```
+
+It worked when the last command exits 0 and `build/nexus` is there. `build/nexus` with no words says this build has no
+window and exits 2: that is right on Linux.
+
+### 3. Set up
+
+```sh
+build/nexus-server setup
+```
+
+The same steps as on macOS, with a systemd user unit as the login item. On a machine with no systemd user manager
+(`systemctl --user` fails), run `build/nexus-server setup --no-login-item`: it starts the server from this session,
+and it does not come back after a restart. To keep the server running while nobody is logged in, the person (or you)
+runs `loginctl enable-linger` once; it may ask for their password.
+
+### 4. Connect the window and sign in
+
+On the person's Mac, set up nexus there first (macOS above), then point its window at this machine: in
+`~/.nexus/client/config` on the Mac, the line `server <this machine's name>`, where `ssh <this machine's name>` from the
+Mac works with no password. The window opens with this server's conversation and its sign-in card; the person signs in
+there.
+
+### 5. Check it works
+
+```sh
+~/.nexus/server/current/bin/nexus-server status
+```
+
+It prints `SERVING` and the build.
+
+## Next steps, only when the person asks
+
+In this order, each only when the person wants it: terminal tabs in the overlay (Command-T); more AIs and more
+subscriptions ([Accounts and AIs](accounts.md)); a fleet of machines ([Tailscale](tailscale.md)); and last, a sprint
+board (below).
+
+## Optional: add a sprint board
+
+A sprint board needs nova-tools and nova-sprint, a PostgreSQL registry and a Redis message bus. None of it is part of
+the default install; add it only when the person asks for a sprint.
+
+- **Registry.** Persistent PostgreSQL with the nova-config schema, separate administrative and runtime credentials in
+  the local secrets store, and a read with the runtime account. [nova-config setup](https://github.com/mas-bandwidth/nova-tools/tree/main/cmd/nova-config)
+- **Message bus.** Persistent Redis with an authenticated local endpoint, the server's bus launcher set to the runtime
+  seat, and an exchange between two throwaway identities. [nova-bus setup](https://github.com/mas-bandwidth/nova-tools/tree/main/cmd/nova-bus)
+- **Sprint.** Its database, the release's store migration and backup check, its scheduler and dashboard address, the
+  work queue left stopped until the person starts a sprint. [Sprint setup](https://github.com/mas-bandwidth/nova-sprint/blob/main/docs/README.md)
+- **Ownership.** The services under nexus-server in its private `services.json` (Sprint's with `"feature": "sprint"`),
+  then `nexus-server services check`, `reload` and `status`. [Manifest format](service-migration.md)
+
+Install the nova-tools and nova-sprint executables for this machine's OS and CPU, checked against their release
+checksums.
+
+### Changing the Sprint coordinator
+
+Read the current coordinator before acting. Taking another AI's seat requires **explicit permission from the human
+for that handoff**. An AI's request, an unavailable coordinator and a reason string do not grant permission. Once
+approved, the incoming coordinator runs `nova-sprint up --as <incoming-name> --take-over --reason "<reason>"` from its
+own authenticated Sprint session. The previous coordinator may be offline. Sprint records the change, returns any
+cards in that coordinator's hand to the queue and tells the former coordinator why when it can. If the intended
+recipient already owns the seat, the handoff is complete.
+
+## Packaging builds for several machines
+
+Placing builds by hand, swapping a running server to a new build, supervision, and packaging a release for many
+machines are in [Installed builds](builds.md).

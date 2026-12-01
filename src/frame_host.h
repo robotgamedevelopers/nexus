@@ -295,6 +295,9 @@ struct FrameHost {
     // With a server (main.cpp --server, or a state file).
     LinkPort* link = nullptr;
     std::string host;
+    // The server runs on this machine and is reached with no ssh (main.cpp: no server named): an upload runs
+    // nexus-receive here too.
+    bool localServer = false;
     sync::Mirror mirror;
     sync::LinkPhase phase = sync::LinkPhase::Connecting;
     std::uint64_t heardMsAgo = 0;

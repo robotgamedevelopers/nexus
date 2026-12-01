@@ -1,0 +1,434 @@
+// Functional tests of setup (src/server/setup.h, docs/setup.md) on real files and a real server, in a directory of the
+// test's own with HOME inside it: never ~/.nexus, and no login item is ever registered. The build tree is one the
+// test makes (its CMakeCache.txt naming a checkout the test makes) around a copy of the real program; ctest, npm and
+// uv are fakes that make what the real ones would. Registering the login item is faked: the fake starts the
+// supervisor from the test, as the service manager would. The server it places really serves.
+//
+// Usage: setup_functional first <program> <dir>
+//        setup_functional docs <program> <docs/setup.md> <dir>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+#include "server/install.h"
+#include "server/setup.h"
+#include "server/supervision.h"
+
+namespace fs = std::filesystem;
+using namespace nexus::server;
+using namespace nexus::server::setup;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+std::string joined(const std::vector<std::string>& lines) {
+    std::string out;
+    for (const std::string& l : lines) out += l + "\n";
+    return out;
+}
+
+void write(const std::string& path, const std::string& text, fs::perms mode = fs::perms::owner_read | fs::perms::owner_write) {
+    fs::create_directories(fs::path(path).parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+    fs::permissions(path, mode);
+}
+
+std::string read(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream all;
+    all << in.rdbuf();
+    return all.str();
+}
+
+#if defined(__APPLE__)
+constexpr bool kMac = true;
+#else
+constexpr bool kMac = false;
+#endif
+
+// Removes a tree whose folders a placed build made read-only.
+void removeAll(const fs::path& p) {
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(p, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code iec;
+        if (it->is_directory(iec) && !it->is_symlink(iec))
+            fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::add, iec);
+    }
+    fs::remove_all(p, ec);
+}
+
+// Every file under `dir` but the running server's own (its log, store, socket, supervisor and config history), with
+// its kind, size, change time and link target: what setup itself made.
+std::map<std::string, std::string> snapshot(const std::string& dir) {
+    static const std::set<std::string> runtime = {"server.log", "store", "server.sock", "supervise", "nexus-config",
+                                                  "handover", "signin.sock", "service-leases", "builds"};
+    std::map<std::string, std::string> out;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const std::string rel = fs::relative(it->path(), dir).string();
+        const std::string top = rel.substr(0, rel.find('/'));
+        if (runtime.count(top) || has(rel, ".sock")) {
+            if (it->is_directory()) it.disable_recursion_pending();
+            if (top != "builds") continue;
+        }
+        struct stat st{};
+        if (::lstat(it->path().c_str(), &st) != 0) continue;
+        std::string line = std::to_string(st.st_mode) + " " + std::to_string(st.st_size) + " " +
+#if defined(__APPLE__)
+                           std::to_string(st.st_mtimespec.tv_sec) + "." + std::to_string(st.st_mtimespec.tv_nsec);
+#else
+                           std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec);
+#endif
+        if (S_ISLNK(st.st_mode)) line += " -> " + fs::read_symlink(it->path(), ec).string();
+        out[rel] = line;
+    }
+    return out;
+}
+
+// A build tree around a copy of `program`, and the checkout its cache names, under `root`. The program's path in it.
+std::string makeTree(const std::string& program, const std::string& root) {
+    const std::string src = root + "/src", build = root + "/build";
+    write(src + "/CMakeLists.txt", "# the test's checkout\n");
+    write(src + "/drivers/claude/package.json", "{\"name\": \"nexus-claude-driver\"}\n");
+    write(src + "/drivers/claude/package-lock.json", "{}\n");
+    write(src + "/drivers/claude/bin/bus", "#!/bin/sh\n", fs::perms::owner_all);
+    write(src + "/policy/pyproject.toml", "\n");
+    write(src + "/drivers/rpc/pyproject.toml", "\n");
+    write(src + "/tools/nexus-receive", "#!/usr/bin/env python3\n", fs::perms::owner_all);
+    write(build + "/CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + src + "\nCMAKE_CTEST_COMMAND:INTERNAL=" + root +
+                                     "/fake/ctest\n");
+    const std::string real = fs::canonical(program).string();
+    if (kMac) {
+        const std::string tail = "/Nexus.app/Contents/MacOS/Nexus";
+        const std::string app = real.substr(0, real.size() - tail.size()) + "/Nexus.app";
+        fs::copy(app, build + "/Nexus.app", fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+        return build + tail;
+    }
+    fs::copy_file(real, build + "/nexus");
+    return build + "/nexus";
+}
+
+struct Fakes {
+    std::string root;
+    int ctest = 0, npm = 0, uv = 0, registered = 0, started = 0;
+    std::map<std::string, std::string> loaded;   // name -> file
+    std::vector<pid_t> supervisors;
+};
+
+pid_t startSupervisor(const std::string& dir) {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        const std::string program = dir + "/current/bin/nexus-server";
+        const std::string log = dir + "/server.log";
+        std::FILE* f = std::freopen(log.c_str(), "a", stdout);
+        (void)f;
+        ::dup2(1, 2);
+        ::execl(program.c_str(), program.c_str(), "supervise", "--start", "--dir", dir.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    return pid;
+}
+
+Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
+    Ports real = realPorts(ctx);
+    Ports p = real;
+    p.which = [&f](const std::string& program) {
+        if (program == "systemctl" || program == "node" || program == "npm" || program == "ctest" || program == "uv" ||
+            program == "claude")
+            return f.root + "/fake/" + program;
+        return std::string();
+    };
+    p.run = [&f, real](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        const std::string name = fs::path(argv[0]).filename().string();
+        if (argv[0] == f.root + "/fake/ctest") {
+            ++f.ctest;
+            return Run{0, "Test project\n100% tests passed out of 3\n"};
+        }
+        if (argv[0] == f.root + "/fake/npm") {
+            ++f.npm;
+            if (argv[1] == "ci") fs::create_directories(cwd + "/node_modules/sdk");
+            if (argv[1] == "run") write(cwd + "/dist/src/main.js", "// the driver\n");
+            return Run{0, ""};
+        }
+        if (argv[0] == f.root + "/fake/uv") {
+            ++f.uv;
+            if (argv[1] == "venv") write(argv[4] + "/bin/python", "#!/bin/sh\nexit 0\n", fs::perms::owner_all);
+            return Run{0, ""};
+        }
+        return real.run(argv, cwd, capture);
+    };
+    p.loadedFrom = [&f](const std::string& name) {
+        const auto it = f.loaded.find(name);
+        return it == f.loaded.end() ? std::string() : it->second;
+    };
+    p.registerItem = [&f, dir](const std::string& file, const std::string& name, std::string* why) {
+        ++f.registered;
+        if (!fs::exists(file)) {
+            *why = "no file " + file;
+            return false;
+        }
+        f.loaded[name] = file;
+        f.supervisors.push_back(startSupervisor(dir));
+        return true;
+    };
+    p.startItem = [&f, dir](const std::string&, std::string*) {
+        ++f.started;
+        f.supervisors.push_back(startSupervisor(dir));
+        return true;
+    };
+    p.startHere = [&f, dir](std::string*) {
+        ++f.started;
+        f.supervisors.push_back(startSupervisor(dir));
+        return true;
+    };
+    p.confirmMs = 30'000;
+    return p;
+}
+
+void stopServer(const std::string& program, const std::string& dir, Fakes& f) {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execl(program.c_str(), program.c_str(), "stop", "--dir", dir.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    for (pid_t s : f.supervisors) {
+        for (int i = 0; i < 100; ++i) {
+            if (::waitpid(s, &status, WNOHANG) == s) break;
+            ::usleep(100'000);
+        }
+        ::kill(s, SIGTERM);
+        ::waitpid(s, &status, 0);
+    }
+}
+
+int first(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = root + "/srv";   // not the default: its login item's name is its own
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = kMac;
+    ctx.cores = 2;
+    const auto unit = supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server");
+    const std::string unitFile = kMac ? unit.launchdPlistPath : unit.systemdUnitPath;
+
+    // The first run: tested, placed, configured, registered, serving.
+    Fakes f;
+    f.root = root;
+    Ports ports = fakePorts(ctx, f, ctx.serverDir);
+    Options o;
+    o.workspace = root + "/work";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1);
+    CHECK(has(joined(r.out), "SERVING: build "));
+    CHECK(has(joined(r.out), "next: "));
+    Record rec;
+    CHECK(readRecord(read(ctx.serverDir + "/setup"), &rec) && rec.harness == "claude" && rec.account == "main" &&
+          rec.workspace == root + "/work");
+    const ServerSeen seen = ports.status();
+    CHECK(seen.serving && seen.build == rec.build);
+    const std::string drivers = read(ctx.serverDir + "/drivers");
+    CHECK(has(drivers, "primary claude main " + root + "/work\n"));
+    CHECK(has(drivers, ctx.serverDir + "/venv/bin/python") && has(drivers, "/current/drivers/claude/dist/src/main.js"));
+    CHECK(read(ctx.serverDir + "/config") == "claude " + root + "/fake/claude\n");
+    CHECK(fs::exists(unitFile) && has(read(unitFile), ctx.serverDir));
+    CHECK(fs::is_directory(root + "/work"));
+    CHECK(!fs::exists(ctx.serverDir + "/setup-stage") && !fs::exists(ctx.serverDir + "/setup-stage.evidence"));
+    // The placed build is tested, and its Claude driver holds production modules only.
+    CHECK(fs::exists(ctx.serverDir + "/current/drivers/claude/dist/src/main.js"));
+    CHECK(fs::exists(ctx.serverDir + "/current/drivers/claude/node_modules/sdk"));
+    CHECK(has(read(ctx.serverDir + "/builds/" + rec.build + "/manifest"), "tested " + rec.build + " pass"));
+    // Nothing outside the test's directory: no PATH links for a directory that is not the default.
+    CHECK(!fs::exists(home + "/.local/bin/nexus-server"));
+
+    // The second run changes nothing: no tests, no build, no registration, every file as it was.
+    const auto before = snapshot(ctx.serverDir);
+    const auto homeBefore = snapshot(home);
+    Result again;
+    const int code2 = run(ctx, o, ports, again);
+    std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(code2 == kExitOk);
+    CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1 && f.started == 0);
+    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(snapshot(home) == homeBefore);
+    for (const std::string& line : again.out) CHECK(line.rfind("SERVING", 0) == 0 || line.rfind("next:", 0) == 0);
+
+    // A dry run of the same says nothing it would do.
+    Options dry = o;
+    dry.dryRun = true;
+    Result d;
+    CHECK(run(ctx, dry, ports, d) == kExitOk);
+    for (const std::string& line : d.out) CHECK(line.rfind("would:", 0) != 0);
+
+    // Another directory with a server setup did not make: refused, pointing to install, nothing touched.
+    const std::string other = root + "/other";
+    fs::create_directories(other + "/builds");
+    fs::create_symlink("pair-x-none", other + "/builds/active");
+    write(other + "/drivers", "ai keep claude\n");
+    const auto otherBefore = snapshot(other);
+    Context octx = ctx;
+    octx.serverDir = other;
+    Fakes g;
+    g.root = root;
+    Ports oports = fakePorts(octx, g, other);
+    Result refused;
+    CHECK(run(octx, o, oports, refused) == kExitRefused);
+    CHECK(has(joined(refused.err), "install"));
+    CHECK(g.ctest == 0 && g.npm == 0 && g.uv == 0 && g.registered == 0);
+    CHECK(snapshot(other) == otherBefore);
+    CHECK(snapshot(ctx.serverDir) == before);
+
+    // A fresh directory whose login item's name is loaded from another file (another server's): refused before
+    // anything is done.
+    Context tctx = ctx;
+    tctx.serverDir = root + "/third";
+    const auto tunit = supervision::serviceUnitPaths(tctx.serverDir, home, home + "/.nexus/server");
+    Fakes h;
+    h.root = root;
+    h.loaded[kMac ? tunit.launchdLabel : tunit.systemdUnitName + ".service"] = "/elsewhere/agent.plist";
+    Ports tports = fakePorts(tctx, h, tctx.serverDir);
+    Result taken;
+    CHECK(run(tctx, o, tports, taken) == kExitRefused);
+    CHECK(has(joined(taken.err), "another server's"));
+    CHECK(h.ctest == 0 && h.registered == 0 && !fs::exists(tctx.serverDir + "/builds"));
+
+    // Not a build tree: refused.
+    Context nctx = ctx;
+    nctx.serverDir = root + "/fourth";
+    nctx.self = ctx.serverDir + "/current/bin/nexus";
+    Result notTree;
+    CHECK(run(nctx, o, tports, notTree) == kExitRefused && has(joined(notTree.err), "build/nexus-server setup"));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
+// The fenced shell blocks of docs/setup.md: every command there exists. A nexus command runs (setup with --dry-run,
+// each with --dir an empty directory) from the real program, in a HOME of the test's own; any other command must be one of the
+// prerequisites the page installs (so a new command here is a decision, made in this list).
+int docs(const std::string& program, const std::string& page, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root + "/home");
+    ::setenv("HOME", (root + "/home").c_str(), 1);
+    static const std::set<std::string> known = {
+        "xcode-select", "xcrun", "xcodebuild", "brew", "/bin/bash", "curl", "git", "cd", "cmake", "export", "sudo",
+        "mkdir", "source"};
+    std::istringstream in(read(page));
+    bool inBlock = false, fenced = false;
+    int nexusLines = 0, lines = 0;
+    for (std::string line; std::getline(in, line);) {
+        const auto indent = line.find_first_not_of(' ');
+        const std::string bare = indent == std::string::npos ? std::string() : line.substr(indent);
+        if (bare.rfind("```", 0) == 0) {
+            if (!inBlock) {
+                inBlock = true;
+                fenced = bare == "```sh" || bare == "```bash";
+            } else {
+                inBlock = fenced = false;
+            }
+            continue;
+        }
+        if (!fenced) continue;
+        const auto start = line.find_first_not_of(' ');
+        if (start == std::string::npos || line[start] == '#') continue;
+        ++lines;
+        std::istringstream words(line.substr(start));
+        std::vector<std::string> w;
+        for (std::string word; words >> word;) {
+            if (word == "#") break;
+            w.push_back(word);
+        }
+        if (w.empty()) continue;
+        // A nexus command: build/nexus-server <verb> ..., nexus-server <verb> ..., nexus server <verb> ...
+        std::size_t verb = 0;
+        const std::string tail = "nexus-server";
+        if (w[0].size() >= tail.size() && w[0].compare(w[0].size() - tail.size(), tail.size(), tail) == 0) verb = 1;
+        else if ((w[0] == "nexus" || w[0] == "build/nexus" || has(w[0], "Nexus.app/Contents/MacOS/Nexus")) &&
+                 w.size() > 1 && w[1] == "server")
+            verb = 2;
+        if (verb != 0 && verb < w.size()) {
+            ++nexusLines;
+            std::vector<std::string> args(w.begin() + static_cast<long>(verb), w.end());
+            const bool setupVerb = args[0] == "setup";
+            if (setupVerb) args.push_back("--dry-run");
+            args.insert(args.end(), {"--dir", root + "/srv"});
+            std::string cmd = "'" + program + "' server";
+            for (const std::string& a : args) cmd += " '" + a + "'";
+            cmd += " 2>&1";
+            std::string said;
+            int status = -1;
+            if (std::FILE* pipe = ::popen(cmd.c_str(), "r")) {
+                char buf[4096];
+                for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, pipe)) > 0;) said.append(buf, n);
+                status = ::pclose(pipe);
+            }
+            const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            // setup's dry run may find a prerequisite missing on this machine (4), or this machine's own server
+            // loaded under the login item's name (3, "another server's"); never a usage error or another refusal.
+            const bool ok = setupVerb ? (exit == kExitOk || exit == kExitMissing ||
+                                         (exit == kExitRefused && has(said, "another server's")))
+                                      : exit == 0 || exit == 1;   // a verb that ran (1: no server in that directory)
+            if (!ok) std::fprintf(stderr, "%s", said.c_str());
+            if (!ok) std::fprintf(stderr, "docs/setup.md: `%s` exited %d\n", line.c_str(), exit);
+            CHECK(ok);
+            continue;
+        }
+        std::string first = w[0];
+        if (first.find('=') != std::string::npos && first.front() != '/') {   // VAR=value command
+            if (w.size() < 2) continue;
+            first = w[1];
+        }
+        if (!known.count(first)) std::fprintf(stderr, "docs/setup.md: `%s`: `%s` is not a known command\n", line.c_str(),
+                                              first.c_str());
+        CHECK(known.count(first) == 1);
+    }
+    CHECK(nexusLines >= 2);
+    CHECK(lines >= 5);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::string which = argc > 1 ? argv[1] : "";
+    if (which == "first" && argc == 4) return first(argv[2], argv[3]);
+    if (which == "docs" && argc == 5) return docs(argv[2], argv[3], argv[4]);
+    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | docs <program> <setup.md> <dir>\n");
+    return 2;
+}

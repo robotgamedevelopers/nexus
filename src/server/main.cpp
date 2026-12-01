@@ -29,6 +29,10 @@
 //        nexus-server handover [<hash>|resume|status|help] [--dir DIR]
 //                                         replaces the running server with a placed build under an OS lock, or
 //                                         resumes an interrupted handover (server/handover.h, docs/builds.md)
+//        nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH] [--no-login-item]
+//                           [--dry-run] [--dir DIR]
+//                                         the first install from a build tree: test, place, the drivers' Python, one
+//                                         AI's config, the login item, SERVING (server/setup.h, docs/setup.md)
 //        nexus-server supervise [--start|status|unit ...|help] [--dir DIR]
 //                                         keeps the current placed build serving across boots, drain handovers, and
 //                                         post-start build failures (server/supervision.h, docs/builds.md)
@@ -79,6 +83,7 @@
 #include "server/install.h"
 #include "server/server.h"
 #include "server/service_process.h"
+#include "server/setup.h"
 #include "server/supervision.h"
 #include "sync/formats.h"
 
@@ -91,6 +96,8 @@ int usage() {
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
+                         "       nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--no-login-item] [--dry-run]\n"
+                         "                          (the first install, from the build tree: `setup help`)\n"
                          "       nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]   (`install help`)\n"
                          "       nexus-server supervise [--start|status|unit ...|help] [--dir DIR]\n"
                          "       nexus-server services check|reload|status [--dir DIR]\n"
@@ -193,7 +200,7 @@ int nexusServerMain(int argc, char** argv) {
             if (end == argv[i] || *end != 0 || client.next == 0)
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
-                   command == "install" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
+                   command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
                    command == "vault-window" || command == "check-ais" || command == "stop-turn") {
             configArgs.push_back(argv[i]);
         } else {
@@ -332,6 +339,30 @@ int nexusServerMain(int argc, char** argv) {
         std::fflush(stdout);
         for (const std::string& line : r.err) {
             std::fprintf(stderr, "nexus-server: install: %s\n", line.c_str());
+        }
+        return code;
+    }
+    if (command == "setup") {
+        nexus::server::setup::Context ctx;
+        ctx.serverDir = paths.dir;
+        ctx.home = paths.home;
+        ctx.self = selfPath();
+        if (const char* path = std::getenv("PATH")) ctx.path = path;
+#if defined(__APPLE__)
+        ctx.macos = true;
+#endif
+        char host[256] = {};
+        if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
+        const long cores = sysconf(_SC_NPROCESSORS_ONLN);
+        ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
+        nexus::server::setup::Result r;
+        const int code = nexus::server::setup::command(ctx, configArgs, r);
+        for (const std::string& line : r.out) {
+            std::printf("%s\n", line.c_str());
+        }
+        std::fflush(stdout);
+        for (const std::string& line : r.err) {
+            std::fprintf(stderr, "nexus-server: setup: %s\n", line.c_str());
         }
         return code;
     }
