@@ -57,6 +57,13 @@ def run_fixture():
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), os.fspath(path))
         return listdir(path)
 
+    # A smoke test's reversed witness (test_harness_smoke) plants a pattern in nexus_sprint's schema: the one of
+    # 2026-11-30 that Antigravity refused.
+    planted = os.environ.get("NEXUS_TEST_PLANT_SPRINT_PATTERN")
+    if planted:
+        from nexus_rpc import sprint_tool
+        sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"] = planted
+
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
     with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
             patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy):
