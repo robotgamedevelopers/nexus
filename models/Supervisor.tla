@@ -1157,9 +1157,13 @@ AbsentStartsNothing == [][s'.absent => s'.procs <= s.procs /\ Len(s'.written) = 
 
 \* While the AI is out (and in the step that takes it out) nothing leaves the queue, no prompt becomes waiting (not
 \* even one queued and taken in the same step), and no waiting prompt is cancelled: the person's prompts are kept for
-\* its return.
+\* its return. The person's stop of a turn the server is stopping takes back the server's prompt to go on (TakeBack):
+\* that one is the server's, not the person's, and is no longer owed.
 AbsentKeepsPrompts ==
-    [][s'.absent => /\ TakenBy(s, s') = {} /\ (CancelledBy(s, s') = {} \/ (restarts' > restarts /\ s.unconf))
+    [][s'.absent => /\ TakenBy(s, s') = {}
+                    /\ \/ CancelledBy(s, s') = {}
+                       \/ restarts' > restarts /\ s.unconf
+                       \/ s'.asked /\ CancelledBy(s, s') \subseteq LimitStops
                     /\ \A p \in 1 .. Prompts : s'.fate[p] = "waiting" => s.fate[p] = "waiting"]_vars
 
 \* Once the AI is out, its driver is in time gone (its stopped turn ended, by its done or the stop's deadline), or
