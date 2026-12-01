@@ -178,7 +178,7 @@
     "code_radius": 7,
     "code_size_offset": 2,
     "command_ink": "#86c5ff",
-    "cursor_speed": 1.5,
+    "cursor_speed": 1.0,
     "fill": "#252525",
     "glyph_peak": 1,
     "glyph_seconds": 0.133333,
