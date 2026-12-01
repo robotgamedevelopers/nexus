@@ -174,11 +174,12 @@ else()
 endif()
 
 # The window: the app and the libraries and tests that draw or set text (the view, the terminal tabs, the sprint tab).
-# On by default on macOS and Windows: Prax's lib/app has backends for Cocoa, Win32 and the web, none for Linux, and its
-# lib/font finds the system's fonts through CoreText and DirectWrite only. On Windows the app builds against Prax's
-# Win32 backend, and its link is nexus-link-relay inside WSL2 (src/relay/relay_wire.h). Off, everything else still
-# builds and tests: the model, the link's states, the store, the driver protocol and supervisor, nexus-server, and the
-# window's logic.
+# On by default on macOS and Windows. On Windows the app builds against Prax's Win32 backend, and its link is
+# nexus-link-relay inside WSL2 (src/relay/relay_wire.h). On Linux it is off by default, since most Linux machines that
+# build nexus are servers, and on (-DNEXUS_WINDOW=ON) for a desktop: a Wayland client over Prax's Wayland backend and
+# fontconfig, which need the system's Wayland, xkbcommon, libdecor and fontconfig packages (docs/setup.md). Off,
+# everything else still builds and tests: the model, the link's states, the store, the driver protocol and supervisor,
+# nexus-server, and the window's logic.
 if(APPLE OR WIN32)
     set(nexus_window_default ON)
 else()

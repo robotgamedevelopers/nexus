@@ -7,7 +7,8 @@ one thing: signs in once, in Nexus's own window.
 Pick the platform first:
 
 - **[macOS](#macos)** (Apple silicon, macOS 26 or newer): the window and the server. This is the main path.
-- **[Linux](#linux)**: the server only. Linux has no window yet; the person's Mac shows it.
+- **[Linux](#linux)**: on a desktop with a Wayland session (Ubuntu's default, GNOME), the window and the server, as
+  on macOS. On a machine with no desktop, the server only; the person's Mac or Linux desktop shows it.
 - **Windows**: parked. [docs/windows.md](windows.md) is the path as far as it goes (WSL2 for the server, the window not
   yet), with its own build commands. Visual Studio builds every configuration in one tree, so there the build takes
   `--config Release` and the tests `ctest -C Release`.
@@ -106,7 +107,11 @@ the proof that the whole path works. If the window shows "Disconnected", read `~
 
 ## Linux
 
-The server only: it runs your harness and keeps the conversation; the window on the person's Mac connects to it.
+Two kinds of machine, and one difference between them in each step:
+
+- **A desktop**: the person sits at it, in a Wayland session (`echo $XDG_SESSION_TYPE` in their terminal says
+  `wayland`; Ubuntu 24.04's default session is one). It gets the window and the server.
+- **A server**: no desktop, or an X11 session. It gets the server only. nexus has no X11 window.
 
 ### 1. Prerequisites
 
@@ -114,6 +119,13 @@ One step needs root, the system packages. If you have no root, ask the machine's
 
 ```sh
 sudo apt install clang lld cmake ninja-build libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev git curl xz-utils
+```
+
+On a desktop, the window's libraries too (Wayland, the keyboard, fonts, and a Vulkan driver, which a desktop install
+already has):
+
+```sh
+sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev mesa-vulkan-drivers
 ```
 
 Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,
@@ -133,15 +145,19 @@ installed: `claude` (or `codex`) is on your PATH.
 
 ### 2. Build
 
+On a desktop, with the window:
+
 ```sh
 git clone https://github.com/robotgamedevelopers/nexus.git
 cd nexus
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=ON
 cmake --build build -j "$(nproc)"
 ```
 
-It worked when the last command exits 0 and `build/nexus` is there. `build/nexus` with no words says this build has no
-window and exits 2: that is right on Linux.
+On a server, the same without `-DNEXUS_WINDOW=ON`.
+
+It worked when the last command exits 0 and `build/nexus` is there. On a server, `build/nexus` with no words says this
+build has no window and exits 2: that is right there.
 
 ### 3. Set up
 
@@ -149,17 +165,30 @@ window and exits 2: that is right on Linux.
 build/nexus-server setup
 ```
 
-The same steps as on macOS, with a systemd user unit as the login item. On a machine with no systemd user manager
-(`systemctl --user` fails), run `build/nexus-server setup --no-login-item`: it starts the server from this session,
-and it does not come back after a restart. To keep the server running while nobody is logged in, the person (or you)
-runs `loginctl enable-linger` once; it may ask for their password.
+The same steps as on macOS, with a systemd user unit as the server's login item. On a desktop it also:
 
-### 4. Connect the window and sign in
+- writes and enables the window's login item, `nexus-window.service`, which starts Nexus hidden in each Wayland session,
+  and now if the person is logged in;
+- binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
+  `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
+  "switch windows of an application", which keeps Super-\`. On any other desktop it prints the one line to bind (for
+  sway, `bindsym Mod1+grave exec ~/.nexus/server/current/bin/nexus --toggle`): add it to the desktop's shortcuts.
 
-On the person's Mac, set up nexus there first (macOS above), then point its window at this machine: in
-`~/.nexus/client/config` on the Mac, the line `server <this machine's name>`, where `ssh <this machine's name>` from the
-Mac works with no password. The window opens with this server's conversation and its sign-in card; the person signs in
-there.
+On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
+it starts the server from this session, and it does not come back after a restart. To keep the server running while
+nobody is logged in, the person (or you) runs `loginctl enable-linger` once; it may ask for their password.
+
+### 4. The person signs in
+
+**On a desktop.** Tell the person, in these words or yours: "Press Alt and the key left of 1 (Alt-\`). Nexus appears.
+Press Enter on the card to sign in to your account in the browser." That is their only step. If nothing appears, the
+window is not running in their session yet: `systemctl --user start nexus-window.service` from a terminal in that
+session, or they log out and in once.
+
+**On a server.** Set up nexus on the person's Mac or Linux desktop first (above), then point its window at this
+machine: in `~/.nexus/client/config` there, the line `server <this machine's name>`, where `ssh <this machine's name>`
+from it works with no password. The window opens with this server's conversation and its sign-in card; the person
+signs in there.
 
 ### 5. Check it works
 
@@ -167,7 +196,8 @@ there.
 ~/.nexus/server/current/bin/nexus-server status
 ```
 
-It prints `SERVING` and the build.
+It prints `SERVING` and the build. On a desktop, `systemctl --user is-active nexus-window.service` says `active` while
+the person is logged in, and their reply to a message typed in Nexus is the proof that the whole path works.
 
 ## Next steps, only when the person asks
 
