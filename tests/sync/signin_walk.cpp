@@ -26,7 +26,8 @@
 // keeps per step; every log line is searched for every made-up value instead, and one found fails the walk).
 //
 // The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain) and for every account
-// with no login at a start, where the model takes a Need step after: the walk writes such a step as two records, the
+// with no login its vendor refused after a start (the walk refuses each such account right after it starts: an
+// unknown account is signed in, and only a refusal asks), where the model takes a Need step after: the walk writes such a step as two records, the
 // step with the new flows not yet minted (their ids unused, `next` before them), then a `need` record for each.
 //
 // The faults show the binding can fail:
@@ -255,6 +256,16 @@ struct Walk {
         }
         if (hooks) {
             wire();
+        }
+    }
+
+    // The vendor refuses a turn of each account the probe did not find signed in: only that asks for a sign-in
+    // (Hub::refused; the owner, 2026-11-30: "Stop false signing in please"). The model's Need follows.
+    void refuseUnsigned() {
+        for (const std::string& a : kAccts) {
+            if (hub->signedIn().count(a) == 0) {
+                hub->reportSignedIn(a, false);
+            }
         }
     }
 
@@ -599,6 +610,7 @@ int main(int argc, char** argv) {
     {
         const std::uint64_t before = w.nextId();
         w.wire();
+        w.refuseUnsigned();
         emit("need", "", before);
     }
 
@@ -1010,6 +1022,7 @@ int main(int argc, char** argv) {
             w.hub.reset();
             w.heldBySecret.clear();
             w.start(true);
+            w.refuseUnsigned();
             ++w.restarts;
         }
         emit(op, fields, nextBefore);
