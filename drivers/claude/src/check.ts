@@ -11,6 +11,7 @@ import { dirname } from 'node:path';
 
 import { isAccount, readAccount, type Account, type AccountRefusal } from './account.js';
 import { kFeatures, parseArguments, type Arguments } from './driver.js';
+import { openMemoryDir, type MemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type CheckFields, type CheckStep, type DriverMessage } from './protocol.js';
 import { limitedStartRefusal, readStartupContext, resolvedCwd } from './run.js';
 
@@ -94,6 +95,35 @@ function checkCwd(cwd: string, sys: CheckSystem): void {
         }
         throw new Failed('cwd', `the working directory ${cwd} cannot be listed (${reason(code)})`,
             'let the user nexus-server runs as list the directory, or correct the instance\'s dir in ais.json', fields);
+    }
+}
+
+/**
+ * The AI's memory directory (--memory-dir) as a start would open it (memory.ts openMemoryDir), making nothing: one
+ * ais.json names must be there; nexus's own place for it may be missing, and the start makes it.
+ */
+function checkMemory(args: Arguments, sys: CheckSystem): void {
+    if (args.memoryDir === undefined) {
+        return;
+    }
+    const fs: MemoryFs = {
+        realpath: (p) => sys.realpath(p),
+        isDirectory(p) {
+            if (!sys.exists(p)) return undefined;
+            try {
+                sys.listDir(p);
+                return true;
+            } catch (e) {
+                if (codeOf(e) === 'ENOTDIR') return false;
+                throw e;
+            }
+        },
+        mkdir: () => { throw new Error('a check makes nothing'); },
+        ownedByOther: () => false,
+    };
+    const memory = openMemoryDir(args.memoryDir, sys.home, false, fs);
+    if (!('dir' in memory)) {
+        throw new Failed('definition', memory.cause, memory.fix, { path: args.memoryDir });
     }
 }
 
@@ -220,6 +250,7 @@ export async function checkStart(argv: readonly string[], sys: CheckSystem,
             throw new Failed('definition', context.cause, context.fix);
         }
         checkCwd(args.cwd, sys);
+        checkMemory(args, sys);
         checkLimit(args, sys, tools);
         checkAccount(args, sys, findAccount);
         await checkClaude(args, sys);

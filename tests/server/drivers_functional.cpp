@@ -1360,6 +1360,15 @@ void fableChoice(Server& s, const std::string& dir, const std::string& fake, boo
     CHECK(!s.driver().modelLimitPending && s.driver().continuationPrompt.empty());
     const auto launches = readFile(dir + "/launches");
     CHECK(has(launches, "resume=\naccount=a1\n"));
+    // Both launches, on a1 and on a2, are given ada's one memory directory (docs/accounts.md, "Where an AI's
+    // memory lives"): the account is no part of it.
+    const std::string memory = "memory=" + s.home + "/.nexus/server/ais/ada/memory\n";
+    std::size_t memories = 0;
+    for (std::size_t at = launches.find("memory="); at != std::string::npos; at = launches.find("memory=", at + 1)) {
+        CHECK(launches.compare(at, memory.size(), memory) == 0);
+        ++memories;
+    }
+    CHECK(memories == 2);
     if (switchAccount) {
         CHECK(has(launches, "resume=\naccount=a2\n") && !has(launches, "resume=first-fable-session"));
     } else {
