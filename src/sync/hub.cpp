@@ -1558,7 +1558,7 @@ void Hub::take(accounts::Registry next) {
             }
         } else {
             if (before && a.requiresVerifiedEmail()) secretEffects(desk_.retireLogin(a.name, loginFile(a.provider)));
-            if (probe_ && probe_(a)) signedIn_.insert(a.name);
+            if (probe_ && probe_(a) && signedIn_.insert(a.name).second) refused_.erase(a.name);
         }
     }
     stateAIs();

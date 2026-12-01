@@ -25,10 +25,11 @@
 // variables (all but `log`, which the model
 // keeps per step; every log line is searched for every made-up value instead, and one found fails the walk).
 //
-// The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain) and for every account
-// with no login its vendor refused after a start (the walk refuses each such account right after it starts: an
-// unknown account is signed in, and only a refusal asks), where the model takes a Need step after: the walk writes such a step as two records, the
-// step with the new flows not yet minted (their ids unused, `next` before them), then a `need` record for each.
+// The server mints a fresh flow in the same call that ends one (Hub::signInEffects needAgain), that its vendor refuses
+// one (a "refuse" record: the walk refuses each account with no login right after a start, an unknown account being
+// signed in), or that the person asks for one (a "request" record), where the model takes a Need step after: the walk
+// writes such a step as two records, the step with the new flows not yet minted (their ids unused, `next` before
+// them), then a `need` record for each.
 //
 // The faults show the binding can fail:
 //   --faulty-claim     a takeover claim starts a second process (SignInDesk::injectClaimFault)
@@ -214,6 +215,7 @@ struct Walk {
     std::map<std::uint64_t, std::string> heldBySecret;  // the login of each capture's secret request
     std::set<std::uint64_t> lost;
     std::set<std::string> signedBefore;             // the probe at a start: the logins that work
+    std::set<std::string> requested;                // ghost: the sign-ins asked for (requestSignIn) in this run
     std::uint64_t restarts = 0;
     std::uint64_t failures = 0;
     std::uint64_t losses = 0;
@@ -256,16 +258,6 @@ struct Walk {
         }
         if (hooks) {
             wire();
-        }
-    }
-
-    // The vendor refuses a turn of each account the probe did not find signed in: only that asks for a sign-in
-    // (Hub::refused; the owner, 2026-11-30: "Stop false signing in please"). The model's Need follows.
-    void refuseUnsigned() {
-        for (const std::string& a : kAccts) {
-            if (hub->signedIn().count(a) == 0) {
-                hub->reportSignedIn(a, false);
-            }
         }
     }
 
@@ -502,6 +494,8 @@ struct Walk {
             return val(it == said.end() ? std::string(kNone) : it->second);
         });
         o << ", ask |-> " << byAcct([this](const std::string& a) { return b(asked(a) != 0); });
+        o << ", refused |-> " << byAcct([this](const std::string& a) { return b(hub->refused().count(a) != 0); });
+        o << ", requested |-> " << byAcct([this](const std::string& a) { return b(requested.count(a) != 0); });
         return o.str();
     }
 
@@ -593,6 +587,11 @@ int main(int argc, char** argv) {
     // Writes the step's records: the step with any flows it minted not yet there, then a need for each.
     auto emit = [&](const std::string& op, const std::string& fields, std::uint64_t nextBefore) {
         w.readFlows();
+        for (const std::string& a : kAccts) {
+            if (w.hub->signedIn().count(a) != 0) {
+                w.requested.erase(a);   // signed in: the request is answered (the model's WriteCorrect, Retry)
+            }
+        }
         const std::uint64_t nextAfter = w.nextId();
         if (op != "need") {
             records.push_back("[op |-> " + q(op) + (fields.empty() ? "" : ", " + fields) + ", " +
@@ -606,12 +605,24 @@ int main(int argc, char** argv) {
         }
     };
 
-    // The first start's needs: one flow for each account with no login.
+    // The vendor refuses a turn of each account the server does not hold signed in: only that asks for a sign-in
+    // (Hub::refused; the owner, 2026-11-30: "Stop false signing in please"). The model's Refuse, then its Need.
+    auto refuseUnsigned = [&] {
+        for (const std::string& a : kAccts) {
+            if (w.hub->signedIn().count(a) == 0) {
+                const std::uint64_t before = w.nextId();
+                w.hub->reportSignedIn(a, false);
+                emit("refuse", "a |-> " + q(a), before);
+            }
+        }
+    };
+
+    // The first start asks for nothing (the code's start; no record); then each account with no login is refused.
     {
         const std::uint64_t before = w.nextId();
         w.wire();
-        w.refuseUnsigned();
         emit("need", "", before);
+        refuseUnsigned();
     }
 
     for (long step = 0; step < steps; ++step) {
@@ -960,9 +971,17 @@ int main(int argc, char** argv) {
             if (!w.hub->apply(cancel, &why, std::string())) {
                 fail("the hub refused a paste's cancel: " + why);
             }
+            emit(op, "a |-> " + q(a), nextBefore);
+            // The person (or an AI's `config sign-in`) asks for it again: the model's Request, then its Need.
+            const std::uint64_t before = w.nextId();
+            const bool asks = w.hub->signedIn().count(a) == 0 && w.requested.count(a) == 0;
+            if (asks) {
+                w.requested.insert(a);
+            }
             std::string said;
             w.hub->requestSignIn(a, &said);
-            fields = "a |-> " + q(a);
+            emit(asks ? "request" : "need", asks ? "a |-> " + q(a) : "", before);
+            continue;
         } else if (choice < 905) {
             if (w.hub->signedIn().count(a) == 0 || w.losses >= kMaxLosses) {
                 continue;
@@ -1022,10 +1041,13 @@ int main(int argc, char** argv) {
             w.hub.reset();
             w.heldBySecret.clear();
             w.start(true);
-            w.refuseUnsigned();
+            w.requested.clear();    // the server's memory of requests goes with it
             ++w.restarts;
         }
         emit(op, fields, nextBefore);
+        if (op == "restart") {
+            refuseUnsigned();
+        }
     }
 
     std::ofstream out(args[2]);

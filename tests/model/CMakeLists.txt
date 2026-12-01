@@ -940,6 +940,8 @@ tlc_test(tlc_signin_witness_no_timeout WSignInNoTimeout WSignInNoTimeout.cfg liv
 tlc_test(tlc_signin_witness_need_twice WSignInNeedTwice WSignInNeedTwice.cfg invariant PROPERTY OneFlowPerAccount)
 tlc_test(tlc_signin_witness_expired_keeps WSignInExpiredKeeps WSignInExpiredKeeps.cfg invariant
          PROPERTY ProcessHasItsFlow)
+tlc_test(tlc_signin_witness_card_after_restart WSignInCardAfterRestart WSignInCardAfterRestart.cfg invariant
+         PROPERTY NoCardWithoutRefusal)
 
 # Sign-in by a pasted code from any window (SignInPaste.tla; Antigravity): MCSignInPaste.cfg, two windows, one on
 # another machine, and a stray code; MCSignInPasteRestart.cfg, one remote window across two flows and a restart; both

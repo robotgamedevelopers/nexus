@@ -26,7 +26,7 @@
 EXTENDS Integers, Sequences, TLC, SignInTraceData
 
 VARIABLES next, flow, proc, procs, cbs, badcb, signedin, losses, conn, armed, view, claimed, opened, browser, gate, up,
-          file, held, disk, failures, taken, lost, restarts, said, log, ask, l
+          file, held, disk, failures, taken, lost, restarts, said, log, ask, refused, requested, l
 
 S == INSTANCE SignIn WITH Clients <- TraceClients, Remote <- TraceRemote, Accounts <- TraceAccounts,
                           Tokens <- TraceTokens, MaxFlows <- TraceMaxFlows, MaxRestarts <- TraceMaxRestarts,
@@ -61,12 +61,15 @@ Matches(k) ==
     /\ restarts = r.restarts
     /\ said = r.said
     /\ ask = r.ask
+    /\ refused = r.refused
+    /\ requested = r.requested
 
 TraceMatches == Matches(l)
 
 \* TraceMatches by variable, before it in SignInTrace.cfg, so that a mismatch names the variable the code differs in.
 MatchServer == next = Trace[l].next /\ flow = Trace[l].flow /\ proc = Trace[l].proc /\ procs = Trace[l].procs /\
-               signedin = Trace[l].signedin /\ losses = Trace[l].losses /\ ask = Trace[l].ask
+               signedin = Trace[l].signedin /\ losses = Trace[l].losses /\ ask = Trace[l].ask /\
+               refused = Trace[l].refused /\ requested = Trace[l].requested
 MatchCallbacks == cbs = Trace[l].cbs /\ badcb = Trace[l].badcb
 MatchWindows == conn = Trace[l].conn /\ armed = Trace[l].armed /\ claimed = Trace[l].claimed /\
                 opened = Trace[l].opened /\ browser = Trace[l].browser
@@ -84,6 +87,8 @@ HostileStray(c) == IF Trace[l + 1].up # up THEN S!StrayForwards(c) ELSE S!StrayC
 Step(r) ==
     CASE r.op = "need"       -> S!Need(r.a)
       [] r.op = "lose"       -> S!Lose(r.a)
+      [] r.op = "refuse"     -> S!Refuse(r.a)
+      [] r.op = "request"    -> S!Request(r.a)
       [] r.op = "receive"    -> S!Receive(r.m)
       [] r.op = "url"        -> S!Url(r.a)
       [] r.op = "print"      -> S!Print(r.a, r.v)
@@ -109,7 +114,7 @@ Step(r) ==
       [] OTHER               -> FALSE
 
 traceVars == <<next, flow, proc, procs, cbs, badcb, signedin, losses, conn, armed, view, claimed, opened, browser, gate,
-              up, file, held, disk, failures, taken, lost, restarts, said, log, ask, l>>
+              up, file, held, disk, failures, taken, lost, restarts, said, log, ask, refused, requested, l>>
 
 TraceInit == l = 1 /\ S!Init
 
@@ -127,13 +132,15 @@ C == INSTANCE SignIn WITH Clients <- TraceClients, Remote <- TraceRemote, Accoun
                           Tokens <- TraceTokens, MaxFlows <- TraceMaxFlows, MaxRestarts <- TraceMaxRestarts,
                           MaxFailures <- TraceMaxFailures, MaxLosses <- TraceMaxLosses,
                           procs <- Trace[l].procs, cbs <- Trace[l].cbs, badcb <- Trace[l].badcb, up <- Trace[l].up,
-                          view <- Trace[l].view, flow <- Trace[l].flow
+                          view <- Trace[l].view, flow <- Trace[l].flow, refused <- Trace[l].refused,
+                          requested <- Trace[l].requested
 CodeOneProcessPerAccount == C!OneProcessPerAccount
 CodeOneCallbackPerFlow == C!OneCallbackPerFlow
 CodeCallbackOnlyMatching == C!CallbackOnlyMatching
 CodeGateForwardsOnlyMatching == C!GateForwardsOnlyMatching
 CodeNoTokenToWindows == C!NoTokenToWindows
 CodeOneFlowPerAccount == C!OneFlowPerAccount
+CodeNoCardWithoutRefusal == C!NoCardWithoutRefusal
 
 \* SignIn's properties, checked on the trace.
 TypeOK == S!TypeOK
@@ -149,6 +156,8 @@ EveryPrintTaken == S!EveryPrintTaken
 GateForEveryPage == S!GateForEveryPage
 SignedInHasLogin == S!SignedInHasLogin
 NoAskWhenSignedIn == S!NoAskWhenSignedIn
+NoCardWithoutRefusal == S!NoCardWithoutRefusal
+RefusedNotSignedIn == S!RefusedNotSignedIn
 NoTokenToWindows == S!NoTokenToWindows
 ProcessOnlyFromNeeded == S!ProcessOnlyFromNeeded
 EndedStaysEnded == S!EndedStaysEnded
