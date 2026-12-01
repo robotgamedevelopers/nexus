@@ -203,7 +203,7 @@ struct App {
     PrAppHotkey registeredHotkey{};
     void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
 #if defined(__linux__)
-    // The overlay's hotkey on Linux: the desktop's shortcut runs `nexus toggle`, which asks here (overlay_toggle.h).
+    // The overlay's hotkey on Linux: the desktop's shortcut runs `nexus --toggle`, which asks here (overlay_toggle.h).
     std::unique_ptr<OverlayToggle> toggle;
     std::string home;               // the client home, where the toggle's socket is
 #endif
@@ -910,7 +910,7 @@ bool start(void* context, PrStudioApp* studio) {
     PrStatus status = prAppHotkeyRegister(prStudioAppApp(studio), a.registeredHotkey, kHotkeyTag);
     prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
 #if defined(__linux__)
-    // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus toggle`, and the window listens
+    // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus --toggle`, and the window listens
     // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing.
     if (status == PrStatus_NotSupported && !a.home.empty()) {
         std::string toggleWhy;
@@ -992,7 +992,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
 #if defined(__linux__)
-    // `nexus toggle` (overlay_toggle.h): each request is a press of the hotkey.
+    // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
     if (e->kind == PrAppEventKind_Wake && a.overlay && a.toggle) {
         for (unsigned n = a.toggle->take(); n > 0; --n)
             carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
@@ -1302,9 +1302,9 @@ int nexusClientMain(int argc, char** argv) {
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
 #if defined(__linux__)
-    // `nexus toggle`: what the desktop's shortcut runs (overlay_toggle.h). It asks the running window and shows nothing
-    // itself.
-    if (argc == 2 && std::strcmp(argv[1], "toggle") == 0) {
+    // `nexus --toggle`: what the desktop's shortcut runs (overlay_toggle.h). It asks the running window and shows
+    // nothing itself.
+    if (argc == 2 && std::strcmp(argv[1], "--toggle") == 0) {
         std::string toggleHome, toggleWhy;
         if (!clientHome(&toggleHome, &toggleWhy) || !requestOverlayToggle(overlayTogglePath(toggleHome), &toggleWhy)) {
             std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());

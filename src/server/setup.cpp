@@ -269,6 +269,86 @@ std::size_t testsPassed(const std::string& output, std::string* why) {
     return n;
 }
 
+namespace {
+
+// A value inside a quoted systemd word: the specifier sign and the two characters a quoted word escapes.
+std::string unitQuoted(const std::string& text) {
+    std::string out;
+    for (const char c : text) {
+        if (c == '\r' || c == '\n') out += ' ';
+        else if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '%') out += "%%";
+        else out += c;
+    }
+    return out;
+}
+
+// GNOME's settings for the hotkey (the `hotkey` step): its list of custom shortcuts, ours in it, and the window
+// manager's own use of the same key.
+const char* const kGnomeKeysSchema = "org.gnome.settings-daemon.plugins.media-keys";
+const char* const kGnomeKeyPath = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/";
+const char* const kGnomeWmSchema = "org.gnome.desktop.wm.keybindings";
+const char* const kGnomeBinding = "<Alt>grave";
+
+// A gsettings string value: single-quoted, as GVariant's text form.
+std::string gvariantString(const std::string& text) {
+    std::string out = "'";
+    for (const char c : text) {
+        if (c == '\'' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + "'";
+}
+
+std::string trimmed(std::string text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+    return text;
+}
+
+// A gsettings list of strings (`['a', 'b']`, or `@as []`) without `item`, or with it added, in GVariant's text form.
+// `changed` says whether the list differs from the one read. Items hold no quote or comma here (key names and dconf
+// paths), so the text is split on its quotes.
+std::string gvariantList(const std::string& had, const std::string& item, bool add, bool* changed) {
+    std::vector<std::string> items;
+    for (std::size_t at = had.find('\''); at != std::string::npos;) {
+        const std::size_t end = had.find('\'', at + 1);
+        if (end == std::string::npos) break;
+        items.push_back(had.substr(at + 1, end - at - 1));
+        at = had.find('\'', end + 1);
+    }
+    const auto found = std::find(items.begin(), items.end(), item);
+    *changed = add ? found == items.end() : found != items.end();
+    if (add && found == items.end()) items.push_back(item);
+    if (!add && found != items.end()) items.erase(found);
+    if (items.empty()) return "@as []";
+    std::string out = "[";
+    for (std::size_t i = 0; i < items.size(); ++i) out += (i ? ", '" : "'") + items[i] + "'";
+    return out + "]";
+}
+
+} // namespace
+
+std::string windowUnit(const std::string& program, const std::string& home, const std::string& path) {
+    std::string out;
+    out += "[Unit]\n";
+    out += "Description=Nexus window (hidden until Alt-backtick)\n";
+    out += "PartOf=graphical-session.target\n";
+    out += "After=graphical-session.target\n";
+    // Only in a Wayland session: with nobody logged in, or on X11, the unit is skipped rather than failed.
+    out += "ConditionEnvironment=WAYLAND_DISPLAY\n\n";
+    out += "[Service]\n";
+    out += "Type=simple\n";
+    if (!home.empty()) out += "Environment=\"HOME=" + unitQuoted(home) + "\"\n";
+    if (!path.empty()) out += "Environment=\"PATH=" + unitQuoted(path) + "\"\n";
+    out += "ExecStart=\"" + unitQuoted(program) + "\"\n";
+    out += "Restart=on-failure\n";
+    out += "RestartSec=2\n\n";
+    out += "[Install]\n";
+    out += "WantedBy=graphical-session.target\n";
+    return out;
+}
+
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why) {
     std::string dir;
     const std::string tail = kAppProgramTail;
@@ -683,6 +763,78 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 s.did("loaded the window's login item: Nexus starts hidden at login, and now");
             }
         }
+        if (!ctx.macos && ctx.window && defaultDir && o.loginItem) {
+            // The Linux window's login item, and the desktop's shortcut that shows it.
+            const std::string program = dir + "/" + builds::kStable + "/" + builds::kBinProgram;
+            const std::string clientFile = home + "/.config/systemd/user/" + kWindowUnitName;
+            const std::string clientText = windowUnit(program, home, ctx.path);
+            std::string hadClient;
+            if (!readFile(clientFile, &hadClient)) {
+                if (o.dryRun) s.did("write the window's login item " + clientFile);
+                else if (!writeFile(clientFile, clientText, 0644, &why)) return s.fail(kExitFailed, why);
+                else s.did("wrote the window's login item " + clientFile);
+            } else if (hadClient != clientText) {
+                s.note(clientFile + " is there and differs: left as it is");
+            }
+            const std::string clientFrom = o.dryRun ? clientFile : ports.loadedFrom(kWindowUnitName);
+            if (clientFrom.empty()) {
+                if (!ports.registerItem(clientFile, kWindowUnitName, &why))
+                    return s.fail(kExitFailed, "the window's login item did not load: " + why);
+                s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if one "
+                      "is up");
+            }
+            // hotkey: no Wayland client takes a key itself, so the desktop's shortcut runs `nexus --toggle`.
+            const std::string toggle = program + " --toggle";
+            const std::string gsettings = ports.which("gsettings");
+            const bool gnome = !gsettings.empty() &&
+                ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true).code == 0;
+            if (!gnome) {
+                s.note("hotkey: bind Alt-` (the key left of 1) in your desktop's keyboard shortcuts to the command `" +
+                       toggle + "` (sway: `bindsym Mod1+grave exec " + toggle + "`; GNOME is bound by setup, this "
+                       "desktop is not)");
+            } else if (o.dryRun) {
+                s.did("bind Alt-` in GNOME to `" + toggle + "` (gsettings), and take Alt-` from GNOME's switch-group");
+            } else {
+                const std::string keySchema = std::string(kGnomeKeysSchema) + ".custom-keybinding:" + kGnomeKeyPath;
+                const Run list = ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true);
+                const Run command = ports.run({gsettings, "get", keySchema, "command"}, "/", true);
+                const Run binding = ports.run({gsettings, "get", keySchema, "binding"}, "/", true);
+                bool listChanged = false;
+                const std::string wanted = gvariantList(trimmed(list.out), kGnomeKeyPath, true, &listChanged);
+                const bool same = !listChanged && command.code == 0 && trimmed(command.out) == gvariantString(toggle) &&
+                                  binding.code == 0 && trimmed(binding.out) == gvariantString(kGnomeBinding);
+                if (!same) {
+                    const std::vector<std::vector<std::string>> sets = {
+                        {gsettings, "set", keySchema, "name", gvariantString("Nexus")},
+                        {gsettings, "set", keySchema, "command", gvariantString(toggle)},
+                        {gsettings, "set", keySchema, "binding", gvariantString(kGnomeBinding)},
+                        {gsettings, "set", kGnomeKeysSchema, "custom-keybindings", wanted},
+                    };
+                    for (const auto& set : sets) {
+                        const Run done = ports.run(set, "/", true);
+                        if (done.code != 0)
+                            return s.fail(kExitFailed, "GNOME's shortcut for Alt-` could not be set (gsettings set " +
+                                          set[2] + " " + set[3] + " exited " + std::to_string(done.code) + ":" +
+                                          lastLines(done.out, 3) + "): bind Alt-` to `" + toggle + "` in Settings, "
+                                          "Keyboard, Custom Shortcuts, and run setup again");
+                    }
+                    s.did("bound Alt-` in GNOME to `" + toggle + "` (Settings, Keyboard, Custom Shortcuts: Nexus)");
+                }
+                // GNOME's own Alt-` (the next window of the same app) would take the key first: nexus takes it, and
+                // Super-` keeps doing that.
+                const Run group = ports.run({gsettings, "get", kGnomeWmSchema, "switch-group"}, "/", true);
+                bool groupChanged = false;
+                const std::string left = gvariantList(trimmed(group.out), "<Alt>Above_Tab", false, &groupChanged);
+                if (group.code == 0 && groupChanged) {
+                    const Run done = ports.run({gsettings, "set", kGnomeWmSchema, "switch-group", left}, "/", true);
+                    if (done.code != 0)
+                        return s.fail(kExitFailed, "GNOME keeps Alt-` for switching windows of one app (gsettings set " +
+                                      std::string(kGnomeWmSchema) + " switch-group exited " +
+                                      std::to_string(done.code) + ":" + lastLines(done.out, 3) + ")");
+                    s.did("took Alt-` from GNOME's \"switch windows of an application\", which keeps Super-`");
+                }
+            }
+        }
         const ServerSeen now = ports.status();
         if (o.dryRun) {
             if (!now.serving)
@@ -733,8 +885,15 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             r.out.push_back("next: open " + dir + "/current/Nexus.app, press Command-` (the key left of 1), and sign in"
                             " to your " + harness + " account (" + acct + ") in the card it shows.");
         }
+    } else if (ctx.window && o.loginItem && defaultDir) {
+        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show Nexus, and sign in to your " + harness +
+                        " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
+    } else if (ctx.window) {
+        r.out.push_back("next: run " + dir + "/current/bin/nexus in your desktop session, show it with " + dir +
+                        "/current/bin/nexus --toggle, and sign in to your " + harness + " account (" + acct +
+                        ") in the card it shows.");
     } else {
-        r.out.push_back("next: this machine runs the server only (Linux has no window). On your Mac, ask your AI to "
+        r.out.push_back("next: this machine runs the server only (this build has no window). On your Mac, ask your AI to "
                         "connect Nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
                         "` (docs/setup.md, Linux, step 4), then sign in to your " + harness +
                         " account (" + acct + ") in the card Nexus shows.");
@@ -920,7 +1079,8 @@ std::string help() {
            "  5. config: DIR/drivers for one AI, the installing harness (default claude) on the account NAME\n"
            "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>)\n"
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
-           "     unit (Linux), written under HOME and registered; --no-login-item registers nothing and starts the\n"
+           "     unit (Linux; and the window's, nexus-window.service, in a build with the window, with Alt-` bound in\n"
+           "     GNOME to show it), written under HOME and registered; --no-login-item registers nothing and starts the\n"
            "     server from this session\n"
            "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"
            "  --dry-run says each step it would take and changes nothing\n"
