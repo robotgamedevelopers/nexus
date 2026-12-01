@@ -285,6 +285,28 @@ foreach(fault no-sweep pending-only)
              PROPERTY TraceMatches PYWALK PYSCRIPT muse_roster_walk.py DATA MuseRosterTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# The enrollment helper's journal (models/EnrollJournal.tla; drivers/rpc/nexus_rpc/enroll.py prepare, recover,
+# sweep_stages, Login.commit): a sign-in the person never finishes, cancels, or that a kill cuts anywhere leaves the
+# account's login as it was, no stage behind, and a later sign-in that works. The spec per commit; a reversed witness
+# per rule (the helper before 2026-12-01, which swept no stage a killed helper left; an abandon that keeps the record;
+# a promote that does not compare the account's login with the record's); and the binding, the helper's own walk
+# (drivers/rpc/enroll_walk.py, over a real directory), each fault of the code shown rejected (a deadlock: no step).
+tlc_test(tlc_enroll_journal_spec EnrollJournal EnrollJournal.cfg pass)
+tlc_test(tlc_enroll_journal_witness_no_sweep EnrollJournal witnesses/WEnrollNoSweep.cfg invariant
+         PROPERTY NoStageLeak)
+tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnrollKeepPending.cfg invariant
+         PROPERTY PendingResolved)
+tlc_test(tlc_enroll_journal_witness_unchecked EnrollJournal witnesses/WEnrollUnchecked.cfg action
+         PROPERTY NeverOverwriteNewer)
+foreach(seed 1 2 3)
+    tlc_test(tlc_enroll_journal_trace_seed_${seed} EnrollJournalTrace EnrollJournalTrace.cfg pass PYWALK
+             PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED ${seed} STEPS 150)
+endforeach()
+foreach(fault no-sweep keep-pending)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_enroll_journal_trace_faulty_${name}_rejected EnrollJournalTrace EnrollJournalTrace.cfg deadlock
+             PYWALK PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED 1 STEPS 150 FAULTY ${fault})
+endforeach()
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped

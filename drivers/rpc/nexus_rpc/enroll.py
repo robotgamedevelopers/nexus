@@ -313,6 +313,46 @@ def recover(home, provider, module, binary, *, promote=None, expected_pending=No
     return True
 
 
+def sweep_stages(home):
+    """Remove what a helper that never ran its own cleanup left (SIGKILL after the runner's grace, a crash, a power
+    loss): every staging directory the journal does not name, with whatever login a vendor wrote into it, and every
+    bin directory of browser stand-ins. Run under the enrollment lock, after recover() (models/EnrollJournal.tla
+    NoStageLeak): no other helper of this account runs, so nothing swept is in use. An entry that is not one a helper
+    made (another owner, a link, open permissions) is left as it is."""
+    with locked_directory(home) as fd:
+        encoded = read_pending(fd)
+    keep = Pending.decode(encoded).stage if encoded is not None else None
+    for path in sorted(home.iterdir()):
+        if path.name == keep:
+            continue
+        if STAGE_NAME.fullmatch(path.name) or path.name.startswith(".login-bin-"):
+            info = path.lstat()
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700
+            ):
+                shutil.rmtree(path)
+
+
+def prepare(home, provider, module, binary, *, sleep=time.sleep):
+    """What a helper does under the enrollment lock before its login: finish or abandon what a helper before it left
+    (recover), then sweep what that helper's own cleanup never removed (sweep_stages). (True, None) when the account is
+    enrolled; else (False, the provider's grant stamp before this login)."""
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            if recover(home, provider, module, binary) or enrolled(home, provider):
+                return True, None
+            prior = module.grant_stamp(home)
+            break
+        except OSError as error:
+            if not _retryable(error) or attempt == len(RETRY_DELAYS):
+                raise
+            sleep(RETRY_DELAYS[attempt])
+    sweep_stages(home)
+    return False, prior
+
+
 class Login:
     def __init__(
         self,
@@ -822,18 +862,9 @@ def main():
     # The device flows print their verification page. A CLI opening the OS browser directly
     # would send it to whichever desktop happens to host the server. Keep that command local.
     with enrollment_lock(home):
-        for attempt in range(len(RETRY_DELAYS) + 1):
-            try:
-                if recover(home, args.provider, module, str(args.binary)) or enrolled(
-                    home, args.provider
-                ):
-                    return 0
-                prior = module.grant_stamp(home)
-                break
-            except OSError as error:
-                if not _retryable(error) or attempt == len(RETRY_DELAYS):
-                    raise
-                time.sleep(RETRY_DELAYS[attempt])
+        done, prior = prepare(home, args.provider, module, str(args.binary))
+        if done:
+            return 0
         staging = (
             module.staged_login(home)
             if hasattr(module, "staged_login")
