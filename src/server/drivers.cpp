@@ -84,7 +84,9 @@ void append(Output& into, Output from) {
     if (from.usageLimit) {
         into.usageLimit = true;
         into.account = from.account;
+        if (from.limitResetAt != 0) into.limitResetAt = from.limitResetAt;
     }
+    if (from.answeredOn) into.answeredOn = from.answeredOn;
     into.staleRetired = into.staleRetired || from.staleRetired;
     into.taken += from.taken;
 }
@@ -1763,7 +1765,13 @@ bool Drivers::serve(Millis now, bool* changed) {
         append(out, t.sup.tick(now));
         retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.
-        if (hub_ && out.usageLimit) hub_->reportQuota(out.account, 0, 100);
+        if (hub_ && out.usageLimit) {
+            hub_->reportQuota(out.account, 0, 100);
+            // What the hub knows of the account, for the sessions a person switches to it and for the rotation
+            // below, which never moves a session to an account known to be out (sync/credit_checks.h).
+            if (hub_->reportLimit(out.account, out.limitResetAt) && changed != nullptr) *changed = true;
+        }
+        if (hub_ && out.answeredOn && hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;

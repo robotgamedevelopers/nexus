@@ -172,6 +172,8 @@ window               pr       -                                              -  
 # its cost in core-seconds and slices: window 313 in 8, models-short 287 in 8, models-supervisor 248 in 7,
 # models-sync 222 in 6, models-handover 210 in 6, models-journal 159 in 4, models-apps 144 in 4, window-trace 124
 # in 4, window-install 120 in 3, models-store 83 in 3, window-specs 53 in 2: 55 jobs, the costliest slice 47.
+# 2026-12-01, the credits check at a switch: the catch-all window job gains tlc_out_of_credits_check_ends, four
+# reversed witnesses and three faulty walks of credits_walk (now over the hub too), about 30 core-seconds: 9 slices.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
@@ -189,4 +191,4 @@ slices models-short         8
 slices window-install       3
 slices window-trace         4
 slices window-specs         2
-slices window               8
+slices window               9

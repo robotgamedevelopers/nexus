@@ -9,6 +9,11 @@ def decide(event, context, config):
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)
+    if event == "credits_reuse_seconds":
+        # How long what is known of an account's credits is used again without asking, so that scrubbing back to an
+        # account shows its state at once (docs/accounts.md, "Credits at a switch"). A lookup still runs at most once
+        # per account per five minutes whatever this says.
+        return config.get("credits", {}).get("reuse_seconds", 300)
     if event == "take_queue":
         # Enter on an empty prompt while the AI works with prompts queued (Glenn, 2026-11-30: "stop what you are doing
         # and read any queued up prompts that you aren't reading yet", and "just to wake up his primary session"): with

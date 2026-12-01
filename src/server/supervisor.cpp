@@ -818,6 +818,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         if (accountLimit && current && phase_ != Phase::Stopping) {
             out_.account = driverAccount_;
             out_.usageLimit = true;
+            out_.limitResetAt = e->resetsAt.value_or(0);
             credits_.limitReported(e->resetsAt, driverAccount_);
         }
         if (e->code == ErrorCode::NoCredential) {
@@ -882,6 +883,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // A turn answered with no error: the credits are back, and the bubble goes (OutOfCredits.tla Answered).
         if (done->outcome == Outcome::Ok && !turnErrored_) {
             credits_.answered();
+            out_.answeredOn = driverAccount_;
         }
         close(now);
     }
