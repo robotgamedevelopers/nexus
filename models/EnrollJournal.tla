@@ -91,21 +91,21 @@ Promote ==
 Receipt ==
     /\ pc = "rec" /\ pending # NoPending /\ home = pending.stamp
     /\ receipt' = TRUE /\ pending' = NoPending /\ rm' = pending.stage
-    /\ pc' = IF Staged(pending) THEN "rm-done" ELSE "true" /\ op' = "receipt"
+    /\ pc' = (IF Staged(pending) THEN "rm-done" ELSE "true") /\ op' = "receipt"
     /\ UNCHANGED <<home, stage, at, cur, prior, next, made>>
 
 \* recover: the record cannot be finished: it is dropped (_forget), its stage after it.
 Forget ==
     /\ pc = "rec" /\ pending # NoPending /\ Abandon(pending)
-    /\ pending' = IF Fault = "keep-pending" THEN pending ELSE NoPending /\ rm' = pending.stage
-    /\ pc' = IF Staged(pending) THEN "rm-ab" ELSE "false" /\ op' = "forget"
+    /\ pending' = (IF Fault = "keep-pending" THEN pending ELSE NoPending) /\ rm' = pending.stage
+    /\ pc' = (IF Staged(pending) THEN "rm-ab" ELSE "false") /\ op' = "forget"
     /\ UNCHANGED <<home, receipt, stage, at, cur, prior, next, made>>
 
 \* A stage removed: the finished record's, the abandoned record's, this helper's own on its way out, or a stale one
 \* before a login (sweep_stages).
 RmStage ==
     \/ /\ pc \in {"rm-done", "rm-ab"} /\ stage' = [stage EXCEPT ![rm] = Absent]
-       /\ pc' = IF pc = "rm-done" THEN "true" ELSE "false" /\ rm' = 0
+       /\ pc' = (IF pc = "rm-done" THEN "true" ELSE "false") /\ rm' = 0
        /\ UNCHANGED <<home, receipt, pending, at, cur, prior, next, made>>
     \/ /\ pc = "unstage" /\ stage[cur] # Absent /\ (pending = NoPending \/ pending.stage # cur)
        /\ stage' = [stage EXCEPT ![cur] = Absent] /\ pc' = "end"

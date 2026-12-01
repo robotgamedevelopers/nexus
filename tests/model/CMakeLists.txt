@@ -986,7 +986,7 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
 # one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in. Bound to FrameHost by
 # tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
-tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass)
+tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass WORKERS 4)
 tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
 foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
             "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing")
