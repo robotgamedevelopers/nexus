@@ -139,6 +139,11 @@ Inspect == /\ pc = "idle"
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, healthy, forked, cut, result, intr,
                           reads, halted>> /\ UNCHANGED ext
 
+\* Whether the server's going leaves a supervisor to end before the job starts the target: one outside the job, the
+\* job's from before the swap, the job's of another build (it would start a target it may not read), or any under
+\* --interrupt (the operator's override starts the target under a supervisor of its own build).
+EndsSup == sup \/ stale \/ intr \/ (~reads /\ Fault # "keep-unreader")
+
 \* Whether install may ask the server to swap: under the job, a build before that takes one, a supervisor that keeps one.
 SwapAsked == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
              /\ (~repair \/ Fault = "swap-outside")
@@ -183,11 +188,6 @@ GapGone == /\ pc = "swapgap" /\ gap /\ ~knows
            /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
                           intr, reads, halted>> /\ UNCHANGED ext
-
-\* Whether the server's going leaves a supervisor to end before the job starts the target: one outside the job, the
-\* job's from before the swap, the job's of another build (it would start a target it may not read), or any under
-\* --interrupt (the operator's override starts the target under a supervisor of its own build).
-EndsSup == sup \/ stale \/ intr \/ (~reads /\ Fault # "keep-unreader")
 
 Drain == /\ pc = "handover" /\ where # "none" /\ ~work
          /\ where' = "none" /\ build' = "none"
