@@ -127,7 +127,10 @@ void run(const fs::path& workspace) {
     fs::create_symlink(outside / "absent.txt", workspace / first);
     CHECK(!deliver(workspace, "ai", "124-0"));
     CHECK(fs::is_empty(outside));
-    CHECK(!prepareBusBody(workspace.string(), "ai", "124-2", std::string(kBusAttachmentBytes + 1, 'a'), out, why));
+    // No message is refused for its size (owner, 2026-11-30): a body past the 32 MiB the bus once refused is a file.
+    const std::size_t big = 32 * 1024 * 1024 + 1;
+    CHECK(prepareBusBody(workspace.string(), "ai", "124-2", std::string(big, 'a'), out, why));
+    CHECK(!out.promptBody.empty() && fs::file_size(workspace / out.promptBody) == big);
 }
 } // namespace
 

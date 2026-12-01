@@ -308,8 +308,9 @@ void exercise(const fs::path& executable) {
     require(offers == admittedAt && WIFEXITED(strangerStatus) && WEXITSTATUS(strangerStatus) != 0 &&
             WEXITSTATUS(strangerStatus) < 126, "unrelated process delivered on another inbox socket");
 
-    // A large bus message goes to the attachment receiver; the narrower driver JSON-line limit does not apply.
-    const std::string largeBody(1024 * 1024 + 1, 'a');
+    // A large bus message goes to the attachment receiver; the narrower driver JSON-line limit does not apply, and no
+    // message is refused for its size (owner, 2026-11-30): this one is past the 32 MiB the bus once refused.
+    const std::string largeBody(33 * 1024 * 1024 + 1, 'a');
     writeFile(home.root / "replacement.wire", "1730800000001-1\tsender\t-\tanother\t" + largeBody + "\n");
     listeners.configure({{"replacement", "127.0.0.1:6379"}});
     bool offered = false;
